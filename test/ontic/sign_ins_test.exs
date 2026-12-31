@@ -113,6 +113,20 @@ defmodule Ontic.SignInsTest do
     assert SignIns.old_login(:claude, "acme") == :may_go
   end
 
+  test "without room for the new login nothing starts and the old one stays", %{tmp_dir: dir} do
+    home = SignInsHelpers.login!(dir, :codex, "acme")
+    login = Path.join(home, "auth.json")
+    File.write!(login, "old")
+    program = SignInsHelpers.put!(dir, :codex)
+    File.chmod!(home, 0o500)
+    on_exit(fn -> File.chmod!(home, 0o700) end)
+
+    assert {:error, "Ontic could not make room" <> _} = SignIns.start(:codex, "acme")
+    assert SignIns.current() == nil
+    refute program.started?.()
+    assert File.read!(login) == "old"
+  end
+
   test "a code from the browser goes to the program, and a wrong one is asked again", c do
     for program <- [:claude, :antigravity] do
       if program == :claude, do: SignInsHelpers.login!(c.tmp_dir, :claude, "default")

@@ -15,8 +15,9 @@ defmodule Ontic.SignInsHelpers do
 
   @doc """
   Puts a program that writes its link and a code, then waits, in the place of `program`. `finish`
-  ends it with a status, `runs?` says whether it lives, and `wrote` is what it says and no page
-  may show. One that takes a code from the browser ends well with `right` and asks again else.
+  ends it with a status, `runs?` says whether it lives, `started?` whether it ever did, and `wrote`
+  is what it says and no page may show. One that takes a code from the browser ends well with
+  `right` and asks again else.
 
   As gh, `active` answers the account of its plain commands, `octocat` or the one in `opts`. A
   sign-in makes it `hubber`, and with `switches?: false` it can't be switched back.
@@ -54,6 +55,7 @@ defmodule Ontic.SignInsHelpers do
       active: fn -> File.read!(Path.join(dir, "active")) end,
       right: right,
       runs?: fn -> runs?(dir) end,
+      started?: fn -> File.exists?(Path.join(dir, "pid")) end,
       # A rename, so the program never reads half of it.
       finish: fn status ->
         File.write!(Path.join(dir, "new"), "#{status}")

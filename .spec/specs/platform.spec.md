@@ -877,10 +877,11 @@ decisions:
     state, log or retry holds it on either side. Codex and Grok sign in to an
     empty home of their own, and the new login file takes the place of the old
     one in one rename when the program is done, so a sign-in that ends early
-    leaves the old login as it was. Ontic never opens that file. Codex with its
-    logins in the keyring of the system signs the old one out first, and
-    Claude and Antigravity may. The page says so before the tap. A new login is made first by the machine's
-    profile manager, with a name of small letters, digits and dashes. Once it is
+    leaves the old login as it was. When that home cannot be made, the program
+    does not start and the page says that the old login stays. Ontic never
+    opens that file. Codex with its logins in the keyring of the system signs
+    the old one out first, and Claude and Antigravity may. The page says so
+    before the tap. A new login is made first by the machine's profile manager, with a name of small letters, digits and dashes. Once it is
     signed in the page says what an unmarked login counts as. No tool of an
     agent starts one.
   priority: must

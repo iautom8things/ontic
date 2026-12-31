@@ -69,6 +69,7 @@ defmodule Ontic.SignIns do
   @code_ms to_timeout(second: 20)
   @make_ms to_timeout(second: 15)
   @most_bytes 64_000
+  @no_room "Ontic could not make room for the new login, so the one that is there stays."
 
   @type program :: :github | :codex | :grok | :claude | :antigravity
   @type t :: %{
@@ -299,7 +300,36 @@ defmodule Ontic.SignIns do
 
   def handle_call({:start, %{program: program, file: file} = start}, _from, state) do
     id = Ecto.UUID.generate()
-    room = file && room(program, file, id)
+
+    case room(program, file, id) do
+      {:ok, room} -> start_in(room, id, start, state)
+      # In its own home the program could take the old login away first.
+      {:error, _why} -> {:reply, {:error, @no_room}, state}
+    end
+  end
+
+  def handle_call({:code, id, code}, _from, state) do
+    case state do
+      %{run: %{os_pid: os_pid}, now: %{id: ^id, state: :open, asks_code?: true} = now} ->
+        # Return, as a key at the terminal.
+        _ = :exec.send(os_pid, code.() <> "\r")
+        Process.send_after(self(), {:not_taken, id}, state.code_ms)
+        {:reply, :ok, %{state | now: %{now | state: :checking, why: nil}}}
+
+      _over ->
+        {:reply, {:error, "That sign-in is over. Start it again."}, state}
+    end
+  end
+
+  def handle_call({:cancel, id}, _from, %{run: %{} = run, now: %{id: id}} = state) do
+    Ops.Cmd.stop(run.os_pid)
+    leave(run)
+    {:reply, :ok, %{state | now: nil, run: nil}}
+  end
+
+  def handle_call({:cancel, _over}, _from, state), do: {:reply, :ok, state}
+
+  defp start_in(room, id, %{program: program, file: file} = start, state) do
     env = if room, do: in_room(start.env, program, room), else: start.env
     asks_code? = @programs[program].code == nil
 
@@ -343,32 +373,13 @@ defmodule Ontic.SignIns do
     end
   end
 
-  def handle_call({:code, id, code}, _from, state) do
-    case state do
-      %{run: %{os_pid: os_pid}, now: %{id: ^id, state: :open, asks_code?: true} = now} ->
-        # Return, as a key at the terminal.
-        _ = :exec.send(os_pid, code.() <> "\r")
-        Process.send_after(self(), {:not_taken, id}, state.code_ms)
-        {:reply, :ok, %{state | now: %{now | state: :checking, why: nil}}}
-
-      _over ->
-        {:reply, {:error, "That sign-in is over. Start it again."}, state}
-    end
-  end
-
-  def handle_call({:cancel, id}, _from, %{run: %{} = run, now: %{id: id}} = state) do
-    Ops.Cmd.stop(run.os_pid)
-    leave(run)
-    {:reply, :ok, %{state | now: nil, run: nil}}
-  end
-
-  def handle_call({:cancel, _over}, _from, state), do: {:reply, :ok, state}
-
   defp run(command, options) do
     :exec.run_link(command, options)
   catch
     :exit, _reason -> :error
   end
+
+  defp room(_program, nil, _id), do: {:ok, nil}
 
   # Beside the login, so that one rename puts the new one in place. What a crash left goes.
   defp room(program, file, id) do
@@ -385,9 +396,7 @@ defmodule Ontic.SignIns do
       if program == :codex and File.exists?(config),
         do: File.ln_s(config, Path.join(room, "config.toml"))
 
-      room
-    else
-      {:error, _why} -> nil
+      {:ok, room}
     end
   end
 
