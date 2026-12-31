@@ -72,8 +72,11 @@ defmodule OnticWeb.NewThreadTest do
     assert project_id == work.id
     assert has_element?(view, "#new-where-project-button", "Green")
 
-    {:ok, _} =
-      Ontic.Domains.set_profile_domain(:owner, {record.harness, record.profile}, :personal)
+    # A login of its own. Every test that starts a thread holds the row of the shared one until it
+    # ends, so a change of that row would wait for all of them.
+    own = Ecto.UUID.generate()
+    record = Ontic.Repo.update!(Ecto.Changeset.change(record, profile: own))
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {record.harness, own}, :personal)
 
     {:ok, view, _} = live(conn, ~p"/chat/#{in_project}")
     assert has_element?(view, "#new-where-warning", "Green is Work, but this login is Personal.")

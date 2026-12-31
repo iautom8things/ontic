@@ -58,6 +58,22 @@ else
   Ecto.Adapters.SQL.Sandbox.mode(Ontic.Repo, :manual)
 
   Ecto.Adapters.SQL.Sandbox.unboxed_run(Ontic.Repo, fn ->
+    # A hold takes the next number its transaction can see, so two tests at once take the same
+    # one. A unique index makes the second wait until the first test ends. A deferred one looks
+    # at the commit, which no test reaches. LockWait's databases keep the real index.
+    for column <- ~w(n ref), index = "holds_#{column}_index" do
+      %{rows: [[deferred?]]} =
+        Ontic.Repo.query!("SELECT EXISTS (SELECT FROM pg_constraint WHERE conname = $1)", [index])
+
+      unless deferred? do
+        Ontic.Repo.query!("DROP INDEX #{index}")
+
+        Ontic.Repo.query!(
+          "ALTER TABLE holds ADD CONSTRAINT #{index} UNIQUE (#{column}) DEFERRABLE INITIALLY DEFERRED"
+        )
+      end
+    end
+
     Ontic.Ontology.Seeds.run!()
     Ontic.AccountsFixtures.seed_owner!()
 
