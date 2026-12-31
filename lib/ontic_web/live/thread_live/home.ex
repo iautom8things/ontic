@@ -906,6 +906,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
     Map.merge(lead, %{
       peers_down: down,
+      silent_there: Remote.silent(),
       host: HostCatalog.snapshot(),
       peer_sheet: if(Enum.any?(down, &(&1.name == open)), do: open),
       decisions:
@@ -938,6 +939,15 @@ defmodule OnticWeb.ThreadLive.Home do
             "What waits in #{Enum.join(silent, " and ")} may be missing. Tap it below to retry."
         }
 
+      lead.silent_there != [] ->
+        names = Enum.map_join(lead.silent_there, " and ", &elem(&1, 0))
+
+        %{
+          kind: "stuck",
+          lamp: "Ontic cannot see everything",
+          line: "What waits on #{names} may be missing."
+        }
+
       Ontic.Instances.starter?() and is_nil(host.checked_at) ->
         %{
           kind: "quiet",
@@ -948,6 +958,18 @@ defmodule OnticWeb.ThreadLive.Home do
       true ->
         Map.put(ThreadLive.all_clear(), :kind, "done")
     end
+  end
+
+  defp silent_there({name, sources}) do
+    what =
+      Enum.map_join(sources, " or ", fn
+        {:bw, true} -> "one of its bw boards"
+        {:bw, false} -> "its bw boards"
+        {:records, _partial} -> "its database"
+        {source, _partial} -> source_name(source)
+      end)
+
+    "#{name} cannot read #{what}, so what waits there may be missing here. It tries again by itself."
   end
 
   defp silent_name(:records, _partial), do: "the database"
@@ -2981,6 +3003,7 @@ defmodule OnticWeb.ThreadLive.Home do
               &Remote.shown?(&1, (focus && focus.focus) || :all)
             ),
         peers_down: assigns.lead[:peers_down] || [],
+        silent_there: assigns.lead[:silent_there] || [],
         peer_sheet: assigns.lead[:peer_sheet],
         rows: rows,
         group_by: group_by,
@@ -3091,7 +3114,7 @@ defmodule OnticWeb.ThreadLive.Home do
         :if={
           @lead &&
             (@rows != [] or @lead[:kept?] or @failing != [] or @peers_down != [] or
-               is_map(@lead.backlog) or @attention.flagged != [])
+               @silent_there != [] or is_map(@lead.backlog) or @attention.flagged != [])
         }
         class="relative flex min-w-0 items-start gap-3"
       >
@@ -3159,6 +3182,13 @@ defmodule OnticWeb.ThreadLive.Home do
           <%!-- A lamp opens its source's sheet: a popover under the lamp on the
                desk, a bottom sheet on the phone, over the page and never in
                its flow (Surfaces.sheet/1). --%>
+          <p
+            :for={{name, _sources} = there <- @silent_there}
+            id={"home-silent-" <> name}
+            class="max-w-(--o-layout-object) text-body-sm text-ink"
+          >
+            {silent_there(there)}
+          </p>
           <div :if={@failing != [] or @peers_down != []} class="relative grid gap-2">
             <p
               :if={Keyword.has_key?(@failing, :bw)}

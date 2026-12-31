@@ -390,6 +390,18 @@ defmodule OnticWeb.PrsLive do
     end
   end
 
+  def handle_async({:asked_all, here}, result, socket) do
+    socket = update(socket, :asked, &MapSet.delete(&1, {:all, :check_now}))
+
+    case result do
+      {:ok, there} ->
+        {:noreply, said_all(socket, here, there)}
+
+      {:exit, _reason} ->
+        {:noreply, put_flash(socket, :error, "The linked machines were not asked. Try again.")}
+    end
+  end
+
   def handle_async(:ask_page, {:ok, rows}, socket) do
     AskPage.open("prs-ask", %{
       name: "Pull requests",
@@ -681,47 +693,22 @@ defmodule OnticWeb.PrsLive do
   ## Polling & stop actions
 
   def handle_event("check_now_all", _params, socket) do
-    focus = DomainFocus.wall(Map.get(socket.assigns, :domain_focus, :all))
-    now = DateTime.utc_now()
+    here = check_here(DomainFocus.wall(socket.assigns[:domain_focus] || :all))
+    there = watched_there(socket.assigns[:domain_focus] || :all)
+    socket = if here == :queued, do: assign(socket, checking?: true), else: socket
 
-    domains =
-      case focus do
-        :work -> [:work]
-        :personal -> [:personal]
-        _ -> [:work, :personal]
-      end
+    cond do
+      there == [] ->
+        {:noreply, said(socket, here)}
 
-    accounts =
-      domains
-      |> Enum.map(&PrWatcher.account/1)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
+      {:all, :check_now} in socket.assigns.asked ->
+        {:noreply, socket}
 
-    exhausted =
-      accounts
-      |> Enum.map(fn acct -> {acct, PrWatchView.account_exhausted?(acct, now)} end)
-      |> Enum.filter(&match?({_, {true, _}}, &1))
-
-    if accounts != [] and length(exhausted) == length(accounts) do
-      {_acct, {true, reset_at}} = hd(exhausted)
-
-      {:noreply,
-       put_flash(
-         socket,
-         :error,
-         "GitHub API budget exhausted. Resets at #{Stamp.stamp(reset_at, now)}."
-       )}
-    else
-      case PrWatcher.check_now_all(focus) do
-        n when is_integer(n) and n > 0 ->
-          {:noreply,
-           socket
-           |> assign(checking?: true)
-           |> put_flash(:info, "Check queued.")}
-
-        _ ->
-          {:noreply, put_flash(socket, :info, "No active pull request watches to check.")}
-      end
+      true ->
+        {:noreply,
+         socket
+         |> update(:asked, &MapSet.put(&1, {:all, :check_now}))
+         |> start_async({:asked_all, here}, fn -> check_there(there) end)}
     end
   end
 
@@ -1298,6 +1285,88 @@ defmodule OnticWeb.PrsLive do
       on_pick: JS.push("edit_wake_on", value: %{id: watcher.watch_id})
     }
   end
+
+  # Queues a check of this machine's watches under `focus`, unless every account it would ask
+  # with has used up GitHub's budget.
+  defp check_here(focus) do
+    now = DateTime.utc_now()
+    domains = if focus in [:work, :personal], do: [focus], else: [:work, :personal]
+
+    resets =
+      for account <- domains |> Enum.map(&PrWatcher.account/1) |> Enum.uniq(), account != nil do
+        case PrWatchView.account_exhausted?(account, now) do
+          {true, reset_at} -> reset_at
+          _left -> nil
+        end
+      end
+
+    cond do
+      resets != [] and Enum.all?(resets) -> {:exhausted, Stamp.stamp(hd(resets), now)}
+      PrWatcher.check_now_all(focus) > 0 -> :queued
+      true -> :none
+    end
+  end
+
+  # Each linked machine that shows active watches under `focus`, with one of them for each
+  # domain. A machine reads all of a domain's pull requests at once, so one is enough.
+  defp watched_there(focus) do
+    watches =
+      for group <- Remote.pr_watches(),
+          %{status: :active} = watch <- group.watches,
+          Remote.in_focus?(watch.domain, focus),
+          do: watch
+
+    watches
+    |> Enum.uniq_by(&{&1.instance, &1.domain})
+    |> Enum.group_by(& &1.instance, & &1.remote_id)
+    |> Enum.sort()
+  end
+
+  # What went wrong on each machine, nil where the check is queued.
+  defp check_there(watched) do
+    ask = fn {instance, ids} ->
+      Enum.find_value(ids, fn id ->
+        case Remote.operate_pr_watch(instance, :check_now, %{"watch_id" => id}) do
+          {:ok, _queued} -> nil
+          {:error, reason} -> remote_pr_error(instance, reason)
+        end
+      end)
+    end
+
+    watched
+    |> Task.async_stream(ask, timeout: :infinity)
+    |> Enum.zip_with(watched, fn {:ok, error}, {instance, _ids} -> {instance, error} end)
+  end
+
+  defp said(socket, :queued), do: put_flash(socket, :info, "Check queued.")
+
+  defp said(socket, {:exhausted, reset}),
+    do: put_flash(socket, :error, "GitHub API budget exhausted. Resets at #{reset}.")
+
+  defp said(socket, :none),
+    do: put_flash(socket, :info, "No active pull request watches to check.")
+
+  defp said_all(socket, here, there) do
+    queued = for {instance, nil} <- there, do: instance
+    errors = for {_instance, error} when error != nil <- there, do: error
+
+    socket =
+      case {here, queued} do
+        {:queued, []} -> said(socket, :queued)
+        {:queued, _} -> put_flash(socket, :info, "Check queued here and on #{listed(queued)}.")
+        {_none, []} -> socket
+        {_none, _} -> put_flash(socket, :info, "Check queued on #{listed(queued)}.")
+      end
+
+    case {here, errors} do
+      {{:exhausted, _reset}, _} -> said(socket, here)
+      {_here, []} -> socket
+      _failed -> put_flash(socket, :error, Enum.join(errors, " "))
+    end
+  end
+
+  defp listed([one]), do: one
+  defp listed(names), do: Enum.join(Enum.drop(names, -1), ", ") <> " and " <> List.last(names)
 
   # The machine that has the watch does it. The page goes on meanwhile and says that it waits.
   defp ask_there(socket, id, instance, action, body) do

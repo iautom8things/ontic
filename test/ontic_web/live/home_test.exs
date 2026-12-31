@@ -947,6 +947,76 @@ defmodule OnticWeb.HomeTest do
     assert length(Attention.state().flagged) == 2
   end
 
+  @tag spec: "ontic.attention.no_agent"
+  test "a machine with no mcpd and no boards has nothing that it cannot read" do
+    # Where no mcpd is set up its poller does not run (Ontic.Application).
+    refute Process.whereis(Ontic.Mcpd.Poller)
+    fake_bw!(%{})
+    Attention.refresh(only: :bw)
+
+    for link <- [:all, :work, :personal, :none] do
+      snapshot = OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, link)
+      assert snapshot["silent"] == []
+    end
+  end
+
+  @tag spec: "ontic.attention.no_agent"
+  test "the snapshot says what this machine cannot read, and a link hears of its own boards only" do
+    mcpd!(fn -> [] end)
+    [work, own] = for name <- ~w(birch home), do: Path.join(Ontic.TestTmp.dir!("boards"), name)
+
+    fake_bw!(
+      %{work => [ticket("bw-1", "one", ["human"])], own => [ticket("ho-1", "two", ["human"])]},
+      listed: [{work, :work}, {own, :personal}]
+    )
+
+    silent = fn link ->
+      OnticWeb.Peer.ReadController.build_snapshot(DateTime.utc_now(), :all, link)["silent"]
+    end
+
+    Attention.refresh(only: :bw)
+    assert silent.(:all) == []
+    raise_on!(own)
+    Attention.refresh(only: :bw)
+    assert silent.(:all) == [%{"source" => :bw, "partial" => true}]
+    assert silent.(:personal) == [%{"source" => :bw, "partial" => false}]
+    assert silent.(:work) == []
+    assert silent.(:none) == []
+  end
+
+  @tag spec: "ontic.attention.no_agent"
+  test "a linked machine that cannot read its own bw boards keeps Home from saying All clear",
+       %{conn: conn} do
+    mcpd!(fn -> [] end)
+    put_env(Ontic.Bw, boards: [])
+    fresh_store!()
+    on_exit(&Ontic.HostCatalog.reset!/0)
+
+    Ontic.HostCatalog.put_for_test(%{
+      profiles: %{claude: ["work"]},
+      accounts: %{{:claude, "work"} => %{signed_in?: true, name: nil, at: DateTime.utc_now()}}
+    })
+
+    Ontic.FleetStub.use_stub!()
+    quiet = %{"waiting" => [], "agents" => [], "workers" => []}
+    # An older Ontic does not say what it cannot read.
+    Ontic.FleetStub.online!("annex", quiet)
+    view = home(conn)
+    assert has_element?(view, "#home-lamp", "All clear")
+
+    silent = [%{"source" => "bw", "partial" => true}, %{"source" => "a newer one"}]
+
+    Ontic.Fleet.Store.update(
+      "annex",
+      &%{&1 | snapshot: Map.put(quiet, "silent", silent)}
+    )
+
+    view = home(conn)
+    assert has_element?(view, "#home-lamp", "Ontic cannot see everything")
+    assert has_element?(view, "#home-line", "What waits on annex may be missing.")
+    assert has_element?(view, "#home-silent-annex", "annex cannot read one of its bw boards")
+  end
+
   @tag spec: "ontic.attention.failing_source_lamp"
   @tag spec: "ontic.attention.scn.lamp_sheet_retry"
   @tag spec: "ontic.web.shell.req.current_state"

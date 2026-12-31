@@ -904,6 +904,59 @@ defmodule OnticWeb.PrsLiveTest do
     assert row_html =~ "Offline"
   end
 
+  @tag spec: "ontic.web.shell.req.prs_federation"
+  test "Check now asks this machine and each linked one, and names the one that did not answer",
+       %{conn: conn} do
+    alias Ontic.FleetStub
+
+    FleetStub.use_stub!()
+    test = self()
+    owner = %{"target_kind" => "agent", "target_ref" => "billing-pm"}
+    ended = Map.merge(peer_watch(3, owner), %{"status" => "merged"})
+
+    snapshot = %{"pr_watches" => [peer_watch(1, owner), peer_watch(2, owner), ended]}
+
+    FleetStub.online!("annex", snapshot, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test, {:asked, self(), conn.request_path, Jason.decode!(body)["watch_id"]})
+
+      receive do
+        :answer -> Req.Test.json(conn, %{"status" => "queued"})
+        :time_out -> Req.Test.transport_error(conn, :timeout)
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/prs")
+    render_async(view)
+    view |> element("#prs-check-all") |> render_click()
+
+    # One of its watches is enough, as annex reads all of that domain's pull requests at once.
+    assert_receive {:asked, peer, "/peer/v1/operator/pr_watches/check_now", id}
+    assert id in ["pw-1", "pw-2"]
+    assert has_element?(view, "#prs-freshness", "Asking for a check.")
+    view |> element("#prs-check-all") |> render_click()
+    send(peer, :answer)
+    render_async(view)
+    assert has_element?(view, "#toast-info-text", "Check queued on annex.")
+    refute_received {:asked, _, _, _}
+
+    # With a watch here too, both are asked.
+    %{pm: pm} = project_with_repo!("northwind/cedar", :work)
+    insert_watch!(%{repo_slug: "northwind/cedar", pr_number: 601, target_ref: pm.id})
+    view |> element("#prs-check-all") |> render_click()
+    assert_receive {:asked, peer, _path, _id}
+    send(peer, :answer)
+    render_async(view)
+    assert has_element?(view, "#toast-info-text", "Check queued here and on annex.")
+
+    view |> element("#prs-check-all") |> render_click()
+    assert_receive {:asked, peer, _path, _id}
+    send(peer, :time_out)
+    render_async(view)
+    assert has_element?(view, "#toast-info-text", "Check queued.")
+    assert has_element?(view, "#toast-error-text", "annex did not answer in time.")
+  end
+
   @tag spec: "ontic.web.shell.req.linked_edits"
   test "a tap for a linked machine shows at once that it waits, and says why it failed",
        %{conn: conn} do
