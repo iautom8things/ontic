@@ -92,7 +92,10 @@ defmodule OnticWeb.ArtifactComponents do
     assigns = assign(assigns, place: place(assigns.row), ask: ask, inside: AskArtifact.inside())
 
     ~H"""
-    <div data-ink-field class="relative grid min-w-0 gap-4 px-4 pt-4 pb-6 desk:px-6">
+    <div
+      data-ink-field
+      class={["relative grid min-w-0 gap-4 px-4 pt-4 pb-6", !@here && "desk:px-6"]}
+    >
       <%!-- A new version takes the marks of the old one away with their sheet. It has a place of
            its own: a sibling that comes or goes moves what follows, and a moved frame loads again. --%>
       <div class="contents">
@@ -108,7 +111,7 @@ defmodule OnticWeb.ArtifactComponents do
         <div id="artifact-head" class="flex min-w-0 items-start gap-2">
           <h3
             id="artifact-name"
-            class="min-w-0 flex-1 text-body leading-body-sm font-semibold wrap-anywhere text-ink [.o-side[data-side]_&]:hidden"
+            class="min-w-0 flex-1 text-body leading-body-sm font-semibold wrap-anywhere text-ink"
           >
             {@row.name}
           </h3>

@@ -23,7 +23,7 @@ defmodule OnticWeb.Inspector do
     # land on the Activity tab seamlessly.
     selected =
       case assigns.tab do
-        tab when tab in ~w(work evidence artifacts) -> "evidence"
+        tab when tab in ~w(work evidence) -> "evidence"
         "ledger" -> "ledger"
         "context" -> "context"
         _ -> "usage"
@@ -51,7 +51,7 @@ defmodule OnticWeb.Inspector do
   end
 
   attr :id, :string, required: true
-  attr :selected, :string, required: true
+  attr :selected, :string, default: nil
   attr :only, :list, default: nil
   attr :class, :any, default: nil
 

@@ -165,7 +165,7 @@ defmodule OnticWeb.DiffDrawerTest do
     refute has_element?(view, "#diff-file-1 button")
 
     view |> element("#diff-wide") |> render_click()
-    assert has_element?(view, "#diff-sheet.o-diff-wide:not(.o-inspector)")
+    assert has_element?(view, "#diff-sheet.o-panel-wide:not(.o-inspector)")
     refute has_element?(view, "#thread[data-diff-beside]")
     view |> element("#diff-wide") |> render_click()
     assert has_element?(view, "#thread[data-diff-beside]")

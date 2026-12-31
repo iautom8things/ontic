@@ -12,10 +12,8 @@ defmodule OnticWeb.ArtifactsLive do
   the Artifacts pane draws (`OnticWeb.ArtifactComponents`). An item opens from its
   address whatever the focus and the filters are.
 
-  A tile stands in words until its picture is there (ontic.artifacts.thumbs). The
-  browser says which tiles are on screen and in which theme, `Ontic.Artifacts.Thumbs`
-  answers the ready ones, and each other one comes as a message when it is drawn. Most
-  are drawn before anybody opens the page.
+  `OnticWeb.ArtifactTiles` draws the tiles. A tile stands in words until its picture is there
+  (ontic.artifacts.thumbs), and most are drawn before anybody opens the page.
 
   Each linked machine is asked for its own page beside this one's, all at once and with a
   short limit (`OnticWeb.LinkedArtifacts`, ontic.artifacts.linked_library). The rows of this
@@ -31,12 +29,8 @@ defmodule OnticWeb.ArtifactsLive do
       drawn: 2,
       drawn: 3,
       failure: 2,
-      made_at: 1,
-      provider: 1,
-      provider_harness: 1,
       row_menu: 1,
-      turn_link: 1,
-      version_count: 1
+      turn_link: 1
     ]
 
   import OnticWeb.AskSheet, only: [ask_button: 1]
@@ -44,7 +38,15 @@ defmodule OnticWeb.ArtifactsLive do
 
   alias Ontic.{Artifacts, Instances, Spaces, Stamp}
   alias Ontic.Artifacts.Thumbs
-  alias OnticWeb.{ArtifactComponents, AskArtifact, LinkedArtifacts, WidgetController}
+
+  alias OnticWeb.{
+    ArtifactComponents,
+    ArtifactTiles,
+    AskArtifact,
+    LinkedArtifacts,
+    WidgetController
+  }
+
   alias OnticWeb.ThreadLive.Thread
   alias Phoenix.LiveView.AsyncResult
 
@@ -54,16 +56,6 @@ defmodule OnticWeb.ArtifactsLive do
   @filters ~w(q kind source project agent machine)
   @days [today: "Today", yesterday: "Yesterday", earlier: "Earlier"]
   @kinds Artifacts.kinds()
-  @kind_words %{
-    "page" => {"Page", "hero-document-text"},
-    "widget" => {"Widget", "hero-cube"},
-    "chart" => {"Chart", "hero-chart-bar"},
-    "image" => {"Image", "hero-photo"},
-    "note" => {"Note", "hero-pencil-square"},
-    "site" => {"Site", "hero-globe-alt"},
-    "link" => {"Link", "hero-link"},
-    "file" => {"File", "hero-document"}
-  }
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket) do
@@ -436,8 +428,8 @@ defmodule OnticWeb.ArtifactsLive do
     {:noreply, assign(socket, preview: AsyncResult.failed(socket.assigns.preview, words))}
   end
 
-  def handle_async({:thumbs, theme, _keys}, {:ok, {found, words}}, socket),
-    do: {:noreply, socket |> update(:words, &Map.merge(&1, words)) |> pictured(theme, found)}
+  def handle_async({:thumbs, theme, _keys}, {:ok, read}, socket),
+    do: {:noreply, ArtifactTiles.answered(socket, theme, read, rows(socket))}
 
   # What came back for an artifact that is no longer open.
   def handle_async(_task, _stale, socket), do: {:noreply, socket}
@@ -503,38 +495,12 @@ defmodule OnticWeb.ArtifactsLive do
       else: {:noreply, socket}
   end
 
-  def handle_info({:artifact_thumb, %{stamp: stamp, theme: theme, shown: shown}}, socket),
-    do: {:noreply, pictured(socket, theme, %{stamp => shown})}
+  def handle_info({:artifact_thumb, picture}, socket),
+    do: {:noreply, ArtifactTiles.drawn(socket, picture, rows(socket))}
 
   # "2 minutes ago" goes on while the page is open.
   def handle_info(:minute, socket), do: {:noreply, assign(socket, now: DateTime.utc_now())}
   def handle_info(_message, socket), do: {:noreply, socket}
-
-  # The pictures of the tiles, and what one without says until it has one.
-  defp look(rows, theme) do
-    found = Thumbs.find(rows, theme, &Thread.stored_call/2)
-
-    words =
-      for row <- rows,
-          stamp = Thumbs.stamp(row),
-          not is_map_key(found, stamp) and is_nil(row[:summary]),
-          words = Thumbs.words(row),
-          into: %{},
-          do: {stamp, words}
-
-    {found, words}
-  end
-
-  # A picture counts only for a row as it stands now. One read or drawn before the row
-  # left, moved to the other domain or was published again is dropped.
-  defp pictured(socket, theme, found) do
-    current = for row <- rows(socket), stamp = Thumbs.stamp(row), do: stamp
-
-    thumbs =
-      for {stamp, shown} <- Map.take(found, current), into: %{}, do: {{stamp, theme}, shown}
-
-    update(socket, :thumbs, &Map.merge(&1, thumbs))
-  end
 
   ## Events
 
@@ -572,21 +538,8 @@ defmodule OnticWeb.ArtifactsLive do
   end
 
   # The tiles on screen, in the theme the page wears.
-  def handle_event("thumbs", %{"theme" => theme, "keys" => keys}, socket)
-      when theme in ["light", "dark"] and is_list(keys) do
-    socket = assign(socket, thumb_theme: theme)
-
-    case Enum.filter(rows(socket), &(&1.key in keys)) do
-      [] ->
-        {:noreply, socket}
-
-      rows ->
-        task = {:thumbs, theme, Enum.map(rows, & &1.key)}
-        {:noreply, start_async(socket, task, fn -> look(rows, theme) end)}
-    end
-  end
-
-  def handle_event("thumbs", _params, socket), do: {:noreply, socket}
+  def handle_event("thumbs", params, socket),
+    do: {:noreply, ArtifactTiles.ask(socket, params, rows(socket))}
 
   # Try again, on a preview that failed.
   def handle_event("pick", %{"key" => key}, %{assigns: %{row: %{key: key} = row}} = socket),
@@ -715,7 +668,7 @@ defmodule OnticWeb.ArtifactsLive do
               </.button>
             </:action>
           </.empty_state>
-          <div :if={page.rows != []} id="library-tiles" phx-hook=".ArtifactTiles">
+          <ArtifactTiles.tiles :if={page.rows != []} id="library-tiles">
             <.row_menus
               id="library-menus"
               rows="[id^=library-row-]"
@@ -739,75 +692,16 @@ defmodule OnticWeb.ArtifactsLive do
                     :for={row <- rows}
                     :key={row.key}
                     row={row}
+                    pictures={Map.take(assigns, [:thumbs, :words, :thumb_theme])}
                     grid?={@view == "grid"}
                     open?={@item == row.key}
-                    src={src(row, @thumbs[{Thumbs.stamp(row), @thumb_theme}], @thumb_theme)}
-                    words={row[:summary] || @words[Thumbs.stamp(row)]}
                     path={address(assigns, %{"item" => row.key})}
                     now={@now}
                   />
                 </ol>
               </section>
             </.row_menus>
-          </div>
-          <script :type={Phoenix.LiveView.ColocatedHook} name=".ArtifactTiles">
-            import {pushAside} from "@/js/push_aside.js"
-            // Asks for the pictures of the tiles on screen, in the page's theme, once for
-            // each stamp of each one.
-            const root = document.documentElement
-            const night = matchMedia("(prefers-color-scheme: dark)")
-            const theme = () => root.dataset.theme || (night.matches ? "dark" : "light")
-            export default {
-              mounted() {
-                this.shown = new Set()
-                this.asked = new Map()
-                this.ask = () => {
-                  clearTimeout(this.timer)
-                  this.timer = setTimeout(() => this.push(), 100)
-                }
-                this.observer = new IntersectionObserver(entries => {
-                  for (const {target, isIntersecting} of entries) {
-                    if (isIntersecting) this.shown.add(target)
-                    else this.shown.delete(target)
-                  }
-                  this.ask()
-                })
-                window.addEventListener("ontic:theme-changed", this.ask)
-                night.addEventListener("change", this.ask)
-                this.observe()
-              },
-              updated() {
-                this.observe()
-                this.ask()
-              },
-              // The page on the server is a new one and knows no picture.
-              reconnected() {
-                this.asked.clear()
-                this.ask()
-              },
-              destroyed() {
-                clearTimeout(this.timer)
-                this.observer.disconnect()
-                window.removeEventListener("ontic:theme-changed", this.ask)
-                night.removeEventListener("change", this.ask)
-              },
-              observe() {
-                for (const el of this.shown) if (!el.isConnected) this.shown.delete(el)
-                for (const el of this.el.querySelectorAll("[data-thumb]")) this.observer.observe(el)
-              },
-              push() {
-                const now = theme()
-                const keys = [...this.shown]
-                  .filter(el => this.asked.get(el.dataset.thumb + now) !== el.dataset.thumbStamp)
-                  .map(el => {
-                    this.asked.set(el.dataset.thumb + now, el.dataset.thumbStamp)
-                    return el.dataset.thumb
-                  })
-                if (keys.length || now !== this.theme) pushAside("thumbs", {theme: now, keys})
-                this.theme = now
-              }
-            }
-          </script>
+          </ArtifactTiles.tiles>
           <div :if={page.more?} class="mt-6 flex justify-center">
             <.button id="library-more" type="button" size="sm" disabled={@more?} phx-click="more">
               <.spinner :if={@more?} /> Show more
@@ -1106,237 +1000,54 @@ defmodule OnticWeb.ArtifactsLive do
   end
 
   attr :row, :map, required: true
+  attr :pictures, :map, required: true
   attr :grid?, :boolean, required: true
   attr :open?, :boolean, required: true
-  attr :src, :string, required: true
-  attr :words, :string, required: true
   attr :path, :string, required: true
   attr :now, :any, required: true
 
-  # A tile on the desk's grid, and a row in its list and on the phone.
   defp row(assigns) do
-    {kind, icon} = Map.fetch!(@kind_words, Artifacts.kind(assigns.row))
-    assigns = assign(assigns, kind: kind, icon: icon, ask: AskArtifact.subject(assigns.row))
+    assigns = assign(assigns, ask: AskArtifact.subject(assigns.row))
 
     ~H"""
-    <li
-      id={"library-row-" <> @row.key}
-      aria-current={@open? && "true"}
-      class={[
-        !@grid? && current_bar(:row),
-        "group relative flex min-w-0 gap-3 border-b border-line py-3 max-desk:active:bg-hover",
-        if(@grid?,
-          do: "desk:grid desk:content-start desk:gap-2.5 desk:border-0 desk:py-0",
-          else: "desk:px-3 desk:hover:bg-hover"
-        )
-      ]}
+    <ArtifactTiles.tile
+      prefix="library"
+      row={@row}
+      pictures={@pictures}
+      grid?={@grid?}
+      open?={@open?}
+      show={JS.patch(@path)}
+      now={@now}
     >
-      <.well row={@row} src={@src} words={@words} grid?={@grid?} kind={@kind} icon={@icon} />
-      <div class="min-w-0 flex-1">
-        <h3 class="min-w-0">
-          <%!-- The whole tile opens it. --%>
-          <.link
-            id={"library-open-" <> @row.key}
-            patch={@path}
-            data-row-link
-            class="line-clamp-2 text-body-sm font-semibold wrap-anywhere text-ink after:absolute after:inset-0"
-          >
-            {@row.name}
-          </.link>
-        </h3>
-        <p class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 text-caption text-graphite">
-          <.provider row={@row} />
-          <span aria-hidden="true">·</span>
-          <%!-- Over the tile's link, so hovering says the exact time, and a tap still opens it. --%>
-          <.made_at
-            at={@row.at}
-            now={@now}
-            class="relative cursor-pointer"
-            phx-click={JS.patch(@path)}
-          />
-          <.version_count row={@row} />
-          <.instance_tag :if={@row[:instance]} name={@row.instance} variant={:pill} />
-        </p>
-        <div class="mt-0.5 flex min-w-0 items-center justify-between gap-2">
-          <.turn_link
-            id={"library-turn-" <> @row.key}
-            row={@row}
-            updated
-            class="relative text-caption"
-          />
-          <.ask_button
-            :if={@ask}
-            id={"library-ask-" <> @row.key}
-            subject={@ask}
-            beside={"library-row-" <> @row.key}
-            size="sm"
-            class="relative -my-1 -mr-1.5 shrink-0"
-          />
-        </div>
+      <:name>
+        <.link
+          id={"library-open-" <> @row.key}
+          patch={@path}
+          data-row-link
+          class={ArtifactTiles.name_class()}
+        >
+          {@row.name}
+        </.link>
+      </:name>
+      <div class="mt-0.5 flex min-w-0 items-center justify-between gap-2">
+        <.turn_link
+          id={"library-turn-" <> @row.key}
+          row={@row}
+          updated
+          class="relative text-caption"
+        />
+        <.ask_button
+          :if={@ask}
+          id={"library-ask-" <> @row.key}
+          subject={@ask}
+          beside={"library-row-" <> @row.key}
+          size="sm"
+          class="relative -my-1 -mr-1.5 shrink-0"
+        />
       </div>
-    </li>
+    </ArtifactTiles.tile>
     """
   end
-
-  attr :row, :map, required: true
-  attr :src, :string, required: true, doc: "its picture, or nil while it has none"
-  attr :words, :string, required: true, doc: "its summary or first words, or nil"
-  attr :grid?, :boolean, required: true
-  attr :kind, :string, required: true
-  attr :icon, :string, required: true
-
-  # Its kind, its first words and where it lives, under its picture once there is one.
-  # They show again when the browser cannot draw it.
-  defp well(assigns) do
-    assigns =
-      assign(assigns,
-        harness: provider_harness(assigns.row.provider),
-        place: place(assigns.row),
-        image?: Artifacts.kind(assigns.row) == "image",
-        # A link has its host, and what says nothing at all its name.
-        says: assigns.words || host(assigns.row) || assigns.row.name,
-        stamp: Thumbs.stamp(assigns.row)
-      )
-
-    ~H"""
-    <div
-      data-thumb={@stamp && @row.key}
-      data-thumb-stamp={@stamp}
-      class={[
-        "relative aspect-16/10 w-24 shrink-0 self-start overflow-hidden rounded-lg border border-line bg-well group-hover:border-edge",
-        @grid? && "desk:w-full"
-      ]}
-    >
-      <div class={["absolute inset-0 grid place-items-center p-1.5", @grid? && "desk:hidden"]}>
-        <p :if={@words} class="line-clamp-3 self-start text-caption wrap-anywhere text-graphite">
-          {@words}
-        </p>
-        <.icon :if={!@words} name={@icon} class="size-6 text-icon" />
-      </div>
-      <div
-        :if={@grid?}
-        data-words
-        class="absolute inset-0 hidden flex-col justify-between gap-2 p-3 desk:flex"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <span class="inline-flex items-center gap-1 rounded-full bg-raised px-2 py-0.5 text-caption font-medium text-ink-2 inset-ring inset-ring-line-strong">
-            <.icon name={@icon} class="size-3.5 text-icon" /> {@kind}
-          </span>
-          <.harness_mark :if={@harness} harness={@harness} />
-        </div>
-        <p class="line-clamp-4 flex-1 pt-1 text-meta wrap-anywhere text-ink-2">{@says}</p>
-        <p :if={@place != @says} class="truncate text-caption text-graphite">{@place}</p>
-      </div>
-      <img
-        :if={@src}
-        id={"library-image-" <> @row.key}
-        src={@src}
-        alt=""
-        loading="lazy"
-        decoding="async"
-        phx-hook=".ArtifactThumb"
-        class={[
-          "o-thumb absolute inset-0 size-full bg-well",
-          if(@image?, do: "object-contain", else: "object-cover object-top")
-        ]}
-      />
-      <script :type={Phoenix.LiveView.ColocatedHook} name=".ArtifactThumb">
-        // A linked machine draws a picture once it is asked for it, and cannot say when it is
-        // done. So its tile asks again after these seconds, while it is on screen, and then
-        // stays in words. WebKit gives back the failure it has for an address, so each try has
-        // an address of its own (&r=1 and up). data-src keeps the one the server gave.
-        // Once that machine is back, or made something, a tile that gave up asks once more.
-        const waits = [5, 15, 45, 120]
-        export default {
-          mounted() {
-            this.tries = 0
-            this.src = this.given()
-            this.failed = () => {
-              this.failedSrc = this.src
-              this.el.hidden = true
-              this.again()
-            }
-            this.loaded = () => {
-              this.failedSrc = null
-              this.el.hidden = false
-            }
-            this.el.addEventListener("error", this.failed)
-            this.el.addEventListener("load", this.loaded)
-            this.handleEvent("linked-pictures", ({name}) => {
-              const theirs = this.src.startsWith("/instances/" + encodeURIComponent(name) + "/")
-              if (theirs && this.failedSrc === this.src && this.tries >= waits.length) this.look()
-            })
-            // It may have failed before this hook was here to hear it.
-            if (this.el.currentSrc && this.el.complete && this.el.naturalWidth === 0) this.failed()
-          },
-          updated() {
-            const src = this.given()
-            if (src !== this.src) {
-              this.stop()
-              this.src = src
-              this.tries = 0
-            }
-            this.el.hidden = this.failedSrc === src
-          },
-          destroyed() {
-            this.stop()
-            this.el.removeEventListener("error", this.failed)
-            this.el.removeEventListener("load", this.loaded)
-          },
-          given() {
-            return this.el.dataset.src || this.el.getAttribute("src")
-          },
-          again() {
-            this.stop()
-            if (!this.src.startsWith("/instances/") || this.tries >= waits.length) return
-            this.timer = setTimeout(() => this.look(), waits[this.tries] * 1000)
-          },
-          look() {
-            this.stop()
-            this.tries++
-            // It says at once whether the tile is on screen, and later when it comes back.
-            this.observer = new IntersectionObserver(entries => {
-              if (!entries.at(-1).isIntersecting) return
-              this.stop()
-              // A hidden image that is lazy never loads.
-              this.el.loading = "eager"
-              this.el.dataset.src = this.src
-              this.el.src = this.src + "&r=" + this.tries
-            })
-            this.observer.observe(this.el.parentElement)
-          },
-          stop() {
-            clearTimeout(this.timer)
-            this.observer?.disconnect()
-          }
-        }
-      </script>
-    </div>
-    """
-  end
-
-  # Its own machine draws it, and until it has the tile stays in words.
-  defp src(%{instance: name, pictured: true} = row, _shown, theme) do
-    {_name, key} = LinkedArtifacts.split(row.key)
-
-    ~p"/instances/#{name}/files/artifacts/#{key}/thumb?#{[theme: theme, v: DateTime.to_unix(row.at)]}"
-  end
-
-  defp src(_row, nil, _theme), do: nil
-
-  defp src(%{key: "n-" <> id} = row, :original, _theme),
-    do: ~p"/files/artifacts/#{id}?v=#{DateTime.to_unix(row.at)}"
-
-  defp src(%{key: "n-" <> id}, version, theme),
-    do: ~p"/files/artifacts/#{id}/thumb?#{[theme: theme, v: version]}"
-
-  # The host alone, since a link may hold a share token.
-  defp place(%{url: "" <> _} = row), do: host(row)
-  defp place(%{path: "" <> path}), do: Ontic.Paths.condense(path)
-  defp place(_row), do: nil
-
-  defp host(%{url: "" <> url}), do: URI.parse(url).host
-  defp host(_row), do: nil
 
   defp by_day(rows, now) do
     days = Enum.group_by(rows, &Stamp.day(&1.at, now))

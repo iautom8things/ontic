@@ -10,8 +10,12 @@ defmodule OnticWeb.ArtifactsDrawer do
   Closed it is one button with a quiet count, read once in `start_async/3`
   and again when a turn made something (`refresh: true`). It holds no row.
 
-  Open it is a wide drawer from the right on the desk and a tall sheet on
-  the phone. Its header picks whose artifacts (this thread's, all of its
+  Beside a thread it is the tab Artifacts (ontic.web.threads.req.panel_artifacts): tiles with a
+  picture (`OnticWeb.ArtifactTiles`), and a pick in the list's place with the way to the one before
+  and after it. Under another tab it waits, out of sight, with what is open in it, and reads nothing.
+
+  On an agent's or a project's page it is a wide drawer from the right on the desk and a tall
+  sheet on the phone. Its header picks whose artifacts (this thread's, all of its
   agent's, or the project's), searches as they type and filters by where
   they live. The list comes from `Ontic.Artifacts.list/1`, then the widgets
   older sessions showed join it (`past_parts/2`), and for a project what each linked machine that
@@ -49,7 +53,8 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   alias Ontic.{Artifacts, Paths}
   alias Ontic.Projects.Project
-  alias OnticWeb.{ArtifactComponents, DrawerToggle, LinkedArtifacts}
+  alias Ontic.Artifacts.Thumbs
+  alias OnticWeb.{ArtifactComponents, ArtifactTiles, DrawerToggle, LinkedArtifacts}
   alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
   alias Phoenix.LiveView.AsyncResult
 
@@ -59,6 +64,11 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   @closed %{
     open: false,
+    # It waits under another tab, and something was made meanwhile.
+    under: false,
+    stale?: false,
+    wide: false,
+    find?: false,
     scope: nil,
     query: "",
     filter: "all",
@@ -89,29 +99,47 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   @impl Phoenix.LiveComponent
   def mount(socket),
-    do: {:ok, socket |> reset() |> assign(of: nil, only: nil, load_seq: 0)}
+    do: {:ok, socket |> assign(of: nil, only: nil, load_seq: 0, thumb_theme: "light") |> reset()}
 
   @impl Phoenix.LiveComponent
   def update(%{open: true}, socket), do: {:ok, show(socket)}
 
   def update(%{refresh: true}, socket) do
     socket = count(socket)
-    {:ok, if(socket.assigns.open, do: load(socket), else: socket)}
+
+    {:ok,
+     cond do
+       socket.assigns.under -> assign(socket, stale?: true)
+       socket.assigns.open -> load(socket)
+       true -> socket
+     end}
   end
+
+  def update(%{list: true}, socket), do: {:ok, clear_preview(socket)}
+
+  def update(%{picture: picture}, socket),
+    do: {:ok, ArtifactTiles.drawn(socket, picture, rows(socket))}
 
   def update(%{active: active} = attrs, socket) do
     {:ok, socket} = update(Map.delete(attrs, :active), socket)
 
-    cond do
-      active == socket.assigns.open ->
-        {:ok, socket}
+    a = socket.assigns
 
-      active ->
+    cond do
+      active and not a.open ->
         {:ok, show(socket)}
 
-      true ->
+      active and a.under ->
+        send_update(DrawerToggle, id: "artifacts-trigger", open: true)
+        socket = assign(socket, under: false)
+        {:ok, if(a.stale?, do: socket |> assign(stale?: false) |> load(), else: socket)}
+
+      not active and a.open and not a.under ->
         send_update(DrawerToggle, id: "artifacts-trigger", open: false)
-        {:ok, reset(socket)}
+        {:ok, assign(socket, under: true, wide: false, ctx: nil)}
+
+      true ->
+        {:ok, socket}
     end
   end
 
@@ -132,7 +160,18 @@ defmodule OnticWeb.ArtifactsDrawer do
     assign(socket, picked: nil, preview: nil, read: nil, newer: nil)
   end
 
-  defp reset(socket), do: socket |> clear_preview() |> assign(@closed)
+  defp reset(socket) do
+    if thread?(socket.assigns.of), do: Phoenix.PubSub.unsubscribe(Ontic.PubSub, Thumbs.topic())
+    socket |> clear_preview() |> assign(@closed) |> assign(ArtifactTiles.none())
+  end
+
+  defp close(socket) do
+    send_update(DrawerToggle, id: "artifacts-trigger", open: false)
+    reset(socket)
+  end
+
+  defp rows(%{assigns: %{rows: %{ok?: true, result: rows}}}), do: rows
+  defp rows(_socket), do: []
 
   defp key(nil), do: nil
   defp key({:thread, thread}), do: {:thread, thread.key}
@@ -140,58 +179,50 @@ defmodule OnticWeb.ArtifactsDrawer do
   defp key({kind, %{id: id}}), do: {kind, id}
 
   # A thread's pane sits in its Inspector, wherever the thread runs.
-  defp thread?({kind, _subject}), do: kind in [:thread, :linked]
+  defp thread?(of), do: match?({kind, _subject} when kind in [:thread, :linked], of)
 
   defp linked?({kind, _subject}), do: kind == :linked
 
-  # The scopes a page offers, the narrowest first.
-  defp scopes({:thread, thread}) do
-    [
-      %{value: "thread", label: "This thread", scope: {:thread, thread.key}},
-      %{value: "agent", label: "All for #{thread.agent.name}", scope: {:agent, thread.agent}}
-    ] ++
-      case thread.project do
-        %Project{} = project ->
-          [%{value: "project", label: "Project", scope: {:project, project}}]
+  # The machine whose own thread the listed rows are of. Those of its library name it themselves.
+  defp from(%{of: {:linked, of}, scope: "thread"}), do: of.instance
+  defp from(_assigns), do: nil
 
-        _none ->
-          []
+  # The scopes a page offers, the narrowest first.
+  # With no project a thread offers what its agent made.
+  defp scopes({:thread, thread}) do
+    wider =
+      case thread.project do
+        %Project{} = project -> whole_project({:project, project})
+        _none -> all_for(thread.agent.name, {:agent, thread.agent})
       end
+
+    [%{value: "thread", label: "This thread", scope: {:thread, thread.key}}, wider]
   end
 
-  # All that its agent or its project made comes from that machine's own library, which leaves
+  # All that its project or its agent made comes from that machine's own library, which leaves
   # out what the link may not see.
   defp scopes({:linked, %{instance: instance} = of} = scope) do
-    agent =
-      case of.agent do
-        %{slug: "" <> _ = slug, name: name} ->
-          [
-            %{
-              value: "agent",
-              label: "All for #{name}",
-              scope: {:library, instance, agent: slug}
-            }
-          ]
+    wider =
+      case of do
+        # Without a slug the library would answer with the artifacts of every project.
+        %{project: %{slug: "" <> _ = slug}} ->
+          [whole_project({:library, instance, project: slug})]
+
+        %{agent: %{slug: "" <> _ = slug, name: name}} ->
+          [all_for(name, {:library, instance, agent: slug})]
 
         _none ->
           []
       end
 
-    # Without a slug the library would answer with the artifacts of every project.
-    project =
-      case of.project do
-        %{slug: "" <> _ = slug} ->
-          [%{value: "project", label: "Project", scope: {:library, instance, project: slug}}]
-
-        _none ->
-          []
-      end
-
-    [%{value: "thread", label: "This thread", scope: scope}] ++ agent ++ project
+    [%{value: "thread", label: "This thread", scope: scope} | wider]
   end
 
   defp scopes({kind, subject}),
     do: [%{value: Atom.to_string(kind), label: "All", scope: {kind, subject}}]
+
+  defp whole_project(scope), do: %{value: "project", label: "Whole project", scope: scope}
+  defp all_for(name, scope), do: %{value: "agent", label: "All for #{name}", scope: scope}
 
   defp scope(socket) do
     scopes = scopes(socket.assigns.of)
@@ -259,9 +290,10 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   defp show(socket) do
     send_update(DrawerToggle, id: "artifacts-trigger", open: true)
+    socket = reset(socket)
+    if thread?(socket.assigns.of), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Thumbs.topic())
 
     socket
-    |> reset()
     |> assign(open: true, scope: hd(scopes(socket.assigns.of)).value)
     |> load()
   end
@@ -284,15 +316,12 @@ defmodule OnticWeb.ArtifactsDrawer do
   def handle_event(action, _, %{assigns: %{of: {kind, _}}} = socket)
       when action in ["open", "close"] and kind in [:thread, :linked] do
     send(self(), {:inspect_artifacts, action == "open"})
-    {:noreply, socket}
+    {:noreply, if(action == "close", do: close(socket), else: socket)}
   end
 
   def handle_event("open", _params, socket), do: {:noreply, show(socket)}
 
-  def handle_event("close", _params, socket) do
-    send_update(DrawerToggle, id: "artifacts-trigger", open: false)
-    {:noreply, reset(socket)}
-  end
+  def handle_event("close", _params, socket), do: {:noreply, close(socket)}
 
   def handle_event("scope", %{"scope" => scope}, socket) do
     {:noreply,
@@ -353,6 +382,21 @@ defmodule OnticWeb.ArtifactsDrawer do
   end
 
   def handle_event("image_error", _stale, socket), do: {:noreply, socket}
+
+  def handle_event("wide", _params, socket), do: {:noreply, update(socket, :wide, &(!&1))}
+
+  # What it narrowed is whole again once the field is away.
+  def handle_event("find", _params, %{assigns: %{find?: true}} = socket),
+    do:
+      {:noreply,
+       socket
+       |> assign(find?: false, query: "", filter: "all", shown: @page_rows)
+       |> drop_hidden_pick()}
+
+  def handle_event("find", _params, socket), do: {:noreply, assign(socket, find?: true)}
+
+  def handle_event("thumbs", params, socket),
+    do: {:noreply, ArtifactTiles.ask(socket, params, rows(socket))}
 
   def handle_event("back", _params, socket),
     do: {:noreply, clear_preview(socket)}
@@ -568,6 +612,11 @@ defmodule OnticWeb.ArtifactsDrawer do
      |> renew()}
   end
 
+  def handle_async({:thumbs, theme, _keys}, {:ok, read}, socket),
+    do: {:noreply, ArtifactTiles.answered(socket, theme, read, rows(socket))}
+
+  def handle_async({:thumbs, _theme, _keys}, _failed, socket), do: {:noreply, socket}
+
   # A completion superseded by a newer refresh is ignored.
   def handle_async({_task, _stale_seq}, _result, socket), do: {:noreply, socket}
 
@@ -600,49 +649,287 @@ defmodule OnticWeb.ArtifactsDrawer do
       <.sheet
         :if={@open}
         id="artifacts-sheet"
+        open={!@under}
         close={JS.push("close", target: @myself)}
         desk={:drawer}
         detents={[:large]}
         pad={false}
         role="dialog"
-        aria-labelledby={if thread?(@of), do: "inspector-title", else: "artifacts-title"}
+        aria-labelledby="artifacts-title"
+        data-steps={thread?(@of)}
+        data-fullscreen={@wide && "true"}
         data-keys-dialog
-        keep="#inspector-toggle, #usage-rings, #shell-ask-sheet, #shell-ask-sheet-scrim, .ink-more"
-        class={if thread?(@of), do: "o-inspector", else: "o-wide-drawer"}
+        keep="#panel-tabs, #inspector-toggle, #usage-rings, #shell-ask-sheet, #shell-ask-sheet-scrim, .ink-more"
+        class={
+          cond do
+            not thread?(@of) -> "o-wide-drawer"
+            @wide -> "o-panel-wide"
+            true -> "o-inspector"
+          end
+        }
       >
-        <OnticWeb.Inspector.tabs
-          :if={thread?(@of)}
-          tab="artifacts"
-          close_id="artifacts-close"
-          only={@only}
-        />
-        <.drawer {assigns} />
+        <.pane :if={thread?(@of)} {assigns} />
+        <.drawer :if={!thread?(@of)} {assigns} />
       </.sheet>
     </div>
     """
   end
 
-  defp drawer(assigns) do
+  defp worked_out(assigns) do
     rows = if assigns.rows && assigns.rows.ok?, do: assigns.rows.result, else: []
     found = Artifacts.filter(rows, assigns.query, assigns.filter)
 
+    assign(assigns,
+      all: rows,
+      found: found,
+      scopes: scopes(assigns.of),
+      asking?: asking?(assigns.there),
+      filtered?: assigns.query != "" or assigns.filter != "all",
+      # A pick the search or a filter hides leaves the preview with its row.
+      row: assigns.picked && Artifacts.find(found, assigns.picked)
+    )
+  end
+
+  # Beside a thread the list and what is open in it take turns in one column.
+  defp pane(assigns) do
+    assigns = worked_out(assigns)
+
+    place =
+      assigns.row && Enum.find_index(assigns.found, &Artifacts.find([&1], assigns.picked))
+
     assigns =
       assign(assigns,
-        all: rows,
-        found: found,
-        scopes: scopes(assigns.of),
-        asking?: asking?(assigns.there),
-        filtered?: assigns.query != "" or assigns.filter != "all",
-        # A pick the search or a filter hides leaves the preview with its row.
-        row: assigns.picked && Artifacts.find(found, assigns.picked)
+        count: length(assigns.found),
+        place: place,
+        previous: place && place > 0 && Enum.at(assigns.found, place - 1),
+        next: place && Enum.at(assigns.found, place + 1)
       )
+
+    ~H"""
+    <div
+      data-panel-head
+      class={[
+        "flex shrink-0 items-center gap-1 px-3",
+        @wide && "desk:pt-3 desk:pl-4",
+        @row && "max-desk:hidden"
+      ]}
+    >
+      <h2 id="artifacts-title" class="min-w-0 flex-1 text-body font-semibold text-ink">Artifacts</h2>
+      <.icon_button
+        id="artifacts-full"
+        data-escape={@wide}
+        icon={if @wide, do: "hero-arrows-pointing-in", else: "hero-arrows-pointing-out"}
+        label="Full screen"
+        title={if @wide, do: "Back beside the thread", else: "Full screen"}
+        pressed={@wide}
+        phx-click="wide"
+        phx-target={@myself}
+        class="max-desk:hidden"
+      />
+      <.icon_button
+        id="artifacts-close"
+        icon="hero-x-mark"
+        label="Close"
+        phx-click="close"
+        phx-target={@myself}
+      />
+    </div>
+    <OnticWeb.Inspector.row
+      id="artifacts-tabs"
+      only={@only}
+      class={["desk:hidden", @row && "max-desk:hidden"]}
+    />
+    <%!-- Nothing before it comes or goes and it has an id, so no change moves the list, which would
+         lose its place, or the frame, which would load again. --%>
+    <div id="artifacts-column" class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <%!-- Out of sight it keeps its place, so the way back leads to the tile they left. --%>
+      <div
+        id="artifacts-all"
+        class={[
+          "flex min-h-0 min-w-0 flex-1 flex-col",
+          @row && "invisible absolute inset-0"
+        ]}
+      >
+        <header class="grid shrink-0 grid-cols-1 gap-3 px-3 py-2">
+          <div class="flex min-w-0 items-center justify-between gap-2">
+            <.whose {assigns} />
+            <.icon_button
+              id="artifacts-find"
+              icon="hero-magnifying-glass"
+              label="Search and filter"
+              expanded={@find?}
+              aria-controls="artifacts-narrow"
+              phx-click="find"
+              phx-target={@myself}
+              class="ml-auto"
+            />
+          </div>
+          <div :if={@find?} id="artifacts-narrow" class="grid min-w-0 gap-2">
+            <.search {assigns} focus />
+            <.filters {assigns} />
+          </div>
+        </header>
+        <div
+          id="artifacts-list"
+          class="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t border-line pb-safe-sheet"
+        >
+          <.found {assigns}>
+            <ArtifactTiles.tiles id="artifacts-tiles" phx-target={@myself}>
+              <ol
+                id="artifacts-rows"
+                class="min-w-0 max-desk:px-4 desk:grid o-tiles desk:gap-x-3 desk:gap-y-5 desk:p-3"
+              >
+                <.pane_tile
+                  :for={row <- Enum.take(@found, @shown)}
+                  row={row}
+                  pictures={Map.take(assigns, [:thumbs, :words, :thumb_theme])}
+                  open?={@row != nil and Artifacts.find([row], @row.key) != nil}
+                  scope={@scope}
+                  from={from(assigns)}
+                  myself={@myself}
+                />
+              </ol>
+            </ArtifactTiles.tiles>
+          </.found>
+        </div>
+      </div>
+      <header
+        :if={@row}
+        id="artifacts-item-head"
+        data-sheet-step
+        class="flex min-h-(--o-hit) shrink-0 items-center gap-1 border-b border-line px-3 desk:min-h-(--o-sp-12) desk:pl-4"
+      >
+        <.button
+          id="artifacts-back"
+          data-sheet-back
+          data-escape={!@wide}
+          type="button"
+          size="sm"
+          intent={:tertiary}
+          phx-click="back"
+          phx-target={@myself}
+          class="-ml-2"
+        >
+          <.icon name="hero-chevron-left-mini" class="size-4" /> All artifacts
+        </.button>
+        <span class="flex-1"></span>
+        <span :if={@count > 1} class="flex shrink-0 items-center">
+          <.step id="artifacts-before" to={@previous} myself={@myself} />
+          <span id="artifacts-place" class="text-meta text-graphite tabular-nums">
+            {@place + 1} / {@count}
+          </span>
+          <.step id="artifacts-after" to={@next} myself={@myself} />
+        </span>
+        <.icon_button
+          id="artifacts-close-phone"
+          icon="hero-x-mark"
+          label="Close"
+          phx-click="close"
+          phx-target={@myself}
+          class="-mr-2 desk:hidden"
+        />
+      </header>
+      <section
+        :if={@row}
+        id="artifacts-preview"
+        aria-label="Preview"
+        class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain pb-safe-sheet"
+      >
+        <.picked {assigns} />
+      </section>
+    </div>
+    <.ctx_menu {assigns} />
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :to, :any, required: true, doc: "the row it leads to, or nil at the end"
+  attr :myself, :any, required: true
+
+  # A widget that stands in the thread opens in the workbench from here too, as from its tile.
+  defp step(assigns) do
+    ~H"""
+    <.icon_button
+      id={@id}
+      icon={
+        if @id == "artifacts-before",
+          do: "hero-chevron-left-mini",
+          else: "hero-chevron-right-mini"
+      }
+      label={if @id == "artifacts-before", do: "Previous artifact", else: "Next artifact"}
+      size="sm"
+      disabled={!@to}
+      phx-click="pick"
+      phx-value-key={@to && @to.key}
+      phx-target={@myself}
+      data-side-for={@to && @to[:part_ref]}
+    />
+    """
+  end
+
+  attr :row, :map, required: true
+  attr :pictures, :map, required: true
+  attr :open?, :boolean, required: true
+  attr :scope, :string, required: true
+  attr :from, :string, required: true
+  attr :myself, :any, required: true
+
+  defp pane_tile(assigns) do
+    {name, folder} = row_title(assigns.row.name)
+    show = JS.push("pick", value: %{key: assigns.row.key}, target: assigns.myself)
+    assigns = assign(assigns, name: name, folder: folder, show: show)
+
+    ~H"""
+    <ArtifactTiles.tile
+      prefix="artifact"
+      row={@row}
+      pictures={@pictures}
+      open?={@open?}
+      from={@from}
+      show={@show}
+      now={DateTime.utc_now()}
+    >
+      <:name>
+        <button
+          type="button"
+          id={"artifact-pick-" <> @row.key}
+          phx-click={@show}
+          data-side-for={@row[:part_ref]}
+          title={@folder && @row.name}
+          class="w-full min-w-0 cursor-pointer text-left"
+        >
+          <span :if={@folder} class="sr-only">{@row.name}</span>
+          <span aria-hidden={@folder && "true"} class={ArtifactTiles.name_class()}>{@name}</span>
+          <span
+            :if={@folder}
+            aria-hidden="true"
+            class="block min-w-0 truncate text-caption text-graphite"
+          >
+            {@folder}
+          </span>
+        </button>
+      </:name>
+      <.turn_link
+        id={"artifact-turn-" <> @row.key}
+        row={@row}
+        scope={@scope}
+        here
+        close={JS.push("close", target: @myself)}
+        class="relative mt-0.5 text-caption"
+      />
+    </ArtifactTiles.tile>
+    """
+  end
+
+  defp drawer(assigns) do
+    assigns = worked_out(assigns)
 
     ~H"""
     <header class={[
       "grid grid-cols-1 shrink-0 gap-3 border-b border-line px-4 pt-2 pb-3 desk:pt-4",
-      @row && "max-desk:hidden [.o-inspector_&]:hidden"
+      @row && "max-desk:hidden"
     ]}>
-      <div :if={!thread?(@of)} class="flex min-w-0 items-center gap-2">
+      <div class="flex min-w-0 items-center gap-2">
         <h2
           id="artifacts-title"
           class="min-w-0 flex-1 text-body leading-body-sm font-semibold text-ink"
@@ -659,190 +946,37 @@ defmodule OnticWeb.ArtifactsDrawer do
         />
       </div>
       <div class="flex flex-wrap items-center gap-3">
-        <.segmented
-          :if={length(@scopes) > 1}
-          id="artifacts-scope"
-          wrap
-          label="Whose artifacts"
-          value={@scope}
-          name="scope"
-          on_pick="scope"
-          phx-target={@myself}
-          class="min-w-0 max-desk:w-full"
-          options={@scopes}
-        />
-        <form
-          id="artifacts-search"
-          phx-change="search"
-          phx-submit="search"
-          phx-target={@myself}
-          class="relative min-w-0 flex-1 basis-56"
-        >
-          <%!-- The field's own clear control, so the browser's stays hidden. --%>
-          <.input
-            bare
-            type="search"
-            id="artifacts-query"
-            name="q"
-            value={@query}
-            aria-label="Search artifacts"
-            placeholder="Search titles, links and summaries"
-            phx-debounce="150"
-            autocomplete="off"
-            data-filtered={@query != ""}
-            class="data-filtered:pr-11 data-filtered:bg-well [&::-webkit-search-cancel-button]:hidden"
-          />
-          <.icon_button
-            :if={@query != ""}
-            id="artifacts-query-clear"
-            icon="hero-x-mark-mini"
-            label="Clear search"
-            phx-click="clear-search"
-            phx-target={@myself}
-            size="sm"
-            class="absolute! inset-y-0 right-1 my-auto"
-          />
-        </form>
+        <.whose {assigns} />
+        <.search {assigns} />
       </div>
-      <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-        <div
-          id="artifacts-filter"
-          role="group"
-          aria-label="Where they live"
-          class="flex min-w-0 flex-wrap items-center gap-1"
-        >
-          <.button
-            :for={{value, label, harness} <- kinds()}
-            id={"artifacts-filter-" <> value}
-            type="button"
-            size="sm"
-            intent={:tertiary}
-            pressed={@filter == value}
-            phx-click="filter"
-            phx-value-filter={value}
-            phx-target={@myself}
-          >
-            <.harness_mark :if={harness} harness={harness} color={@filter != value} />
-            <span class={harness && @filter != value && harness_color(harness)}>{label}</span>
-          </.button>
-        </div>
-        <.button
-          :if={@filtered?}
-          id="artifacts-clear-filters"
-          type="button"
-          size="sm"
-          intent={:tertiary}
-          phx-click="clear-filters"
-          phx-target={@myself}
-          class="max-desk:-ml-3"
-        >
-          <.icon name="hero-x-mark-mini" class="size-4" /> Clear filters
-        </.button>
-      </div>
+      <.filters {assigns} />
     </header>
     <div class="flex min-h-0 min-w-0 flex-1">
       <div
         id="artifacts-list"
         class={[
-          "min-h-0 w-full shrink-0 overflow-y-auto overscroll-contain pb-safe-sheet desk:w-(--o-layout-drawer) [.o-inspector_&]:w-full desk:border-r desk:border-line",
-          @row && "max-desk:hidden [.o-inspector_&]:hidden"
+          "min-h-0 w-full shrink-0 overflow-y-auto overscroll-contain pb-safe-sheet desk:w-(--o-layout-drawer) desk:border-r desk:border-line",
+          @row && "max-desk:hidden"
         ]}
       >
-        <.linked_note
-          :for={{name, "" <> _ = why} <- @there}
-          id={"artifacts-linked-" <> name}
-          name={name}
-          text={why}
-          class="px-4 pt-3"
-        />
-        <p
-          :if={match?({:linked, %{agent: :older}}, @of)}
-          id="artifacts-older-ontic"
-          class="px-4 pt-3 text-meta text-graphite"
-        >
-          To see all that its agent made, {elem(@of, 1).instance} needs a newer Ontic. Update it there.
-        </p>
-        <p :if={@cut?} id="artifacts-cut" class="px-4 pt-3 text-meta text-graphite">
-          Not all of them are here.
-          <.link navigate={library_path(@scopes, @scope)} class="underline">Open Artifacts</.link>
-        </p>
-        <.async_result :if={@rows} assign={@rows}>
-          <:loading>
-            <p
-              id="artifacts-loading"
-              class="flex items-center gap-2 px-4 py-3 text-body-sm text-graphite"
-            >
-              <.spinner /> Reading the artifacts
-            </p>
-          </:loading>
-          <:failed :let={words}>
-            <.failure
-              id="artifacts-failed"
-              failure={ArtifactComponents.failure(records(@of), words)}
-              linked={linked?(@of)}
-              class="px-4 py-3"
-            >
-              {words}
-              <:retry>
-                <.button id="artifacts-retry" size="sm" phx-click="reload" phx-target={@myself}>
-                  Retry
-                </.button>
-              </:retry>
-            </.failure>
-          </:failed>
-          <.empty_state
-            :if={@found == [] and not ((@older? or @asking?) and @all == [])}
-            id="artifacts-empty"
-            icon="hero-window"
-          >
-            {empty_words(@all, @scope)}
-          </.empty_state>
-          <.row_menus
-            :if={@found != []}
-            id="artifacts-menus"
-            rows="[id^=artifact-row-]"
-            phx-target={@myself}
-          >
-            <ol id="artifacts-rows" class="min-w-0">
-              <.row
-                :for={row <- Enum.take(@found, @shown)}
-                row={row}
-                picked={@row != nil and Artifacts.find([row], @row.key) != nil}
-                scope={@scope}
-                here={thread?(@of)}
-                myself={@myself}
-              />
-            </ol>
-          </.row_menus>
-          <div :if={length(@found) > @shown} class="px-4 py-3">
-            <.button id="artifacts-more" size="sm" phx-click="more" phx-target={@myself}>
-              Show more
-            </.button>
-          </div>
-          <p
-            :if={@asking?}
-            id="artifacts-asking"
-            role="status"
-            class="flex items-center gap-2 px-4 py-3 text-meta text-graphite"
-          >
-            <.spinner size="sm" /> Asking {names(for {name, :asking} <- @there, do: name)}
-          </p>
-          <p
-            :if={@older?}
-            id="artifacts-older"
-            role="status"
-            class="flex items-center gap-2 px-4 py-3 text-meta text-graphite"
-          >
-            <.spinner size="sm" /> Looking for older widgets
-          </p>
-        </.async_result>
+        <.found {assigns}>
+          <ol id="artifacts-rows" class="min-w-0">
+            <.row
+              :for={row <- Enum.take(@found, @shown)}
+              row={row}
+              picked={@row != nil and Artifacts.find([row], @row.key) != nil}
+              scope={@scope}
+              myself={@myself}
+            />
+          </ol>
+        </.found>
       </div>
       <section
         id="artifacts-preview"
         aria-label="Preview"
         class={[
           "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain pb-safe-sheet",
-          !@row && "max-desk:hidden [.o-inspector_&]:hidden"
+          !@row && "max-desk:hidden"
         ]}
       >
         <.empty_state
@@ -853,19 +987,203 @@ defmodule OnticWeb.ArtifactsDrawer do
         >
           Pick an artifact to see it here.
         </.empty_state>
-        <%!-- While a new version waits, the old one keeps its facts, so nothing moves its frame. --%>
-        <.picked
-          :if={@row}
-          row={if @newer, do: @read, else: @row}
-          preview={@preview}
-          newer={@newer != nil}
-          scope={@scope}
-          here={thread?(@of)}
-          linked={if linked?(@of), do: elem(@of, 1).instance, else: machine(@row)}
-          myself={@myself}
-        />
+        <.back :if={@row} myself={@myself} />
+        <.picked :if={@row} {assigns} />
       </section>
     </div>
+    <.ctx_menu {assigns} />
+    """
+  end
+
+  defp whose(assigns) do
+    ~H"""
+    <.segmented
+      :if={length(@scopes) > 1}
+      id="artifacts-scope"
+      wrap={!thread?(@of)}
+      label="Whose artifacts"
+      value={@scope}
+      name="scope"
+      on_pick="scope"
+      phx-target={@myself}
+      class={[
+        "min-w-0",
+        if(thread?(@of), do: "[&>:first-child]:shrink-0", else: "max-desk:w-full")
+      ]}
+      options={@scopes}
+    />
+    """
+  end
+
+  attr :focus, :boolean, default: false, doc: "it takes the keys as it opens"
+
+  defp search(assigns) do
+    ~H"""
+    <form
+      id="artifacts-search"
+      phx-change="search"
+      phx-submit="search"
+      phx-target={@myself}
+      class="relative min-w-0 flex-1 basis-56"
+    >
+      <%!-- The field's own clear control, so the browser's stays hidden. --%>
+      <.input
+        bare
+        type="search"
+        id="artifacts-query"
+        name="q"
+        value={@query}
+        aria-label="Search artifacts"
+        placeholder="Search titles, links and summaries"
+        phx-debounce="150"
+        phx-mounted={@focus && JS.focus()}
+        autocomplete="off"
+        data-filtered={@query != ""}
+        class="data-filtered:pr-11 data-filtered:bg-well [&::-webkit-search-cancel-button]:hidden"
+      />
+      <.icon_button
+        :if={@query != ""}
+        id="artifacts-query-clear"
+        icon="hero-x-mark-mini"
+        label="Clear search"
+        phx-click="clear-search"
+        phx-target={@myself}
+        size="sm"
+        class="absolute! inset-y-0 right-1 my-auto"
+      />
+    </form>
+    """
+  end
+
+  defp filters(assigns) do
+    ~H"""
+    <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+      <div
+        id="artifacts-filter"
+        role="group"
+        aria-label="Where they live"
+        class="flex min-w-0 flex-wrap items-center gap-1"
+      >
+        <.button
+          :for={{value, label, harness} <- kinds()}
+          id={"artifacts-filter-" <> value}
+          type="button"
+          size="sm"
+          intent={:tertiary}
+          pressed={@filter == value}
+          phx-click="filter"
+          phx-value-filter={value}
+          phx-target={@myself}
+        >
+          <.harness_mark :if={harness} harness={harness} color={@filter != value} />
+          <span class={harness && @filter != value && harness_color(harness)}>{label}</span>
+        </.button>
+      </div>
+      <.button
+        :if={@filtered?}
+        id="artifacts-clear-filters"
+        type="button"
+        size="sm"
+        intent={:tertiary}
+        phx-click="clear-filters"
+        phx-target={@myself}
+        class="max-desk:-ml-3"
+      >
+        <.icon name="hero-x-mark-mini" class="size-4" /> Clear filters
+      </.button>
+    </div>
+    """
+  end
+
+  slot :inner_block, required: true, doc: "the rows"
+
+  # The rows, or why there are none, and what is still read.
+  defp found(assigns) do
+    ~H"""
+    <.linked_note
+      :for={{name, "" <> _ = why} <- @there}
+      id={"artifacts-linked-" <> name}
+      name={name}
+      text={why}
+      class="px-4 pt-3"
+    />
+    <p
+      :if={match?({:linked, %{agent: :older}}, @of)}
+      id="artifacts-older-ontic"
+      class="px-4 pt-3 text-meta text-graphite"
+    >
+      To see all that its agent made, {elem(@of, 1).instance} needs a newer Ontic. Update it there.
+    </p>
+    <p :if={@cut?} id="artifacts-cut" class="px-4 pt-3 text-meta text-graphite">
+      Not all of them are here.
+      <.link navigate={library_path(@scopes, @scope)} class="underline">Open Artifacts</.link>
+    </p>
+    <.async_result :if={@rows} assign={@rows}>
+      <:loading>
+        <p
+          id="artifacts-loading"
+          class="flex items-center gap-2 px-4 py-3 text-body-sm text-graphite"
+        >
+          <.spinner /> Reading the artifacts
+        </p>
+      </:loading>
+      <:failed :let={words}>
+        <.failure
+          id="artifacts-failed"
+          failure={ArtifactComponents.failure(records(@of), words)}
+          linked={linked?(@of)}
+          class="px-4 py-3"
+        >
+          {words}
+          <:retry>
+            <.button id="artifacts-retry" size="sm" phx-click="reload" phx-target={@myself}>
+              Retry
+            </.button>
+          </:retry>
+        </.failure>
+      </:failed>
+      <.empty_state
+        :if={@found == [] and not ((@older? or @asking?) and @all == [])}
+        id="artifacts-empty"
+        icon="hero-window"
+      >
+        {empty_words(@all, @scope)}
+      </.empty_state>
+      <.row_menus
+        :if={@found != []}
+        id="artifacts-menus"
+        rows="[id^=artifact-row-]"
+        phx-target={@myself}
+      >
+        {render_slot(@inner_block)}
+      </.row_menus>
+      <div :if={length(@found) > @shown} class="px-4 py-3">
+        <.button id="artifacts-more" size="sm" phx-click="more" phx-target={@myself}>
+          Show more
+        </.button>
+      </div>
+      <p
+        :if={@asking?}
+        id="artifacts-asking"
+        role="status"
+        class="flex items-center gap-2 px-4 py-3 text-meta text-graphite"
+      >
+        <.spinner size="sm" /> Asking {names(for {name, :asking} <- @there, do: name)}
+      </p>
+      <p
+        :if={@older?}
+        id="artifacts-older"
+        role="status"
+        class="flex items-center gap-2 px-4 py-3 text-meta text-graphite"
+      >
+        <.spinner size="sm" /> Looking for older widgets
+      </p>
+    </.async_result>
+    """
+  end
+
+  defp ctx_menu(assigns) do
+    ~H"""
     <.row_menu
       :if={@ctx && Enum.any?(@all, &(&1.key == @ctx.key))}
       ctx={@ctx}
@@ -880,7 +1198,6 @@ defmodule OnticWeb.ArtifactsDrawer do
   attr :row, :map, required: true
   attr :picked, :boolean, required: true
   attr :scope, :string, required: true
-  attr :here, :boolean, required: true
   attr :myself, :any, required: true
 
   defp row(assigns) do
@@ -901,7 +1218,6 @@ defmodule OnticWeb.ArtifactsDrawer do
           phx-click="pick"
           phx-value-key={@row.key}
           phx-target={@myself}
-          data-side-for={@here && @row[:part_ref]}
           title={@folder && @row.name}
           class="grid w-full min-w-0 cursor-pointer gap-1 text-left max-desk:min-h-(--o-hit)"
         >
@@ -927,8 +1243,6 @@ defmodule OnticWeb.ArtifactsDrawer do
           id={"artifact-turn-" <> @row.key}
           row={@row}
           scope={@scope}
-          here={@here}
-          close={JS.push("close", target: @myself)}
           class="mt-1 text-caption"
         />
       </div>
@@ -972,58 +1286,13 @@ defmodule OnticWeb.ArtifactsDrawer do
       (name =~ ~r{^\S+/\S+$} or Path.type(Paths.expand_home(name, Paths.home())) == :absolute)
   end
 
-  attr :row, :map, required: true
-  attr :preview, AsyncResult, required: true
-  attr :scope, :string, required: true
-  attr :here, :boolean, required: true
-  attr :newer, :boolean, required: true
-  attr :linked, :string, default: nil, doc: "the machine that has it, when it is another one"
   attr :myself, :any, required: true
 
-  # With room beside the chat it opens in the thread's panel on the right
-  # (ontic.web.threads.req.side_panel), and the list waits under it.
-  defp picked(%{here: true} = assigns) do
+  # On the phone the picked artifact takes the list's place, so the sheet's head goes back to it
+  # and still closes.
+  defp back(assigns) do
     ~H"""
-    <.side_panel id="artifacts-picked">
-      <figure
-        id="artifacts-picked"
-        phx-mounted={JS.ignore_attributes(["popover"])}
-        aria-label={@row.name}
-      >
-        <.side_grip for="artifacts-picked" />
-        <div data-side-head class="hidden items-center gap-1.5 [.o-side[data-side]_&]:flex">
-          <p class="min-w-0 flex-1 truncate text-body-sm font-semibold text-ink">{@row.name}</p>
-          <.icon_button
-            id="artifacts-picked-expand"
-            icon="hero-arrows-pointing-out"
-            label="Expand this artifact"
-            size="sm"
-            data-side-open="full"
-          />
-          <.icon_button
-            id="artifacts-picked-close"
-            icon="hero-x-mark"
-            label="Close"
-            size="sm"
-            data-side-act="close"
-          />
-        </div>
-        <.picked_body {assigns} />
-      </figure>
-    </.side_panel>
-    """
-  end
-
-  defp picked(assigns), do: picked_body(assigns)
-
-  defp picked_body(assigns) do
-    ~H"""
-    <%!-- On the phone the picked artifact takes the list's place, so the
-         sheet's head goes back to it and still closes. --%>
-    <div class={[
-      "flex items-center justify-between gap-2 border-b border-line px-4 pb-1 desk:hidden [.o-inspector_&]:flex",
-      @here && "[.o-side[data-side]_&]:hidden!"
-    ]}>
+    <div class="flex items-center justify-between gap-2 border-b border-line px-4 pb-1 desk:hidden">
       <.button
         id="artifacts-back"
         type="button"
@@ -1031,7 +1300,6 @@ defmodule OnticWeb.ArtifactsDrawer do
         intent={:tertiary}
         phx-click="back"
         phx-target={@myself}
-        data-side-back
         class="-ml-3"
       >
         <.icon name="hero-chevron-left-mini" class="size-5" /> Artifacts
@@ -1045,22 +1313,24 @@ defmodule OnticWeb.ArtifactsDrawer do
         class="-mr-2"
       />
     </div>
-    <div class={
-      @here &&
-        "[.o-side[data-side]_&]:min-h-0 [.o-side[data-side]_&]:flex-1 [.o-side[data-side]_&]:overflow-y-auto [.o-side[data-side]_&]:overscroll-contain"
-    }>
-      <ArtifactComponents.preview
-        row={@row}
-        preview={@preview}
-        newer={@newer}
-        scope={@scope}
-        here={@here}
-        linked={@linked}
-        target={@myself}
-        close={JS.push("close", target: @myself)}
-        to_version={&JS.push("pick", value: %{key: &1}, target: @myself)}
-      />
-    </div>
+    """
+  end
+
+  # What is open: its name, its facts and what it shows. While a new version waits, the old one
+  # keeps its facts, so nothing moves its frame.
+  defp picked(assigns) do
+    ~H"""
+    <ArtifactComponents.preview
+      row={if @newer, do: @read, else: @row}
+      preview={@preview}
+      newer={@newer != nil}
+      scope={@scope}
+      here={thread?(@of)}
+      linked={if linked?(@of), do: elem(@of, 1).instance, else: machine(@row)}
+      target={@myself}
+      close={JS.push("close", target: @myself)}
+      to_version={&JS.push("pick", value: %{key: &1}, target: @myself)}
+    />
     """
   end
 

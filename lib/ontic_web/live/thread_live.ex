@@ -6059,14 +6059,22 @@ defmodule OnticWeb.ThreadLive do
   end
 
   # The tabs of the card beside the thread. Logs that stand beside the workbench are open already.
-  def handle_event("panel_tab", %{"tab" => "logs"}, socket) do
-    if Panel.logs?(socket.assigns),
-      do: {:noreply, socket},
-      else: handle_event("toggle_inspector", %{}, socket)
-  end
-
   def handle_event("panel_tab", _params, %{assigns: %{thread: nil}} = socket),
     do: {:noreply, socket}
+
+  def handle_event("panel_tab", %{"tab" => "logs"}, socket) do
+    cond do
+      Panel.diff_under?(socket.assigns) -> {:noreply, inspect_tab(socket, nil)}
+      Panel.logs?(socket.assigns) -> {:noreply, socket}
+      true -> {:noreply, socket |> inspect_tab("work") |> Panel.read_tab("work")}
+    end
+  end
+
+  def handle_event("panel_tab", %{"tab" => "artifacts"}, socket) do
+    if Panel.artifacts?(socket.assigns),
+      do: {:noreply, Panel.list_artifacts(socket)},
+      else: {:noreply, inspect_tab(socket, "artifacts")}
+  end
 
   def handle_event("panel_tab", %{"tab" => tab}, socket) when tab in ~w(work decisions) do
     view = String.to_existing_atom(tab)
@@ -8803,6 +8811,11 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_info({:diff_beside, beside?}, socket),
     do: {:noreply, assign(socket, :diff_beside?, beside?)}
+
+  def handle_info({:artifact_thumb, picture}, socket) do
+    send_update(OnticWeb.ArtifactsDrawer, id: "artifacts-drawer", picture: picture)
+    {:noreply, socket}
+  end
 
   def handle_info(message, %{assigns: %{remote: %{}}} = socket) do
     {:noreply, socket} = Remote.handle_info(message, socket)
@@ -12114,6 +12127,13 @@ defmodule OnticWeb.ThreadLive do
           under={@under?}
           covers={@covers?}
           logs={if @logs?, do: :open, else: :offer}
+          artifacts={
+            cond do
+              @artifacts_open? -> :open
+              @thread.agent -> :offer
+              true -> nil
+            end
+          }
           asks={@held_here}
           at={@workbench[:at]}
           turn={@workbench[:turn]}

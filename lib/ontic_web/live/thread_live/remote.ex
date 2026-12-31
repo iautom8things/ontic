@@ -5732,14 +5732,21 @@ defmodule OnticWeb.ThreadLive.Remote do
   # A machine that answers no activity can still send the diff.
   def handle_event("panel_tab", %{"tab" => "logs"}, %{assigns: %{remote: remote}} = socket) do
     cond do
+      Panel.diff_under?(socket.assigns) -> {:noreply, put(socket, tab: nil)}
       Panel.logs?(socket.assigns) -> {:noreply, socket}
-      activity?(remote) -> handle_event("toggle_inspector", %{}, socket)
+      activity?(remote) -> {:noreply, push_patch(socket, to: activity_path(remote, "overview"))}
       true -> handle_event("inspect_tab", %{"tab" => "diff"}, socket)
     end
   end
 
   def handle_event("panel_tab", _params, %{assigns: %{remote: %{closed: true}}} = socket),
     do: {:noreply, socket}
+
+  def handle_event("panel_tab", %{"tab" => "artifacts"}, socket) do
+    if Panel.artifacts?(socket.assigns),
+      do: {:noreply, Panel.list_artifacts(socket)},
+      else: handle_event("inspect_tab", %{"tab" => "artifacts"}, socket)
+  end
 
   def handle_event("panel_tab", %{"tab" => tab}, %{assigns: %{remote: remote}} = socket)
       when tab in ~w(work decisions) do
@@ -7544,6 +7551,13 @@ defmodule OnticWeb.ThreadLive.Remote do
             cond do
               @logs? -> :open
               activity?(@remote) or @diff? -> :offer
+              true -> nil
+            end
+          }
+          artifacts={
+            cond do
+              @artifacts_open? -> :open
+              @artifacts? -> :offer
               true -> nil
             end
           }

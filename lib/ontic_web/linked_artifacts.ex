@@ -357,7 +357,7 @@ defmodule OnticWeb.LinkedArtifacts do
       row
       |> RemoteArtifacts.each_version(&%{&1 | key: Remote.key(name, &1.key)})
       |> Map.put(:thread, thread(json["thread"], name))
-      |> Map.merge(%{instance: name, pictured: json["pictured"] == true})
+      |> Map.put(:instance, name)
       |> Map.merge(turn(json["thread"], name))
     end
   end
