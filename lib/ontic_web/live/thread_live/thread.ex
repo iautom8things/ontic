@@ -858,8 +858,10 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   @doc """
   The "Run it again on" list for a session that ended early: every signed-in
-  pair, the project's defaults first and then the most headroom
-  (`Ontic.Usage.headroom/2`), with the pair that ended last, each with its
+  pair, those of the project's own domain first, then the other domain's. In each group the same
+  program goes first, then the project's defaults, then the most headroom
+  (`Ontic.Usage.headroom/2`), with the pair that ended last. Without a project the defaults and
+  the headroom alone order them, with the pair that ended last. Each comes with its
   domain and headroom; and every pair that cannot run now, with its reason
   (ontic.domains.req.retry_list). When only a restart ended it, its own pair alone.
   """
@@ -883,20 +885,32 @@ defmodule OnticWeb.ThreadLive.Thread do
     {allowed, refused} = Enum.split_with(candidates, & &1.allowed?)
     headroom = headroom(allowed |> Enum.map(& &1.harness) |> Enum.uniq())
 
-    {same, others} =
+    spent? = &(&1.harness == ended.harness and ran_on?(&1.names, ended))
+
+    allowed =
       allowed
       |> Enum.map(&Map.put(&1, :headroom, get_in(headroom, [&1.harness, &1.profile])))
       |> Enum.sort_by(
-        &{Ontic.Domains.default?(t.project, {&1.harness, &1.profile}), &1.headroom || -1},
+        &{own_domain?(t.project, &1), not spent?.(&1), own_program?(t.project, &1, ended),
+         Ontic.Domains.default?(t.project, {&1.harness, &1.profile}), &1.headroom || -1},
         :desc
       )
-      |> Enum.split_with(&(&1.harness == ended.harness and ran_on?(&1.names, ended)))
+
+    same = Enum.filter(allowed, spent?)
 
     # A restart says nothing against the login, so one button is enough.
     if ended.end_reason == :host_restarted and same != [],
       do: %{allowed: same, refused: []},
-      else: %{allowed: others ++ same, refused: refused}
+      else: %{allowed: allowed, refused: refused}
   end
+
+  # One quick tap never moves a project's work to a login of the other domain. Without a project
+  # neither the domain nor the program orders the list.
+  defp own_domain?(nil, _login), do: true
+  defp own_domain?(project, login), do: login.domain == project.domain
+
+  defp own_program?(nil, _login, _ended), do: true
+  defp own_program?(_project, login, ended), do: login.harness == ended.harness
 
   # Antigravity has one login, whatever name the session's project gave it.
   defp ran_on?(_names, %{harness: :antigravity}), do: true

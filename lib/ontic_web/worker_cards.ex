@@ -207,9 +207,9 @@ defmodule OnticWeb.WorkerCards do
 
   @doc """
   A Retry that names no pair: it runs on the pair this machine's own Retry
-  offers first for the worker's last session (`Thread.retry/2`), which is the
-  project's defaults, then most headroom, the pair that ended last. The
-  answer names it as `pair`. A link that serves `only` one domain gets a login of that one.
+  offers first for the worker's last session (`Thread.retry/2`), one of the
+  project's own domain before any other. The answer names it as `pair`. A link
+  that serves `only` one domain gets a login of that one.
   """
   @spec retry_elsewhere(map(), String.t(), String.t() | true, atom()) ::
           {:ok, map()} | {:error, String.t()}
