@@ -822,22 +822,26 @@ defmodule OnticWeb.PaletteComponents do
 
   @doc """
   The Machines, Skills and MCP servers groups for `query`: up to 5 each of
-  the peers in `Ontic.Fleet.Store` and of this machine's shared skills and
-  mcpd mounts, read from their tables in the page's process, the best name
-  first (`Ontic.Search.rank/2`). A machine opens its drawer on /instances'
-  Machines tab, a skill or a mount its drawer on its own tab.
+  the peers in `Ontic.Fleet.Store` and of the shared skills and mcpd mounts
+  here and on the linked machines, read from their tables in the page's
+  process, the best name first (`Ontic.Search.rank/2`). A machine opens its
+  drawer on /instances' Machines tab, a skill or a mount its drawer on its own
+  tab. What only a linked machine has opens that machine's drawer.
   """
   @spec host_groups(String.t()) :: [{String.t(), [map()]}]
   def host_groups(query), do: host_groups(query, 5)
 
   defp host_groups(query, limit) do
     host = HostCatalog.snapshot()
+    peers = Store.list()
     words = Words.new(query)
 
     [
-      {"Machines", Store.list(), "machines", "hero-computer-desktop-mini"},
-      {"Skills", host.skills, "skills", "hero-puzzle-piece-mini"},
-      {"MCP servers", host.mounts, "mcp", "hero-server-stack-mini"}
+      {"Machines", peers, "machines", "hero-computer-desktop-mini"},
+      {"Skills", host.skills ++ only_there(peers, :skills, host.skills), "skills",
+       "hero-puzzle-piece-mini"},
+      {"MCP servers", host.mounts ++ only_there(peers, :mounts, host.mounts), "mcp",
+       "hero-server-stack-mini"}
     ]
     |> Enum.map(fn {label, entries, tab, icon} ->
       rows =
@@ -850,6 +854,34 @@ defmodule OnticWeb.PaletteComponents do
       {label, with_more(Enum.take(rows, limit), label, limit, length(rows) > limit)}
     end)
     |> Enum.reject(fn {_label, rows} -> rows == [] end)
+  end
+
+  # The skills or mounts that a linked machine reports and this one lacks.
+  defp only_there(peers, kind, here) do
+    here = MapSet.new(here, & &1.name)
+
+    for peer <- peers,
+        {:reporting, names} <- [Fleet.catalog(peer, kind)],
+        name <- Enum.uniq(names),
+        name not in here,
+        do: %{name: name, instance: peer.name}
+  end
+
+  # The linked machines that say nothing of their skills or MCP servers now.
+  defp without_catalog do
+    for %{enabled: true} = peer <- Store.list(),
+        Enum.any?([:skills, :mounts], &(not match?({:reporting, _}, Fleet.catalog(peer, &1)))),
+        do: peer.name
+  end
+
+  defp host_row(%{instance: machine, name: name}, _tab, icon) do
+    %{
+      label: name,
+      icon: icon,
+      instance: machine,
+      remote_id: "#{machine}-#{name}",
+      path: InstancesComponents.tab_path("machines", machine)
+    }
   end
 
   defp host_row(entry, tab, icon) do
@@ -1505,8 +1537,15 @@ defmodule OnticWeb.PaletteComponents do
         <OnticWeb.ShellComponents.not_listed
           :if={@query not in [nil, ""] and !@searching}
           id="palette-not-listed"
-          what="Agents, tickets, facts, sessions, skills and MCP servers"
+          what="Agents, tickets, facts and sessions"
           machines={OnticWeb.ShellComponents.linked_machines()}
+          class="px-2 py-1"
+        />
+        <OnticWeb.ShellComponents.not_listed
+          :if={@query not in [nil, ""] and !@searching}
+          id="palette-no-catalog"
+          what="Skills and MCP servers"
+          machines={without_catalog()}
           class="px-2 py-1"
         />
         <div
