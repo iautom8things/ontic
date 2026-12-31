@@ -784,6 +784,10 @@ document.addEventListener("click", async event => {
 const prefix = document.querySelector("meta[name='prefix']")?.content || ""
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket(prefix + "/live", Socket, {
+  // Alerts come over this connection. Phoenix leaves a hidden page without it, so after an update
+  // a closed window of Ontic.app or a tab in the background would alert of nothing until seen.
+  reconnectWhenHidden: Boolean(window.webkit?.messageHandlers?.onticNotify) ||
+    ("Notification" in window && Notification.permission === "granted"),
   params: page => connectParams({
     prefix, csrf: csrfToken, page,
     tab: {usage_domain: tabStorage.getItem(usageKey), rail_project: tabStorage.getItem(railProjectKey)},

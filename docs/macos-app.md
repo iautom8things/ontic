@@ -109,7 +109,8 @@ forward.
 ## When the server is away
 
 A page that is already open handles a restart itself: Ontic's reconnect banner
-covers the few seconds of a ship and keeps drafts.
+covers the few seconds of a ship and keeps drafts. A closed window connects
+again too, so alerts go on after a restart.
 
 When a page cannot load at all (the server is stopped, or a ship is
 mid-restart), the window shows "Ontic is starting" with the address it waits
