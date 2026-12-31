@@ -130,7 +130,8 @@ defmodule Ontic.Tools.ForLink do
           whole = Tools.Agents.whole(agent, fenced)
           # A Host can be a third machine, which no answer over a link names.
           drop = if fenced.profile == nil, do: [:host, :profile], else: [:host]
-          {:ok, %{whole | definition: Map.drop(whole.definition, drop)}}
+          whole = %{whole | definition: Map.drop(whole.definition, drop)}
+          {:ok, Map.put(whole, :left_out, ["host"])}
       end
     end
   end

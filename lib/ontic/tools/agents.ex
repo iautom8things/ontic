@@ -49,7 +49,7 @@ defmodule Ontic.Tools.Agents do
       ),
       tool(
         "agents.get",
-        "Read an agent's whole current definition: its instructions, tools, skills and mcpd mounts, with harness, model, profile and permission. Read it before agents.update, which replaces each list and text you send. switched_off names the tools every agent has that are off for this one. host is the machine saved as its Host, or null, and an answer from another machine leaves it out. Name instance to read one on another of #{Ontic.Identity.display_name()}'s machines, where only its own agents can change it.",
+        "Read an agent's whole current definition: its instructions, tools, skills and mcpd mounts, with harness, model, profile and permission. Read it before agents.update, which replaces each list and text you send. switched_off names the tools every agent has that are off for this one. host is the machine saved as its Host, or null. An answer from another machine leaves it out and says so in left_out. Name instance to read one on another of #{Ontic.Identity.display_name()}'s machines, where only its own agents can change it.",
         %{
           "agent" => str("The agent's slug or id."),
           "instance" => Elsewhere.instance()

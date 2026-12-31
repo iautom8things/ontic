@@ -170,7 +170,7 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
 
       # The pages of a project lead there from here, and an agent has one only at home. Its Host
       # is told only at home too.
-      plain = &(&1 |> Map.drop(~w(instance read_at linked)) |> without_paths())
+      plain = &(&1 |> Map.drop(~w(instance read_at linked left_out)) |> without_paths())
 
       here =
         if tool == "agents.get", do: pop_in(here["definition"]["host"]) |> elem(1), else: here
@@ -278,7 +278,7 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
     agent = c.personal.agent
     {:ok, _} = Agents.update(:owner, agent, %{default_instance: "attic"}, agent.version)
 
-    assert {:ok, %{"definition" => whole}} =
+    assert {:ok, %{"definition" => whole, "left_out" => ["host"]}} =
              there(caller(c.s, :personal), "agents.get", %{"agent" => agent.slug})
 
     refute Map.has_key?(whole, "host")
