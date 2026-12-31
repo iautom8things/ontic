@@ -11,7 +11,7 @@ defmodule OnticWeb.Skyline do
   use OnticWeb, :html
 
   @height 13
-  @bar 4
+  @bar 5
   @step @bar + 1
   @width 8 * @step - 1
   @least 3
@@ -53,14 +53,13 @@ defmodule OnticWeb.Skyline do
   attr :class, :string, default: "text-meta", doc: "the size of the line's words"
   slot :inner_block, required: true, doc: "the row's second line"
 
-  @doc "A row's second line with the picture at its right end, or the line alone."
+  @doc "A row's second line, with the picture at its right end when there is one."
   def beside(assigns) do
     ~H"""
-    <span :if={any?(@row)} class={["o-sky-line", @class]}>
+    <span class={["o-sky-line", @class]}>
       <span class="flex min-w-0 flex-1 flex-col">{render_slot(@inner_block)}</span>
-      <.skyline row={@row} />
+      <.skyline :if={any?(@row)} row={@row} />
     </span>
-    {if !any?(@row), do: render_slot(@inner_block)}
     """
   end
 

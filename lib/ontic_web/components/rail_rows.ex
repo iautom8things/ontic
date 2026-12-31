@@ -12,12 +12,10 @@ defmodule OnticWeb.RailRows do
   import OnticWeb.ShellComponents,
     only: [
       badge: 1,
-      guard_mark: 1,
       harness_slot: 1,
       instance_name: 0,
       nav_row: 1,
-      thread_row: 1,
-      token_size: 1
+      thread_row: 1
     ]
 
   alias Ontic.Agents.Presence
@@ -693,8 +691,8 @@ defmodule OnticWeb.RailRows do
 
   defp active_pill(assigns) do
     ~H"""
-    <span class="flex h-5 w-9 items-center justify-center gap-1 rounded-full bg-live-wash text-caption leading-flat font-medium text-live-ink tabular-nums">
-      <i aria-hidden="true" class="size-1.5 shrink-0 rounded-round bg-live"></i>
+    <span class="flex h-5 min-w-(--row-live) items-center justify-center gap-0.5 rounded-full bg-live-wash px-0.5 text-caption leading-flat font-medium text-live-ink tabular-nums">
+      <i aria-hidden="true" class="size-1.25 shrink-0 rounded-round bg-live"></i>
       {if(@count > 99, do: "99+", else: @count)}
     </span>
     """
@@ -889,6 +887,7 @@ defmodule OnticWeb.RailRows do
         id={@dom}
         current={@open == @row.slug}
         data-thread-row
+        data-row-grid
         data-sky={OnticWeb.Skyline.any?(@row)}
         data-presence={@row.presence}
         data-level={@level}
@@ -898,7 +897,10 @@ defmodule OnticWeb.RailRows do
         <.agent_mark mark={@row.mark} size={24} presence={ring(@row)} />
         <span class="flex min-w-0 flex-1 flex-col gap-0.5" data-row-main>
           <span class="flex min-w-0" data-name>
-            <span class="min-w-0 line-clamp-2">{ShellComponents.row_name(@row)}</span>
+            <ShellComponents.name_of
+              name={ShellComponents.row_name(@row)}
+              guards={@row[:guard_count] || 0}
+            />
           </span>
           <ShellComponents.act_room row={@row} />
           <ShellComponents.machine_line :if={@machine} row={@row} instance={@machine} />
@@ -911,8 +913,6 @@ defmodule OnticWeb.RailRows do
             />
           </OnticWeb.Skyline.beside>
         </span>
-        <.token_size :if={@row[:tokens] && (@row[:count] || 0) == 0} tokens={@row.tokens} />
-        <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} />
         <.badge :if={(@row[:count] || 0) > 0} id={@dom <> "-count"}>
           {@row.count}
         </.badge>

@@ -269,10 +269,10 @@ defmodule OnticWeb.ShellComponents do
   (ontic.web.shell.req.rail).
 
   A row whose session has used 100,000 tokens or more (`tokens`) draws its
-  size, "142k" (`Ontic.Tokens.short/1`), at the right end of the name line
-  before the unread dot, `[data-tokens]`, except while the
-  orange count shows (ontic.web.shell.req.rail_tokens). A narrow rail
-  keeps the size and time in the accessible name and hover title.
+  size, "142k" (`Ontic.Tokens.short/1`), as the last words of its second line,
+  `[data-tokens]`, except while the orange count shows
+  (ontic.web.shell.req.rail_tokens). It is the first to go when the line is
+  full, and stays in the accessible name and hover title.
   """
   attr :row, :map, required: true, doc: "slug, label, sub, mark; ref, presence, harness, count"
   attr :link, :list, required: true, doc: "[navigate: path] or [patch: path]"
@@ -307,12 +307,12 @@ defmodule OnticWeb.ShellComponents do
         compact?:
           not assigns.pinned and
             compact_row?(Map.put(row, :instance, assigns.instance), assigns.size),
-        tokens: if(count == 0, do: row[:tokens]),
+        guards: row[:guard_count] || 0,
         heard?: assigns.offline and waited?(row),
         beside?: row[:from] != nil or row[:by] != nil,
-        under?: row[:finished_at] != nil or row[:by] != nil or Skyline.any?(row),
-        # The watch mark waits for a wider rail.
-        tight: if(row[:presence] in [:working, :waiting], do: "@max-sm:hidden")
+        under?:
+          row[:finished_at] != nil or row[:by] != nil or Skyline.any?(row) or
+            OnticWeb.RailTree.active_count(row) > 0
       )
 
     ~H"""
@@ -323,11 +323,12 @@ defmodule OnticWeb.ShellComponents do
       current={@active}
       size="compact"
       data-thread-row
+      data-row-grid
       title={@title}
       data-presence={@row[:presence]}
       data-compact
       data-sky={Skyline.any?(@row)}
-      data-sized={@tokens != nil and !@instance and !@under?}
+      data-one-line={!@instance and !@under?}
     >
       <span class="grid w-(--o-av-32) shrink-0 place-items-center" data-mark-slot>
         <.agent_mark
@@ -340,13 +341,12 @@ defmodule OnticWeb.ShellComponents do
       </span>
       <span class="flex min-w-0 flex-1 basis-20 flex-col" data-row-main>
         <span class="flex min-w-0 items-baseline gap-x-1.5 overflow-hidden" data-name>
-          <span class={[
-            "min-w-0 line-clamp-2 text-body-sm leading-meta",
-            if(@active, do: "font-medium", else: "font-regular")
-          ]}>
-            {row_name(@row)}
-          </span>
-          <.pin_mark :if={@pin?} />
+          <.name_of
+            name={row_name(@row)}
+            pin?={@pin?}
+            guards={@guards}
+            class={["text-body-sm leading-meta", if(@active, do: "font-medium", else: "font-regular")]}
+          />
           <span
             :if={@ref}
             class="min-w-0 shrink truncate font-mono text-caption text-graphite @max-sm:hidden"
@@ -365,13 +365,12 @@ defmodule OnticWeb.ShellComponents do
           </span>
         </Skyline.beside>
       </span>
-      <.token_size :if={@tokens} tokens={@tokens} />
-      <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} />
       <.row_meta
         :if={!@instance and !@under?}
         row={@row}
         quiet?={true}
         brief
+        alone
         class="text-caption leading-caption"
       />
       <.active_slot row={@row} />
@@ -383,8 +382,9 @@ defmodule OnticWeb.ShellComponents do
       id={@id}
       current={@active}
       size="thread"
-      class={@size == 32 && "min-h-13! py-1!"}
+      class={@size == 32 && "min-h-13!"}
       data-thread-row
+      data-row-grid
       data-sky={Skyline.any?(@row)}
       title={@title}
       data-presence={@row[:presence]}
@@ -413,16 +413,13 @@ defmodule OnticWeb.ShellComponents do
           class="o-row-name flex min-w-0 flex-wrap items-baseline gap-x-1.5 overflow-hidden text-body-sm leading-meta [&:has([data-draft])]:flex-nowrap"
           data-name
         >
-          <%!-- The pin keeps to the name: neither wraps away from the other. --%>
-          <span class={if(@pin?, do: "flex max-w-full min-w-0 gap-x-1", else: "contents")}>
-            <span
-              class="max-w-full min-w-0 line-clamp-2 text-body-sm leading-meta font-semibold"
-              title={@row[:ref] && @title}
-            >
-              {row_name(@row)}
-            </span>
-            <.pin_mark :if={@pin?} />
-          </span>
+          <.name_of
+            name={row_name(@row)}
+            pin?={@pin?}
+            guards={@guards}
+            class="max-w-full text-body-sm leading-meta font-semibold"
+            title={@row[:ref] && @title}
+          />
           <span :if={@ref && !@working?} class="shrink-0 font-mono text-caption text-graphite">
             {@ref}
           </span>
@@ -496,13 +493,6 @@ defmodule OnticWeb.ShellComponents do
           />
         </Skyline.beside>
       </span>
-      <span
-        :if={@tokens || (@row[:guard_count] || 0) > 0}
-        class="contents max-desk:-mx-2 max-desk:flex max-desk:shrink-0 max-desk:flex-col max-desk:items-center max-desk:gap-1"
-      >
-        <.token_size :if={@tokens} tokens={@tokens} />
-        <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} class={@tight} />
-      </span>
       <.unread_dot :if={@unread?} id={@id <> "-unread"} />
       <.badge :if={@count > 0} id={@id <> "-count"}>{@count}</.badge>
       <.active_slot row={@row} />
@@ -512,10 +502,9 @@ defmodule OnticWeb.ShellComponents do
   end
 
   @doc """
-  The room in a stuck row's link for its actions and its green count
-  (`.o-row-room` in app.css, ontic.web.shell.req.row_triage), between the name
-  and the line of the state. It floats: it stands on the name's line where both
-  fit, else on the state's, and what stands beside the link follows it there.
+  The room in a stuck row's link for its actions (`.o-row-room` in app.css,
+  ontic.web.shell.req.row_triage), on the name's line left of the counts. The buttons lie
+  over it.
   """
   attr :row, :map, required: true
 
@@ -564,7 +553,7 @@ defmodule OnticWeb.ShellComponents do
     ~H"""
     <span
       :if={OnticWeb.RailTree.active_count(@row) > 0}
-      class="-mr-1.5 w-9 shrink-0"
+      class="shrink-0"
       data-delegated
       aria-hidden="true"
     >
@@ -681,7 +670,11 @@ defmodule OnticWeb.ShellComponents do
     default: false,
     doc: "the word, and a worker's PR and checks, for a row that runs"
 
-  attr :brief, :boolean, default: false, doc: "the time alone, at the end of a one-line row"
+  attr :brief, :boolean, default: false, doc: "the time alone, without a state"
+
+  attr :alone, :boolean,
+    default: false,
+    doc: "at the end of a one-line row, where the size stands before the time"
 
   attr :beside, :atom,
     default: nil,
@@ -736,22 +729,27 @@ defmodule OnticWeb.ShellComponents do
 
     # A project with no room for a few letters wraps out of sight whole.
     whole? = assigns.beside == nil and not assigns.brief and !!assigns.project and !assigns.pr
-    assigns = assign(assigns, whole?: whole?)
+    tokens = if (row[:count] || 0) == 0, do: row[:tokens]
+    assigns = assign(assigns, whole?: whole?, tokens: tokens)
 
     # Beside a pill that wraps, a time that does not fit wraps out of sight whole.
     ~H"""
     <span
-      class={[
-        "flex items-baseline overflow-hidden text-graphite",
-        if(@beside == :shrink, do: "min-w-min", else: "min-w-0"),
-        @whole? && "max-h-lh flex-wrap",
-        @beside in [:shrink, :wrap] && "grow",
-        @beside in [:wrap, :alone] && is_nil(@why) && "max-h-lh flex-wrap",
-        @class
-      ]}
+      class={
+        [
+          "flex items-baseline overflow-hidden text-graphite",
+          if(@beside == :shrink, do: "min-w-min", else: "min-w-0"),
+          @whole? && "max-h-lh flex-wrap",
+          @beside in [:shrink, :wrap] && "grow",
+          @beside in [:wrap, :alone] && is_nil(@why) && "max-h-lh flex-wrap",
+          # The size is the first to go: it wraps out of sight where the line is full.
+          @tokens && !@alone && "max-h-lh flex-wrap",
+          @class
+        ]
+      }
       data-meta
       phx-no-format
-    ><span class={if(@hidden?, do: "sr-only", else: ["shrink-0", @said? && "max-desk:sr-only"])} data-word>{@word}</span><span
+    ><.token_size :if={@tokens && @alone} tokens={@tokens} before class="@max-sm:sr-only" /><span class={if(@hidden?, do: "sr-only", else: ["shrink-0", @said? && "max-desk:sr-only"])} data-word>{@word}</span><span
         :if={@why}
         class={if(@hidden?, do: "sr-only", else: [@beside == :shrink && "w-0 grow", "min-w-0 truncate"])}
         data-why
@@ -768,7 +766,7 @@ defmodule OnticWeb.ShellComponents do
         :if={@project}
         class={[
           @beside in [:shrink, :wrap] && "w-0 grow",
-          @beside == :wrap && "desk:w-12",
+          (@beside == :wrap or (@tokens && @beside == :shrink)) && "desk:w-12",
           @whole? && "w-12 grow",
           "min-w-0 truncate whitespace-pre",
           @tight
@@ -776,7 +774,7 @@ defmodule OnticWeb.ShellComponents do
       ><span :if={@at || !@hidden?} aria-hidden="true">{" · "}</span><span data-project>{@project}</span></span><span
         :if={@pr}
         class={["shrink-0 whitespace-pre tabular-nums", @tight]}
-      ><span aria-hidden="true">{" · "}</span><span data-pr>PR #{@pr}</span><.checks :if={@checks} state={@checks} /></span></span>
+      ><span aria-hidden="true">{" · "}</span><span data-pr>PR #{@pr}</span><.checks :if={@checks} state={@checks} /></span><.token_size :if={@tokens && !@alone} tokens={@tokens} /></span>
     """
   end
 
@@ -790,38 +788,67 @@ defmodule OnticWeb.ShellComponents do
   defp ask_word("Asks"), do: "Question"
   defp ask_word(kind), do: kind
 
-  @doc """
-  How many tokens a row's session has used, in sans figures that line up,
-  quiet beside the name (ontic.web.shell.req.rail_tokens). Thread rows and
-  the rail's project thread rows draw it.
-  """
   attr :tokens, :integer, required: true
-
-  def token_size(assigns) do
-    ~H"""
-    <span class="shrink-0 text-caption leading-meta text-graphite tabular-nums" data-tokens>
-      {Ontic.Tokens.short(@tokens)}<span class="sr-only"> tokens this session</span>
-    </span>
-    """
-  end
-
-  # A thread guarded by active watches, PR watches or routines: a quiet clock
-  # mark in icon gray before the harness slot, keeping compact rows 1 line high.
-  attr :count, :integer, required: true
+  attr :before, :boolean, default: false, doc: "what it stands with comes after it"
   attr :class, :any, default: nil
 
-  def guard_mark(assigns) do
+  # How many tokens a row's session has used, the last words of its second line
+  # (ontic.web.shell.req.rail_tokens).
+  defp token_size(assigns) do
     ~H"""
-    <span
-      class={["flex shrink-0 items-center", @class]}
-      data-guarded={@count}
-      title={guard_label(@count)}
-    >
-      <.icon name="hero-clock-micro" class="size-3.5 text-icon" />
-      <span class="sr-only">{guard_label(@count)}</span>
+    <span class={["shrink-0 whitespace-pre tabular-nums", @class]} data-tokens phx-no-format><span :if={!@before} aria-hidden="true">{" · "}</span>{Ontic.Tokens.short(@tokens)}<span class="sr-only"> tokens this session</span><span :if={@before} aria-hidden="true">{" · "}</span></span>
+    """
+  end
+
+  attr :name, :string, required: true
+  attr :pin?, :boolean, default: false
+  attr :guards, :integer, default: 0, doc: "how many watches, PR watches and routines guard it"
+  attr :class, :any, default: nil
+  attr :title, :string, default: nil
+
+  @doc """
+  A row's name on at most two lines, with its pin and its clock right after the last word. A
+  name of more lines ends in an ellipsis with both behind it, which `.o-name-end` in app.css
+  draws. CSS finds out which it is, so the name never waits for a script.
+  """
+  def name_of(%{pin?: false, guards: 0} = assigns) do
+    ~H"""
+    <span class={["min-w-0 line-clamp-2", @class]} title={@title}>
+      {@name}
     </span>
     """
   end
+
+  def name_of(assigns) do
+    # The last word and the marks never part. A word too long for a line may break.
+    {head, last} =
+      case Regex.run(~r/\A(.*\s)(\S{1,16})\z/su, assigns.name) do
+        [_name, head, last] -> {head, last}
+        nil -> {assigns.name, nil}
+      end
+
+    assigns = assign(assigns, head: head, last: last)
+
+    ~H"""
+    <span class={["o-name-marked min-w-0", @class]} title={@title} phx-no-format><span><span class="o-name-text">{@head}<span class="whitespace-nowrap">{@last}<.pin_mark :if={@pin?} /><.guard_mark :if={@guards > 0} count={@guards} /></span></span><span class="o-name-end" aria-hidden="true"><span><span data-words={@name}><span class="o-name-cut"><.icon :if={@pin?} name="hero-pin-mini" class="size-3.5 text-icon" /><.guard_icon :if={@guards > 0} /></span></span></span></span></span></span>
+    """
+  end
+
+  attr :count, :integer, required: true
+
+  # A thread guarded by active watches, PR watches or routines: a quiet clock in icon gray.
+  defp guard_mark(assigns) do
+    ~H"""
+    <span class="o-name-mark" data-guarded={@count} title={guard_label(@count)}>
+      <.guard_icon />
+      <span class="sr-only">
+        {guard_label(@count)}
+      </span>
+    </span>
+    """
+  end
+
+  defp guard_icon(assigns), do: ~H|<.icon name="hero-clock-micro" class="size-3.5 text-icon" />|
 
   defp guard_label(1), do: "Guarded by 1 watch"
   defp guard_label(n), do: "Guarded by #{n} watches"
@@ -851,9 +878,8 @@ defmodule OnticWeb.ShellComponents do
   # wears, in icon gray right after the name, and a word for screen readers.
   defp pin_mark(assigns) do
     ~H"""
-    <span class="flex h-(--o-lh-meta) shrink-0 items-center self-start" data-pinned>
-      <.icon name="hero-pin-mini" class="size-3.5 text-icon" />
-      <span class="sr-only">Pinned</span>
+    <span class="o-name-mark" data-pinned>
+      <.icon name="hero-pin-mini" class="size-3.5 text-icon" /><span class="sr-only">Pinned</span>
     </span>
     """
   end

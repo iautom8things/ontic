@@ -66,18 +66,18 @@ defmodule OnticWeb.SkylineTest do
 
     assert bars(picture(Skyline.put_peak(row, %{peak: 16}))) == [
              {"0", "3"},
-             {"20", "7"},
-             {"30", "13"}
+             {"24", "7"},
+             {"36", "13"}
            ]
 
     assert bars(picture(Skyline.put_peak(row, %{peak: 64}))) == [
              {"0", "3"},
-             {"20", "3"},
-             {"30", "7"}
+             {"24", "3"},
+             {"36", "7"}
            ]
 
     # More than the held scale ends at the top.
-    assert {"30", "13"} in bars(picture(Skyline.put_peak(row, %{peak: 4})))
+    assert {"36", "13"} in bars(picture(Skyline.put_peak(row, %{peak: 4})))
   end
 
   test "nothing finished draws nothing, and an older machine's row draws its level alone" do
