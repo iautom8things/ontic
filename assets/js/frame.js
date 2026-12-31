@@ -4,6 +4,12 @@ import {connectionBack, connectionLost} from "./typed_text.js"
 // (ontic.decision.peer_ui_embed). What it tells the page around it goes to the frame's own element.
 const tell = detail => window.frameElement?.dispatchEvent(new CustomEvent("ontic:frame", {detail, bubbles: true}))
 
+// A route has parts such as :id, which stand for anything but a slash.
+const fits = (route, path) => {
+  const parts = route.split("/"), given = path.split("/")
+  return parts.length === given.length && parts.every((part, n) => part.startsWith(":") ? given[n] !== "" : part === given[n])
+}
+
 // Where a link in the frame leads: to a page that stands in the frame too, out of it with the path
 // that the other machine means, or away from Ontic. A path without the prefix is one of that
 // machine as well.
@@ -12,10 +18,11 @@ export const placeOf = (href, {prefix, pages, base}) => {
   if (url.origin !== new URL(base).origin) return {away: url.href}
   const path = url.pathname.startsWith(prefix + "/") ? url.pathname.slice(prefix.length) : url.pathname
   const rest = path + url.search + url.hash
-  return pages.includes(path) ? {here: prefix + rest} : {leave: rest}
+  return pages.some(route => fits(route, path)) ? {here: prefix + rest} : {leave: rest}
 }
 
-export const inFrame = (prefix, liveSocket) => {
+// `mayLeave` asks before typed text goes with the page.
+export const inFrame = (prefix, liveSocket, mayLeave) => {
   const pages = document.querySelector("meta[name='frame-pages']").content.split(" ")
   const place = href => placeOf(href, {prefix, pages, base: location.href})
 
@@ -28,7 +35,7 @@ export const inFrame = (prefix, liveSocket) => {
     if (to.away) return Object.assign(link, {target: "_blank", rel: "noopener"})
     event.preventDefault()
     event.stopImmediatePropagation()
-    tell({leave: to.leave})
+    if (mayLeave()) tell({leave: to.leave})
   }, true)
 
   // A move that the server asks for.
@@ -38,7 +45,7 @@ export const inFrame = (prefix, liveSocket) => {
     return to.here ? move(event, to.here, ...more) : tell({leave: to.leave})
   }
 
-  window.addEventListener("phx:navigate", () => tell({at: location.pathname.slice(prefix.length)}))
+  window.addEventListener("phx:navigate", () => tell({at: location.pathname.slice(prefix.length) + location.search}))
 }
 
 export const FrameLink = {

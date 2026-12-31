@@ -13,7 +13,8 @@ defmodule OnticWeb.SweepLive do
   import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
 
   alias Ontic.Evals.Experiments
-  alias OnticWeb.{SessionComponents, SweepSetup}
+  alias Ontic.Instances
+  alias OnticWeb.{Paths, SessionComponents, SweepSetup}
 
   @impl Phoenix.LiveView
   def mount(%{"agent" => slug} = params, _session, socket) do
@@ -82,7 +83,12 @@ defmodule OnticWeb.SweepLive do
         do: "Saved the parts it may try without.",
         else: "Set up. Nothing has run yet."
 
-    socket |> put_flash(:info, said) |> push_navigate(to: ~p"/schedules")
+    socket = put_flash(socket, :info, said)
+
+    # From a frame the list opens on the page around it, and these words would be lost on the way.
+    if Paths.framed?(),
+      do: socket |> assign(busy?: false, sure?: false) |> read(),
+      else: push_navigate(socket, to: ~p"/schedules")
   end
 
   defp answered(socket, :save, {:error, why}), do: assign(socket, busy?: false, refusal: why)
@@ -321,7 +327,9 @@ defmodule OnticWeb.SweepLive do
   defp agent_path(machine, slug), do: ~p"/instances/#{machine}/agents/#{slug}"
 
   # Where a sweep that is set up from another machine runs, and the login there that it spends.
-  defp spends(%{machine: nil}), do: nil
+  defp spends(%{machine: nil, setup: %{login: login}}),
+    do: if(Paths.framed?(), do: "on #{Instances.name()} with #{login}")
+
   defp spends(%{machine: machine, setup: %{login: login}}), do: "on #{machine} with #{login}"
 
   defp minutes(nil), do: "Known after the first runs"

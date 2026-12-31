@@ -1,7 +1,8 @@
 defmodule OnticWeb.LinkedEvals do
   @moduledoc """
   The experiments of a linked machine, to read (ontic.studio.linked) and to run
-  (ontic.studio.linked_runs).
+  (ontic.studio.linked_runs). A machine that hands its setup pages over shows its own Evals in a
+  frame instead (`way/2`), and these pages serve every other link.
 
   `OnticWeb.Peer.StudioController` answers with `answer/2`, and `read/3` asks it from the other
   side when the owner opens a page of it. A page crosses whole, as `OnticWeb.Studio.Pages` reads
@@ -18,10 +19,11 @@ defmodule OnticWeb.LinkedEvals do
   alias Ontic.Evals.Experiments
   alias Ontic.Fleet.Store
   alias Ontic.Projects.Project
-  alias OnticWeb.LinkedAsk
+  alias OnticWeb.{LinkedAsk, SetupPages}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.Studio.Pages
 
+  use OnticWeb, :verified_routes
   import Ecto.Query, only: [from: 2]
 
   @path "/peer/v1/operator/experiments"
@@ -278,12 +280,24 @@ defmodule OnticWeb.LinkedEvals do
     end
   end
 
-  @doc "The address of the Studio's pages about `machine`, or about this one for nil."
+  @doc "The address of the Studio's pages here about `machine`, or about this one for nil."
   @spec base(String.t() | nil) :: String.t()
-  def base(nil), do: "/evals"
-  def base(machine), do: "/instances/#{machine}/evals"
+  def base(nil), do: ~p"/evals"
+  def base(machine), do: ~p"/instances/#{machine}/evals"
+
+  @doc """
+  Where the owner gets to Evals of `machine`, or of this one for nil, and to the page `rest` in it:
+  that machine's own pages in a frame where it hands them over, else those of `base/1`.
+  """
+  @spec way(String.t() | nil, String.t()) :: String.t()
+  def way(machine, rest \\ "")
+
+  def way(machine, rest) when is_binary(machine),
+    do: SetupPages.path(machine, "/evals" <> rest) || base(machine) <> rest
+
+  def way(nil, rest), do: base(nil) <> rest
 
   @doc "Where a change to the text of the agent `slug` on `machine`, or here for nil, is written."
   @spec new_path(String.t() | nil, String.t()) :: String.t()
-  def new_path(machine, slug), do: "#{base(machine)}/new?agent=#{URI.encode_www_form(slug)}"
+  def new_path(machine, slug), do: way(machine, "/new?agent=" <> URI.encode_www_form(slug))
 end

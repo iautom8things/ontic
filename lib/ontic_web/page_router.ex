@@ -44,6 +44,11 @@ defmodule OnticWeb.PageRouter do
       live "/settings/services", ServicesLive, :index
       live "/domains", DomainsLive, :index
       live "/updates", UpdatesLive, :index
+      live "/evals", StudioLive, :index
+      live "/evals/new", StudioLive, :new
+      live "/evals/sweeps/:agent", SweepLive, :edit
+      live "/evals/:id", StudioLive, :show
+      live "/evals/:id/:task/:n", StudioLive, :pair
     end
   end
 

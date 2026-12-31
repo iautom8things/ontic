@@ -231,7 +231,7 @@ const LeaveGuard = {
       const link = event.target?.closest?.("a[data-phx-link]")
       if (!link || !this.dirty() || event.defaultPrevented) return
       if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-      if (window.confirm(this.el.dataset.leave)) {
+      if (window.confirm(this.question())) {
         this.leaving = true
         return
       }
@@ -258,7 +258,7 @@ const LeaveGuard = {
   onPopState(event) {
     const here = this.liveSocket.currentLocation
     if (!this.dirty() || here.pathname + here.search === location.pathname + location.search) return
-    if (window.confirm(this.el.dataset.leave)) {
+    if (window.confirm(this.question())) {
       this.leaving = true
       return
     }
@@ -269,9 +269,16 @@ const LeaveGuard = {
   },
   dirty() {
     if (this.leaving) return false
-    return Array.from(this.el.querySelectorAll("[data-saved]"))
+    const own = Array.from(this.el.querySelectorAll("[data-saved]"))
+    return own.concat(Array.from(this.framed()?.querySelectorAll("[data-saved]") ?? []))
       .some(field => asLF(this.held(field)) !== asLF(field.dataset.saved))
   },
+  // The page of a linked machine in a frame has a guard of its own, which hears nothing of what is
+  // tapped around it (OnticWeb.SetupPageLive).
+  framed() {
+    return this.el.querySelector("iframe")?.contentDocument?.querySelector("[phx-hook=LeaveGuard]")
+  },
+  question() { return this.framed()?.dataset.leave || this.el.dataset.leave },
   // A picker's data-saved sits on the box of its radio inputs.
   held(field) {
     return "value" in field ? field.value : field.querySelector("input:checked")?.value ?? ""
@@ -825,7 +832,7 @@ const liveSocket = new LiveSocket(prefix + "/live", Socket, {
   },
 })
 
-if (prefix) inFrame(prefix, liveSocket)
+if (prefix) inFrame(prefix, liveSocket, () => !leaveGuard?.dirty() || window.confirm(leaveGuard.question()))
 
 // Files cross their own socket, opened on the first one, so a chunk is never
 // compressed and never holds up the page's events (OnticWeb.Endpoint).

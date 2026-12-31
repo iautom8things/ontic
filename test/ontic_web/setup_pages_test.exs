@@ -3,7 +3,7 @@ defmodule OnticWeb.SetupPagesTest do
 
   alias Ontic.Fleet.{Protocol, Store}
   alias Ontic.FleetStub
-  alias OnticWeb.SetupPages
+  alias OnticWeb.{LinkedEvals, SetupPages, SweepSetup}
 
   @moduletag :web_platform
   @moduletag spec: "ontic.web.shell.req.setup_page_frame"
@@ -29,6 +29,9 @@ defmodule OnticWeb.SetupPagesTest do
     annex!()
     assert SetupPages.why_not("annex") == nil
     assert SetupPages.path("annex") == "/instances/annex/setup/settings"
+    assert LinkedEvals.way("annex", "/e-1") == "/instances/annex/setup/evals/e-1"
+    assert LinkedEvals.new_path("annex", "shop") == "/instances/annex/setup/evals/new?agent=shop"
+    assert SweepSetup.path("annex", "shop") == "/instances/annex/setup/evals/sweeps/shop"
 
     annex!(%{status: :offline})
     assert SetupPages.why_not("annex") == :away
@@ -36,6 +39,7 @@ defmodule OnticWeb.SetupPagesTest do
     Store.update("annex", &put_in(&1, [:snapshot, "capabilities", "setup_pages"], false))
     assert SetupPages.why_not("annex") =~ "does not manage all of annex"
     assert SetupPages.path("annex") == nil
+    assert LinkedEvals.way("annex", "/e-1") == "/instances/annex/evals/e-1"
 
     FleetStub.older!("annex")
     assert SetupPages.why_not("annex") == "Update annex to open its settings here."

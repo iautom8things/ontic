@@ -9,9 +9,13 @@ defmodule OnticWeb.SetupPages do
   alias Ontic.Instances
   alias OnticWeb.PageLinks
 
-  @doc "The address here of the settings of the linked machine `name`, when they open in a frame."
-  @spec path(String.t()) :: String.t() | nil
-  def path(name), do: if(why_not(name) in [nil, :away], do: ~p"/instances/#{name}/setup/settings")
+  @doc """
+  The address here of the page `path` of the linked machine `name`, its settings unless told, when
+  its setup pages open in a frame.
+  """
+  @spec path(String.t(), String.t()) :: String.t() | nil
+  def path(name, path \\ "/settings"),
+    do: if(why_not(name) in [nil, :away], do: PageLinks.there(name, "/setup" <> path))
 
   @doc """
   Why no setup page of `name` opens here, in words for the owner. It is nil when one does, and

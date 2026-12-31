@@ -10,7 +10,8 @@ defmodule OnticWeb.StudioLive do
   mark. A pair opens on its own address, so Back returns to the matrix.
 
   Under /instances/:instance/evals the same pages show what a linked machine has
-  (`OnticWeb.LinkedEvals`), and start and stop runs there when it lets this one.
+  (`OnticWeb.LinkedEvals`), and start and stop runs there when it lets this one. In a frame on
+  another machine they are this machine's own pages, and name it where the owner starts something.
   """
   use OnticWeb, :live_view
 
@@ -60,6 +61,7 @@ defmodule OnticWeb.StudioLive do
          typed: nil,
          busy?: false,
          again: nil,
+         login: nil,
          machines: []
        )}
 
@@ -104,7 +106,7 @@ defmodule OnticWeb.StudioLive do
     |> assign(
       ready: :index,
       page_title: "Evals",
-      machines: LinkedEvals.machines(),
+      machines: if(OnticWeb.Paths.framed?(), do: [], else: LinkedEvals.machines()),
       questions: questions,
       question: question,
       experiments: Enum.filter(experiments, &(&1.question == question)),
@@ -158,9 +160,12 @@ defmodule OnticWeb.StudioLive do
     if again, do: Process.cancel_timer(again)
     runs? = machine != nil and experiment[:status] in [:waiting, :running]
 
+    framed? = OnticWeb.Paths.framed?()
+
     assign(socket,
       experiment: experiment,
       acts: page[:acts],
+      login: if(framed?, do: Pages.source().login(experiment.id)),
       starting: socket.assigns.starting and may?(machine, page[:acts]) and sheet?(experiment),
       again: if(runs?, do: Process.send_after(self(), {:again, experiment.id}, @linked_ms))
     )
@@ -236,7 +241,7 @@ defmodule OnticWeb.StudioLive do
     do: {:noreply, push_patch(socket, to: socket.assigns.base <> "?of=" <> URI.encode(of))}
 
   def handle_event("pick_machine", %{"machine" => name}, socket),
-    do: {:noreply, push_navigate(socket, to: LinkedEvals.base(if(name != "", do: name)))}
+    do: {:noreply, push_navigate(socket, to: LinkedEvals.way(if(name != "", do: name)))}
 
   # What a linked machine lets this one do goes there.
   def handle_event("machine", %{"machine" => name}, %{assigns: %{acts: %{}}} = socket),
@@ -829,7 +834,7 @@ defmodule OnticWeb.StudioLive do
       <.page_head
         crumbs={[
           %{label: @from.name, path: agent_path(@machine, @from.slug)},
-          %{label: "Try a change", path: LinkedEvals.new_path(@machine, @from.slug)}
+          %{label: "Try a change", path: "#{@base}/new?agent=#{@from.slug}"}
         ]}
         show_current_crumb={false}
       >
@@ -1143,7 +1148,7 @@ defmodule OnticWeb.StudioLive do
               name="machine"
               value={machine.name}
               label={machine.name}
-              description={machine.here && !@machine && "This machine"}
+              description={machine.here && !@spends && "This machine"}
               checked={machine.picked}
               in_list
             />
@@ -1254,6 +1259,10 @@ defmodule OnticWeb.StudioLive do
   # Where runs that start from another machine go, and the login there that they spend.
   defp spends(%{acts: %{login: login}, experiment: experiment, machine: machine}),
     do: "on #{experiment[:machine] || machine} with #{login}"
+
+  # In a frame the owner sits at another machine.
+  defp spends(%{login: "" <> _ = login, experiment: experiment}),
+    do: "on #{experiment[:machine] || Instances.name()} with #{login}"
 
   defp spends(_here), do: nil
 

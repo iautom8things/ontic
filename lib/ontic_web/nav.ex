@@ -818,6 +818,7 @@ defmodule OnticWeb.Nav do
   def active(ServicesLive, _action, _params), do: :settings
   def active(ShortcutsLive, _action, _params), do: :settings
   def active(LinkedSettingsLive, _action, _params), do: :settings
+  def active(SetupPageLive, _action, %{"page" => ["evals" | _rest]}), do: :evals
   def active(SetupPageLive, _action, _params), do: :settings
   def active(DomainsLive, _action, _params), do: :domains
   def active(AgentLive, _action, _params), do: :agents
@@ -957,6 +958,36 @@ defmodule OnticWeb.Nav do
   def crumbs(ArchiveLive, :remote, %{"instance" => instance, "slug" => slug} = params) do
     page = Ontic.Fleet.Remote.project_path(instance, slug)
     crumbs(ProjectLive, :remote, params) ++ [%{label: "Archive", path: page <> "/archive"}]
+  end
+
+  # Evals of a linked machine in the frame. The names of its things are that machine's to say.
+  def crumbs(
+        SetupPageLive,
+        _action,
+        %{"instance" => instance, "page" => ["evals" | rest]} = params
+      ) do
+    evals = "/instances/#{instance}/setup/evals"
+    here = Enum.join([evals | rest], "/")
+    agent = &%{label: &1, path: "/instances/#{instance}/agents/#{&1}"}
+    list = %{label: "Evals", path: evals}
+
+    case rest do
+      [] ->
+        [list]
+
+      ["new"] ->
+        from = if slug = params["agent"], do: agent.(slug), else: list
+        [from, %{label: "Try a change", path: here}]
+
+      ["sweeps", slug] ->
+        [agent.(slug), %{label: "Sweep", path: here}]
+
+      [id | pair] ->
+        experiment = %{label: "Experiment", path: "#{evals}/#{id}"}
+
+        [list, experiment] ++
+          for(n <- Enum.take(pair, -1), do: %{label: "Pair #{n}", path: here})
+    end
   end
 
   # The setup page of a linked machine that is open in the frame, under the settings there.

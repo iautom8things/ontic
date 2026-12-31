@@ -13,6 +13,14 @@ test("a page of the frame stays in it, with and without the prefix", () => {
   assert.deepEqual(placeOf("/settings", frame), {here: "/peer-ui/annex/settings"})
 })
 
+test("a route with parts holds each page of it and no longer path", () => {
+  const evals = {...frame, pages: ["/evals", "/evals/:id", "/evals/:id/:task/:n"]}
+  for (const path of ["/evals?of=clean", "/evals/e-1?start=1", "/evals/e-1/build/2?view=judges"])
+    assert.deepEqual(placeOf(path, evals), {here: "/peer-ui/annex" + path})
+  for (const path of ["/evals/", "/evals/e-1/build", "/evals/e-1/build/2/more", "/evalsx"])
+    assert.deepEqual(placeOf(path, evals), {leave: path})
+})
+
 test("every other page leaves it, as the path that the other machine means", () => {
   assert.deepEqual(placeOf("/peer-ui/annex/chat/shop?item=h-1", frame), {leave: "/chat/shop?item=h-1"})
   assert.deepEqual(placeOf("/agents", frame), {leave: "/agents"})

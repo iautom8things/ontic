@@ -13,7 +13,7 @@ defmodule OnticWeb.SweepSetup do
   alias Ontic.Evals.{Experiments, Suite, Sweeps}
   alias Ontic.Fleet.Store
   alias OnticWeb.Components.Marks
-  alias OnticWeb.LinkedAsk
+  alias OnticWeb.{LinkedAsk, LinkedEvals}
 
   @path "/peer/v1/operator/experiments/sweep"
   @times [{"0 3 * * 1", "Every Monday at "}, {"0 3 * * *", "Every day at "}]
@@ -191,8 +191,7 @@ defmodule OnticWeb.SweepSetup do
 
   @doc "Where the sweep of the agent `slug` on `machine`, or here for nil, is set up."
   @spec path(String.t() | nil, String.t()) :: String.t()
-  def path(nil, slug), do: "/evals/sweeps/#{slug}"
-  def path(machine, slug), do: "/instances/#{machine}/evals/sweeps/#{slug}"
+  def path(machine, slug), do: LinkedEvals.way(machine, "/sweeps/" <> slug)
 
   # A setup that this Ontic can read whole, and no part of another one.
   defp known(

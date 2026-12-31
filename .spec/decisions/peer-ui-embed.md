@@ -13,7 +13,7 @@ affects:
 
 # A setup page of a linked machine opens inside Ontic here
 
-Settings, Services, Domains and spaces, and Updates run this way. The rest of the order below does not yet.
+Settings, Services, Domains and spaces, Updates and Evals run this way. The rest of the order below does not yet.
 
 ## Context
 
@@ -78,9 +78,13 @@ Styles, scripts and pictures come from annex under the prefix, so a page always 
 
 One function in `app.js` decides this, for a tap and for a move the server asks for. Inside a frame this Ontic never answers with one of its own pages, so a missed link cannot show this machine's thread as one of annex.
 
-A framed page shows no third machine. The parts that list linked machines are left out.
+A framed page shows no third machine. The parts that list linked machines are left out. One stays, since it is a choice annex makes for itself: on which machine the runs of an experiment go.
 
-The page around the frame takes its title from the page in it. When the Ontic of annex does not have a page yet, its Settings open.
+The address of the page around the frame has the query of the page in it, so a view or an open sheet is there after a reload.
+
+Text typed in the frame is asked about before it is lost, also when the owner taps beside the frame or goes back. The guard of the page around the frame looks into it.
+
+The page around the frame takes its title from the page in it. When the Ontic of annex does not have a page yet, its Settings open. Evals still has its copy here, so that opens instead.
 
 ### What the page tells annex
 
