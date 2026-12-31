@@ -256,7 +256,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
     default: nil,
     doc: "the buttons that stand whatever their count, while an answered card keeps its place"
 
-  attr :linked?, :boolean, default: false, doc: "whether rows of linked machines wait too"
+  attr :older, :list, default: [], doc: "the linked machines that can't clear old items from here"
 
   def batch_triage_controls(assigns) do
     %{thumbs_up_count: thumbs, ack_count: ack, stale_count: stale} = assigns
@@ -287,8 +287,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         intent={:secondary}
         phx-click="att_batch_thumbs"
       >
-        <.icon name="hero-hand-thumb-up-mini" class="size-4" />
-        Thumbs up all {@thumbs_up_count}{here(@linked?)}
+        <.icon name="hero-hand-thumb-up-mini" class="size-4" /> Thumbs up all {@thumbs_up_count}
       </.button>
       <.button
         :if={:ack in @shown}
@@ -299,7 +298,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         intent={:tertiary}
         phx-click="att_batch_ack"
       >
-        <.icon name="hero-check-mini" class="size-4" /> Mark {@ack_count} handled{here(@linked?)}
+        <.icon name="hero-check-mini" class="size-4" /> Mark {@ack_count} handled
       </.button>
       <.button
         :if={@show_stale? and :stale in @shown}
@@ -310,9 +309,21 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         intent={:tertiary}
         phx-click="att_batch_stale"
       >
-        Clear {@stale_count} stale{here(@linked?)}
+        Clear {@stale_count} stale
       </.button>
+      <.clears_older :if={@show_stale? and :stale in @shown} machines={@older} />
     </div>
+    """
+  end
+
+  @doc "Which linked machines keep their old items, since their Ontic does not take Clear stale."
+  attr :machines, :list, required: true
+
+  def clears_older(assigns) do
+    ~H"""
+    <p :if={@machines != []} id="batch-stale-older" class="text-meta text-graphite">
+      {Enum.join(@machines, " and ")} {if tl(@machines) == [], do: "needs", else: "need"} an update before their old items can be cleared here.
+    </p>
     """
   end
 

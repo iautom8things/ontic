@@ -125,6 +125,8 @@ defmodule OnticWeb.ThreadLive.Home do
       home_toast: nil,
       # What a linked machine can take back, by its change.
       home_undos: %{},
+      # What a batch button still waits for, by its run, and what its Undo takes back.
+      home_batches: %{},
       home_retries: %{},
       home_details: %{},
       home_lead: nil,
@@ -566,6 +568,28 @@ defmodule OnticWeb.ThreadLive.Home do
 
     {:halt, sync_waiting_stream(socket)}
   end
+
+  defp handle_async(
+         {:answer_all, ref, what},
+         result,
+         %{assigns: %{home_batches: batches}} = socket
+       )
+       when is_map_key(batches, ref) do
+    {{here, asks}, batches} = Map.pop(batches, ref)
+
+    {there, socket} =
+      Enum.map_reduce(asks, assign(socket, home_batches: batches), fn {row, _, _} = ask, socket ->
+        reply =
+          with {:ok, replies} <- result, do: replies[row.id], else: (_exit -> {:error, :timeout})
+
+        batch_reply(socket, ask, reply)
+      end)
+
+    {:halt, socket |> say_batch(what, here, there) |> sync_waiting_stream()}
+  end
+
+  # The owner left Home before the machines answered.
+  defp handle_async({:answer_all, _ref, _what}, _result, socket), do: {:halt, socket}
 
   defp handle_async({:att_check, harness}, result, socket) do
     name = harness_text(harness)
@@ -1221,10 +1245,10 @@ defmodule OnticWeb.ThreadLive.Home do
   # The batch buttons the index shows now. Clear stale stands beside the backlog line instead
   # while there is one.
   defp batch_buttons(state, lead) do
-    counts = Attention.batch_candidates(state.rows, state: state)
+    batch = batch(state, DateTime.utc_now(), lead[:decisions] || %{})
 
     for key <- [:thumbs_up, :ack, :stale],
-        length(counts[key]) > 1,
+        batch_count(batch[key]) > 1,
         key != :stale or is_nil(lead.backlog),
         do: key
   end
@@ -1908,52 +1932,19 @@ defmodule OnticWeb.ThreadLive.Home do
     |> load_details()
   end
 
-  defp tap("att_batch_thumbs", _params, socket) do
-    candidates = visible_batch_candidates(socket)
+  defp tap("att_batch_thumbs", _params, socket), do: answer_all(socket, :thumbs_up)
+  defp tap("att_batch_ack", _params, socket), do: answer_all(socket, :ack)
+  defp tap("att_batch_stale", _params, socket), do: answer_all(socket, :stale)
 
-    case Attention.batch_thumbs_up(candidates.thumbs_up) do
-      {:ok, %{change_id: change_id, count: n, confirmed: confirmed}} ->
-        socket
-        |> settled()
-        |> toast(batch_thumbs_text(n, confirmed), change_id)
+  # One Undo for every machine that a batch button reached.
+  defp tap("att_undo", %{"change" => "all:" <> _ = id}, socket) do
+    {changes, batches} = Map.pop(socket.assigns.home_batches, id, [])
 
-      {:error, reason} ->
-        socket |> settled() |> put_flash(:error, message(reason))
-    end
-  end
-
-  defp tap("att_batch_ack", _params, socket) do
-    candidates = visible_batch_candidates(socket)
-
-    case Attention.batch_ack(candidates.ack) do
-      {:ok, %{change_id: change_id, count: n, undoable?: true}} ->
-        socket
-        |> settled()
-        |> toast(batch_ack_text(n), change_id)
-
-      {:ok, %{count: n}} ->
-        socket
-        |> settled()
-        |> put_flash(:info, batch_ack_text(n))
-
-      {:error, reason} ->
-        socket |> settled() |> put_flash(:error, message(reason))
-    end
-  end
-
-  defp tap("att_batch_stale", _params, socket) do
-    now = socket.assigns.home_now
-    candidates = visible_batch_candidates(socket)
-
-    case Attention.batch_clear_stale(candidates.stale, now: now) do
-      {:ok, %{change_id: change_id, count: n}} ->
-        socket
-        |> settled()
-        |> toast(batch_stale_text(n), change_id)
-
-      {:error, reason} ->
-        socket |> settled() |> put_flash(:error, message(reason))
-    end
+    Enum.reduce(
+      changes,
+      assign(socket, home_batches: batches, home_toast: nil),
+      &tap("att_undo", %{"change" => &1}, &2)
+    )
   end
 
   defp tap("att_undo", %{"change" => id}, %{assigns: %{home_undos: undos}} = socket)
@@ -2005,10 +1996,163 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp undo(change_id), do: Attention.undo(change_id)
 
-  defp visible_batch_candidates(socket) do
-    state = socket.assigns.attention
-    Attention.batch_candidates(state.rows, now: socket.assigns.home_now, state: state)
+  ## Buttons that answer all
+
+  # What the batch buttons take: the rows here and those of linked machines, but for the ones
+  # that are on their way or answered.
+  defp batch(state, now, decisions) do
+    here = Attention.batch_candidates(state.rows, now: now, state: state)
+    {older, there} = state |> Attention.linked_batch(now) |> Map.pop(:older)
+
+    here
+    |> Map.new(fn {what, rows} ->
+      {what, {rows, Enum.reject(there[what], &locked?(decisions[&1.id]))}}
+    end)
+    |> Map.put(:older, older)
   end
+
+  defp batch_count({here, there}), do: length(here) + length(there)
+
+  # The rows here settle in one change at once. Each linked row goes to its own machine, and one
+  # that fails stays open with the reason.
+  defp answer_all(socket, what) do
+    now = socket.assigns.home_now
+    {here, there} = batch(socket.assigns.attention, now, decisions(socket))[what]
+    done = if here != [] or there == [], do: settle_here(what, here, now)
+    socket = if done, do: settled(socket), else: socket
+
+    if there == [],
+      do: say_batch(socket, what, done, []),
+      else: ask_all(socket, what, done, there)
+  end
+
+  defp settle_here(:thumbs_up, rows, _now), do: Attention.batch_thumbs_up(rows)
+  defp settle_here(:ack, rows, _now), do: Attention.batch_ack(rows)
+  defp settle_here(:stale, rows, now), do: Attention.batch_clear_stale(rows, now: now)
+
+  defp ask_all(socket, what, done, rows) do
+    ref = make_ref()
+
+    asks =
+      for %Row{data: data} = row <- rows do
+        opts = [
+          decision: Attention.linked_decision(what, row),
+          digest: data.digest,
+          undo?: true
+        ]
+
+        {row, {row.kind, data.remote_id}, opts}
+      end
+
+    rows
+    |> Enum.reduce(socket, &decision_state(&2, &1.id, ref))
+    |> assign(home_batches: Map.put(socket.assigns.home_batches, ref, {done, asks}))
+    |> start_async({:answer_all, ref, what}, fn ->
+      asks
+      |> Task.async_stream(
+        fn {row, target, opts} ->
+          {row.id, Remote.decide_approval(row.data.instance, target, opts)}
+        end,
+        max_concurrency: 8,
+        timeout: :infinity
+      )
+      |> Map.new(fn {:ok, reply} -> reply end)
+    end)
+  end
+
+  # The machine's next snapshot can take the row out before its answer is read here.
+  defp batch_reply(socket, {row, target, opts}, reply) do
+    %Row{id: id, data: %{instance: instance}} = row
+
+    if opts[:decision] == "mark_handled" and match?({:ok, _}, reply), do: Shared.settle(row)
+
+    case reply do
+      {:ok, {:undoable, change}} ->
+        there = %{id: id, instance: instance, target: target, sent?: false}
+
+        socket =
+          socket
+          |> update(:home_undos, &Map.put(&1, change, there))
+          |> decision_state(id, :settled)
+
+        {{:done, change}, socket}
+
+      {:ok, "already"} ->
+        {:gone, decision_state(socket, id, :settled)}
+
+      {:ok, _decided} ->
+        {{:done, nil}, decision_state(socket, id, :settled)}
+
+      {:error, reason} when reason in [:gone, :not_found] ->
+        {:gone, decision_state(socket, id, :settled)}
+
+      {:error, reason} ->
+        socket = if reason == :offline, do: mark_down(socket, instance), else: socket
+
+        socket =
+          socket
+          |> decision_state(id, remote_refusal(reason, opts[:decision], instance))
+          |> update(:home_open, &if(open?(row, &1), do: &1, else: toggle(&1, id)))
+
+        {:stays, socket}
+    end
+  end
+
+  # What a batch did, here and on the linked machines, with one Undo when all of it can be
+  # taken back.
+  defp say_batch(socket, _what, {:error, reason}, []),
+    do: put_flash(socket, :error, message(reason))
+
+  defp say_batch(socket, what, here, there) do
+    {n, changes, confirmed} =
+      case here do
+        {:ok, %{count: n, change_id: id} = done} ->
+          {n, [if(Map.get(done, :undoable?, true), do: id)], done[:confirmed] || 0}
+
+        _none_or_refused ->
+          {0, [], 0}
+      end
+
+    changes = changes ++ for {:done, change} <- there, do: change
+    n = n + Enum.count(there, &match?({:done, _}, &1))
+    stay = Enum.count(there, &(&1 == :stays))
+    socket = if match?({:error, _}, here), do: say_batch(socket, what, here, []), else: socket
+
+    cond do
+      n == 0 and stay == 0 ->
+        put_flash(socket, :error, "Already settled there. Nothing changed.")
+
+      n == 0 ->
+        put_flash(socket, :error, stays_text(stay))
+
+      nil in changes ->
+        put_flash(socket, :info, batch_text(what, n, confirmed) <> also_stay(stay))
+
+      true ->
+        id = batch_undo(changes)
+        text = batch_text(what, n, confirmed) <> also_stay(stay)
+
+        socket
+        |> update(
+          :home_batches,
+          &if(match?([_], changes), do: &1, else: Map.put(&1, id, changes))
+        )
+        |> toast(text, id)
+    end
+  end
+
+  defp batch_undo([change]), do: change
+  defp batch_undo(_changes), do: "all:" <> Ecto.UUID.generate()
+
+  defp also_stay(0), do: ""
+  defp also_stay(n), do: " " <> stays_text(n)
+
+  defp stays_text(1), do: "1 item stays and says why."
+  defp stays_text(n), do: "#{n} items stay and say why."
+
+  defp batch_text(:thumbs_up, n, confirmed), do: batch_thumbs_text(n, confirmed)
+  defp batch_text(:ack, n, _confirmed), do: batch_ack_text(n)
+  defp batch_text(:stale, n, _confirmed), do: batch_stale_text(n)
 
   defp act("att_remote", %Row{source: :peer} = row, %{"decision" => decision} = params, socket),
     do: remote(socket, row, decision, ObjectComponents.own_words_opts(row, params))
@@ -2699,6 +2843,7 @@ defmodule OnticWeb.ThreadLive.Home do
   def remote_text("remove_flag", instance), do: "Flag removed on #{instance}."
   def remote_text("ask_question", instance), do: "Asked the PM on #{instance} for the question."
   def remote_text("mark_handled", instance), do: "Marked handled on #{instance}."
+  def remote_text("clear", instance), do: "Cleared on #{instance}."
   def remote_text("settle", instance), do: "Settled on #{instance}."
   def remote_text("restore", instance), do: "Restored on #{instance}."
   def remote_text("restart", instance), do: "Restart requested on #{instance}."
@@ -3003,7 +3148,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
     group_by = assigns.lead[:group_by] || :action
     row_projects = assigns.lead[:row_projects] || %{}
-    batch = Attention.batch_candidates(rows, now: assigns.now, state: state)
+    batch = batch(state, assigns.now, assigns.lead[:decisions] || %{})
 
     assigns =
       assign(assigns,
@@ -3025,9 +3170,10 @@ defmodule OnticWeb.ThreadLive.Home do
         rows: rows,
         group_by: group_by,
         row_projects: row_projects,
-        batch_thumbs_count: length(batch.thumbs_up),
-        batch_ack_count: length(batch.ack),
-        batch_stale_count: length(batch.stale),
+        batch_thumbs_count: batch_count(batch.thumbs_up),
+        batch_ack_count: batch_count(batch.ack),
+        batch_stale_count: batch_count(batch.stale),
+        batch_older: batch.older,
         check_labels:
           Map.new(state.sources, fn {source, check} ->
             label = Attention.checked_ago(check.checked_at, assigns.now)
@@ -3161,6 +3307,7 @@ defmodule OnticWeb.ThreadLive.Home do
             batch_thumbs_count={@batch_thumbs_count}
             batch_ack_count={@batch_ack_count}
             batch_stale_count={@batch_stale_count}
+            batch_older={@batch_older}
             batch_kept={if @lead[:kept?], do: @lead[:batch]}
             show_stale_in_index?={is_nil(@lead.backlog)}
             attention={@attention}
@@ -3193,8 +3340,9 @@ defmodule OnticWeb.ThreadLive.Home do
               intent={:secondary}
               phx-click="att_batch_stale"
             >
-              Clear {@batch_stale_count} stale{HomeOpsComponents.here(linked_rows?(@attention))}
+              Clear {@batch_stale_count} stale
             </.button>
+            <HomeOpsComponents.clears_older machines={@batch_older} />
           </div>
           <%!-- A lamp opens its source's sheet: a popover under the lamp on the
                desk, a bottom sheet on the phone, over the page and never in
@@ -3303,7 +3451,7 @@ defmodule OnticWeb.ThreadLive.Home do
     """
   end
 
-  # The batch buttons and the backlog count this machine's rows alone.
+  # The backlog counts this machine's rows alone.
   defp linked_rows?(attention), do: Enum.any?(attention.rows, &(&1.source == :peer))
 
   attr :groups, :list, required: true
@@ -3313,6 +3461,7 @@ defmodule OnticWeb.ThreadLive.Home do
   attr :batch_thumbs_count, :integer, default: 0
   attr :batch_ack_count, :integer, default: 0
   attr :batch_stale_count, :integer, default: 0
+  attr :batch_older, :list, default: []
   attr :batch_kept, :list, default: nil
   attr :show_stale_in_index?, :boolean, default: false
   attr :attention, Attention, required: true
@@ -3369,7 +3518,7 @@ defmodule OnticWeb.ThreadLive.Home do
         stale_count={@batch_stale_count}
         show_stale?={@show_stale_in_index?}
         kept={@batch_kept}
-        linked?={linked_rows?(@attention)}
+        older={@batch_older}
       />
       <.row_menus id="waiting-menus" rows="#waiting-index > [id^=waiting-row-]">
         <script :type={Phoenix.LiveView.ColocatedHook} name=".RemoteDecision">

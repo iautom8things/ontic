@@ -103,12 +103,12 @@ defmodule Ontic.Fleet.Remote do
     question: ~w(answer dismiss),
     decision_ask: ~w(decide dismiss),
     routine_proposal: ~w(approve deny),
-    report: ~w(thumbs_up),
-    digest: ~w(thumbs_up confirm),
+    report: ~w(thumbs_up clear),
+    digest: ~w(thumbs_up confirm clear),
     proposal: ~w(approve settle),
     bw: ~w(mark_handled remove_flag ask_question),
     quota: ~w(mark_handled),
-    note: ~w(settle),
+    note: ~w(settle clear),
     handover: ~w(approve settle),
     conflict: ~w(settle keep combine),
     agent_changed: ~w(settle restore restart),
@@ -227,6 +227,8 @@ defmodule Ontic.Fleet.Remote do
   @spec offered(Row.t()) :: [String.t()]
   def offered(%Row{kind: kind, data: data}) do
     for decision <- decisions(kind),
+        # Only Clear stale sends it, to a machine that says so.
+        decision != "clear",
         not data.blind? or (decision == "deny" and kind != :routine_proposal),
         kind != :cross_domain or decision != "allow_session" or
           data.hold.payload["crosses_project"] == false,
@@ -605,6 +607,7 @@ defmodule Ontic.Fleet.Remote do
             domain: domain(peer, item),
             mcpd?: mcpd_cards?(peer),
             home_actions?: home_actions?(peer),
+            clears?: match?(%{"capabilities" => %{"clear_stale" => true}}, peer.snapshot),
             raises?: match?(%{"capabilities" => %{"raise_limit" => true}}, peer.snapshot),
             flags?: match?(%{"capabilities" => %{"flags" => true}}, peer.snapshot),
             own_words?: own_words?(peer),
