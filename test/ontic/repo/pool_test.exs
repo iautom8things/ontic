@@ -151,6 +151,33 @@ defmodule Ontic.Repo.PoolTest do
   end
 
   @tag spec: "ontic.platform.sqlite_write_gate"
+  test "each connection has a small cache, whatever the adapter gives" do
+    assert %{rows: [[-16_000]]} = Repo.query!("PRAGMA cache_size", [], write: true)
+
+    assert par(5, fn _ -> Repo.query!("PRAGMA cache_size").rows end) ==
+             List.duplicate([[-4_000]], 5)
+  end
+
+  defmodule Busy do
+    use Ontic.SqliteRepo
+  end
+
+  @tag spec: "ontic.platform.sqlite_write_gate"
+  test "a read waits while the readers are busy and is not refused", %{path: path} do
+    start_supervised!(
+      {Busy, database: path, pool: Ontic.Repo.Pool, pool_size: 1, queue_interval: 100, log: false}
+    )
+
+    read = fn ms -> Busy.checkout(fn -> {Busy.aggregate("t", :count), pause(ms)} end) end
+    first = Task.async(fn -> read.(300) end)
+    pause(20)
+
+    # The queue would refuse some of them once it stayed full for longer than its interval.
+    assert par(8, fn _ -> read.(60) end) == List.duplicate({1, :ok}, 8)
+    assert Task.await(first) == {1, :ok}
+  end
+
+  @tag spec: "ontic.platform.sqlite_write_gate"
   test "the wait for the writer does not count as run time" do
     holder = hold_writer()
     run = fn -> pause(60) end
