@@ -2094,6 +2094,10 @@ defmodule Ontic.PhoneProbes do
   # A thread that asked for two decisions and a push. The first and the push were answered, the
   # last one waits, and one of an older conversation was answered too.
   defp seed_wave52 do
+    # The answers wake its agent. A check before this one may have left a program to start, and a
+    # session that begins now has none of the conversation below.
+    TestEnv.put(Ontic.Runtime.Launch, shim_dir: TestTmp.dir!("no-programs"))
+
     {:ok, %{agent: desk}} =
       Agents.create(:owner, %{
         slug: "invoice-desk",
