@@ -12,19 +12,26 @@ defmodule OnticWeb.Components.WatchPrSheet do
 
   import OnticWeb.Components.PrComponents, only: [watch_pr_sheet: 1]
 
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Reach, Remote, Store}
   alias Ontic.PrWatcher
   alias OnticWeb.{DomainFocus, PrWatchView}
 
-  ## A thread of a linked machine
+  ## A thread or a project's lead on a linked machine
 
-  # Its machine watches the pull request, so the thread alone can wake, and this
-  # machine's repositories have no say in it.
+  defp linked(nil), do: nil
+
+  defp linked(%{instance: instance} = linked),
+    do: Map.put(linked, :form?, Remote.can?(Store.get(instance), "pr_watch_form"))
+
+  # Its machine watches the pull request and says which repositories it has and who can wake.
+  # Until it did, and on an older Ontic, a link and that one alone stand.
   defp linked_sheet(linked) do
     %{
       mode: "link",
       locked_pr?: false,
       linked?: true,
+      link_only?: not linked.form?,
+      note: if(not linked.form?, do: older(linked.instance)),
       renew?: false,
       resolved_ref: nil,
       initial_repo: "",
@@ -46,40 +53,74 @@ defmodule OnticWeb.Components.WatchPrSheet do
     }
   end
 
-  defp typed(sheet, incoming) do
-    url = String.trim(incoming["pr_url"] || "")
-    {_repo, _number, ref} = resolve_pr_input("link", false, url, "", "")
-    wake_on = List.wrap(incoming["wake_on"])
+  defp older(name),
+    do:
+      "#{name} runs an older Ontic, which takes a link alone. Update it there to pick a repository or somebody else."
 
-    %{
-      sheet
-      | params: %{sheet.params | "pr_url" => url},
-        resolved_ref: ref,
-        wake_on: wake_on,
-        error: nil
-    }
+  defp validate_there(socket, incoming, targets \\ nil) do
+    %{sheet: sheet, linked: linked} = socket.assigns
+
+    sheet =
+      validate_sheet(sheet, incoming,
+        targets: targets || sheet.targets,
+        find_existing: &find_existing_there(linked.instance, &1, &2, &3)
+      )
+
+    assign(socket, sheet: sheet)
   end
 
-  defp watch_there(socket, sheet) do
-    %{instance: instance, target: target} = socket.assigns.linked
-    [kind, ref] = String.split(target, ":", parts: 2)
-    url = sheet.params["pr_url"]
+  # Who can wake depends on the repository, so it asks once for each one they picked.
+  defp ask_form(%{assigns: %{linked: %{form?: true} = linked, sheet: sheet}} = socket) do
+    %{"repo" => repo, "number" => number, "target" => target} = sheet.params
+    # A link names its repository once it is whole.
+    repo = if sheet.mode == "repo" or number != "", do: repo, else: ""
 
-    case validate_watch_input("link", false, url, "", nil) do
-      :ok ->
-        body = %{
-          "target_kind" => kind,
-          "target_ref" => ref,
-          "repo" => url,
-          "wake_on" => sheet.wake_on
-        }
+    if socket.assigns[:asked] == repo do
+      socket
+    else
+      socket
+      |> assign(asked: repo, sheet: %{sheet | note: "Asking #{linked.instance} who can wake."})
+      |> start_async(:form, fn -> Remote.get_watch_form(linked.instance, repo, target) end)
+    end
+  end
 
-        socket
-        |> assign(sheet: sheet)
-        |> start_async(:watch_there, fn -> Remote.operate_pr_watch(instance, :watch, body) end)
+  defp ask_form(socket), do: socket
 
-      {:error, words} ->
-        assign(socket, sheet: %{sheet | error: words})
+  defp watch_there(%{assigns: %{sheet: sheet, linked: %{instance: instance}}} = socket) do
+    %{"pr_url" => url, "repo" => repo, "number" => typed, "target" => target} = sheet.params
+    number = positive(typed)
+
+    with {:ok, {kind, ref}} <- parse_target(target),
+         :ok <- validate_watch_input(sheet.mode, false, String.trim(url), repo, number) do
+      body = %{
+        "target_kind" => to_string(kind),
+        "target_ref" => ref,
+        "repo" => if(sheet.mode == "link", do: String.trim(url), else: repo),
+        "number" => if(sheet.mode == "repo", do: number),
+        "wake_on" => sheet.wake_on
+      }
+
+      start_async(socket, :watch_there, fn -> Remote.operate_pr_watch(instance, :watch, body) end)
+    else
+      {:error, words} -> assign(socket, sheet: %{sheet | error: words})
+    end
+  end
+
+  defp find_existing_there(instance, repo, number, target) do
+    with {number, ""} <- Integer.parse(to_string(number)),
+         {:ok, {kind, ref}} <- parse_target(target) do
+      for(
+        %{repo_slug: slug, pr_number: ^number, watches: watches} <-
+          instance |> Store.get() |> List.wrap() |> Remote.pr_watches(),
+        String.downcase(slug) == String.downcase(repo),
+        watch <- watches,
+        do: watch
+      )
+      |> Enum.find(
+        &(&1.status == :active and &1.target_kind == kind and to_string(&1.target_ref) == ref)
+      )
+    else
+      _none -> nil
     end
   end
 
@@ -150,7 +191,8 @@ defmodule OnticWeb.Components.WatchPrSheet do
   @doc """
   Validates incoming form changes, recomputing eligible targets for the chosen
   repository, clearing any newly-ineligible target with an explanation, and
-  detecting whether the target already has an active watch (renewal mode).
+  detecting whether the target already has an active watch (renewal mode). A linked machine's
+  sheet brings its `:targets`.
   """
   @spec validate_sheet(map(), map(), keyword()) :: map()
   def validate_sheet(%{} = sheet, incoming, opts \\ []) do
@@ -170,9 +212,11 @@ defmodule OnticWeb.Components.WatchPrSheet do
     repo_domain = repo_domain_for(resolved_repo, sheet.repos)
 
     targets =
-      PrWatchView.load_eligible_targets(repo_domain, focus, resolved_repo,
-        selected_target: requested_target
-      )
+      Keyword.get_lazy(opts, :targets, fn ->
+        PrWatchView.load_eligible_targets(repo_domain, focus, resolved_repo,
+          selected_target: requested_target
+        )
+      end)
 
     {target, cleared_reason} =
       cond do
@@ -256,11 +300,7 @@ defmodule OnticWeb.Components.WatchPrSheet do
 
     repo_input = if mode == "link" and not sheet.locked_pr?, do: pr_url, else: repo
 
-    parsed_number =
-      case Integer.parse(raw_number) do
-        {n, ""} when n > 0 -> n
-        _ -> nil
-      end
+    parsed_number = positive(raw_number)
 
     submitted_params = %{
       "pr_url" => pr_url,
@@ -321,13 +361,13 @@ defmodule OnticWeb.Components.WatchPrSheet do
         anchor: Map.get(assigns, :anchor, nil),
         desk: Map.get(assigns, :desk, :popover),
         notify_parent: Map.get(assigns, :notify_parent, true),
-        linked: Map.get(assigns, :linked)
+        linked: linked(Map.get(assigns, :linked))
       )
 
     # The page draws the one of a linked thread only while it is open.
     socket =
       if socket.assigns.linked && socket.assigns.sheet == nil,
-        do: assign(socket, sheet: linked_sheet(socket.assigns.linked)),
+        do: socket |> assign(sheet: linked_sheet(socket.assigns.linked)) |> ask_form(),
         else: socket
 
     socket =
@@ -368,10 +408,10 @@ defmodule OnticWeb.Components.WatchPrSheet do
   end
 
   def handle_event("validate_watch", %{"watch" => incoming}, %{assigns: %{linked: %{}}} = socket),
-    do: {:noreply, assign(socket, sheet: typed(socket.assigns.sheet, incoming))}
+    do: {:noreply, socket |> validate_there(incoming) |> ask_form()}
 
   def handle_event("save_watch", %{"watch" => incoming}, %{assigns: %{linked: %{}}} = socket),
-    do: {:noreply, watch_there(socket, typed(socket.assigns.sheet, incoming))}
+    do: {:noreply, socket |> validate_there(incoming) |> watch_there()}
 
   def handle_event("validate_watch", %{"watch" => incoming}, socket) do
     case socket.assigns.sheet do
@@ -405,12 +445,28 @@ defmodule OnticWeb.Components.WatchPrSheet do
   end
 
   @impl Phoenix.LiveComponent
+  def handle_async(:form, {:ok, {:ok, %{repos: repos, targets: targets}}}, socket) do
+    sheet = %{socket.assigns.sheet | repos: repos, note: nil}
+    {:noreply, socket |> assign(sheet: sheet) |> validate_there(sheet.params, targets)}
+  end
+
+  # The next change asks again.
+  def handle_async(:form, answer, %{assigns: %{sheet: sheet, linked: %{instance: name}}} = socket) do
+    note =
+      if answer == {:ok, {:error, :offline}},
+        do: Reach.away(name),
+        else: "#{name} did not say who can wake. Open this again to ask again."
+
+    {:noreply, assign(socket, asked: nil, sheet: %{sheet | note: note})}
+  end
+
   def handle_async(
         :watch_there,
         {:ok, {:ok, %{"repo_slug" => repo, "pr_number" => number}}},
         socket
       ) do
-    send(self(), {:watch_pr_started, %{repo_slug: repo, pr_number: number}, false})
+    renew? = socket.assigns.sheet.renew?
+    send(self(), {:watch_pr_started, %{repo_slug: repo, pr_number: number}, renew?})
     {:noreply, socket}
   end
 
@@ -507,12 +563,21 @@ defmodule OnticWeb.Components.WatchPrSheet do
     {slug, if(num == "", do: nil, else: num), ref}
   end
 
-  defp repo_domain_for("", _repos), do: nil
+  @doc "The domain of the repository `slug`, by the project among `repos` that has it, else by its owner."
+  @spec repo_domain_for(String.t(), [map()]) :: :work | :personal | nil
+  def repo_domain_for("", _repos), do: nil
 
-  defp repo_domain_for(slug, repos) do
+  def repo_domain_for(slug, repos) do
     case Enum.find(repos, &(&1.slug == slug)) do
       %{domain: dom} -> dom
       nil -> if String.contains?(slug, "/"), do: PrWatcher.repo_domain(slug), else: nil
+    end
+  end
+
+  defp positive(text) do
+    case Integer.parse(text) do
+      {n, ""} when n > 0 -> n
+      _none -> nil
     end
   end
 

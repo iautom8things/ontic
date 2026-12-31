@@ -400,6 +400,8 @@ defmodule OnticWeb.Peer.ReadController do
         "start_effort" => true,
         "page_places" => true,
         "pr_watches" => true,
+        # Watch PR there can ask for the repositories and who can wake here.
+        "pr_watch_form" => true,
         "flows" => true,
         "owner_edits" => true,
         # A shared project's threads take the owner's files (ontic.access.req.shared_project).

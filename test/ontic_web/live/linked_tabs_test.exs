@@ -79,6 +79,22 @@ defmodule OnticWeb.LinkedTabsTest do
 
   defp sse(event, data), do: "event: #{event}\ndata: #{Jason.encode!(data)}\n\n"
 
+  # Who can wake on annex: its Triage PM, but not for the harbour's repository.
+  defp watch_form(repo) do
+    target = &%{"kind" => &1, "ref" => &2, "name" => &3, "of" => "Tunnel", "mark" => nil}
+    pm = target.("agent", Ontic.Agents.get("triage-pm").id, "Triage PM")
+    digger = target.("thread", "t-dig", "Dig the tunnel")
+
+    %{
+      "repos" =>
+        for(
+          name <- ~w(harbour tunnel),
+          do: %{"slug" => "org/" <> name, "domain" => "work", "project" => name}
+        ),
+      "targets" => if(repo == "org/harbour", do: [digger], else: [pm, digger])
+    }
+  end
+
   # annex with this machine's own Triage PM. `tabs` answers a tab, or the real one.
   defp annex!(
          tabs \\ fn name -> RemoteTabs.json(Thread.load("triage-pm"), name, :all) end,
@@ -103,6 +119,11 @@ defmodule OnticWeb.LinkedTabsTest do
 
         {"GET", "/lineage"} ->
           Req.Test.json(conn, %{})
+
+        {"GET", "/peer/v1/operator/pr_watches/form"} ->
+          asked = Plug.Conn.fetch_query_params(conn).query_params
+          send(test, {:form, asked["repo"], asked["target"]})
+          Req.Test.json(conn, watch_form(asked["repo"]))
 
         {"GET", "/artifacts"} ->
           Req.Test.json(conn, %{"rows" => []})
@@ -291,7 +312,9 @@ defmodule OnticWeb.LinkedTabsTest do
     {:ok, view, _html} = live(c.conn, @path)
     view |> element("#thread-watch-pr") |> render_click()
     assert has_element?(view, "#watch-pr-sheet", "Triage PM")
+    # An older Ontic takes a link for this thread alone.
     refute has_element?(view, "#watch-pr-mode")
+    assert has_element?(view, "#watch-pr-note", "annex runs an older Ontic")
 
     save = fn url ->
       view |> form("#watch-pr-form", watch: %{pr_url: url}) |> render_submit()
@@ -309,6 +332,61 @@ defmodule OnticWeb.LinkedTabsTest do
 
     assert repo =~ "org/tunnel/pull/14"
     assert has_element?(view, "#toast-info", "Watching org/tunnel #14.")
+    refute has_element?(view, "#watch-pr-sheet")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_watch_form"
+  test "Watch PR takes a repository and a number, and wakes somebody else on annex", c do
+    pm = c.s.pm.id
+    own = "agent:" <> pm
+    watched = %{"id" => c.pr.id, "repo_slug" => "org/tunnel", "pr_number" => 12}
+    watched = Map.merge(watched, %{"target_kind" => "agent", "target_ref" => pm})
+    watched = Map.merge(watched, %{"status" => "active", "wake_on" => ["checks_failed"]})
+
+    annex!(fn _name -> 503 end, %{
+      "capabilities" => %{"pr_watch_form" => true},
+      "pr_watches" => [watched]
+    })
+
+    {:ok, view, _html} = live(c.conn, @path)
+    view |> element("#thread-watch-pr") |> render_click()
+    render_async(view)
+    assert_receive {:form, "", ^own}
+    refute has_element?(view, "#watch-pr-note")
+    view |> element("#watch-pr-mode-repo") |> render_click()
+
+    change = fn fields ->
+      view |> element("#watch-pr-form") |> render_change(%{"watch" => fields})
+      render_async(view)
+    end
+
+    change.(%{"repo" => "org/tunnel", "number" => "12", "target" => own})
+    assert_receive {:form, "org/tunnel", ^own}
+    assert has_element?(view, "#watch-pr-sheet-title", "Renew")
+
+    # A new number asks nobody again. The harbour's repository cannot wake the PM.
+    change.(%{"repo" => "org/tunnel", "number" => "14", "target" => own})
+    refute_received {:form, _repo, _target}
+    assert has_element?(view, "#watch-pr-sheet-title", "Watch pull request")
+    change.(%{"repo" => "org/harbour", "number" => "14", "target" => own})
+    assert has_element?(view, "#watch-pr-target-cleared", "Triage PM can't watch org/harbour")
+
+    fields = %{"mode" => "repo", "repo" => "org/harbour", "number" => "14"}
+    save = &(view |> element("#watch-pr-form") |> render_submit(%{"watch" => &1}))
+    save.(Map.put(fields, "target", ""))
+    assert has_element?(view, "#watch-pr-refusal", "Choose who should wake")
+
+    save.(Map.put(fields, "target", "thread:t-dig"))
+    render_async(view)
+
+    assert_receive {:posted, "/peer/v1/operator/pr_watches/watch",
+                    %{
+                      "target_kind" => "thread",
+                      "target_ref" => "t-dig",
+                      "repo" => "org/harbour",
+                      "number" => 14
+                    }}
+
     refute has_element?(view, "#watch-pr-sheet")
   end
 
