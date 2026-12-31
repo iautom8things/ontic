@@ -96,6 +96,7 @@ defmodule OnticWeb.LinkedTelemetry do
 
     if harness && name,
       do: %{
+        session_id: text(json["slug"]) || name,
         slug: text(json["slug"]),
         name: name,
         harness: harness,

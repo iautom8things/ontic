@@ -24,7 +24,7 @@ defmodule Ontic.Ops.HostTelemetry.Readings do
       cpu: fn -> cpu(ticks.()) end,
       memory: fn -> memory(:os.type()) end,
       disk: &disk/0,
-      trees: fn -> trees(procs(:os.type())) end,
+      trees: fn -> trees(Ontic.Runtime.harness_processes()) end,
       name: &Working.name/2
     }
   end
@@ -189,9 +189,16 @@ defmodule Ontic.Ops.HostTelemetry.Readings do
 
   ## The processes
 
+  # Listing them costs the most of a reading, so without a harness nobody looks.
+  defp trees([]), do: %{}
+
   # No machine runs none, so none at all is a reading that failed.
-  defp trees(procs) when procs == %{}, do: nil
-  defp trees(procs), do: Working.trees(Ontic.Runtime.harness_processes(), procs)
+  defp trees(roots) do
+    case procs(:os.type()) do
+      none when none == %{} -> nil
+      procs -> Working.trees(roots, procs)
+    end
+  end
 
   defp procs({:unix, :linux}) do
     page = page_size()

@@ -493,6 +493,7 @@ defmodule OnticWeb.MachineStrip do
       id={HostMeters.id(@strip, @machine.name)}
       dom_id={dom_id(@strip, :meters, @machine.name)}
       machine={@machine.name}
+      load?={not known?(@machine.load)}
     />
     <div
       class="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line pt-3 text-meta text-ink-2 tabular-nums"

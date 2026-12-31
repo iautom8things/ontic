@@ -120,5 +120,6 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
              LinkedTelemetry.read("annex")
 
     assert %{name: "Plan check", harness: :claude, slug: "plan", cpu: 0.2, rss: 5} = agent
+    assert agent.session_id == "plan"
   end
 end

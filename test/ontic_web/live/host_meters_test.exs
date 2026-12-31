@@ -1,15 +1,14 @@
 defmodule OnticWeb.HostMetersTest do
-  # The meters of a machine in its sheet and on /instances, and who works there.
+  # The Machine section in a machine's sheet, on /instances and in a thread, and who works there.
   use OnticWeb.ConnCase, async: true
 
   @moduletag :web_pages
-  @moduletag spec: "ontic.web.shell.req.host_telemetry"
+  @moduletag spec: "ontic.web.shell.req.machine_section"
 
   import Phoenix.LiveViewTest
 
   alias Ontic.{FleetStub, Instances, ToolsHelpers}
-  alias Ontic.Ops.{HostLoad, HostTelemetry}
-  alias OnticWeb.Components.HostTelemetry, as: Meters
+  alias Ontic.Ops.HostTelemetry
   alias OnticWeb.MachineStrip
 
   @gib 2 ** 30
@@ -73,9 +72,6 @@ defmodule OnticWeb.HostMetersTest do
     render(view)
   end
 
-  defp text(html),
-    do: html |> LazyHTML.from_fragment() |> LazyHTML.text() |> String.replace(~r/\s+/, " ")
-
   test "a sheet in sight follows the machine, and one out of sight stays as it was", %{conn: conn} do
     for {path, strip} <- [{"/workers", "rail-machines"}, {"/threads", "threads-machines"}] do
       view = page(conn, path)
@@ -85,8 +81,9 @@ defmodule OnticWeb.HostMetersTest do
 
       look(view, id)
       tell(view, :here, reading(%{working: [agent("Planner")]}))
-      assert has_element?(view, "##{id} [role=meter][aria-valuenow='54']")
-      assert has_element?(view, "##{id}", "22 / 32 GB")
+      assert has_element?(view, "##{id} [data-part=cpu] [data-figure]", "54%")
+      assert has_element?(view, "##{id}", "22 of 32 GB")
+      assert has_element?(view, "##{id} [role=slider][aria-valuetext*='CPU 54%']")
       assert has_element?(view, "##{id}-working a[href='/chat/planner']", "Planner")
 
       look(view, id, false)
@@ -99,9 +96,10 @@ defmodule OnticWeb.HostMetersTest do
     view = page(conn, "/instances")
     assert has_element?(view, "#instance-telemetry #instance-meters")
     look(view, "instance-meters")
-    tell(view, :here, reading())
-    assert has_element?(view, "#instance-meters [data-part=disk]", "148 / 256 GB")
+    tell(view, :here, reading(%{working: []}))
+    assert has_element?(view, "#instance-meters [data-part=disk]", "148 of 256 GB")
     refute has_element?(view, "#instance-meters-working")
+    assert has_element?(view, "#instance-meters", "No agent works here.")
   end
 
   test "a linked machine shows what its snapshot says, and an older one what it showed before",
@@ -116,12 +114,13 @@ defmodule OnticWeb.HostMetersTest do
     view = page(conn, "/workers")
     id = MachineStrip.dom_id("rail-machines", :meters, "annex")
     assert has_element?(view, "##{id} [data-part=cpu]", "54%")
+    # The sheet says the load above it.
+    refute has_element?(view, "##{id}", "× load")
 
     look(view, id)
     tell(view, "annex", reading(%{working: [agent("Planner")], more: 2}))
     assert has_element?(view, "##{id}-working a[href='/instances/annex/chat/planner']")
-    assert has_element?(view, "##{id}-working summary", "(3)")
-    assert has_element?(view, "##{id}-working", "2 more")
+    assert has_element?(view, "##{id}", "2 more on annex")
 
     Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot, Map.take(snapshot, ["host_load"])))
     view = page(conn, "/workers")
@@ -138,6 +137,14 @@ defmodule OnticWeb.HostMetersTest do
     tell(view, :here, reading(%{working: working}))
     assert has_element?(view, "#instance-meters-working", "Planner")
     refute render(view) =~ "Gardener"
+
+    assert_push_event(view, "machine:instance-meters", %{
+      whole: false,
+      columns: [%{agents: %{}} = column]
+    })
+
+    assert Map.keys(column.agents) == ["Planner"]
+    assert [_cpu, 1024] = column.hidden
   end
 
   describe "a thread's Machine section" do
@@ -176,7 +183,7 @@ defmodule OnticWeb.HostMetersTest do
 
     test "is one line while something waits, until they pick", %{conn: conn} do
       view = section(conn, true)
-      assert has_element?(view, "#thread-meters-line", "Memory 22 / 32 GB")
+      assert has_element?(view, "#thread-meters-line", "Memory 69%")
       refute has_element?(view, "#thread-meters [data-meters]")
 
       view |> element("#thread-meters-compact", "Expand") |> render_click()
@@ -189,66 +196,63 @@ defmodule OnticWeb.HostMetersTest do
       assert has_element?(view, "#thread-meters-compact", "Compact")
     end
 
-    test "says how the machine is, and names what is short in one line too", %{conn: conn} do
+    test "says how the machine is, and what is short in the compact line too", %{conn: conn} do
       view = section(conn, false)
       assert has_element?(view, "#thread-meters [data-pressure=quiet]", "Calm")
       assert has_element?(view, "#thread-meters [data-meters]")
 
-      tell(view, :here, reading(%{memory_free: @gib, memory_stall: 20.0}))
-      assert has_element?(view, "#thread-meters [data-pressure=stuck]", "High pressure")
+      {:ok, view, _html} = live_isolated(conn, Page, session: %{"waits" => false})
+      look(view, "thread-meters")
+      short = reading(%{memory_free: @gib, memory_stall: 20.0, working: [agent("Planner")]})
+      tell(view, :here, short)
+      assert has_element?(view, "#thread-meters [data-pressure=stuck]", "Work waits for memory")
+      assert has_element?(view, "#thread-meters [data-part=memory][data-tone=stuck]", "97%")
       view |> element("#thread-meters-compact", "Compact") |> render_click()
-      assert has_element?(view, "#thread-meters-line .text-stuck-ink", "Memory 31 / 32 GB")
-    end
-  end
-
-  describe "telemetry/1" do
-    defp meters(reading, load \\ nil) do
-      render_component(&Meters.telemetry/1,
-        id: "m",
-        machine: "annex",
-        here?: true,
-        reading: reading,
-        load: load
-      )
+      assert has_element?(view, "#thread-meters [data-pressure=stuck]", "Waits for memory")
+      assert has_element?(view, "#thread-meters-line a[href='/chat/planner']", "Planner")
+      refute render(view) =~ "bg-turn"
     end
 
-    test "is red with words where work waits, and never orange" do
-      hot = HostLoad.snapshot({50.0, 1.0, 1.0}, 16)
-      full = %{cpu: 0.92, memory_free: @gib, memory_stall: 20.0, swap_used: 4 * @gib}
-      html = meters(reading(full), hot)
+    test "names three agents, and all of them after a tap", %{conn: conn} do
+      {:ok, view, _html} = live_isolated(conn, Page, session: %{"waits" => false})
+      look(view, "thread-meters")
+      # The first has no thread of its own, so it opens nothing.
+      working =
+        for n <- 1..5,
+            do: agent("Agent#{n}", %{cpu: 0.5 - n / 10, slug: (n > 1 && "a#{n}") || nil})
 
-      for words <- ["92%", "16 cores · 3.12× load", "Work waits for the CPU"],
-          do: assert(text(html) =~ words)
-
-      assert text(html) =~ "Work waits for memory"
-      doc = LazyHTML.from_fragment(html)
-
-      tones =
-        for part <- ~w(cpu memory swap disk) do
-          doc |> LazyHTML.query("#m-#{part}") |> LazyHTML.attribute("data-tone") |> hd()
-        end
-
-      assert tones == ~w(stuck stuck ink quiet)
-      refute html =~ "turn"
+      tell(view, :here, reading(%{cpu: 0.9, working: working}))
+      rows = "#thread-meters-working [data-agent]"
+      assert view |> element("#thread-meters-working") |> render() =~ "Agent3"
+      refute has_element?(view, rows, "Agent4")
+      refute has_element?(view, "a[data-agent=Agent1]")
+      view |> element("#thread-meters-more", "Show 2 more") |> render_click()
+      assert has_element?(view, rows, "Agent5")
+      view |> element("#thread-meters-more", "Show 3") |> render_click()
+      refute has_element?(view, rows, "Agent5")
     end
 
-    test "has no swap row without swap, and a dash for what is unknown" do
-      html = meters(reading(%{swap_total: 0, swap_used: 0, cpu: nil}))
-      refute html =~ "Swap"
-      doc = LazyHTML.from_fragment(html)
-      assert doc |> LazyHTML.query("[data-part=cpu]") |> LazyHTML.text() =~ "–"
-      assert Enum.empty?(LazyHTML.query(doc, "#m-cpu"))
-    end
+    test "gets the columns once, then the one that runs", %{conn: conn} do
+      {:ok, view, _html} = live_isolated(conn, Page, session: %{"waits" => false})
+      look(view, "thread-meters")
+      assert_push_event(view, "machine:thread-meters", %{all: true})
+      tell(view, :here, reading(%{working: [agent("Planner")]}))
+      assert_push_event(view, "machine:thread-meters", %{all: false, names: names})
+      assert names == %{"Planner" => "Planner"}
+      tell(view, :here, reading(%{cpu: 0.6, working: [agent("Planner")]}))
 
-    test "names five agents and counts the rest" do
-      working = for n <- 1..7, do: agent("Agent#{n}", %{slug: if(n > 1, do: "a#{n}")})
-      html = meters(reading(%{working: working}))
-      assert text(html) =~ "(7)"
-      assert text(html) =~ "2 more"
-      assert html =~ "Agent5"
-      refute html =~ "Agent6"
-      # One without a thread of its own opens nothing.
-      refute html =~ "/chat/agent1"
+      assert_push_event(view, "machine:thread-meters", %{
+        all: false,
+        names: names,
+        columns: [_ | _]
+      })
+
+      assert names == %{}
+
+      # The page around it drew anew, which says nothing of the machine.
+      send(view.pid, {:waits, true})
+      render(view)
+      refute_push_event(view, "machine:thread-meters", %{}, 50)
     end
   end
 end

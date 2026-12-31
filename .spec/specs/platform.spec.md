@@ -1380,7 +1380,8 @@ decisions:
     worktrees land on, and which agents work here with the CPU and memory of
     their processes. It reads every 5 seconds while a page shows it, else once
     in every 15 seconds for the history and the linked machines, when it asks no
-    agent what it does, and never by itself in the test environment. A viewer
+    agent what it does, and never by itself in the test environment. With no
+    harness running it lists no processes. A viewer
     counts until it says it is gone, its page ends or it is silent for 75
     seconds. A linked machine that asks counts for 12 seconds, and a page that
     shows a linked machine has that one asked every 5 seconds.
