@@ -1,7 +1,7 @@
 defmodule OnticWeb.ThreadLive.CouncilRoom do
   @moduledoc false
   require Phoenix.LiveView
-  alias Ontic.Runtime
+  alias Ontic.{Activity, Runtime}
   alias OnticWeb.ThreadLive.Entries
 
   @pending_limit 256
@@ -104,4 +104,26 @@ defmodule OnticWeb.ThreadLive.CouncilRoom do
       pane
     end
   end
+
+  @doc """
+  What a pane shows of a member at work: how many steps came before the last ones, their words,
+  what it writes and what it does now. `incomplete?` says that some of it is lost.
+  """
+  def shown(%__MODULE__{} = pane) do
+    live = Entries.live(pane.state)
+
+    %{
+      incomplete?: pane.incomplete?,
+      earlier: pane.earlier,
+      steps: Enum.map(pane.calls, &Activity.words/1),
+      draft: pane.draft && pane.draft.text,
+      text: live.text,
+      # A step that runs says itself what happens now.
+      acting?: live.call != nil,
+      waiting?: live.waiting?
+    }
+  end
+
+  # A pane that a linked machine sent is ready to draw (`OnticWeb.ThreadLive.RemoteCouncil`).
+  def shown(%{} = shown), do: shown
 end

@@ -62,6 +62,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       evidence_drawer: 1,
       helper_wait: 1,
       citation_mark: 1,
+      council: 1,
+      council_drawer: 1,
+      council_room: 1,
       thought_line: 1,
       ledger_attention: 1,
       linked_helpers: 1,
@@ -143,6 +146,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteAgent,
     RemoteArtifacts,
     RemoteLines,
+    RemoteCouncil,
     RemoteMove,
     RemotePullRequests,
     RemoteTabs,
@@ -329,6 +333,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> RemoteLines.with_started(only)
       |> RemoteActivity.scoped(id || (read.session && read.session.id), only || :all)
       |> RemoteMove.with_cards(thread, only)
+      |> RemoteCouncil.with_cards(thread, only)
       |> Enum.flat_map(&json(&1, id))
 
     # A conversation that a fresh session began opens with the line that says so.
@@ -721,12 +726,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       "permission" => permission,
       # Where it is on this machine goes over a link with both domains alone, else its name.
       "cwd" => if(only == nil, do: cwd),
-      "folder" => cwd && Place.name(cwd),
+      "folder" =>
+        if(cwd && Scope.folder?(only, DiffDrawer.git_root(cwd) || cwd), do: Place.name(cwd)),
       # The agent that Edit agent opens from there, by name, or nil (req.linked_agent).
       "agent" => with(%{name: name} <- RemoteAgent.agent(thread, only), do: name),
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
-        ~w(files activity work place stop_started turn_diff) ++
+        ~w(files activity work place stop_started turn_diff councils) ++
           RemoteTabs.names() ++ files(thread, session, only),
       "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
@@ -1074,6 +1080,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # An ask to move the thread, with its card (`RemoteMove.with_cards/3`).
   def entry_json(%{type: :proposal, card: %{} = card}), do: [card]
+
+  # A council it asked, with its members (`RemoteCouncil.with_cards/3`).
+  def entry_json(%{type: :council, card: %{} = card}), do: [card]
 
   def entry_json(_entry), do: []
 
@@ -1438,6 +1447,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       newest: nil,
       # The files its newest turn edited, for Diff.
       turn_files: [],
+      # The councils whose card this page drew, by id, and the one that is open.
+      councils: %{},
+      council: nil,
       # Whether the place menu is open.
       place: false,
       ref: nil,
@@ -1752,6 +1764,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       cards: RemotePullRequests.keep(socket.assigns.remote.cards, entries)
     )
     |> put_edited(entries, where)
+    |> put_councils(entries)
     |> place_shown(entries)
   end
 
@@ -2206,6 +2219,16 @@ defmodule OnticWeb.ThreadLive.Remote do
     case socket.assigns.remote do
       %{key: ^key, activity: %{timer: _} = activity} ->
         {:noreply, socket |> put(activity: Map.delete(activity, :timer)) |> read_turn()}
+
+      _closed ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_info({:remote_council, key, id}, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, council: %{id: ^id} = council} ->
+        {:noreply, socket |> put(council: %{council | timer: nil}) |> read_council()}
 
       _closed ->
         {:noreply, socket}
@@ -3031,7 +3054,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     entries =
       for entry <- decoded(entries, remote.instance) do
-        entry = filled(entry, remote)
+        entry = entry |> filled(remote) |> seated(remote)
         if entry.id in in_blocks, do: %{entry | render_blocks: true}, else: entry
       end
 
@@ -3136,7 +3159,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       text: json["text"] || "",
       at: time(json["at"]),
       icon: if(is_binary(icon) and icon =~ ~r/\Ahero-[a-z-]+\z/, do: icon),
-      open: if(is_binary(open), do: Fleet.thread_path(instance, open))
+      open: if(is_binary(open), do: Fleet.thread_path(instance, open)),
+      council_id: if(is_binary(json["council"]), do: json["council"])
     }
   end
 
@@ -3184,6 +3208,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp decode("move", json, instance), do: RemoteMove.decode(json, instance)
+  defp decode("council", json, instance), do: RemoteCouncil.decode(json, instance)
   defp decode("shown", json, instance), do: shown(json["kind"], json, instance)
   defp decode(_type, _json, _instance), do: nil
 
@@ -3470,6 +3495,167 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def activity(socket, _params), do: put(socket, activity: nil)
+
+  ## Councils (ontic.web.threads.req.linked_council)
+
+  # How often the members at work are read while their council is open.
+  @council_ms 2_000
+
+  @doc """
+  Opens the council `?council=` names in its room, or on the answer of the member `?member=` names,
+  as on the page of its own machine.
+  """
+  @spec council(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
+  def council(%{assigns: %{remote: %{council: was} = remote}} = socket, params) do
+    id = if is_nil(params["evidence"]), do: Ontic.UUID.cast_text(params["council"]), else: :error
+
+    socket =
+      case {id, was} do
+        {:error, nil} ->
+          socket
+
+        {:error, _open} ->
+          close_council(socket)
+
+        {{:ok, id}, %{id: id}} ->
+          put(socket, council: %{was | seat: params["member"]})
+
+        {{:ok, id}, _none} ->
+          fresh = %{
+            id: id,
+            seat: params["member"],
+            members: remote.councils[id][:members] || [],
+            state: :loading,
+            error: nil,
+            panes: %{},
+            answers: %{},
+            timer: nil
+          }
+
+          socket
+          |> close_council()
+          |> put(council: fresh, usage: false, tab: nil, info: false)
+          |> read_council()
+      end
+
+    socket |> read_answers() |> light_seat(was)
+  end
+
+  defp close_council(%{assigns: %{remote: %{council: council}}} = socket) do
+    if council && council.timer, do: Process.cancel_timer(council.timer)
+    put(socket, council: nil)
+  end
+
+  defp read_council(%{assigns: %{remote: %{council: %{id: id}} = remote}} = socket) do
+    %{instance: instance, slug: slug, key: key} = remote
+
+    if connected?(socket),
+      do:
+        start_async(socket, {:remote, :council, {key, id}}, fn ->
+          Fleet.read_thread(instance, slug, ["councils", id])
+        end),
+      else: socket
+  end
+
+  defp put_council(socket, {:ok, {:ok, json}}) do
+    %{council: council, instance: instance} = socket.assigns.remote
+
+    case RemoteCouncil.decode(json, instance) do
+      nil ->
+        put(socket,
+          council: %{council | state: :error, error: "This council's members are gone."}
+        )
+
+      %{members: members} ->
+        panes = RemoteCouncil.panes(json)
+        now = %{council | state: :ok, error: nil, members: members, panes: panes}
+        socket |> put(council: now) |> read_council_later() |> read_answers()
+    end
+  end
+
+  # What the page has stays, and is read again while a member works.
+  defp put_council(socket, failed) do
+    %{council: council, instance: instance} = socket.assigns.remote
+    now = %{council | state: :error, error: council_refused(failed, instance)}
+    socket |> put(council: now) |> read_council_later()
+  end
+
+  defp council_refused({:ok, {:error, :not_found}}, instance),
+    do: "This council is not in the thread any more, or #{instance} does not share it."
+
+  defp council_refused({:ok, {:error, reason}}, instance), do: act_words(reason, instance)
+  defp council_refused(failed, instance), do: refused(failed, instance)
+
+  defp read_council_later(%{assigns: %{remote: %{council: council} = remote}} = socket) do
+    if Enum.any?(council.members, &(&1.outcome == :running)) do
+      timer = Process.send_after(self(), {:remote_council, remote.key, council.id}, @council_ms)
+      put(socket, council: %{council | timer: timer})
+    else
+      socket
+    end
+  end
+
+  # The room reads what each said, the drawer that of the member it shows, each once a visit.
+  defp read_answers(%{assigns: %{remote: %{council: %{} = council}}} = socket) do
+    shown = if council.seat, do: List.wrap(seat(council)), else: council.members
+
+    Enum.reduce(shown, socket, fn member, socket ->
+      read? = member.outcome == :answered and not is_map_key(council.answers, member.id)
+      if read? and connected?(socket), do: read_answer(socket, member.id), else: socket
+    end)
+  end
+
+  defp read_answers(socket), do: socket
+
+  defp read_answer(%{assigns: %{remote: %{council: %{id: id}} = remote}} = socket, member) do
+    %{instance: instance, slug: slug, key: key} = remote
+
+    socket
+    |> put_answer(member, :loading)
+    |> start_async({:remote, :council_answer, {key, id, member}}, fn ->
+      with {:ok, json} <- Fleet.read_thread(instance, slug, ["councils", id, "answers", member]),
+           do: {:ok, RemoteCouncil.answer(json, member, instance)}
+    end)
+  end
+
+  defp put_answer(%{assigns: %{remote: %{council: council}}} = socket, member, answer),
+    do: put(socket, council: %{council | answers: Map.put(council.answers, member, answer)})
+
+  defp seat(%{members: members, seat: id}),
+    do: Enum.find(members, List.first(members), &(&1.id == id))
+
+  # The row of the member whose answer is open is lit in the council's card.
+  defp light_seat(%{assigns: %{remote: %{councils: cards, council: now}}} = socket, was) do
+    ids = for %{id: id} <- [was, now], uniq: true, do: id
+
+    Enum.reduce(ids, socket, fn id, socket ->
+      with %{} = card <- cards[id],
+           %{open: open} = drawn when open != card.open <- seated(card, socket.assigns.remote) do
+        socket |> put(councils: Map.put(cards, id, drawn)) |> redraw(drawn)
+      else
+        _same -> socket
+      end
+    end)
+  end
+
+  defp seated(%{type: :council, council_id: id} = card, remote) do
+    open = with %{id: ^id, seat: "" <> _} = council <- remote.council, do: seat(council)[:id]
+    %{card | open: if(is_binary(open), do: open)}
+  end
+
+  # The line of a council that answered opens its room.
+  defp seated(%{type: :system, council_id: "" <> _ = id} = line, remote),
+    do: %{line | open: council_path(remote, id, nil)}
+
+  defp seated(entry, _remote), do: entry
+
+  defp put_councils(%{assigns: %{remote: %{councils: cards}}} = socket, entries) do
+    new = for %{type: :council, council_id: id} = card <- entries, into: %{}, do: {id, card}
+    if new == %{}, do: socket, else: put(socket, councils: Map.merge(cards, new))
+  end
+
+  defp council_path(remote, id, nil), do: page_path(remote, council: id)
+  defp council_path(remote, id, member), do: page_path(remote, council: id, member: member)
 
   defp read_turn(%{assigns: %{remote: %{activity: %{asked: asked}} = remote}} = socket) do
     %{instance: instance, slug: slug, key: key} = remote
@@ -3853,6 +4039,29 @@ defmodule OnticWeb.ThreadLive.Remote do
         {:noreply, socket}
     end
   end
+
+  def handle_event(
+        "council_member",
+        %{"member" => member},
+        %{assigns: %{remote: %{council: %{id: id}} = remote}} = socket
+      )
+      when is_binary(member),
+      do: {:noreply, push_patch(socket, to: council_path(remote, id, member))}
+
+  def handle_event("council_member", _params, socket), do: {:noreply, socket}
+
+  def handle_event(
+        "council_retry",
+        %{"member" => id},
+        %{assigns: %{remote: %{council: %{answers: answers}}}} = socket
+      )
+      when is_map_key(answers, id),
+      do: {:noreply, read_answer(socket, id)}
+
+  def handle_event("council_retry", _params, %{assigns: %{remote: %{council: %{}}}} = socket),
+    do: {:noreply, read_council(socket)}
+
+  def handle_event("council_retry", _params, socket), do: {:noreply, socket}
 
   def handle_event("open_diff_turn", %{"files" => files}, socket) do
     if takes?(socket, "diff"),
@@ -4453,6 +4662,24 @@ defmodule OnticWeb.ThreadLive.Remote do
          end}
 
       _left ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async({:remote, :council, {key, id}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, council: %{id: ^id}} -> {:noreply, put_council(socket, result)}
+      _closed -> {:noreply, socket}
+    end
+  end
+
+  def handle_async({:remote, :council_answer, {key, id, member}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, council: %{id: ^id}} ->
+        answer = with {:ok, {:ok, answer}} <- result, do: answer, else: (_ -> {:failed, %{}})
+        {:noreply, put_answer(socket, member, answer)}
+
+      _closed ->
         {:noreply, socket}
     end
   end
@@ -5307,6 +5534,11 @@ defmodule OnticWeb.ThreadLive.Remote do
           remote={@remote}
           links={OnticWeb.Entities.linked(@remote.instance)}
         />
+        <.remote_council
+          :if={@remote.council}
+          remote={@remote}
+          links={OnticWeb.Entities.linked(@remote.instance)}
+        />
         <TicketComponents.ticket_drawer :if={@ticket} drawer={@ticket} focus={@domain_focus} />
         <.remote_tab :if={@remote.tab && @remote.tab.name != "artifacts"} remote={@remote} />
         <.live_component
@@ -5573,10 +5805,15 @@ defmodule OnticWeb.ThreadLive.Remote do
                     thread={@voice}
                   />
                   <ObjectComponents.move_card :if={entry.type == :proposal} entry={entry} />
+                  <.council
+                    :if={entry.type == :council}
+                    entry={entry}
+                    href={&council_path(@remote, entry.council_id, &1)}
+                  />
                   <.waiting :if={waits?(entry)} entry={entry} thread={@voice} />
                   <.entry
                     :if={
-                      entry.type not in [:remote_run, :pull_request, :not_shown, :proposal] and
+                      entry.type not in ~w(remote_run pull_request not_shown proposal council)a and
                         not waits?(entry)
                     }
                     entry={entry}
@@ -6316,6 +6553,76 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp page_path(remote, query) do
     Fleet.thread_path(remote.instance, remote.slug) <> "?" <> URI.encode_query(query)
+  end
+
+  attr :remote, :map, required: true
+  attr :links, :map, required: true
+
+  # Before its members are here, and when they did not come.
+  defp remote_council(%{remote: %{council: %{members: []}}} = assigns) do
+    ~H"""
+    <.sheet
+      id="council-room"
+      close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
+      desk={:drawer}
+      detents={[:large]}
+      pad={false}
+      role="dialog"
+      aria-label="Council"
+    >
+      <div class="p-4">
+        <p
+          :if={!@remote.council.error}
+          id="council-loading"
+          role="status"
+          class="flex items-center gap-2 text-graphite"
+        >
+          <.spinner /> Loading the council
+        </p>
+        <.failure :if={@remote.council.error} id="council-failure" failure={%{}} linked>
+          {@remote.council.error}
+          <:retry>
+            <.button size="sm" type="button" phx-click="council_retry">Retry</.button>
+          </:retry>
+        </.failure>
+      </div>
+    </.sheet>
+    """
+  end
+
+  defp remote_council(%{remote: %{council: council}} = assigns) do
+    member = seat(council)
+
+    facts =
+      for {_id, %{facts: facts}} <- council.answers,
+          reduce: %{},
+          do: (all -> Map.merge(all, facts))
+
+    assigns =
+      assign(assigns,
+        council: Map.merge(council, %{topic: member.topic, member: member}),
+        facts: facts,
+        close: Fleet.thread_path(assigns.remote.instance, assigns.remote.slug)
+      )
+
+    ~H"""
+    <.council_room
+      :if={!@council.seat}
+      council={@council}
+      facts={@facts}
+      tickets={%{}}
+      links={@links}
+      close={@close}
+    />
+    <.council_drawer
+      :if={@council.seat}
+      council={@council}
+      answer={@council.answers[@council.member.id]}
+      facts={@facts}
+      links={@links}
+      close={@close}
+    />
+    """
   end
 
   attr :remote, :map, required: true

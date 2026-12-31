@@ -1226,7 +1226,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, "#evidence-drawer #inspector-tabs", "Context")
     # What an older Ontic does not send is named with what that machine needs.
     line =
-      "To see subagent transcripts, helpers and the turn's diff here, annex needs a newer Ontic."
+      "To see subagent transcripts, council rooms, helpers and the turn's diff here, annex needs a newer Ontic."
 
     assert has_element?(view, "#activity-elsewhere", line)
     refute has_element?(view, "#linked-helpers")

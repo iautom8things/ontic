@@ -117,6 +117,8 @@ defmodule OnticWeb.Peer.Scope do
     {ChildController, :create} => :thread,
     {ChildController, :show} => :thread,
     {ThreadTabsController, :ledger} => :thread,
+    {ThreadTabsController, :council} => :thread,
+    {ThreadTabsController, :council_answer} => :thread,
     {ThreadTabsController, :context} => :thread,
     {ThreadFilesController, :marks} => :thread,
     {ThreadFilesController, :artifacts} => :thread,

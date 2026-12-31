@@ -18,6 +18,7 @@ defmodule OnticWeb.ThreadComponents do
 
   alias Ontic.Activity
   alias Ontic.Agents.Presence
+  alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Harness.Models
   alias Ontic.Runtime.{Launch, Profiles}
   alias Ontic.Stamp
@@ -36,7 +37,7 @@ defmodule OnticWeb.ThreadComponents do
     ShellComponents
   }
 
-  alias OnticWeb.ThreadLive.{Entries, Thread}
+  alias OnticWeb.ThreadLive.{CouncilRoom, Entries, Thread}
 
   ## Header
 
@@ -4064,7 +4065,7 @@ defmodule OnticWeb.ThreadComponents do
           patch={@entry.open}
           class="font-semibold text-ink underline underline-offset-2"
         >
-          Open its thread
+          {if @entry[:council_id], do: "Open Council Room", else: "Open its thread"}
         </.link>
       </span>
     </p>
@@ -6193,8 +6194,13 @@ defmodule OnticWeb.ThreadComponents do
               steps={@run.plan}
             />
             <%!-- What the link does not carry (ontic.web.threads.req.linked_header). --%>
-            <p :if={@remote} id="activity-elsewhere" class="order-last text-caption text-graphite">
-              {elsewhere(@remote, @subagent_href, @asked)}
+            <% missing = if @remote, do: missing(@remote, @subagent_href, @asked), else: [] %>
+            <p
+              :if={missing != []}
+              id="activity-elsewhere"
+              class="order-last text-caption text-graphite"
+            >
+              {elsewhere(@remote, missing)}
             </p>
             <OnticWeb.Components.ThreadTrustComponents.linked_started
               :if={@remote[:started]}
@@ -7481,23 +7487,21 @@ defmodule OnticWeb.ThreadComponents do
 
   def call_duration(_call), do: nil
 
-  # What a linked machine keeps to itself, and what one on an older Ontic does not send yet.
-  defp elsewhere(%{instance: instance} = remote, work, helpers) do
-    missing =
-      [
-        !work && "subagent transcripts",
-        !helpers && "helpers",
-        "turn_diff" not in (remote.thread[:takes] || []) && "the turn's diff"
-      ]
-      |> Enum.filter(& &1)
+  # What a linked machine on an older Ontic does not send.
+  defp missing(remote, work, helpers) do
+    takes = remote.thread[:takes] || []
 
-    "Council rooms show on #{instance}." <>
-      if(missing != [],
-        do:
-          " To see #{and_list(missing)} here, #{instance} needs a newer Ontic. Update it there.",
-        else: ""
-      )
+    [
+      !work && "subagent transcripts",
+      "councils" not in takes && "council rooms",
+      !helpers && "helpers",
+      "turn_diff" not in takes && "the turn's diff"
+    ]
+    |> Enum.filter(& &1)
   end
+
+  defp elsewhere(%{instance: instance}, missing),
+    do: "To see #{and_list(missing)} here, #{instance} needs a newer Ontic. Update it there."
 
   @doc """
   While a helper runs, its parent's work row: what the thread waits on, opening the helper's
@@ -7608,7 +7612,7 @@ defmodule OnticWeb.ThreadComponents do
         <div :for={helper <- @helpers} class="flex min-w-0 items-center gap-1 max-desk:gap-2">
           <.link
             id={"linked-helper-" <> helper.id}
-            navigate={Ontic.Fleet.Remote.thread_path(@instance, helper.id)}
+            navigate={Fleet.thread_path(@instance, helper.id)}
             class="flex min-h-(--o-hit) min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-2 text-meta hover:bg-hover"
           >
             <span class="grid min-w-0 flex-1 grid-cols-1">
@@ -7803,6 +7807,7 @@ defmodule OnticWeb.ThreadComponents do
         :if={m.failure}
         id={"seat-" <> m.id <> "-failure"}
         failure={m.failure}
+        linked={m[:linked] != nil}
         class="px-3 pb-2"
       >{m.why}</.failure><p
         :if={m.why && !m.failure}
@@ -7975,7 +7980,8 @@ defmodule OnticWeb.ThreadComponents do
           id="council-drawer-open"
           intent={:secondary}
           size="sm"
-          patch={Ontic.Helpers.thread_path(@member.id)}
+          patch={if !@member[:linked], do: Ontic.Helpers.thread_path(@member.id)}
+          navigate={if @member[:linked], do: Fleet.thread_path(@member.linked, @member.id)}
         >
           Open thread
         </.button>
@@ -8133,7 +8139,8 @@ defmodule OnticWeb.ThreadComponents do
         </div>
         <p :if={@member.role} class="truncate text-meta text-graphite">{@member.label}</p>
         <.link
-          patch={Ontic.Helpers.thread_path(@member.id)}
+          patch={if !@member[:linked], do: Ontic.Helpers.thread_path(@member.id)}
+          navigate={if @member[:linked], do: Fleet.thread_path(@member.linked, @member.id)}
           class="inline-flex min-h-(--o-hit) items-center text-meta font-semibold text-ink underline underline-offset-2"
         >
           Open thread
@@ -8172,7 +8179,11 @@ defmodule OnticWeb.ThreadComponents do
               suffix={"-" <> @member.id}
             />
           <% @member.failure -> %>
-            <.failure id={"pane-failure-" <> @member.id} failure={@member.failure}>
+            <.failure
+              id={"pane-failure-" <> @member.id}
+              failure={@member.failure}
+              linked={@member[:linked] != nil}
+            >
               {@member.why}
             </.failure>
           <% @member.outcome == :ended -> %>
@@ -8182,26 +8193,26 @@ defmodule OnticWeb.ThreadComponents do
               {Presence.word(@member.presence)}
             </ShellComponents.lamp>
           <% @pane -> %>
-            <p :if={@pane.incomplete?} class="text-meta text-graphite">
+            <% pane = CouncilRoom.shown(@pane) %>
+            <p :if={pane.incomplete?} class="text-meta text-graphite">
               Some earlier activity is unavailable.
             </p>
-            <p :if={@pane.earlier > 0} class="text-meta text-graphite">
-              {@pane.earlier} earlier {if @pane.earlier == 1, do: "step", else: "steps"}
+            <p :if={pane.earlier > 0} class="text-meta text-graphite">
+              {pane.earlier} earlier {if pane.earlier == 1, do: "step", else: "steps"}
             </p>
-            <p :for={call <- @pane.calls} class="text-meta text-graphite">
-              {Activity.words(call)}
+            <p :for={words <- pane.steps} class="text-meta text-graphite">
+              {words}
             </p>
-            <p :if={@pane.draft} class="mt-2 whitespace-pre-wrap text-body text-ink">
-              {@pane.draft.text}
+            <p :if={pane.draft} class="mt-2 whitespace-pre-wrap text-body text-ink">
+              {pane.draft}
             </p>
-            <% live = Entries.live(@pane.state) %>
-            <% waiting = live.waiting? or @member.presence == :waiting %>
+            <% waiting = pane.waiting? or @member.presence == :waiting %>
             <ShellComponents.lamp
-              :if={waiting or is_nil(live.call)}
+              :if={waiting or not pane.acting?}
               kind={if waiting, do: "turn", else: "live"}
               variant={:text}
             >
-              {if waiting, do: Presence.word(:waiting), else: live.text}
+              {if waiting, do: Presence.word(:waiting), else: pane.text}
             </ShellComponents.lamp>
           <% true -> %>
             <.spinner />
@@ -8244,7 +8255,11 @@ defmodule OnticWeb.ThreadComponents do
     assigns = assign(assigns, :failure, failure)
 
     ~H"""
-    <.failure id={"council-answer-failure" <> @suffix} failure={@failure}>
+    <.failure
+      id={"council-answer-failure" <> @suffix}
+      failure={@failure}
+      linked={@member[:linked] != nil}
+    >
       Could not read this answer.
       <:retry>
         <.button size="sm" type="button" phx-click="council_retry" phx-value-member={@member.id}>

@@ -474,6 +474,56 @@ defmodule Ontic.Night.Seed do
     Repo.update_all(turn, set: [cited_refs: [cited.ref]])
   end
 
+  # A thread that asked a council of three: two answered and one crashed.
+  def council!(project, title, root) do
+    id = Ecto.UUID.generate()
+    topic = "which pump to buy"
+    output = Jason.encode!(%{council_id: id, topic: topic})
+    calls = [{"mcp__ontic__helpers_council", %{"topic" => topic}, output}]
+    turns = [{"Which pump do we buy?", "I asked three of them."}]
+    thread = past!(project, title, 0, turns, root, calls: calls)
+    parent = Repo.get_by!(Session, thread_id: thread.id)
+    home = parent.pointer["home"]
+    now = DateTime.utc_now()
+
+    for {{role, said}, n} <-
+          Enum.with_index(
+            [
+              {"Price", "Buy the **small** one. It costs half."},
+              {"Upkeep", "Buy the **large** one. It runs ten years."},
+              {"Noise", nil}
+            ],
+            1
+          ) do
+      own = Ecto.UUID.generate()
+      path = Path.join([home, "projects", "night", own <> ".jsonl"])
+      stamp = DateTime.to_iso8601(now)
+      lines = List.flatten([prompt("Which pump?", stamp), said("m-#{own}", said || "", stamp)])
+      File.write!(path, Enum.map_join(lines, &(Jason.encode!(&1) <> "\n")))
+
+      Ontic.ToolsHelpers.session!(Agents.get(parent.agent_id), %{
+        kind: :helper,
+        parent_session_id: parent.id,
+        project_id: parent.project_id,
+        domain: parent.domain,
+        harness: :claude,
+        profile: parent.profile,
+        model: parent.model,
+        status: :ended,
+        end_reason: if(said, do: :finished, else: :crashed),
+        council_id: id,
+        council_topic: topic,
+        council_role: role,
+        council_position: n,
+        council_outcome: if(said, do: :answered, else: :ended),
+        harness_session_id: own,
+        pointer: %{"harness" => "claude", "home" => home, "id" => own, "store" => path},
+        started_at: now,
+        ended_at: now
+      })
+    end
+  end
+
   # A decision of the project that says `value`.
   def fact!(project, name, value) do
     {:ok, node} =
@@ -912,6 +962,7 @@ else
 
   Seed.live!(payments, "Restore test of the backup", "Restore the backup and compare the rows.")
   Seed.rests_on!(payments, "Opening hours of the shop", root)
+  Seed.council!(payments, "A pump for the depot", root)
   Seed.live!(payments, "Tide table for May", "Compare the tables. Think until I say stop.")
 end
 
