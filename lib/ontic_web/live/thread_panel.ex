@@ -722,6 +722,11 @@ defmodule OnticWeb.ThreadPanel do
             </.button>
           </footer>
         </div>
+        <.live_component
+          module={OnticWeb.UpdateButton}
+          id={OnticWeb.UpdateButton.id(:bench)}
+          place={:bench}
+        />
       </.sheet>
       <button
         :if={@under}

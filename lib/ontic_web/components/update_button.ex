@@ -7,15 +7,19 @@ defmodule OnticWeb.UpdateButton do
   failed or is out of reach, and leaves once all run the build. The arrow beside it opens what
   is new, the machines and the changed release files.
 
-  It has one fixed `place` in the page's own layout, so it lies on nothing and nothing moves it:
-  `:rail`, a row of the desk rail between the threads and Projects, and `:phone`, a row on the
-  phone's tab bar. Both are on the page, and the width shows one.
+  Each `place` is a row of the page's own layout, so it lies on nothing and nothing moves it:
+  `:bench`, the foot of a thread's workbench, `:rail`, the last row of the desk rail, under
+  Projects, and `:phone`, a row on the phone's tab bar. A page holds all it has room for and
+  app.css shows one: on the desk the workbench's while that stands beside the text or fills the
+  screen, else the rail's. No script decides it, so the first paint is right.
   """
   use OnticWeb, :live_component
 
   alias Ontic.Updates.Everywhere
 
-  @places [rail: "shell-update", phone: "phone-shell-update"]
+  @places [rail: "shell-update", bench: "bench-shell-update", phone: "phone-shell-update"]
+  # What the ids inside it start with.
+  @prefixes %{rail: "update", bench: "bench-update", phone: "phone-update"}
   # How long All on <version> stays once a page shows it.
   @said to_timeout(second: 6)
   @words %{
@@ -35,10 +39,10 @@ defmodule OnticWeb.UpdateButton do
   @owner [:by_hand | @again]
 
   @doc "The component's id in `place`."
-  @spec id(:rail | :phone) :: String.t()
+  @spec id(:rail | :bench | :phone) :: String.t()
   def id(place), do: Keyword.fetch!(@places, place)
 
-  @doc "Puts a new state in the button of the calling page."
+  @doc "Puts a new state in the button of the calling page. A place it does not have hears nothing."
   @spec put(Everywhere.t()) :: :ok
   def put(state) do
     for {_place, id} <- @places, do: send_update(__MODULE__, id: id, update: state)
@@ -115,10 +119,10 @@ defmodule OnticWeb.UpdateButton do
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    assigns = assign(assigns, p: if(assigns.place == :rail, do: "update", else: "phone-update"))
+    assigns = assign(assigns, p: @prefixes[assigns.place], phone?: assigns.place == :phone)
 
     ~H"""
-    <div id={@id} class="contents">
+    <div id={@id} class={if @phone?, do: "contents", else: "shrink-0"}>
       <div
         :if={@update.show}
         id={@p <> "-button"}
@@ -126,9 +130,9 @@ defmodule OnticWeb.UpdateButton do
         data-show={@update.show}
         class={[
           "flex overflow-hidden",
-          if(@place == :rail,
-            do: "relative mx-2.5 my-2 shrink-0 flex-wrap rounded-lg",
-            else: "fixed inset-x-0 bottom-on-tabbar layer-header h-(--o-update-row) desk:hidden"
+          if(@phone?,
+            do: "fixed inset-x-0 bottom-on-tabbar layer-header h-(--o-update-row) desk:hidden",
+            else: "relative mx-2.5 my-2 flex-wrap rounded-lg"
           ),
           "text-body-sm font-semibold [:root[data-update-tap=connecting]_&]:brightness-75",
           if(needs_you?(@update),
@@ -193,7 +197,7 @@ defmodule OnticWeb.UpdateButton do
               :if={names = away(@update)}
               class={[
                 "text-caption font-medium",
-                if(@place == :rail, do: "line-clamp-3 wrap-anywhere", else: "truncate")
+                if(@phone?, do: "truncate", else: "line-clamp-3 wrap-anywhere")
               ]}
             >
               {names}
@@ -211,7 +215,7 @@ defmodule OnticWeb.UpdateButton do
           data-drawn={drawn(@update)}
           class={[
             "relative min-h-(--o-hit) shrink-0 cursor-pointer border-current/25 px-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-9",
-            if(@place == :rail, do: "order-last w-full border-t", else: "border-l")
+            if(@phone?, do: "border-l", else: "order-last w-full border-t")
           ]}
         >
           Now
@@ -227,7 +231,7 @@ defmodule OnticWeb.UpdateButton do
           data-drawn={drawn(@update)}
           class={[
             "relative min-h-(--o-hit) shrink-0 cursor-pointer border-current/25 px-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-9",
-            if(@place == :rail, do: "order-last w-full border-t", else: "border-l")
+            if(@phone?, do: "border-l", else: "order-last w-full border-t")
           ]}
         >
           {if stands?(@update, [:asks]), do: "Update", else: "Retry"}

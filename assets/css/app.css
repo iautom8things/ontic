@@ -4352,6 +4352,73 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* The desk has one Update button (ontic.web.shell.req.update_button): at the workbench's foot while
+   that stands beside the text or fills the screen, else at the sidebar's. Both are on the page.
+   Until the .Workbench hook has said how much room there is, a length that is nothing or more
+   than any height picks one, as it does for the workbench itself. */
+#bench-shell-update {
+  display: none;
+}
+
+@media (width >= 47.5625rem) {
+  :root:not([data-side]) {
+    &:not([data-room]) {
+      #shell:has(~ #page-overlays .o-workbench[data-state="open"]:not([data-under])) #shell-update {
+        max-height: clamp(0px, (var(--o-layout-drawer) - 1px - var(--o-wb-left)) * 9999, 100vh);
+        overflow: hidden;
+      }
+
+      .o-workbench[data-state="open"]:not([data-under]) > #bench-shell-update {
+        display: block;
+        max-height: clamp(0px, (var(--o-wb-left) - var(--o-layout-drawer) + 1px) * 9999, 100vh);
+        overflow: hidden;
+      }
+    }
+
+    &:is([data-room="one"], [data-room="both"]) {
+      #shell:has(~ #page-overlays .o-workbench[data-state="open"]:not([data-under])) #shell-update {
+        display: none;
+      }
+
+      .o-workbench[data-state="open"]:not([data-under]) > #bench-shell-update {
+        display: block;
+      }
+    }
+
+    #shell:has(~ #page-overlays .o-workbench[data-fullscreen="true"]) #shell-update {
+      display: none;
+    }
+
+    .o-workbench[data-fullscreen="true"] > #bench-shell-update {
+      display: block;
+    }
+  }
+}
+
+/* Jump to a turn takes the workbench's place then. */
+@media (min-width: 80rem) {
+  :root[data-turn-index] {
+    #shell-update {
+      display: block !important;
+    }
+
+    #bench-shell-update {
+      display: none !important;
+    }
+  }
+}
+
+.o-workbench[data-fullscreen="true"] #bench-update-button {
+  margin-inline: auto;
+  width: calc(100% - var(--spacing) * 5);
+  max-width: calc(var(--spacing) * 180);
+}
+
+/* It opens inside the workbench, which can be narrower than it. */
+#bench-update-sheet {
+  max-width: calc(100% - var(--spacing) * 5);
+}
+
 /* A marker's edge while its card is open. The button in it carries the ink bar. */
 [data-marker]:has(> [aria-current=true]) {
   border-color: var(--o-edge);
