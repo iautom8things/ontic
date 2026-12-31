@@ -70,7 +70,7 @@ defmodule OnticWeb.Peer.ThreadTabsController do
 
   def compaction(conn, %{"id" => id} = params) do
     with_thread(conn, params, fn thread ->
-      case RemoteThread.compaction_json(thread, id, Scope.one(conn)) do
+      case RemoteThread.compaction_json(thread, id, Scope.reach(conn)) do
         nil -> refuse(conn, 404, "The thread keeps no such summary.")
         json -> json(conn, json)
       end

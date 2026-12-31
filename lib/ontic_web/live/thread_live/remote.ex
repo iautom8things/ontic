@@ -262,8 +262,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     only = opts[:only]
     opened? = opts[:opened] == true
     {window, upto} = decode_cursor(opts[:after] || opts[:before])
-    asked = opts[:turn] || opts[:at]
-    window = around(thread, id, asked, only, opened?) || window
+
+    # A link that gets no steps of an opened thread gets no marks, so there no number names a turn.
+    asked =
+      if not opened? or match?({:opened, _only}, opts[:reach]), do: opts[:turn] || opts[:at]
+
+    window = around(thread, id, asked, reach(only, opened?)) || window
     {window, read, entries} = drawn(thread, id, window, only, opened?)
     upto = min(upto || length(entries), length(entries))
     # What a page around a turn or after one holds is all of it, for no cursor names the rest.
@@ -354,12 +358,18 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  # The window around the owner's turn `n`, counted as the marks count for this link. An opened
-  # thread sends no marks, so there no number names a turn.
-  defp around(thread, id, n, only, false) when is_integer(n) and n >= 0 do
+  # The window around the owner's turn `n`, counted as the marks count for this link.
+  defp around(thread, id, n, reach) when is_integer(n) and n >= 0 do
     newest = session(thread, id)
 
-    case Marks.page(thread, newest, n, 1, if(only, do: [only], else: :all)) do
+    domains =
+      case reach do
+        nil -> :all
+        {:opened, _only} -> reach
+        only -> [only]
+      end
+
+    case Marks.page(thread, newest, n, 1, domains) do
       %{marks: [%{current?: true, place: place}]} -> {:turn, place}
       %{marks: [%{conversation: id, place: place}]} -> {:session, id, {:turn, place}}
       _none -> nil
@@ -367,10 +377,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # A turn of a conversation that the pages for this link lead to, and of no other.
-  defp around(thread, id, {seq, session_id}, only, false) do
+  defp around(thread, id, {seq, session_id}, reach) do
+    {only, opened?} = split(reach)
     newest = session(thread, id)
     sessions = Thread.resume_sessions(newest)
-    {told, _all?} = earlier(thread, sessions, newest, only)
+    {told, _all?} = earlier(thread, sessions, newest, only, opened?)
     now = Thread.store_chain(sessions)
     session_id = session_id || List.first(now)
 
@@ -381,7 +392,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  defp around(_thread, _id, _n, _only, _opened?), do: nil
+  defp around(_thread, _id, _n, _reach), do: nil
 
   defp place({:session, _id, at}), do: place(at)
   defp place({way, _at} = place) when way in [:turn, :after], do: place
@@ -402,7 +413,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> SentCalls.for_link(Enum.uniq(read.store ++ List.wrap(id)), only)
       |> RemoteActivity.scoped(id || (read.session && read.session.id), only || :all)
       |> RemoteMove.with_cards(thread, only)
-      |> RemoteHolds.with_cards(thread, only)
+      |> RemoteHolds.with_cards(thread, reach(only, opened?))
       |> RemoteCouncil.with_cards(thread, only)
       |> Enum.flat_map(&json(&1, id))
 
@@ -482,6 +493,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     {earlier, _all?} = earlier(thread, Thread.resume_sessions(newest), newest, only, opened?)
     Stream.concat(List.wrap(newest), Stream.map(earlier, &Thread.session(hd(&1))))
   end
+
+  defp reach(only, true), do: {:opened, only}
+  defp reach(only, false), do: only
 
   defp split({:opened, only}), do: {only, true}
   defp split(only), do: {only, false}
@@ -951,7 +965,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def opened_json("page", page, files, shares) do
     page
-    |> Map.take(if(shares == :full, do: ~w(thought plan) ++ @opened_page, else: @opened_page))
+    |> Map.take(
+      if(shares == :full, do: ~w(thought plan newer turn) ++ @opened_page, else: @opened_page)
+    )
     |> opened_status()
     |> Map.merge(opened_entries(page, files, shares))
     |> Map.merge(%{
@@ -1001,6 +1017,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   defp opened_fields("run", shares), do: @opened_entry["run"] ++ @opened_run[shares]
+
+  defp opened_fields("held", :full), do: ~w(id type at item new)
+  defp opened_fields("compact", :full), do: ~w(id type at pre_tokens post_tokens summary)
 
   defp opened_fields("council", shares) when shares != :messages,
     do: ~w(id type at council topic members)

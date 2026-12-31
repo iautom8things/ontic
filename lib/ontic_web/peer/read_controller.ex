@@ -982,13 +982,14 @@ defmodule OnticWeb.Peer.ReadController do
   @doc """
   `holds`, waiting or settled, by their id, as the snapshot gives a link for `one` domain, or for
   both with nil, what waits here. A settled one says how it ended too. One that the link may not
-  see is left out. With `shared` go those of a project that the owner opened to the link too.
+  see is left out. In an opened thread (`Scope.reach/1`) go those of the opened project too.
   """
-  @spec holds_json([Hold.t()], Scope.domain() | nil, Shared.t() | nil) :: %{String.t() => map()}
-  def holds_json(holds, one, shared \\ nil)
-  def holds_json([], _one, _shared), do: %{}
+  @spec holds_json([Hold.t()], Scope.reach()) :: %{String.t() => map()}
+  def holds_json([], _reach), do: %{}
+  def holds_json(holds, {:opened, one}), do: holds_json(holds, one, Shared.with_link(one))
+  def holds_json(holds, one), do: holds_json(holds, one, nil)
 
-  def holds_json(holds, one, shared) do
+  defp holds_json(holds, one, shared) do
     rows = Attention.rows_of(holds)
     lookup = DomainFocus.lookup(sessions: DomainFocus.row_sessions(rows))
 
