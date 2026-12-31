@@ -15,6 +15,9 @@ defmodule Mix.Tasks.Ontic.Lint.Tests do
     * No precommit test file mutates global app env with
       `Application.put_env(:ontic, ...)` or `Application.delete_env(:ontic, ...)`;
       tests use `Ontic.TestEnv.put/2` (or `put_env/2`).
+    * An `async: true` test on `ExUnit.Case` that calls `Ontic.TestEnv.put/2` also calls
+      `Ontic.TestEnv.mark_async/0`. Without it the value is there for every test that runs at
+      that moment. `Ontic.DataCase` and `OnticWeb.ConnCase` do it themselves.
     * No `async: true` test calls global `Ontic.DataCase.stop_sessions/0`
       (use `stop_sessions_for(owner)`).
     * No precommit test calls `Process.sleep/1` or `:timer.sleep/1`.
@@ -160,6 +163,7 @@ defmodule Mix.Tasks.Ontic.Lint.Tests do
     |> check_tag(info)
     |> check_sync_reason(info)
     |> check_app_env(info)
+    |> check_marked(info)
     |> check_async_stop_sessions(info)
     |> check_sleep(info)
     |> check_cli_forks(info)
@@ -192,6 +196,22 @@ defmodule Mix.Tasks.Ontic.Lint.Tests do
 
     acc ++ hits
   end
+
+  defp check_marked(acc, %{file: file, text: text, async?: true, code_lines: lines}) do
+    # FleetStub.use_stub! marks the test too.
+    marked? = text =~ ~r/mark_async|use_stub!/ or not (text =~ ~r/^  use ExUnit\.Case\b/m)
+
+    hits =
+      for {line, n} <- lines,
+          not marked?,
+          line =~ ~r/TestEnv\.(?:put|delete)\(/,
+          do:
+            "#{file}:#{n}: changes config for every test that runs at that moment; call Ontic.TestEnv.mark_async/0 first"
+
+    acc ++ hits
+  end
+
+  defp check_marked(acc, _info), do: acc
 
   defp check_async_stop_sessions(acc, %{async?: false}), do: acc
 

@@ -10,6 +10,7 @@ defmodule OnticWeb.Peer.SnapshotNewsTest do
   alias OnticWeb.Peer.SnapshotNews
 
   setup do
+    Ontic.TestEnv.mark_async()
     name = :"news-#{System.unique_integer([:positive])}"
     Ontic.TestEnv.put(SnapshotNews, name: name)
     Logger.put_module_level(SnapshotNews, :info)

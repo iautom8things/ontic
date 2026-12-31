@@ -6,6 +6,8 @@ defmodule Ontic.Host.EditorsTest do
 
   alias Ontic.Host.Editors
 
+  setup do: Ontic.TestEnv.mark_async()
+
   test "detects installed editors via injected probes and preserves priority order" do
     installed_bins = MapSet.new(["zed", "code"])
     installed_apps = MapSet.new(["Ghostty", "Finder"])

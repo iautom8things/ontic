@@ -13,6 +13,8 @@ defmodule OnticWeb.ThreadComponentsTest do
   @thread %{name: "Diagnose", mark: %{shape: 2, hue: 3, dup: false}}
   @at ~U[2026-12-07 06:26:34Z]
 
+  setup do: Ontic.TestEnv.mark_async()
+
   @tag spec: "ontic.web.threads.req.remote_thread"
   test "Fast on a linked thread waits for the other machine" do
     switch = %{
