@@ -10,7 +10,7 @@ defmodule OnticWeb.InstancesLinkTest do
   import Phoenix.LiveViewTest
 
   alias Ontic.Instances
-  alias Ontic.Fleet.{Links, Peer}
+  alias Ontic.Fleet.{Links, Peer, Store}
   alias OnticWeb.Peer.PeerAuth
 
   setup :register_and_log_in_owner
@@ -241,6 +241,29 @@ defmodule OnticWeb.InstancesLinkTest do
     assert [%{"shared_projects" => "files"}] = entries()
     assert Instances.shared_projects(name) == :files
     assert Instances.shared_projects("nobody") == :messages
+  end
+
+  @tag spec: ["ontic.platform.peer_links", "ontic.platform.line_requests"]
+  test "a change to the link of a machine that is connected here now leaves how they connect", %{
+    conn: conn,
+    name: name
+  } do
+    Ontic.FleetStub.write_key!(name, random_key())
+    entry = %{"name" => name, "enabled" => false, "they_connect" => true}
+    entry = Map.put(entry, "allowed_domains", ["work", "personal"])
+    File.write!(Instances.peers_path(), Jason.encode!([entry]))
+    File.chmod!(Instances.peers_path(), 0o600)
+    {:ok, _peers} = Instances.load_peers()
+    Store.update(name, &Store.on_line(&1, true))
+
+    view = open(conn)
+    change_link(view, name, %{domains: ["work"]})
+    refute has_element?(view, "#link-form")
+
+    assert [%{"enabled" => false, "they_connect" => true, "allowed_domains" => ["work"]}] =
+             entries()
+
+    assert %{enabled: true, line: true} = Store.get(name)
   end
 
   @tag spec: "ontic.platform.peer_links"

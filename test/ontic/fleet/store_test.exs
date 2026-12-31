@@ -88,6 +88,33 @@ defmodule Ontic.Fleet.StoreTest do
   end
 
   @tag spec: "ontic.platform.fleet_store"
+  @tag spec: "ontic.platform.line_requests"
+  test "a machine that connects here counts as on for as long as it does, and its setting stays" do
+    entry = peer("annex", %{enabled: false, they_connect: true})
+    Store.put(entry)
+
+    for _again <- 1..2 do
+      Store.update("annex", &Store.on_line(&1, true))
+      Store.update("annex", &%{&1 | status: :online})
+      assert %{enabled: true, line: true, status: :online} = Store.get("annex")
+      assert [%{enabled: true}] = Store.list()
+      refute Store.set_on?("annex")
+
+      # Its file is read again while it is connected.
+      Store.replace([entry])
+      assert %{enabled: true, line: true} = Store.get("annex")
+      refute Store.set_on?("annex")
+
+      Store.update("annex", &Store.on_line(&1, false))
+      assert %{enabled: false, status: :offline} = Store.get("annex")
+    end
+
+    # One that the owner has on stays on when the line goes.
+    Store.put(peer("annex", %{line: true}))
+    Store.update("annex", &Store.on_line(&1, false))
+    assert %{enabled: true, line: false} = Store.get("annex")
+  end
+
   test "put, get, list, replace, test isolation, and 10-minute idempotency TTL" do
     assert Store.list() == []
     assert Store.get("annex") == nil

@@ -325,7 +325,7 @@ defmodule Ontic.Fleet.Links do
       peer ->
         %{
           "name" => peer.name,
-          "enabled" => to_string(peer.enabled),
+          "enabled" => to_string(Ontic.Fleet.Store.set_on?(name)),
           "may_call_here" => to_string(peer[:may_call_here] != false),
           "agents" =>
             for(

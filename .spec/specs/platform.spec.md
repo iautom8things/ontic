@@ -1169,7 +1169,9 @@ decisions:
     linked machine, over the event stream it holds open here. Its peer process names the groups
     of routes it answers beside the questions in ?asks= (OnticWeb.Peer.LineRoutes: reads, which are
     the GET routes of the owner's pages as the router has them), and none while its entry for this machine has may_call_here false. Ontic.Fleet.Manager.line_opened/2
-    then counts it as on in the store (enabled and line true) and starts its Ontic.Fleet.Peer with
+    then notes the line in the store (line true), whose readers get it as on (enabled true) while the
+    line is open. The owner's own setting stays as it is, and the form of the link shows that one
+    (Ontic.Fleet.Store.set_on?/1). It starts its Ontic.Fleet.Peer with
     the transport Ontic.Fleet.Transport.Line, and Manager.sync/1 does so for one that was connected
     before its entry was written. A request goes out as a request event with an id, the
     method, the path, the query, the operator key and two headers. The other machine runs it through
@@ -1186,7 +1188,7 @@ decisions:
     and a route that is not listed answers in words that it does not work from here yet. No worker is
     placed there and no old session is copied from there. An older Ontic names no group and stays as
     in ontic.platform.open_line. When a reader comes back with an Ontic that names none, its
-    snapshot goes and it counts as switched off again.
+    snapshot goes and it counts as its setting says again.
   priority: must
   stability: evolving
 - id: ontic.platform.fact_sync

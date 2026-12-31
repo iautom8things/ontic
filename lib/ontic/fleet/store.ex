@@ -72,18 +72,30 @@ defmodule Ontic.Fleet.Store do
 
     @fleet
     |> safe_match({{scope, :_}, :"$1"})
-    |> Enum.map(fn [peer] -> peer end)
+    |> Enum.map(fn [peer] -> counted(peer) end)
     |> Enum.sort_by(& &1.name)
   end
 
   @doc "The peer named `name`, or nil."
   @spec get(String.t()) :: peer() | nil
-  def get(name) do
+  def get(name), do: with(%{} = peer <- kept(name), do: counted(peer))
+
+  @doc "Whether the owner has the peer named `name` on, as its entry says, whatever connects now."
+  @spec set_on?(String.t()) :: boolean()
+  def set_on?(name), do: match?(%{enabled: true}, kept(name))
+
+  # The entry as it is kept. Its `enabled` is the owner's and nothing here changes it.
+  defp kept(name) do
     case safe_lookup(@fleet, {scope(), name}) do
       [{_key, peer}] -> peer
       [] -> nil
     end
   end
+
+  # One that answers over the stream it holds open here counts as on for who reads it, so the
+  # pages treat it as every linked machine.
+  defp counted(%{line: true} = peer), do: %{peer | enabled: true}
+  defp counted(peer), do: peer
 
   @doc "The domains that the entry of the peer named `name` has here, without its snapshot, or nil."
   @spec domains(String.t()) :: [:work | :personal] | nil
@@ -107,12 +119,17 @@ defmodule Ontic.Fleet.Store do
   again on what it wrote, so no change is lost and `fun` must have no side effects.
   """
   @spec update(String.t(), (peer() -> peer())) :: :ok
-  def update(name, fun) do
-    case get(name) do
+  def update(name, fun), do: change(name, &(&1 |> counted() |> fun.() |> own(&1)))
+
+  defp change(name, fun) do
+    case kept(name) do
       nil -> :ok
-      peer -> if swap(@fleet, name, peer, fun.(peer)), do: :ok, else: update(name, fun)
+      peer -> if swap(@fleet, name, peer, fun.(peer)), do: :ok, else: change(name, fun)
     end
   end
+
+  defp own(new, %{line: true, enabled: set?}), do: %{new | enabled: set?}
+  defp own(new, _kept), do: new
 
   # Writes `new` only where `old` still stands. Both hold what another machine sent, so they are
   # compared as constants: in the pattern itself an atom of them could match anything.
@@ -137,7 +154,7 @@ defmodule Ontic.Fleet.Store do
         do: :ets.delete(@fleet, {scope, name})
 
     for %{name: name} = peer <- peers do
-      if get(name), do: update(name, &keep_live(peer, &1)), else: put(peer)
+      if get(name), do: change(name, &keep_live(peer, &1)), else: put(peer)
     end
 
     :ok
@@ -163,15 +180,14 @@ defmodule Ontic.Fleet.Store do
 
   @doc """
   `peer`, which only connects to this machine, as one that answers requests over the stream it
-  holds open here (`Ontic.Fleet.Transport.Line`), or as one that does not. While it answers it
-  counts as on, so the pages treat it as every linked machine.
+  holds open here (`Ontic.Fleet.Transport.Line`), or as one that does not. While it answers
+  `get/1` and `list/0` give it as on. The owner's setting stays what it is.
   """
   @spec on_line(peer(), boolean()) :: peer()
-  def on_line(peer, true), do: Map.merge(peer, %{enabled: true, line: true})
+  def on_line(peer, true), do: Map.put(peer, :line, true)
 
   def on_line(%{line: true} = peer, false),
-    do:
-      Map.merge(peer, %{enabled: false, line: false, status: :offline, snapshot: nil, error: nil})
+    do: Map.merge(peer, %{line: false, status: :offline, snapshot: nil, error: nil})
 
   def on_line(peer, false), do: peer
 
