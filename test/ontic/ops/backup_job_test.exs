@@ -67,8 +67,15 @@ defmodule Ontic.Ops.BackupJobTest do
   @tag skip: only(:postgres)
   @tag spec: "ontic.deploy.req.nightly_backup"
   @tag spec: "ontic.deploy.req.no_secrets_in_output"
-  test "nightly dump rotates to 14, leaves pre-ship dumps alone, passes password via private PGPASSFILE, and bounds timeout",
+  test "nightly dump rotates to 14, keeps the newest pre-ship dumps, passes password via private PGPASSFILE, and bounds timeout",
        %{dir: dir, backups: backups} do
+    # Of the dumps before a ship, one goes that is over 14 days old and not among the newest 2.
+    for {sha, days} <- [{"1111111", 20}, {"2222222", 30}] do
+      path = Path.join(backups, "pre-#{sha}.dump")
+      File.write!(path, "PGDMP pre-ship")
+      File.touch!(path, System.os_time(:second) - days * 86_400)
+    end
+
     {pg_dump, log} = pg_dump(dir, 0)
     password_file = Path.join(dir, "ontic_owner.password")
     File.write!(password_file, "CANARY-PG-OWNER\\host:port\n")
@@ -107,6 +114,8 @@ defmodule Ontic.Ops.BackupJobTest do
     assert length(nightly(backups)) == 14
     refute "nightly-2026-12-01.dump" in nightly(backups)
     assert File.read!(Path.join(backups, "pre-8b41d2f.dump")) == "PGDMP pre-ship"
+    assert File.exists?(Path.join(backups, "pre-1111111.dump"))
+    refute File.exists?(Path.join(backups, "pre-2222222.dump"))
 
     calls = File.read!(log)
 
@@ -231,7 +240,7 @@ defmodule Ontic.Ops.BackupJobTest do
 
   @tag skip: only(:sqlite)
   @tag spec: "ontic.platform.sqlite_snapshot"
-  test "of the copies updates made, the newest 5 and the last day's stay, and nothing else goes",
+  test "of the copies updates made, the newest 2 and the last hour's stay, old dumps go, and nothing else",
        %{backups: backups} do
     Ontic.TestEnv.put(Backup, dir: backups)
     sha = &String.pad_leading(Integer.to_string(&1, 16) |> String.downcase(), 7, "a")
@@ -243,16 +252,23 @@ defmodule Ontic.Ops.BackupJobTest do
       name
     end
 
-    # The newest two are over a day old, so both rules are seen to count.
-    old = for n <- 1..8, do: put.("pre-#{sha.(n)}.db", 24 + n)
+    # The newest are over an hour old, so both rules are seen to count.
+    old = for n <- 1..5, do: put.("pre-#{sha.(n)}.db", 1 + n)
     long = put.("pre-#{String.duplicate("b", 40)}-Deploy42.db", 100)
+
+    # What an earlier Postgres build left.
+    dumps =
+      for name <- ["pre-#{sha.(1)}.dump", "pre-#{sha.(1)}-drill.dump", "nightly-2025-01-02.dump"],
+          do: put.(name, 15 * 24)
 
     others =
       for name <- [
             "before-first-facts.db",
+            "before-four-merges.db",
+            "before-history-lists.db",
+            "before-history-lists.dump",
             "first-#{sha.(1)}-sqlite.db",
-            "pre-#{sha.(1)}.dump",
-            "pre-#{sha.(1)}-drill.dump",
+            "pre-release.dump",
             "pre-#{sha.(1)}.db-wal",
             "pre-#{sha.(1)}.db.txt",
             "pre-abc.db",
@@ -261,6 +277,8 @@ defmodule Ontic.Ops.BackupJobTest do
             "my-pre-#{sha.(1)}.db"
           ],
           do: put.(name, 1000)
+
+    recent = put.("pre-#{sha.(9)}.dump", 13 * 24)
 
     folder = "pre-#{sha.(200)}.db"
     File.mkdir!(Path.join(backups, folder))
@@ -276,13 +294,16 @@ defmodule Ontic.Ops.BackupJobTest do
     assert Enum.sort(File.ls!(backups) -- ["nightly-2026-12-14.db"]) == Enum.sort(before)
 
     assert :ok = perform_job(Backup, %{"date" => "2026-12-15"})
-    assert Enum.sort(before -- File.ls!(backups)) == Enum.sort([long | Enum.drop(old, 5)])
-    assert Enum.all?(others ++ [folder, link, nightly_link], &(&1 in File.ls!(backups)))
 
-    young = for n <- 20..27, do: put.("pre-#{sha.(n)}.db", 1)
+    assert Enum.sort(before -- File.ls!(backups)) ==
+             Enum.sort([long | dumps ++ Enum.drop(old, 2)])
+
+    assert Enum.all?(others ++ [recent, folder, link, nightly_link], &(&1 in File.ls!(backups)))
+
+    young = for n <- 20..27, do: put.("pre-#{sha.(n)}.db", 0)
     assert :ok = perform_job(Backup, %{"date" => "2026-12-15"})
     assert young -- File.ls!(backups) == []
-    assert Enum.take(old, 5) -- File.ls!(backups) == Enum.take(old, 5)
+    assert Enum.take(old, 2) -- File.ls!(backups) == Enum.take(old, 2)
   end
 
   @tag spec: "ontic.deploy.req.nightly_backup"

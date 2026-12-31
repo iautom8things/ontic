@@ -27,7 +27,7 @@ Architecture 03 §2 picked Postgres 17 for the rest. A transaction-local setting
 - ontic_dev and ontic_test keep trust.
 - Stage W adds ~/.config/ontic/ to warden's guarded paths and a Bash clause that flags commands naming ontic_prod.
 - Migrations are additive within a release. A column is dropped one release after the code stops reading it. `ontic.lint.migrations` in `mix precommit` refuses drops, renames, type changes and NOT NULL without a default, unless the migration carries `@delayed_drop` naming the release that stopped reading the column.
-- Backups are `pg_dump -Fc`: one before every ship, and a nightly Oban cron at 03:30 that keeps 14.
+- Backups are `pg_dump -Fc`: one before every ship, which goes after 14 days unless it is one of the newest 2, and a nightly Oban cron at 03:30 that keeps 14.
 
 ## Consequences
 

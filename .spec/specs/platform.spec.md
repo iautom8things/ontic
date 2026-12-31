@@ -525,8 +525,10 @@ decisions:
     the running release's own database this way as nightly-<date>.db and keep the
     newest 7. Before that the job, and any migrate or import, renews the counts
     SQLite plans its queries by. Of the copies an update made, pre-<sha>.db and
-    pre-<sha>-<id>.db, it keeps the newest 5 and all that are younger than a day. A failed
-    copy deletes nothing, and no other file, link or folder is deleted. Ontic.Release.snapshot/1 writes one to a given path.
+    pre-<sha>-<id>.db, it keeps the newest 2 and all that are younger than an hour. The
+    nightly-<date>.dump and pre-<sha>.dump files of an earlier Postgres build go after 14
+    days. A Postgres build keeps the newest 2 pre-<sha>.dump files and all that are younger
+    than 14 days. A failed copy deletes nothing, and no other file, link or folder is deleted. Ontic.Release.snapshot/1 writes one to a given path.
   priority: must
   stability: evolving
 - id: ontic.platform.finished_rows
