@@ -48,7 +48,7 @@ defmodule OnticWeb.SessionLive.Shown do
     entry =
       case result do
         {:ok, {:ok, fields}} -> ready(entry, fields)
-        {:ok, {:error, words}} -> Map.put(entry, :failure, words)
+        {:ok, {_why, words}} -> Map.put(entry, :failure, words)
         {:exit, _reason} -> Map.put(entry, :failure, "#{entry.of.instance} did not answer.")
       end
 

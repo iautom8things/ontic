@@ -2239,8 +2239,8 @@ defmodule OnticWeb.Components.Surfaces do
         data-copy-label
         aria-live="polite"
         class="pointer-events-none absolute top-full right-0 mt-1 rounded-sm bg-safe-ink px-2 py-0.5 text-caption font-semibold whitespace-nowrap text-safe-canvas shadow-tip empty:hidden"
-      >
-      </span>
+        phx-no-format
+      ></span>
     </div>
     """
   end

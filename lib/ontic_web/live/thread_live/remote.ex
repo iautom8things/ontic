@@ -139,7 +139,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     TicketComponents
   }
 
-  alias OnticWeb.{ObjectComponents, PartComponents, SwarmComponents, ThreadLive}
+  alias OnticWeb.{LinkedPlace, ObjectComponents, PartComponents, SwarmComponents, ThreadLive}
   alias OnticWeb.Live.Shell
   alias OnticWeb.LiveReply
   alias OnticWeb.Components.{LinkedAgentSheet, PrComponents, SideChatComponents}
@@ -1665,9 +1665,11 @@ defmodule OnticWeb.ThreadLive.Remote do
       queue: %{},
       last_run: nil,
       # The pictures, charts, widgets and files among them by id, as {state, entry}: :far from
-      # the screen, {:waiting, order}, :reading, :failed or :ready. A page that is read again
-      # asks for none twice.
+      # the screen, {:waiting, order}, :reading, :paused before the next try, :failed or :ready.
+      # A page that is read again asks for none twice.
       shown: %{},
+      # How its machine stood when one of them last failed (`OnticWeb.LinkedPlace`).
+      there: :up,
       # How often older messages came, for the page to keep the reader's place.
       earlier_revision: 0,
       # When the agent said the newest message this page drew.
@@ -2157,6 +2159,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       for %{wait: %{}, id: id} = entry <- entries,
           not match?(%{^id => {{:waiting, _order}, _entry}}, socket.assigns.remote.shown),
           not match?(%{^id => {:reading, _entry}}, socket.assigns.remote.shown),
+          not match?(%{^id => {:paused, _entry}}, socket.assigns.remote.shown),
+          not match?(%{^id => {:failed, %{late: _words}}}, socket.assigns.remote.shown),
           into: socket.assigns.remote.shown,
           do: {id, {if(entry[:ready?], do: :ready, else: :far), entry}}
 
@@ -2166,7 +2170,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   # Asks that machine for what the entry `id` shows.
   defp ask_shown(socket, id) do
     case socket.assigns.remote.shown do
-      %{^id => {state, entry}} when state in [:far, :failed] ->
+      %{^id => {state, entry}} when state in [:far, :failed, :paused] ->
         order = System.unique_integer([:monotonic])
         socket |> put_shown(id, {:waiting, order}, entry) |> read_shown()
 
@@ -2220,11 +2224,73 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp put_again(socket, id, {:ready, entry}, failed) do
     words =
       case failed do
-        {:ok, {:error, words}} when is_binary(words) -> words
+        {:ok, {_why, words}} when is_binary(words) -> words
         _exit -> refused(failed, socket.assigns.remote.instance)
       end
 
     put_shown(socket, id, :ready, Map.put(entry, :kept_note, words))
+  end
+
+  # It may come at a later try, so it keeps its place. While its machine is up it is asked for
+  # again after growing pauses, and one that is away is asked once it is back.
+  defp later(%{assigns: %{remote: remote}} = socket, id, entry, words) do
+    there = LinkedPlace.state(remote.instance)
+    tries = Map.get(entry, :tries, 0)
+    pause = Enum.at(LinkedPlace.pauses(), tries)
+
+    cond do
+      there != :up ->
+        socket |> put(there: there) |> hold_place(id, entry)
+
+      pause ->
+        Process.send_after(self(), {:shown_later, remote.key, id}, pause)
+        put_shown(socket, id, :paused, Map.put(entry, :tries, tries + 1))
+
+      true ->
+        not_read(socket, id, Map.put(entry, :later?, true), words)
+    end
+  end
+
+  # Its place says why nothing comes yet. A widget says so in the workbench.
+  defp hold_place(%{assigns: %{remote: %{there: there, instance: name}}} = socket, id, entry) do
+    words = LinkedPlace.words(there, name)
+    entry = Map.merge(entry, %{failure: words, late: words, later?: true})
+    socket = put_shown(socket, id, :failed, entry)
+    if match?(%{wait: %{part: "widget"}}, entry), do: socket, else: redraw(socket, entry)
+  end
+
+  defp not_read(socket, id, entry, words) do
+    entry = entry |> Map.delete(:late) |> Map.put(:failure, words)
+    socket = put_shown(socket, id, :failed, entry)
+
+    if match?(%{wait: %{part: "widget"}}, entry),
+      do: socket,
+      else:
+        redraw(
+          socket,
+          %{entry | type: :not_shown} |> Map.put(:text, "Could not show this. #{words}")
+        )
+  end
+
+  defp ask_anew(socket, id, entry) do
+    entry = untried(entry)
+    socket |> put_shown(id, :failed, entry) |> redraw(entry) |> ask_shown(id)
+  end
+
+  defp untried(entry), do: Map.drop(entry, [:failure, :late, :later?, :tries])
+
+  # Its machine went or came back since. What it did not send is asked for once it is back.
+  defp follow_shown(%{assigns: %{remote: %{there: was} = remote}} = socket) do
+    there = LinkedPlace.state(remote.instance)
+    waiting = for {id, {:failed, %{later?: true} = entry}} <- remote.shown, do: {id, entry}
+    again = if there == :up, do: &ask_anew/3, else: &hold_place/3
+
+    if there == was,
+      do: socket,
+      else:
+        Enum.reduce(waiting, put(socket, there: there), fn {id, entry}, socket ->
+          again.(socket, id, entry)
+        end)
   end
 
   # Two at a time, what came near last first, so the link stays free for what the agent says.
@@ -2770,6 +2836,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_info({:inspect_artifacts, false}, socket), do: {:noreply, put(socket, tab: nil)}
 
+  def handle_info({:shown_later, key, id}, %{assigns: %{remote: %{key: key} = remote}} = socket) do
+    if match?(%{^id => {:paused, _entry}}, remote.shown),
+      do: {:noreply, ask_shown(socket, id)},
+      else: {:noreply, socket}
+  end
+
+  def handle_info({:shown_later, _left, _id}, socket), do: {:noreply, socket}
+
   def handle_info({:read_shown_again, id}, socket), do: {:noreply, read_again(socket, id)}
 
   def handle_info(:watch_pr_closed, socket), do: {:noreply, put(socket, watching: false)}
@@ -2844,6 +2918,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     {:noreply,
      socket
+     |> follow_shown()
      |> refresh_worker()
      |> put_limits()
      |> refresh_cards()
@@ -5826,8 +5901,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("shown_retry", %{"id" => id}, socket) do
     case socket.assigns.remote.shown do
       %{^id => {:failed, entry}} ->
-        entry = Map.delete(entry, :failure)
-        {:noreply, socket |> put_shown(id, :failed, entry) |> redraw(entry) |> ask_shown(id)}
+        {:noreply, ask_anew(socket, id, entry)}
 
       _other ->
         {:noreply, socket}
@@ -6120,22 +6194,17 @@ defmodule OnticWeb.ThreadLive.Remote do
     socket =
       case result do
         {:ok, {:ok, read}} ->
-          entry = ready(entry, read, key)
+          entry = entry |> untried() |> ready(read, key)
           socket |> put_shown(id, :ready, entry) |> redraw(entry)
 
-        failed ->
-          words =
-            case failed do
-              {:ok, {:error, words}} -> words
-              _exit -> refused(failed, socket.assigns.remote.instance)
-            end
+        {:ok, {:error, words}} ->
+          not_read(socket, id, entry, words)
 
-          if match?(%{wait: %{part: "widget"}}, entry) do
-            put_shown(socket, id, :failed, Map.put(entry, :failure, words))
-          else
-            line = %{entry | type: :not_shown} |> Map.put(:text, "Could not show this. #{words}")
-            socket |> put_shown(id, :failed, Map.put(entry, :failure, words)) |> redraw(line)
-          end
+        {:ok, {:away, words}} ->
+          later(socket, id, entry, words)
+
+        exit ->
+          later(socket, id, entry, refused(exit, socket.assigns.remote.instance))
       end
 
     {:noreply, read_shown(socket)}
@@ -9221,12 +9290,22 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   attr :entry, :map, required: true
   attr :thread, :map, default: nil, doc: "who showed it, for an entry with a head"
+  attr :target, :any, default: nil, doc: "the component that takes Retry, or nil for the page"
 
   # The place of what is still on the other machine: drawn as it will be with nothing in it,
   # so it has the right height and nothing moves when it comes. It asks once it is within one
   # screen of what is seen.
   @doc false
   def waiting(assigns) do
+    # One picture has a frame of its own size. More of them, or a chart, share one.
+    picture =
+      with %{type: :images, images: [%{mime: "image/" <> _, width: width} = image]}
+           when is_integer(width) <- assigns.entry,
+           do: image,
+           else: (_other -> nil)
+
+    assigns = assign(assigns, :picture, picture)
+
     ~H"""
     <div
       id={"wait-" <> @entry.id}
@@ -9244,14 +9323,23 @@ defmodule OnticWeb.ThreadLive.Remote do
         at={@entry.at}
         answer={@entry[:answer]}
       />
-      <div class="relative grid min-w-0 grid-cols-1">
-        <div class="invisible grid min-w-0 grid-cols-1" inert aria-hidden="true">
+      <figure :if={@picture} class="grid min-w-0 gap-(--o-gap-block-phone) desk:gap-(--o-gap-block)">
+        <figcaption :if={@entry.caption not in [nil, ""]} class="text-body-sm text-ink wrap-anywhere">
+          {@entry.caption}
+        </figcaption>
+        <div class="o-picture-place grid" style={picture_size(@picture)}>
+          <.what_waits entry={@entry} target={@target} />
+        </div>
+      </figure>
+      <div :if={!@picture} class="grid min-w-0 grid-cols-1">
+        <div
+          class="invisible col-start-1 row-start-1 grid min-w-0 grid-cols-1"
+          inert
+          aria-hidden="true"
+        >
           <.blank entry={@entry} />
         </div>
-        <p class="absolute inset-0 flex min-w-0 items-center justify-center gap-2 overflow-hidden rounded-obj border border-line bg-raised p-2 text-meta text-graphite">
-          <.spinner size="sm" />
-          <span class="min-w-0 truncate">{loading_words(@entry)}</span>
-        </p>
+        <.what_waits entry={@entry} target={@target} class="col-start-1 row-start-1" />
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".ShownNear">
         export default {
@@ -9272,6 +9360,37 @@ defmodule OnticWeb.ThreadLive.Remote do
           destroyed() { clearTimeout(this.timer); this.io.disconnect() }
         }
       </script>
+    </div>
+    """
+  end
+
+  attr :entry, :map, required: true
+  attr :target, :any, required: true
+  attr :class, :string, default: nil
+
+  # What loads, or why it does not come yet and that it will. A small place grows with the words.
+  defp what_waits(assigns) do
+    ~H"""
+    <div class={[
+      "flex min-w-0 flex-wrap content-center items-center justify-center gap-2 rounded-obj border border-line bg-raised p-2 text-meta text-graphite",
+      @class
+    ]}>
+      <p :if={!@entry[:late]} class="flex min-w-0 items-center gap-2">
+        <.spinner size="sm" />
+        <span class="min-w-0 truncate">{loading_words(@entry)}</span>
+      </p>
+      <p :if={@entry[:late]} role="status" class="min-w-0 text-center text-pretty">{@entry.late}</p>
+      <.button
+        :if={@entry[:late]}
+        id={@entry.id <> "-retry"}
+        type="button"
+        size="sm"
+        phx-click="shown_retry"
+        phx-target={@target}
+        phx-value-id={@entry.id}
+      >
+        Retry
+      </.button>
     </div>
     """
   end

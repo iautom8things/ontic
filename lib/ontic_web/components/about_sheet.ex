@@ -34,9 +34,6 @@ defmodule OnticWeb.AboutSheet do
   alias OnticWeb.ThreadLive.{Home, RemoteHolds, Thread}
 
   @id "shell-about"
-  # While its machine is up, what it did not send is asked for again after these pauses. A machine
-  # that restarts counts as up for 30 s (`Ontic.Fleet.Peer`), so they last longer than that.
-  @again_ms Enum.map([1, 4, 10, 20], &to_timeout(second: &1))
 
   @doc """
   The JS that opens item `n` of a question from the control `from`. `id` is the hold's, or the
@@ -189,7 +186,7 @@ defmodule OnticWeb.AboutSheet do
   # Its machine is away, and the news that it is back asks again. Or it is up and did not send it.
   defp wait(%{assigns: %{row: row, hold: hold, n: n, tries: tries}} = socket, words) do
     there = LinkedPlace.state(row.data.instance)
-    pause = Enum.at(Ontic.Env.get(:linked_again_ms, @again_ms), tries)
+    pause = Enum.at(LinkedPlace.pauses(), tries)
     socket = assign(socket, there: there, late: words)
 
     cond do
