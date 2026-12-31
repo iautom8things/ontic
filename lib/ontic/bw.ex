@@ -30,7 +30,7 @@ defmodule Ontic.Bw do
   alias Ontic.Git.Refs
   alias Ontic.Ops.Disk
   alias Ontic.Pending.Item
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{BoardLinks, Project}
   alias Ontic.Sessions.Session
 
   @doc "Runs bw with `args`, which start with `-C` and the board."
@@ -110,7 +110,8 @@ defmodule Ontic.Bw do
   defp visible_entries(scope) do
     entries = Boards.entries()
     private_roots = personal_roots(scope, entries)
-    Enum.filter(entries, &allowed_path?(&1.path, private_roots))
+    linked = linked(scope)
+    Enum.filter(entries, &(allowed_path?(&1.path, private_roots) or &1.path in linked))
   end
 
   @doc "The profile scope for a ledger actor when the caller has no tool context."
@@ -144,7 +145,7 @@ defmodule Ontic.Bw do
   def allow_path(_board, _scope), do: :ok
 
   defp check_scope(path, scope, entries) do
-    if allowed_path?(path, personal_roots(scope, entries)),
+    if allowed_path?(path, personal_roots(scope, entries)) or path in linked(scope),
       do: :ok,
       else: {:error, "Work profiles never read personal boards."}
   end
@@ -155,10 +156,7 @@ defmodule Ontic.Bw do
         personal_roots({:agent, :work}, entries)
 
       ^id ->
-        own =
-          for %{path: path} <- entries,
-              match?(%Project{id: ^id}, Ontic.Workers.Tickets.board_project(path)),
-              do: path
+        own = for board <- project_boards(id), do: board.path
 
         # Keep every other project's roots, including parents of the shared checkout.
         boards = for %{path: path, domain: :personal} <- entries, path not in own, do: path
@@ -173,6 +171,18 @@ defmodule Ontic.Bw do
   end
 
   defp personal_roots(_scope, _entries), do: []
+
+  # A board the owner linked to the project is its own, also in a folder of another one.
+  defp linked({:agent, :work, id}) do
+    if Domains.shared_project_id(:work, id),
+      do: for(%{explicit?: true, path: path} <- project_boards(id), do: path),
+      else: []
+  end
+
+  defp linked(_scope), do: []
+
+  # All its boards, not only the one that its workers check out.
+  defp project_boards(id), do: Project |> Repo.get!(id) |> BoardLinks.for_project()
 
   defp private_folders(except) do
     Repo.all(

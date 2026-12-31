@@ -11,11 +11,14 @@ defmodule Ontic.Attention.CardWithTicketTest do
   @moduletag spec: "ontic.attention.card_with_ticket"
 
   import Ontic.AttentionFakes
-  import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2, ctx: 1, use_secrets: 1]
+
+  import Ontic.ToolsHelpers,
+    only: [env_project!: 0, seed!: 0, session!: 2, ctx: 1, use_secrets: 1]
 
   alias Ontic.{Attention, Holds, Tools}
   alias Ontic.AttentionFakes.Bw, as: FakeBw
   alias Ontic.Jobs.TicketAnswer
+  alias Ontic.Projects.BoardLinks
 
   setup do
     fresh_store!()
@@ -33,16 +36,19 @@ defmodule Ontic.Attention.CardWithTicketTest do
   end
 
   defp ask!(c, extra \\ %{}) do
-    args = %{
+    args = Map.merge(ask_args("gd-1", c.board), extra)
+    {:ok, %{hold: ref}} = Tools.call(c.ctx, "decisions.ask", args)
+    Holds.get(ref)
+  end
+
+  defp ask_args(ticket, board) do
+    %{
       "topic" => "Watering",
       "question" => "Morning or evening?",
       "options" => ["Morning", "Evening"],
-      "ticket" => "gd-1",
-      "board" => c.board
+      "ticket" => ticket,
+      "board" => board
     }
-
-    {:ok, %{hold: ref}} = Tools.call(c.ctx, "decisions.ask", Map.merge(args, extra))
-    Holds.get(ref)
   end
 
   defp answer!(hold, choice, note \\ nil) do
@@ -69,6 +75,62 @@ defmodule Ontic.Attention.CardWithTicketTest do
 
   defp remote!(board, url),
     do: File.write!(Path.join(board, ".git/config"), "[remote \"origin\"]\n\turl = #{url}\n")
+
+  @tag spec: "ontic.domains.req.scoped_reads"
+  test "a session on a work login asks about its own personal project's tickets, and no other's",
+       c do
+    project = env_project!()
+
+    {:ok, %{agent: agent}} =
+      Ontic.Agents.create(:owner, %{
+        slug: "orchard-pm",
+        name: "Orchard PM",
+        kind: :chat,
+        project_id: project.id,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask,
+        tools: ["decisions.ask", "bw.list"]
+      })
+
+    folder = Path.dirname(c.board)
+    [own, other] = for name <- ["orchard", "cellar"], do: Path.join(folder, name)
+    Enum.each([own, other], &File.mkdir_p!/1)
+    stop_supervised!(FakeBw)
+
+    fake_bw!(%{own => [ticket("or-1", "Pruning", [])], other => [ticket("ce-1", "Wine", [])]},
+      listed: [{own, :personal}, {other, :personal}]
+    )
+
+    # Another personal project works in the folder that holds both boards.
+    {:ok, _} =
+      Ontic.Projects.create(:owner, %{name: "Estate", domain: :personal, workdir: folder})
+
+    c = %{c | ctx: ctx(session!(agent, profile: "work", domain: :work, status: :waiting))}
+    asks = &Tools.call(c.ctx, "decisions.ask", ask_args(&1, &2))
+    closed = "Work profiles never read personal boards."
+
+    refused = fn answer ->
+      assert {:error, reason} = answer
+      assert reason =~ closed
+    end
+
+    refused.(asks.("or-1", own))
+
+    {:ok, _} = BoardLinks.link(project, own)
+    assert {:ok, %{hold: ref}} = asks.("or-1", own)
+    :ok = ref |> Holds.get() |> answer!("Morning")
+    assert :ok = ref |> Holds.get() |> tell()
+    assert {_labels, [comment]} = on_board(own)
+    assert comment =~ "Morning"
+
+    refused.(asks.("ce-1", other))
+    assert {:ok, %{boards: [^own]}} = Tools.call(c.ctx, "bw.list", %{})
+
+    {:ok, _} = BoardLinks.unlink(project, own)
+    refused.(asks.("or-1", own))
+  end
 
   @tag spec: "ontic.attention.scn.card_with_ticket"
   test "the card takes the ticket's place, and its answer goes on the ticket and takes the label off",
