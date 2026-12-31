@@ -4108,26 +4108,45 @@ const checks = [
     await page.getByText("You stopped the turn").last().waitFor()
     return Date.now() - at + " ms"
   }},
-  {name: "Ontic.app alerts with its window closed after a lost connection", cuttable: true, async run({ask, page, go, line}) {
-    await page.addInitScript(() => {
-      window.alerted = []
-      const onticNotify = {postMessage: async alert => { window.alerted.push(alert); return {result: "taken"} }}
-      Object.defineProperty(window, "webkit", {configurable: true, value: {messageHandlers: {onticNotify}}})
-      localStorage.setItem("ontic.alerts", JSON.stringify({on: true, waiting: true, stuck: true, quiet: false}))
-    })
+  {name: "a hidden page alerts after a lost connection where alerts are allowed", cuttable: true, async run({ask, page, go, line}) {
     await go("/")
-    await wait(1000)
-    await page.evaluate(() => {
-      Object.defineProperty(document, "visibilityState", {configurable: true, value: "hidden"})
-      Object.defineProperty(document, "hidden", {configurable: true, value: true})
-      document.dispatchEvent(new Event("visibilitychange"))
-    })
-    line.cut()
-    await connected(page, false)
-    await line.plug()
-    await connected(page, true)
-    await ask({hold: "Checkout on narrow screens", command: "git push --force origin closed-window"})
-    await until(() => page.evaluate(() => window.alerted.length), "Nothing alerted", 15000)
+    const home = page.url()
+    for (const kind of ["app", "granted", "default"]) {
+      const tab = await page.context().newPage()
+      await tab.addInitScript(kind => {
+        window.alerted = []
+        const app = {postMessage: async alert => { window.alerted.push(alert); return {result: "taken"} }}
+        Object.defineProperty(window, "webkit", {configurable: true, value: kind === "app" ? {messageHandlers: {onticNotify: app}} : undefined})
+        window.Notification = class {
+          static permission = kind === "app" ? "denied" : kind
+          constructor(title) { window.alerted.push({title}) }
+        }
+        localStorage.setItem("ontic.alerts", JSON.stringify({on: true, waiting: true, stuck: true, quiet: false}))
+      }, kind)
+      await tab.goto(home)
+      await connected(tab, true)
+      await wait(1000)
+      const turn = hidden => tab.evaluate(hidden => {
+        Object.defineProperty(document, "visibilityState", {configurable: true, value: hidden ? "hidden" : "visible"})
+        Object.defineProperty(document, "hidden", {configurable: true, value: hidden})
+        document.dispatchEvent(new Event("visibilitychange", {bubbles: true}))
+      }, hidden)
+      await turn(true)
+      line.cut()
+      await connected(tab, false)
+      await line.plug()
+      if (kind === "default") {
+        await wait(8000)
+        must(!await tab.evaluate(() => window.liveSocket.isConnected()), "A hidden tab without alerts connected again")
+        await turn(false)
+        await connected(tab, true)
+      } else {
+        await connected(tab, true)
+        await ask({hold: "Checkout on narrow screens", command: "git push --force origin hidden-" + kind})
+        await until(() => tab.evaluate(() => window.alerted.length), "Nothing alerted: " + kind, 15000)
+      }
+      await tab.close()
+    }
   }},
   {name: "phone sends once what was written with no connection", size: "phone", cuttable: true, async run({page, open, composer, line}) {
     await open("Checkout on narrow screens", {bare: true})
