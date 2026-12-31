@@ -16,6 +16,7 @@ defmodule Ontic.Tools.Decisions do
   import Ontic.Tools.Schema
 
   alias Ontic.{Bw, Holds, Projects, Tools}
+  alias Ontic.Cards.Act
   alias Ontic.Holds.About
   alias Ontic.Ontology.DecisionAsk
   alias Ontic.Tools.Context
@@ -36,7 +37,16 @@ defmodule Ontic.Tools.Decisions do
             objects(
               %{
                 "label" => str("Short choice label shown on the option button."),
-                "summary" => str("One-line consequence or trade-off of this choice.")
+                "summary" => str("One-line consequence or trade-off of this choice."),
+                "does" =>
+                  enum(
+                    Act.names(),
+                    "Optional: Ontic does this itself when they pick the choice, so the card asks for no steps by hand. update_machines updates the machines in `machines` to the newest build, for the lead of a project and the Chief of staff. Under the choice Ontic writes what happens. You hear of the answer once it ended."
+                  ),
+                "machines" =>
+                  strs(
+                    "With update_machines: the names of the machines, as status_instances gives them."
+                  )
               },
               "Choices to offer the owner (each with label and optional summary).",
               ["label"]
@@ -75,6 +85,7 @@ defmodule Ontic.Tools.Decisions do
     with {:ok, topic} <- required(args, "topic"),
          {:ok, question} <- required(args, "question"),
          {:ok, options} <- DecisionAsk.normalize_options(args["options"]),
+         {:ok, options} <- Act.offer(options, ctx),
          {:ok, project} <- resolve_project(args, ctx),
          {:ok, ticket} <- ticket(args, ctx),
          {about, missing} = About.attach(ctx.session, args["about"]),

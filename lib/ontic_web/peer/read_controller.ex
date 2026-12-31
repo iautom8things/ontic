@@ -1198,7 +1198,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   # The choice and the note, or the note alone of an answer that was taken back.
   defp answer(%{data: %{hold: %{answer: %{} = answer}}}),
-    do: Map.take(answer, ~w(choice note own))
+    do: Map.take(answer, ~w(choice note own acts why))
 
   defp answer(_row), do: nil
 

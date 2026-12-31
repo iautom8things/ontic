@@ -894,6 +894,9 @@ defmodule OnticWeb.WorkersLive do
         text = OnticWeb.ObjectComponents.chose(hold.answer)
         {:noreply, socket |> load() |> put_flash(:info, text)}
 
+      {:error, {:refused, why}} ->
+        {:noreply, put_flash(socket, :error, why)}
+
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not save that decision. Try again.")}
     end

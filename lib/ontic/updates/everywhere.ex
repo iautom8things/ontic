@@ -16,7 +16,8 @@ defmodule Ontic.Updates.Everywhere do
   minutes, and each one looks at once when another knows a newer build than its own updater.
 
   Only the owner's page and the operator key of a linked machine call `update_all/1`, `retry/1`
-  and `take/3`. No tool of an agent does.
+  and `take/3`, and their answer to a card that offers it (`Ontic.Cards.Act.UpdateMachines`). No
+  tool of an agent does.
   """
   use GenServer
 
@@ -348,7 +349,9 @@ defmodule Ontic.Updates.Everywhere do
         {:error, "There is nothing to update."}
 
       true ->
-        machines = Map.new(names, &{&1, fresh(&1)})
+        # A card can name fewer machines than wait for the tap before it.
+        machines = Map.merge(unfinished(wish), Map.new(names, &{&1, fresh(&1)}))
+        changes = together(if(wish, do: wish.changes, else: []), changes)
         Wish.put(:owner, wish, %{version: seen.version, changes: changes, machines: machines})
     end
   end
@@ -444,8 +447,9 @@ defmodule Ontic.Updates.Everywhere do
   defp unfinished(nil), do: %{}
 
   defp unfinished(wish) do
-    for {name, %{"stage" => stage} = entry} <- wish.machines,
-        stage != "done" and entry["theirs"] != true,
+    # One that was off at the tap has no stage yet.
+    for {name, entry} <- wish.machines,
+        entry["stage"] != "done" and entry["theirs"] != true,
         into: %{},
         do: {name, fresh(name)}
   end

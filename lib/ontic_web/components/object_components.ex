@@ -2032,8 +2032,8 @@ defmodule OnticWeb.ObjectComponents do
 
   defp brief_state(hold, false), do: settled_word(hold)
 
-  defp settled_line(%Hold{kind: :decision_ask, answer: %{"choice" => _} = answer}),
-    do: chose(answer)
+  defp settled_line(%Hold{kind: :decision_ask, answer: %{"choice" => _}} = hold),
+    do: kept_words(hold)
 
   defp settled_line(%Hold{kind: :question, status: :approved} = hold) do
     answers = hold.payload["answers"] || %{}
@@ -2270,10 +2270,13 @@ defmodule OnticWeb.ObjectComponents do
             phx-no-format
           ><strong class="font-semibold text-ink-2">{opt.label}</strong> · <.line_words text={opt.summary} from={@hold.instance} /></li>
         </ul>
+        <ThreadTrustComponents.act_lines id={@id} options={@options} />
+        <ThreadTrustComponents.act_refused id={@id} hold={@hold} />
         <.answer_kept
           :if={@answered?}
           id={@id <> "-answered"}
           answer={@hold.answer}
+          doing={doing(@hold, @options)}
           undo={if @remote, do: %{row: @remote}, else: %{id: @hold.id}}
         />
         <.own_words
@@ -2310,7 +2313,7 @@ defmodule OnticWeb.ObjectComponents do
         class="grid grid-cols-1 gap-3 border-t border-line px-4 py-3.5"
       >
         <.decision_prompt {prompt(assigns)} />
-        <.settled_options id={@id <> "-options"} hold={@hold} options={@options} />
+        <.settled_options id={@id <> "-options"} hold={@hold} options={@options} remote={@remote} />
       </div>
     </section>
     """
@@ -2390,6 +2393,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :id, :string, required: true
   attr :hold, Hold, required: true
   attr :options, :list, required: true
+  attr :remote, :string, default: nil, doc: "a path of a linked machine is none here"
 
   # All they could pick, with what they chose marked. An answer in their own words stands last.
   defp settled_options(assigns) do
@@ -2402,7 +2406,12 @@ defmodule OnticWeb.ObjectComponents do
         do: [%{label: "Your own answer", summary: choice, chosen?: true}],
         else: []
 
-    assigns = assign(assigns, options: marked ++ own)
+    assigns =
+      assign(assigns,
+        options: marked ++ own,
+        did: decided(hold)["did"],
+        path: decided(hold)["path"]
+      )
 
     ~H"""
     <ul :if={@options != []} id={@id} aria-label="Options" class="grid grid-cols-1 gap-2">
@@ -2426,6 +2435,12 @@ defmodule OnticWeb.ObjectComponents do
             </span>
           </span>
           <span :if={opt.summary} class="block whitespace-pre-line wrap-anywhere" phx-no-format><.line_words text={opt.summary} from={@hold.instance} /></span>
+          <span :if={opt.chosen? and @did != nil} id={@id <> "-did"} class="block wrap-anywhere">
+            {@did}
+            <.link :if={@path && !@remote} navigate={@path} class="underline underline-offset-2">
+              Open
+            </.link>
+          </span>
         </span>
       </li>
     </ul>
@@ -2663,12 +2678,23 @@ defmodule OnticWeb.ObjectComponents do
   attr :answer, :map, required: true
   attr :undo, :map, required: true
 
+  attr :doing, :string,
+    default: nil,
+    doc: "what Ontic does on this answer now, which cannot be taken back"
+
   def answer_kept(assigns) do
     ~H"""
-    <div id={@id} role="status" class="flex items-center gap-2 text-body font-semibold text-ink">
-      <.icon name="hero-check-circle-mini" class="size-4.5 shrink-0 text-icon" />
-      <span class="min-w-0 flex-1 wrap-anywhere">{chose(@answer)}</span>
+    <div
+      id={@id}
+      role="status"
+      data-answer-kept
+      class="flex items-center gap-2 text-body font-semibold text-ink"
+    >
+      <.spinner :if={@doing} />
+      <.icon :if={!@doing} name="hero-check-circle-mini" class="size-4.5 shrink-0 text-icon" />
+      <span class="min-w-0 flex-1 wrap-anywhere">{@doing || chose(@answer)}</span>
       <.button
+        :if={!@doing}
         id={@id <> "-undo"}
         type="button"
         intent={:recovery}
@@ -2681,6 +2707,17 @@ defmodule OnticWeb.ObjectComponents do
     </div>
     """
   end
+
+  @doc "What a card says of the answer it was given: what they chose, or what Ontic does on it now."
+  @spec kept_words(Hold.t()) :: String.t()
+  def kept_words(%Hold{answer: answer} = hold),
+    do: doing(hold, decision_options(hold)) || chose(answer)
+
+  defp doing(%Hold{answer: %{"acts" => true, "choice" => choice}}, options) do
+    Enum.find_value(options, &(&1.label == choice && &1.act && &1.act.doing <> "."))
+  end
+
+  defp doing(_hold, _options), do: nil
 
   defp decision_options(%Hold{payload: payload}) do
     payload = payload || %{}
@@ -4561,6 +4598,8 @@ defmodule OnticWeb.ObjectComponents do
             phx-no-format
           ><strong class="font-semibold text-ink-2">{opt.label}</strong> · <.line_words text={opt.summary} from={@data.hold.instance} /></li>
         </ul>
+        <ThreadTrustComponents.act_lines id={@id} options={@options} />
+        <ThreadTrustComponents.act_refused id={@id} hold={@data.hold} />
       </:body>
       <:chat><.card_chat id={@id} chat={@chat} class="-mx-4" /></:chat>
       <:note><.own_words id={@id} hold={@data.hold} /></:note>

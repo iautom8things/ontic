@@ -64,6 +64,7 @@ defmodule Ontic.Holds do
     Schedules
   }
 
+  alias Ontic.Cards.Act
   alias Ontic.Holds.{About, Hold, Tickets, Words}
   alias Ontic.Jobs.HoldDecided
   alias Ontic.Ontology.{DecisionAsk, Impact}
@@ -1028,16 +1029,33 @@ defmodule Ontic.Holds do
          :ok <- decision_ask_kind(hold),
          :ok <- pending(hold),
          {choice, note, own?} = Words.answer(choice, note),
-         :ok <- DecisionAsk.check(hold, choice || "", note) do
-      by = with {:owner, id} <- actor, do: id, else: (_owner -> nil)
-
-      answer =
-        compact(%{"choice" => choice, "note" => note, "own" => if(own?, do: true), "by" => by})
-
+         :ok <- DecisionAsk.check(hold, choice || "", note),
+         by = with({:owner, id} <- actor, do: id, else: (_owner -> nil)),
+         answer =
+           compact(%{"choice" => choice, "note" => note, "own" => if(own?, do: true), "by" => by}),
+         :ok <- can_act(actor, hold, answer) do
       open = from h in Hold, where: h.id == ^hold.id, where: ^unanswered(), select: h
 
       change_answer(actor, "Answered #{hold.ref}", open, answer, from_now(@undo_seconds))
     end
+  end
+
+  # An answer that acts is checked at the tap, and the card says why it cannot
+  # (ontic.attention.answer_acts).
+  defp can_act(actor, hold, answer) do
+    with %{} = act <- Act.of(hold, answer),
+         {:error, why} <- Act.check(act) do
+      open = from h in Hold, where: h.id == ^hold.id, where: ^unanswered(), select: h
+      refuse(actor, hold, open, answer["note"], why)
+      {:error, {:refused, why}}
+    else
+      _none_or_ok -> :ok
+    end
+  end
+
+  defp refuse(actor, hold, query, note, why) do
+    answer = compact(%{"note" => note, "why" => why})
+    change_answer(actor, "Could not do #{hold.ref}", query, answer, nil)
   end
 
   # As long as nobody types for this time, the answer goes out.
@@ -1074,10 +1092,17 @@ defmodule Ontic.Holds do
          do: if(Hold.answered?(hold), do: {:ok, hold}, else: {:error, :decided})
   end
 
+  # An act that began in the meantime moved the time (`act/3`), and nothing written over it may
+  # take that back.
   defp kept(hold) do
-    from h in Hold,
-      where: h.id == ^hold.id and h.status == :pending and not is_nil(h.answer_at),
-      select: h
+    query =
+      from h in Hold,
+        where: h.id == ^hold.id and h.status == :pending and not is_nil(h.answer_at),
+        select: h
+
+    if Act.of(hold, hold.answer),
+      do: from(h in query, where: h.answer_at == ^hold.answer_at),
+      else: query
   end
 
   defp from_now(seconds), do: DateTime.add(DateTime.utc_now(), seconds)
@@ -1130,16 +1155,31 @@ defmodule Ontic.Holds do
     with :ok <- owner_only(actor),
          %Hold{} = hold <- get(hold_id) || {:error, :not_found},
          :ok <- decision_ask_kind(hold) do
-      if hold.status == :pending and not Hold.answered?(hold) do
-        {:ok, hold}
-      else
-        note = Words.typed(hold.answer)
-        change_answer(actor, "Took back #{hold.ref}", kept(hold), note && %{"note" => note}, nil)
+      cond do
+        hold.answer["acts"] ->
+          {:error, :decided}
+
+        Hold.answered?(hold) ->
+          note = Words.typed(hold.answer)
+
+          change_answer(
+            actor,
+            "Took back #{hold.ref}",
+            kept(hold),
+            note && %{"note" => note},
+            nil
+          )
+
+        hold.status == :pending ->
+          {:ok, hold}
+
+        true ->
+          {:error, :decided}
       end
     end
   end
 
-  defp change_answer(actor, reason, query, answer, at) do
+  defp change_answer(actor, reason, query, answer, at, send? \\ true) do
     actor
     |> Ledger.transact(reason, fn _change ->
       # An answer ends a snooze, so one that is taken back waits on them at once.
@@ -1147,7 +1187,7 @@ defmodule Ontic.Holds do
 
       case Repo.update_all(query, set: set) do
         {1, [hold]} ->
-          if at do
+          if at && send? do
             {:ok, _job} =
               Oban.insert(Ontic.Jobs.DecisionAnswer.new(%{hold_id: hold.id}, scheduled_at: at))
           end
@@ -1176,6 +1216,9 @@ defmodule Ontic.Holds do
 
   So a restart neither loses the answer nor sends it twice. One that was taken back
   or sent is `{:error, :decided}`, and one whose time is still ahead `{:error, :early}`.
+
+  An answer that acts (`Ontic.Cards.Act`) starts first, and is `{:error, :acting}` until it ended.
+  One that failed is `{:error, {:refused, why}}`: the card is open again and says why.
   """
   @spec send_answer(String.t(), DateTime.t()) ::
           {:ok, %{hold: Hold.t(), fact: Ontic.Ontology.Fact.t(), node: Ontic.Ontology.Node.t()}}
@@ -1183,8 +1226,9 @@ defmodule Ontic.Holds do
   def send_answer(id, now \\ DateTime.utc_now()) do
     with %Hold{} = hold <- get(id) || {:error, :decided},
          true <- Hold.answered?(hold) || {:error, :decided},
-         false <- DateTime.after?(hold.answer_at, now) && {:error, :early} do
-      actor = if by = hold.answer["by"], do: {:owner, by}, else: :owner
+         false <- DateTime.after?(hold.answer_at, now) && {:error, :early},
+         actor = if(by = hold.answer["by"], do: {:owner, by}, else: :owner),
+         {:ok, did} <- act(actor, hold, Act.of(hold, hold.answer)) do
       topic = hold.payload["topic"] || hold.target || hold.ref
 
       actor
@@ -1195,8 +1239,11 @@ defmodule Ontic.Holds do
             lock: "FOR UPDATE"
 
         case Repo.one(due) do
-          nil -> {:error, :decided}
-          locked -> settle_answer(change, actor, locked)
+          nil ->
+            {:error, :decided}
+
+          locked ->
+            settle_answer(change, actor, %{locked | answer: Map.merge(locked.answer, did)})
         end
       end)
       |> case do
@@ -1204,6 +1251,41 @@ defmodule Ontic.Holds do
         {:error, _reason} = error -> error
       end
     end
+  end
+
+  defp act(_actor, _hold, nil), do: {:ok, %{}}
+
+  # What began is written first, so from here on it cannot be taken back.
+  defp act(actor, %Hold{answer: %{"acts" => true}} = hold, act) do
+    case Act.stand(act) do
+      :going -> {:error, :acting}
+      {:done, words, path} -> {:ok, %{"did" => words, "path" => path}}
+      {:error, why} -> did_not(actor, hold, why)
+    end
+  end
+
+  defp act(actor, hold, act) do
+    answer = Map.put(hold.answer, "acts", true)
+
+    with {:ok, begun} <-
+           change_answer(
+             actor,
+             "Began #{hold.ref}",
+             kept(hold),
+             answer,
+             DateTime.utc_now(),
+             false
+           ) do
+      case Act.start(act) do
+        :ok -> {:error, :acting}
+        {:error, why} -> did_not(actor, begun, why)
+      end
+    end
+  end
+
+  defp did_not(actor, hold, why) do
+    with {:ok, _open} <- refuse(actor, hold, kept(hold), hold.answer["note"], why),
+         do: {:error, {:refused, why}}
   end
 
   defp settle_answer(change, actor, %Hold{answer: %{"choice" => choice} = answer} = hold) do
@@ -1216,6 +1298,8 @@ defmodule Ontic.Holds do
           "choice" => choice,
           "note" => note,
           "own" => answer["own"],
+          "did" => answer["did"],
+          "path" => answer["path"],
           "fact_ref" => fact.ref,
           "fact_id" => fact.id,
           "node_id" => node.id
@@ -1342,6 +1426,7 @@ defmodule Ontic.Holds do
 
     text =
       "Decision #{hold.ref} answered by #{owner} for \"#{topic}\": #{said}" <>
+        if(answer["did"], do: "Ontic did it: #{answer["did"]} ", else: "") <>
         "Recorded as confirmed agreement [[#{fact_ref}]]."
 
     {:ok, _job} =
