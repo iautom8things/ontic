@@ -18,6 +18,7 @@ import {PushAside} from "./push_aside.js"
 import {openTrees, Trees} from "./open_trees.js"
 import {keptQuestions} from "./ask_kept.js"
 import {readDraft} from "./stored_drafts.js"
+import {ThreadScroll} from "./thread_scroll.js"
 import {connectionBack, connectionLost, putBack, typedTextOpen} from "./typed_text.js"
 import {workbenchRoom} from "./workbench_room.js"
 
@@ -792,7 +793,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     // Phoenix also asks with no page, for the socket's address, where a long list would not fit.
     ...(page && {open_trees: openTrees(), kept: keptQuestions(), workbench_room: workbenchRoom()}),
   }),
-  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, ShortcutKeys, Ink, TopLayer, Comeback, Annotator, PushAside, Trees},
+  hooks: {...colocatedHooks, ThemeSegment, HistoryButtons, LeaveGuard, Reconnect, Toast, LookStyle, RememberTab, PageSnap, ShortcutKeys, Ink, TopLayer, Comeback, Annotator, PushAside, ThreadScroll, Trees},
   sessionStorage: tabStorage,
   // Show all is theirs: a patch to a streaming reply keeps the fence open.
   // Keep viewport-gated animation play-state across morphdom updates.
@@ -807,7 +808,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     onPatchEnd() { setTimeout(putBack) },
     onBeforeElUpdated(from, to) {
       if (from.classList?.contains("md-code") && from.hasAttribute("data-all")) to.setAttribute("data-all", "")
-      // What .ThreadScroll says of the thread's rows. Without it for one moment, the Copy of every
+      // What ThreadScroll says of the thread's rows. Without it for one moment, the Copy of every
       // older reply shows and fades out again. The hook itself moves both to another row.
       for (const kept of ["data-last-row", "data-newest-copy"])
         if (from.hasAttribute(kept)) to.setAttribute(kept, from.getAttribute(kept))

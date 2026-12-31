@@ -44,7 +44,7 @@ defmodule OnticWeb.ListHooksTest do
           uniq: true,
           do: hook
 
-    assert "OnticWeb.ThreadLive.ThreadScroll" in around
+    assert "ThreadScroll" in around
 
     scripts = scripts()
     # These push from their own element and lock the list. Use pushAside.

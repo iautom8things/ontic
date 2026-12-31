@@ -10,7 +10,6 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
   alias Ontic.Ops.HostLoad
   alias Ontic.Sessions.Session
   alias OnticWeb.Components.ThreadContextComponents
-  alias OnticWeb.HookSource
   alias OnticWeb.Rail
   alias OnticWeb.ThreadLive.{Entries, Thread}
 
@@ -269,10 +268,10 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
     render_patch(view, ~p"/")
     assert has_element?(view, "#thread-body[data-top=\"true\"]")
 
-    scroll = HookSource.read!("lib/ontic_web/live/thread_live.ex", ".ThreadScroll")
+    scroll = File.read!("assets/js/thread_scroll.js")
 
     # updated() handles a new thread or place + nextTop BEFORE nextLoading guard.
-    assert scroll =~ "if (nextTop) {\n                this.mode = \"free\""
+    assert scroll =~ "if (nextTop) {\n        this.mode = \"free\""
     assert scroll =~ "this.landTop()"
 
     # changed(), queueFollow(), and toEnd() never auto-snap #main when data-top="true".
@@ -282,9 +281,7 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
 
     # restoreOrLand() never sets userScrolledUp = true programmatically.
     [restore_body] =
-      Regex.run(~r/restoreOrLand\([^)]*\) \{(.*?)\n          \},/s, scroll,
-        capture: :all_but_first
-      )
+      Regex.run(~r/restoreOrLand\([^)]*\) \{(.*?)\n  \},/s, scroll, capture: :all_but_first)
 
     refute restore_body =~ "userScrolledUp = true"
   end
@@ -300,11 +297,11 @@ defmodule OnticWeb.ThreadV4PerfAndContinuityTest do
     assert File.read!("assets/js/app.js") =~
              ~s[if (container) window.dispatchEvent(new CustomEvent("ontic:patch", {detail: container}))]
 
-    scroll = HookSource.read!("lib/ontic_web/live/thread_live.ex", ".ThreadScroll")
+    scroll = File.read!("assets/js/thread_scroll.js")
     assert scroll =~ ~s([window, "ontic:patch", patch, true])
 
     [before_update] =
-      Regex.run(~r/beforeUpdate\(\) \{(.*?)\n          \},/s, scroll, capture: :all_but_first)
+      Regex.run(~r/beforeUpdate\(\) \{(.*?)\n  \},/s, scroll, capture: :all_but_first)
 
     assert before_update =~ "this.saveScroll(this.preUpdate)"
     refute before_update =~ ~r/visibleAnchor|measure|scrollTop/

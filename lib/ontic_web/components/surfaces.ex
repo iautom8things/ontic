@@ -3559,7 +3559,7 @@ defmodule OnticWeb.Components.Surfaces do
   lies between. Once the scroll arrives it measures again and sets the place right, unless they
   scrolled themselves. It focuses the element without scrolling and flashes
   its ring once the scroll arrives (.o-reveal in app.css). Before it
-  scrolls it sends `ontic:reveal` on window, so a thread's .ThreadScroll
+  scrolls it sends `ontic:reveal` on window, so a thread's ThreadScroll
   stops holding the newest entry in view.
 
   `target` reveals that element when the hook mounts and again whenever
