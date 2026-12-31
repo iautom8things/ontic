@@ -58,7 +58,7 @@ defmodule Ontic.Swarms.Linked do
 
   # A machine that only connects to this one sends no snapshot. Its stream says what it answers.
   defp knows_swarms?(peer) do
-    with nil <- Line.answers?(peer, @via), do: Remote.swarms?(Store.get(peer))
+    with nil <- Line.answers?(peer, @via), do: Remote.knows_workers?(Store.get(peer))
   end
 
   defp known(true, _peer), do: :ok

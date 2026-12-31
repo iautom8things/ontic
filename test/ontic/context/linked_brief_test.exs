@@ -27,7 +27,7 @@ defmodule Ontic.Context.LinkedBriefTest do
         status: :online,
         allowed_domains: [:work, :personal],
         snapshot: %{
-          "capabilities" => %{"start_ids" => true},
+          "protocol_version" => Ontic.Fleet.Protocol.version(),
           "leads" => [Map.put(there, "lead", lead)]
         }
       })

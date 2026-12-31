@@ -8,7 +8,7 @@ defmodule Ontic.Workers.Host do
   without a Host, and the answer says why.
   """
   alias Ontic.{Agents, Threads}
-  alias Ontic.Fleet.{Remote, Shown, Store}
+  alias Ontic.Fleet.Shown
   alias Ontic.Workers.Machines
 
   @template "worker"
@@ -23,19 +23,15 @@ defmodule Ontic.Workers.Host do
 
   @doc """
   Why `host` cannot be asked for a worker of `domain` now, or nil. The rest is as in
-  `Ontic.Workers.Machines.linked/4`.
+  `Ontic.Workers.Machines.linked/2`.
   """
-  @spec away(String.t(), atom(), :agent | :page, String.t() | nil, String.t() | nil) ::
-          String.t() | nil
-  def away(host, domain, from, begins \\ nil, effort \\ nil) do
+  @spec away(String.t(), atom(), :agent | :page) :: String.t() | nil
+  def away(host, domain, from) do
     cond do
       why = Threads.Host.away(host, domain, from) ->
         why
 
-      Remote.start_host?(Store.get(host)) != true ->
-        older(host)
-
-      host not in Enum.map(Machines.linked(domain, from, begins, effort), & &1.name) ->
+      host not in Enum.map(Machines.linked(domain, from), & &1.name) ->
         older(host)
 
       true ->

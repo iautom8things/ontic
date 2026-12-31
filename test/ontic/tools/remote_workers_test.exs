@@ -367,7 +367,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
   # annex on this release, with the workers its snapshot lists.
   defp annex!(workers \\ []) do
     peers!(["work", "personal"])
-    snapshot = %{"capabilities" => %{"start_ids" => true}, "workers" => workers}
+    snapshot = %{"protocol_version" => Ontic.Fleet.Protocol.version(), "workers" => workers}
     FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
   end
 
@@ -387,6 +387,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     log: log
   } do
     annex!()
+    FleetStub.older!("annex")
     {ctx, _said} = starter!(s, log)
 
     serve(fn conn, _ ->
@@ -402,8 +403,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     refute_received {:peer_request, _}
     assert RemoteNotify.list_active() == []
 
-    knows = %{"capabilities" => %{"start_ids" => true, "start_branch" => true}, "workers" => []}
-    FleetStub.peer!("annex", %{status: :online, snapshot: knows})
+    annex!()
     assert {:ok, %{"handle" => "annex/adhoc-x-1"}} = start.("feat/y")
     assert_received {:peer_request, %{path: "/peer/v1/agent/workers/start", body: body}}
     assert body["from"] == "feat/y"
@@ -415,6 +415,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     log: log
   } do
     annex!()
+    FleetStub.older!("annex")
     {ctx, _said} = starter!(s, log)
 
     serve(fn conn, _ ->
@@ -429,8 +430,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     refute_received {:peer_request, _}
     assert RemoteNotify.list_active() == []
 
-    knows = %{"capabilities" => %{"start_ids" => true, "start_effort" => true}, "workers" => []}
-    FleetStub.peer!("annex", %{status: :online, snapshot: knows})
+    annex!()
     assert {:ok, %{"handle" => "annex/adhoc-x-1"}} = start.()
     assert_received {:peer_request, %{path: "/peer/v1/agent/workers/start", body: body}}
     assert body["effort"] == "high"
@@ -733,7 +733,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     ids = Enum.map(Repo.all(RemoteNotify), & &1.start_id)
     assert length(ids) == 2
     done = %{"ref" => "work-7", "state" => "idle", "start_ids" => ids}
-    snapshot = %{"capabilities" => %{"start_ids" => true}, "workers" => [done]}
+    snapshot = %{"protocol_version" => Ontic.Fleet.Protocol.version(), "workers" => [done]}
     RemoteNotify.on_snapshot("annex", snapshot)
     RemoteNotify.on_snapshot("annex", snapshot)
     assert Enum.all?(Repo.all(RemoteNotify), &(&1.status == :notified))
@@ -779,8 +779,8 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     seeded: s,
     log: log
   } do
-    peers!(["work", "personal"])
-    FleetStub.peer!("annex", %{status: :online, snapshot: %{"workers" => []}})
+    annex!()
+    FleetStub.older!("annex")
     {ctx, said} = starter!(s, log)
     serve_starts(&no_answer/2, &no_answer/2)
 
@@ -795,7 +795,8 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert {:error, why} = Tool.call("workers.start", @ticket, ctx)
     assert why =~ "annex did not answer, so the work may have started there."
     refute why =~ "starts no second worker"
-    FleetStub.peer!("annex", %{status: :online, snapshot: %{"workers" => []}})
+    annex!()
+    FleetStub.older!("annex")
     assert [_] = sweep!()
     assert sweep!() == []
     assert eventually(fn -> length(said.()) == 1 end)
@@ -817,7 +818,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     do: Map.merge(%{"ref" => "work-7", "state" => state, "start_ids" => [id]}, fields)
 
   defp seen(row) do
-    snapshot = %{"capabilities" => %{"start_ids" => true}, "workers" => [row]}
+    snapshot = %{"protocol_version" => Ontic.Fleet.Protocol.version(), "workers" => [row]}
     FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
     RemoteNotify.on_snapshot("annex", snapshot)
   end
@@ -1189,7 +1190,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
       "start_ids" => [start]
     }
 
-    knows = %{"capabilities" => %{"start_ids" => true, "worker_sessions" => true}}
+    knows = %{"protocol_version" => Ontic.Fleet.Protocol.version()}
     FleetStub.peer!("annex", %{snapshot: Map.put(knows, "workers", [row])})
 
     serve(fn conn, request ->
@@ -1228,7 +1229,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     assert Repo.one!(RemoteNotify).status == :cancelled
 
     # An older Ontic there is asked nothing, and the agent reads what helps.
-    FleetStub.peer!("annex", %{snapshot: %{"capabilities" => %{}, "workers" => [row]}})
+    FleetStub.older!("annex")
 
     for {tool, more} <- calls do
       assert {:error, "annex runs an older Ontic that finds a worker only by its ticket" <> _} =
@@ -1258,7 +1259,7 @@ defmodule Ontic.Tools.RemoteWorkersTest do
 
     snapshot = fn ids ->
       row = %{"ref" => "work-7", "session_id" => there, "state" => "running", "start_ids" => ids}
-      knows = %{"capabilities" => %{"start_ids" => true, "worker_sessions" => true}}
+      knows = %{"protocol_version" => Ontic.Fleet.Protocol.version()}
       FleetStub.peer!("annex", %{snapshot: Map.put(knows, "workers", [row])})
     end
 

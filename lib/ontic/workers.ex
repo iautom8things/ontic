@@ -264,26 +264,21 @@ defmodule Ontic.Workers do
   end
 
   @doc """
-  Whether the linked machine `name` keeps start ids, as its last snapshot
-  says. An older release does not. Nil while this machine has not heard from it,
-  as right after a restart.
+  Whether the linked machine `name` runs a start once by its id and begins it at a named branch,
+  as `Ontic.Fleet.Remote.takes_starts?/1` says it. Nil while this machine has not heard from it.
   """
-  @spec starts_once?(String.t()) :: boolean() | nil
-  def starts_once?(name), do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.start_ids?()
+  @spec takes_starts?(String.t()) :: boolean() | nil
+  def takes_starts?(name),
+    do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.takes_starts?()
 
-  @doc "Whether the linked machine `name` finds a worker by its session, as `starts_once?/1` says it."
+  @doc "Whether the linked machine `name` finds a worker by its session. Nil as in `takes_starts?/1`."
   @spec finds_by_session?(String.t()) :: boolean() | nil
   def finds_by_session?(name),
-    do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.worker_sessions?()
+    do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.knows_workers?()
 
   @doc "The linked machine that runs the worker with the session `id`, and that worker, or nil."
   @spec with_session_there(String.t(), boolean()) :: {String.t(), map()} | nil
   defdelegate with_session_there(id, work?), to: Ontic.Fleet.Remote, as: :worker_with_session
-
-  @doc "Whether the linked machine `name` can begin a worker at a named branch, as `starts_once?/1` says it."
-  @spec starts_from?(String.t()) :: boolean() | nil
-  def starts_from?(name),
-    do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.start_branch?()
 
   @doc "Why a start with `effort` does not go to the linked machine `name`, or nil."
   @spec effort_refusal(String.t(), String.t() | nil) :: String.t() | nil

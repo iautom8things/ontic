@@ -25,7 +25,7 @@ defmodule Ontic.Swarms.LinkedTest do
     FleetStub.use_stub!()
     put_env(Ontic.Instances.Config, name: "homebox")
     link!(%{})
-    online!(%{"swarms" => true})
+    online!()
     boards!(%{"triage" => [project: "triage", tickets: ~w(bw-9k1 bw-7q2)]})
     %{session: pm} = caller!(s.pm)
     pm = pm |> Ecto.Changeset.change(status: :ended, end_reason: :finished) |> Repo.update!()
@@ -39,11 +39,11 @@ defmodule Ontic.Swarms.LinkedTest do
     File.chmod!(Instances.peers_path(), 0o600)
   end
 
-  defp online!(can, workers \\ []) do
+  defp online!(workers \\ []) do
     FleetStub.peer!("annex", %{
       status: :online,
       last_seen_at: DateTime.utc_now(),
-      snapshot: %{"capabilities" => can, "workers" => workers}
+      snapshot: %{"workers" => workers}
     })
   end
 
@@ -549,9 +549,9 @@ defmodule Ontic.Swarms.LinkedTest do
     member = [%{handle: "api", ticket_ref: "bw-9k1", machine: "annex"}]
     start = fn -> Swarms.start(pm, %{goal: "Ship", members: member}) end
 
-    online!(%{"start_ids" => true})
+    FleetStub.older!("annex")
     assert {:error, "@api: annex runs an older Ontic" <> _} = start.()
-    online!(%{"swarms" => true})
+    online!()
     link!(%{"allowed_domains" => ["personal"]})
     assert {:error, "@api: The link to annex serves nothing work."} = start.()
     link!(%{"may_write_here" => false})
@@ -993,7 +993,7 @@ defmodule Ontic.Swarms.LinkedTest do
       set: [status: :delivered, delivered_at: ~U[2026-01-01 00:00:00.000000Z]]
     )
 
-    online!(%{"swarms" => true}, [%{"ref" => "bw-9k1", "state" => "running", "title" => "Tables"}])
+    online!([%{"ref" => "bw-9k1", "state" => "running", "title" => "Tables"}])
 
     assert Wakes.look(id) == :busy
     assert %{title: "Tables"} = Enum.find(Swarms.members(id), &(&1.handle == "api"))
@@ -1019,7 +1019,7 @@ defmodule Ontic.Swarms.LinkedTest do
       set: [status: :delivered, delivered_at: ~U[2026-01-01 00:00:00.000000Z]]
     )
 
-    online!(%{"swarms" => true}, [%{"ref" => "bw-9k1", "state" => "waiting", "title" => "Tables"}])
+    online!([%{"ref" => "bw-9k1", "state" => "waiting", "title" => "Tables"}])
 
     assert Wakes.look(id) == :busy
     assert [%{text: "The swarm stands still: @api waits for " <> _}] = Swarms.posts(id)
