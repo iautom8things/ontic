@@ -2256,25 +2256,58 @@ defmodule Ontic.Fleet.Remote do
   def get_project(instance, slug), do: get(instance, "/peer/v1/projects/" <> URI.encode(slug))
 
   @agents "/peer/v1/operator/agents"
+  @save_agent_ms to_timeout(second: 15)
 
   @doc "Reads a peer's agents. An older Ontic answers `{:error, :updating}`."
   @spec get_agents(String.t()) :: {:ok, map()} | {:error, term()}
-  def get_agents(instance), do: get(instance, @agents)
+  def get_agents(instance), do: ask_agents(instance, url: @agents)
 
   @doc "Reads an agent of a peer with its definition, threads and newest versions."
   @spec get_agent(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
-  def get_agent(instance, slug), do: get(instance, agent_url(slug))
+  def get_agent(instance, slug), do: ask_agents(instance, url: agent_url(slug))
 
   @doc "Reads the versions of a peer's agent before `before`."
   @spec get_agent_versions(String.t(), String.t(), pos_integer()) ::
           {:ok, map()} | {:error, term()}
   def get_agent_versions(instance, slug, before),
-    do: get(instance, agent_url(slug) <> "/versions", params: [before: before])
+    do: ask_agents(instance, url: agent_url(slug) <> "/versions", params: [before: before])
 
   @doc "Reads what version `n` of a peer's agent changed."
   @spec get_agent_changes(String.t(), String.t(), pos_integer()) ::
           {:ok, map()} | {:error, term()}
-  def get_agent_changes(instance, slug, n), do: get(instance, "#{agent_url(slug)}/versions/#{n}")
+  def get_agent_changes(instance, slug, n),
+    do: ask_agents(instance, url: "#{agent_url(slug)}/versions/#{n}")
+
+  @doc "Reads what may be changed of a peer's agent from here (`OnticWeb.ThreadLive.RemoteAgent`)."
+  @spec get_agent_edit(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_agent_edit(instance, slug), do: ask_agents(instance, url: agent_url(slug) <> "/edit")
+
+  @doc "Saves, restores or archives a peer's agent there."
+  @spec save_agent(String.t(), String.t(), map()) :: {:ok, map()} | {:error, term()}
+  def save_agent(instance, slug, body) do
+    ask_agents(instance,
+      method: :post,
+      url: agent_url(slug),
+      json: body,
+      receive_timeout: @save_agent_ms
+    )
+  end
+
+  # A machine that no longer lets this one in is closed, which is more than a refused edit.
+  defp ask_agents(instance, opts) do
+    with {:ok, req} <- Peer.rpc(instance) do
+      asked = Req.request(req, opts)
+
+      case {asked, answer(asked)} do
+        {{:ok, %Req.Response{status: status}}, {:error, {:refused, words}}}
+        when status in [401, 403] ->
+          {:error, {:closed, words}}
+
+        {_asked, answer} ->
+          answer
+      end
+    end
+  end
 
   defp agent_url(slug), do: @agents <> "/" <> URI.encode(slug, &URI.char_unreserved?/1)
 

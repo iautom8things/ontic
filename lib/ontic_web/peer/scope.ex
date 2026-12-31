@@ -161,6 +161,8 @@ defmodule OnticWeb.Peer.Scope do
     {AgentsController, :show} => :narrowed,
     {AgentsController, :versions} => :narrowed,
     {AgentsController, :changes} => :narrowed,
+    {AgentsController, :edit} => :narrowed,
+    {AgentsController, :save} => :narrowed,
     {EditController, :agent} => :thread,
     {EditController, :save_agent} => :thread,
     {OutboxController, :pending} => :open,

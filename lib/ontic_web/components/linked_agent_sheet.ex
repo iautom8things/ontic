@@ -5,7 +5,9 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   sheet opens and saved there as the agent's next version. Archive agent and Restore act at once,
   as on the agent's own page there.
 
-  `thread` is the slug there. Closing sends the page `:edit_agent_closed`. A close with an edit
+  `thread` is the slug there, or `{:agent, slug}` for an agent by itself, whose page gets
+  `:edit_agent_gone` when that machine lets this one change it no more. Closing sends the page
+  `:edit_agent_closed`. A close with an edit
   that is not saved asks first.
   """
   use OnticWeb, :live_component
@@ -131,7 +133,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
 
     socket
     |> assign(busy: :save, error: nil, leaving?: false)
-    |> start_async({:save, agent.version, body["undo"] == true}, fn ->
+    |> start_async({:save, agent.version, body["undo"] == true, socket.assigns.form}, fn ->
       RemoteAgent.save(instance, slug, body)
     end)
   end
@@ -139,26 +141,33 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   defp archive(%{assigns: %{instance: instance, thread: slug}} = socket, archive?) do
     socket
     |> assign(busy: :archive, error: nil)
-    |> start_async(:archive, fn ->
+    |> start_async({:archive, socket.assigns.form}, fn ->
       RemoteAgent.save(instance, slug, %{"archive" => archive?})
     end)
   end
 
   @impl Phoenix.LiveComponent
-  def handle_async(:archive, {:ok, {:ok, agent}}, socket),
-    do: {:noreply, socket |> show(agent) |> assign(receipt: %{archived?: agent.archived?})}
+  def handle_async({:archive, sent}, {:ok, {:ok, agent}}, socket),
+    do: {:noreply, socket |> show(agent, sent) |> assign(receipt: %{archived?: agent.archived?})}
 
   def handle_async(:load, {:ok, {:ok, agent}}, socket),
     do: {:noreply, socket |> show(agent) |> assign(receipt: nil)}
 
-  def handle_async({:save, was, undo?}, {:ok, {:saved, n, agent}}, socket),
-    do: {:noreply, socket |> show(agent) |> assign(receipt: %{n: n, was: was, undo?: not undo?})}
+  def handle_async({:save, was, undo?, sent}, {:ok, {:saved, n, agent}}, socket) do
+    socket = socket |> show(agent, sent) |> assign(receipt: %{n: n, was: was, undo?: not undo?})
+    {:noreply, socket}
+  end
 
-  def handle_async({:save, _was, _undo?}, {:ok, {:ok, agent}}, socket),
-    do: {:noreply, show(socket, agent)}
+  def handle_async({:save, _was, _undo?, sent}, {:ok, {:ok, agent}}, socket),
+    do: {:noreply, show(socket, agent, sent)}
 
-  def handle_async({:save, _was, _undo?}, {:ok, {:stale, n}}, socket),
+  def handle_async({:save, _was, _undo?, _sent}, {:ok, {:stale, n}}, socket),
     do: {:noreply, assign(socket, busy: nil, stale: n, receipt: nil)}
+
+  def handle_async(_name, {:ok, :gone}, socket) do
+    send(self(), :edit_agent_gone)
+    {:noreply, socket}
+  end
 
   def handle_async(_name, {:ok, {:error, words}}, socket),
     do: {:noreply, assign(socket, busy: nil, error: words)}
@@ -168,6 +177,14 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
 
   defp show(socket, agent),
     do: assign(socket, agent: agent, form: saved(agent), dirty?: false, busy: nil, stale: nil)
+
+  # What they typed while it was saved stays, as an edit to the new version.
+  defp show(%{assigns: %{form: sent}} = socket, agent, sent), do: show(socket, agent)
+
+  defp show(%{assigns: %{form: form}} = socket, agent, sent) do
+    typed = for {field, value} <- form, value != sent[field], into: %{}, do: {field, value}
+    socket |> show(agent) |> change(typed)
+  end
 
   defp receipt(%{archived?: true}, agent),
     do: archived_agent(agent.name, agent.threads_left)

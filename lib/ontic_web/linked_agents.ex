@@ -22,6 +22,7 @@ defmodule OnticWeb.LinkedAgents do
   alias OnticWeb.AgentLive.{Diff, History}
   alias OnticWeb.Components.Marks
   alias OnticWeb.DomainFocus
+  alias OnticWeb.Peer.Scope
 
   @versions 10
   @threads 20
@@ -83,7 +84,8 @@ defmodule OnticWeb.LinkedAgents do
         "autonomy" => version.autonomy,
         "blueprint" => version.blueprint_role && Blueprints.label(version.blueprint_role),
         "instance" => fenced.default_instance,
-        "threads" => threads(agent, version, only)
+        "threads" => threads(agent, version, only),
+        "edits" => Scope.edits?(only, agent)
       })
       |> Map.merge(history(agent, nil, view, own))
     end
@@ -99,6 +101,16 @@ defmodule OnticWeb.LinkedAgents do
          do: history(agent, before, view, own)
   end
 
+  @doc "The agent `slug` here when a link that serves `only` one domain may change it, or nil."
+  @spec edited(String.t(), only()) :: Agents.Agent.t() | nil
+  def edited(slug, only) do
+    {own, _opened} = only |> ForLink.view() |> agents()
+
+    Enum.find_value(own, fn {agent, _v, _p} ->
+      if agent.slug == slug and Scope.edits?(only, agent), do: agent
+    end)
+  end
+
   @doc "What version `n` of the agent `slug` changed, as lines, or nil when the link may not see it."
   @spec changes(String.t(), pos_integer(), only()) :: map() | nil
   def changes(slug, n, only) do
@@ -106,7 +118,7 @@ defmodule OnticWeb.LinkedAgents do
     {own, _opened} = agents(view)
 
     with {agent, _v, _p} <- Enum.find(own, fn {a, _v, _p} -> a.slug == slug end),
-         true <- n > first(agent, only),
+         true <- n > first_version(agent, only),
          [before, version] <-
            Repo.all(
              from v in Version,
@@ -188,7 +200,7 @@ defmodule OnticWeb.LinkedAgents do
   end
 
   defp history(agent, before, %{link: only}, own) do
-    first = first(agent, only)
+    first = first_version(agent, only)
     ids = MapSet.new(own, fn {a, _v, _p} -> a.id end)
     named = &(only == nil or &1.id in ids)
     {rows, more?, before} = History.page(agent, before, @versions, from: first, named: named)
@@ -206,14 +218,17 @@ defmodule OnticWeb.LinkedAgents do
     %{"versions" => versions, "next" => if(more?, do: before)}
   end
 
-  # The version a link for one domain begins at. What stood before the agent was of its domain may
-  # be of the other one, so it begins after the last time that the agent moved to another project,
-  # that its project moved to another domain, or, without a project, that it ran on a login of the
-  # other domain. The rows' old values tell of a move. A Restore of a version from before counts
-  # as one.
-  defp first(_agent, nil), do: 1
+  @doc """
+  The version of `agent` that a link for `only` one domain begins at. What stood before the agent
+  was of its domain may be of the other one, so it begins after the last time that the agent moved
+  to another project, that its project moved to another domain, or, without a project, that it ran
+  on a login of the other domain. The rows' old values tell of a move. A Restore of a version from
+  before counts as one.
+  """
+  @spec first_version(Agents.Agent.t(), only()) :: pos_integer()
+  def first_version(_agent, nil), do: 1
 
-  defp first(agent, only) do
+  def first_version(agent, only) do
     versions =
       Repo.all(
         from v in Version,
@@ -330,7 +345,9 @@ defmodule OnticWeb.LinkedAgents do
            autonomy: if(is_map(json["autonomy"]), do: json["autonomy"], else: %{}),
            blueprint: text(json["blueprint"]),
            instance: text(json["instance"]),
-           threads: read_threads(json["threads"])
+           threads: read_threads(json["threads"]),
+           # nil from an Ontic that is changed only there.
+           edits?: if(is_boolean(json["edits"]), do: json["edits"])
          })}
       else
         _other -> {:error, :unreadable}
@@ -359,12 +376,22 @@ defmodule OnticWeb.LinkedAgents do
     end
   end
 
+  @doc "Whether that machine shows it to this one no more, so nothing of it stays on the page."
+  @spec gone?(term()) :: boolean()
+  def gone?({:closed, _words}), do: true
+  def gone?(why), do: why in [:not_found, :gone]
+
   @doc "Why `what` of `instance` is not shown, in one or two sentences."
   @spec why(term(), String.t(), String.t()) :: String.t()
   def why(:updating, instance, what),
     do: "#{instance} runs an older Ontic, so #{what} not shown. Update it there."
 
-  def why({:refused, words}, _instance, _what) when is_binary(words), do: words
+  def why({kind, words}, _instance, _what) when kind in [:refused, :closed] and is_binary(words),
+    do: words
+
+  def why(why, instance, what) when why in [:not_found, :gone],
+    do: "#{instance} no longer has it, so #{what} not shown."
+
   def why(:unreadable, instance, _what), do: "Ontic could not read what #{instance} sent."
 
   def why(_away, instance, what),
