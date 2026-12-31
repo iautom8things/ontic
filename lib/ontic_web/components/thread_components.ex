@@ -3973,12 +3973,10 @@ defmodule OnticWeb.ThreadComponents do
       phx-mounted={JS.ignore_attributes(["open"])}
       class="group/sent min-w-0"
     >
-      <summary class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-2 rounded-md text-meta text-graphite hover:bg-hover desk:min-h-(--o-control-sm) [&::-webkit-details-marker]:hidden">
-        <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 group-open/sent:hidden" />
-        <.icon
-          name="hero-chevron-down-micro"
-          class="hidden size-3.5 shrink-0 group-open/sent:block"
-        />
+      <summary
+        title={@entry.at && Stamp.stamp(@entry.at)}
+        class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-2 rounded-md text-meta text-graphite hover:bg-hover desk:min-h-(--o-control-sm) [&::-webkit-details-marker]:hidden"
+      >
         <.who actor={@entry.mark}>
           <%= if @entry.sender.by == :peer do %>
             <span class="min-w-0 wrap-anywhere" phx-no-format>From <span class="font-semibold text-ink">{@entry.sender.name}</span><span :if={@entry.sender[:instance]}> on <.instance_tag id={@entry.id <> "-instance"} name={@entry.sender.instance} class="align-middle" /></span><span :if={@command}>: <code>{@command}</code></span></span>
@@ -3987,11 +3985,25 @@ defmodule OnticWeb.ThreadComponents do
             <span :if={@preview != ""} class="line-clamp-1 min-w-0 wrap-anywhere">{@preview}</span>
           <% end %>
         </.who>
-        <time :if={@entry.at} class="ml-auto shrink-0 pr-1 tabular-nums">
-          {Stamp.stamp(@entry.at)}
-        </time>
+        <span :if={@entry.at} class="sr-only">{Stamp.stamp(@entry.at)}</span>
+        <.icon
+          name="hero-chevron-right-micro"
+          class="ml-auto size-4 shrink-0 text-icon group-open/sent:rotate-90"
+        />
       </summary>
       <div class="grid justify-items-start gap-(--o-gap-item) pt-(--o-gap-item)">
+        <.button
+          :if={@entry.sender.by == :peer and is_binary(@entry.sender[:session_id])}
+          class="-ml-2.5"
+          size="xs"
+          intent={:tertiary}
+          {sender_link(@entry.sender)}
+        >
+          Open thread
+        </.button>
+        <time :if={@entry.at} class="text-meta text-graphite tabular-nums">
+          {Stamp.stamp(@entry.at)}
+        </time>
         <p
           data-sent-body
           phx-no-format
@@ -4000,13 +4012,6 @@ defmodule OnticWeb.ThreadComponents do
             if(@command, do: "font-mono text-code", else: "text-body")
           ]}
         >{@entry.text}</p>
-        <.link
-          :if={@entry.sender.by == :peer and is_binary(@entry.sender[:session_id])}
-          {sender_link(@entry.sender)}
-          class="inline-flex min-h-(--o-control-sm) items-center text-meta font-semibold text-ink underline underline-offset-2 max-desk:min-h-(--o-hit)"
-        >
-          Open sender’s session
-        </.link>
       </div>
     </details>
     <OnticWeb.Components.PrComponents.inline_receipt
@@ -7675,9 +7680,6 @@ defmodule OnticWeb.ThreadComponents do
               <.agent_mark mark={@call.recipient_mark} size={20} />
             </span>
             {@call.target}
-          </span>
-          <span :if={is_map_key(@call, :read_at)} data-read class="shrink-0 text-caption tabular-nums">
-            {if @call.read_at, do: "Read #{Stamp.clock(@call.read_at)}", else: "Not read yet"}
           </span>
         <% end %>
       </.live_component>
