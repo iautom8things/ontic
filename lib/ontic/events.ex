@@ -10,8 +10,8 @@ defmodule Ontic.Events do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Identity, Repo, Secrets, ThreadGroups, Threads, Watches}
-  alias Ontic.Events.{Deliveries, Delivery, Filter, Home, Linked, Match, Record, Source}
-  alias Ontic.Events.Subscription
+  alias Ontic.Events.{Deliveries, Delivery, Filter, Home, Lead, Linked, Match, Record}
+  alias Ontic.Events.{Source, Subscription}
   alias Ontic.Jobs.EventPoll
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Onward
@@ -1328,7 +1328,8 @@ defmodule Ontic.Events do
     with [_ | _] = wishing <- fit(source) ++ wishes,
          {:ok, _name, provider} <- provider(source.provider),
          wanted = wishing |> Enum.map(&wanted/1) |> Enum.uniq(),
-         account = account_of(source, Enum.any?(wishes, & &1.wish_gen)),
+         named? = Enum.any?(wishes, & &1.wish_gen) or Lead.shared?(source.id),
+         account = account_of(source, named?),
          {:ok, page} <- one_page(provider, account, wanted, source, wishing),
          whole? = not page.more? and page[:stop] == nil,
          {:ok, source} <- save(source, page, if(whole?, do: starting, else: @nobody)),
@@ -1339,6 +1340,47 @@ defmodule Ontic.Events do
       {:error, :moved} -> :busy
       {:error, reason} -> failed(source, reason, nil)
       {:wait, seconds, reason} -> failed(source, reason, seconds)
+      {:sign_in, reason} -> signed_out(source, reason)
+    end
+  end
+
+  # Another machine that has the login goes on, if there is one.
+  defp signed_out(source, reason) do
+    case Lead.shared?(source.id) && Lead.signed_out(source) do
+      :moved -> :ok
+      {:nobody, [_, _ | _] = machines} -> failed(source, nobody(source, machines), nil)
+      _alone -> failed(source, reason, nil)
+    end
+  end
+
+  defp nobody(source, machines) do
+    names = for name <- machines, do: if(name == "", do: Ontic.Instances.name(), else: name)
+    "#{String.capitalize(source.provider)} needs a sign-in on #{Enum.join(names, " and ")}."
+  end
+
+  @doc "What the places want to hear of `source`, as the machine with its login may know it."
+  @spec wanted_filters(Source.t()) :: [Filter.t()]
+  def wanted_filters(source) do
+    for %{filter: filter} <- fit(source) ++ Linked.wished(source.id),
+        uniq: true,
+        do: Map.take(filter, ~w(kinds resources))
+  end
+
+  @doc "Whether the service shows the places of `wanted` to the login of `source` on this machine."
+  @spec shows(Source.t(), String.t(), [Filter.t()]) :: :ok | {:error, String.t()}
+  def shows(source, principal, wanted) do
+    provider = Map.fetch!(providers(), source.provider)
+    account = %{workspace: source.workspace, login: source.login, principal: principal}
+    places = wanted |> Enum.flat_map(&(&1["resources"] || [])) |> Enum.uniq()
+
+    case places -- [Filter.direct()] do
+      [] ->
+        :ok
+
+      places ->
+        with {:ok, _filter, _facts} <-
+               ask_check(provider, account, %{"resources" => places}, :owner),
+             do: :ok
     end
   end
 
@@ -1353,7 +1395,7 @@ defmodule Ontic.Events do
   @doc "A page of the login of `source` here, for the machine that keeps it (`Ontic.Events.Home`)."
   @spec ask_page(Source.t(), Ontic.Events.Provider.account(), [Filter.t()], map()) ::
           {:ok, Ontic.Events.Provider.page()}
-          | {:error, String.t()}
+          | {:error | :sign_in, String.t()}
           | {:wait, pos_integer(), String.t()}
   def ask_page(source, account, wanted, cursor),
     do: Map.fetch!(providers(), source.provider).read(account, wanted, cursor)

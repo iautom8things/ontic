@@ -62,7 +62,7 @@ defmodule Ontic.Events.Sentry do
       {:wait, _seconds, words} ->
         {:error, words}
 
-      {:error, words} ->
+      {kind, words} when kind in [:error, :sign_in] ->
         {:error, words}
     end
   end

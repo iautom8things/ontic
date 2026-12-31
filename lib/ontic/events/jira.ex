@@ -93,6 +93,9 @@ defmodule Ontic.Events.Jira do
       {:wait, _seconds, words} ->
         {:error, words}
 
+      {:sign_in, words} ->
+        {:error, words}
+
       {:error, _words} = error ->
         error
     end
@@ -102,6 +105,7 @@ defmodule Ontic.Events.Jira do
   def principal(account) do
     case Mcpd.principal(account) do
       {:ok, nil} -> {:error, "mcpd does not say who is signed in to Jira."}
+      {:sign_in, words} -> {:error, words}
       answer -> answer
     end
   end
@@ -182,6 +186,7 @@ defmodule Ontic.Events.Jira do
           :no -> {:halt, {:error, gone([name])}}
           :unknown -> {:halt, {:error, unknown(name)}}
           {:wait, _seconds, words} -> {:halt, {:error, words}}
+          {:sign_in, words} -> {:halt, {:error, words}}
           {:error, _words} = error -> {:halt, error}
         end
       end)

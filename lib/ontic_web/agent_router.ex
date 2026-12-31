@@ -268,6 +268,7 @@ defmodule OnticWeb.AgentRouter do
     post "/events/read", EventsController, :read, log: false
     post "/events/offer", EventsController, :offer, log: false
     post "/events/page", EventsController, :page, log: false
+    post "/events/ready", EventsController, :ready, log: false
 
     # The runs of an eval that go to this machine (ontic.evals.runs_elsewhere).
     post "/evals/runs", EvalsController, :start, log: false

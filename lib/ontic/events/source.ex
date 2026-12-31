@@ -17,7 +17,8 @@ defmodule Ontic.Events.Source do
   Three more are for a login that another machine keeps (ontic.events.home). Where the login is,
   `home` names that machine and `given` says that it has it, so nothing is read here by itself. On
   that machine `reader` names the one it asks for each read, "" for this one, and `principal_id`
-  says whose login it has to be.
+  says whose login it has to be. `preferred` is the machine that should read it, and `asked_at`
+  when all that have it were asked last (ontic.events.lead).
   """
   use Ontic, :schema
 
@@ -45,6 +46,8 @@ defmodule Ontic.Events.Source do
     field :home, :string, default: ""
     field :given, :boolean, default: false
     field :reader, :string, default: ""
+    field :preferred, :string, default: ""
+    field :asked_at, :utc_datetime_usec
     timestamps()
   end
 end

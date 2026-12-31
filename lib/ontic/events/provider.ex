@@ -186,5 +186,6 @@ defmodule Ontic.Events.Provider do
   @callback read(account(), wanted :: [Ontic.Events.Filter.t()], cursor :: map()) ::
               {:ok, page()}
               | {:error, String.t()}
+              | {:sign_in, String.t()}
               | {:wait, seconds :: pos_integer(), String.t()}
 end

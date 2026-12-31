@@ -651,6 +651,7 @@ defmodule Ontic.Events.Sentry.Places do
   defp ask(account, operation, params) do
     case Mcpd.ask(@service, account, operation, params) do
       {:refused, "operation_not_allowed", _words} -> {:error, outdated()}
+      {kind, words} when kind in [:sign_in, :error] -> {:error, words}
       {:refused, code, words} -> {:error, refused(code, words, params)}
       answer -> answer
     end
