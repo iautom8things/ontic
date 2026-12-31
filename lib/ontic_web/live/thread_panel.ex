@@ -25,7 +25,7 @@ defmodule OnticWeb.ThreadPanel do
 
   alias OnticWeb.Components.CardChat
 
-  alias OnticWeb.{HostMeters, PartComponents, ThreadComponents, ThreadLineage}
+  alias OnticWeb.{HostMeters, PartComponents, ThreadComponents, ThreadInfo, ThreadLineage}
 
   @lock "ontic:interaction"
 
@@ -135,7 +135,9 @@ defmodule OnticWeb.ThreadPanel do
        thread_key: nil,
        threads: %{},
        focus: :all,
-       native: []
+       native: [],
+       info: nil,
+       away: nil
      )}
   end
 
@@ -471,6 +473,13 @@ defmodule OnticWeb.ThreadPanel do
             hidden={!@list?}
             class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-safe-sheet"
           >
+            <p
+              :if={@away}
+              id="workbench-away"
+              class="flex min-h-(--o-hit) items-center text-meta desk:min-h-(--o-row)"
+            >
+              <OnticWeb.ShellComponents.last_heard at={@away.at} />
+            </p>
             <div
               :if={@order != [] and @list?}
               id="workbench-needs"
@@ -553,12 +562,25 @@ defmodule OnticWeb.ThreadPanel do
               native={@native}
             />
             <.live_component
+              :if={@info}
+              module={ThreadInfo}
+              id={@id <> "-info"}
+              alone={@order == [] and @earlier == [] and @shows == []}
+              open={@open and @list?}
+              place={@thread_key}
+              thread={@info.thread}
+              session={@info.session}
+              threads={@threads}
+              focus={@focus}
+            />
+            <.live_component
               module={HostMeters}
               id={HostMeters.id("thread", machine(@thread_key))}
               dom_id="thread-meters"
               machine={machine(@thread_key)}
               section
               waits?={@waits != []}
+              away?={@away != nil}
               class={[
                 "border-line pb-2",
                 if(@order == [] and @earlier == [] and @shows == [],

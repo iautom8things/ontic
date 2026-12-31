@@ -1,0 +1,233 @@
+defmodule OnticWeb.ThreadInfoTest do
+  # The workbench's Tickets, Pull requests, Changes and About.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_threads
+  @moduletag spec: "ontic.web.threads.req.thread_info"
+
+  import Phoenix.LiveViewTest
+  import Ontic.RuntimeCase, only: [eventually: 2]
+
+  alias Ontic.{FleetStub, Projects, Repo, TestEnv, TestTmp, Threads, ToolsHelpers}
+  alias Ontic.Bw.{Opened, Store}
+  alias Ontic.PrWatcher.Watch
+  alias Ontic.Worktrees.Diff
+  alias OnticWeb.ThreadLive.{Info, RemoteDiff, Thread}
+
+  setup :register_and_log_in_owner
+
+  setup do
+    ToolsHelpers.clean_secrets(%{})
+    ToolsHelpers.seed!()
+    {:ok, work} = Projects.create(:owner, %{name: "Harbor", domain: :work})
+    {:ok, _} = Projects.Lead.ensure(:owner, work)
+    folder = TestTmp.dir!("info")
+    bind = %{worktree: folder, worktree_state: :ready, worktree_branch: "slots"}
+
+    {:ok, thread} =
+      Threads.create(Projects.get(work.id, as: :owner), %{title: "Quay plan"},
+        by: :owner,
+        bind: bind
+      )
+
+    %{thread: thread, folder: folder}
+  end
+
+  defp open!(conn, path) do
+    {:ok, view, _html} = live(conn, path)
+    view |> element("#workbench-toggle") |> render_click()
+    view
+  end
+
+  defp wait_for(view, selector, text \\ nil),
+    do: assert(eventually(fn -> has_element?(view, selector, text) end, 5_000), selector)
+
+  defp busy!(c) do
+    session =
+      ToolsHelpers.session!(Thread.load(c.thread.id).agent, %{
+        thread_id: c.thread.id,
+        domain: :work,
+        usage: %{"context_tokens" => 50_000, "context_window" => 200_000}
+      })
+
+    for {slug, domain, tickets} <- [
+          {"quay", :work, [{"quay-1a", "closed"}, {"quay-2b", "open"}]},
+          {"rose", :personal, [{"rose-3c", "open"}]}
+        ] do
+      board = %{path: Path.join(c.folder, slug), slug: slug, name: slug, domain: domain}
+
+      rows =
+        for {id, status} <- tickets do
+          Repo.insert!(%Opened{session_id: session.id, ticket_id: id})
+          at = "2026-12-08T10:00:00Z"
+          %{"id" => id, "title" => "About " <> id, "status" => status, "updated_at" => at}
+        end
+
+      Store.put_for_test(board, rows)
+    end
+
+    session
+  end
+
+  defp watch!(thread, number, checks, title) do
+    now = DateTime.utc_now()
+
+    Repo.insert!(%Watch{
+      repo_slug: "harbor/quay",
+      pr_number: number,
+      domain: :work,
+      target_kind: :thread,
+      target_ref: thread.id,
+      checks_state: checks,
+      details: %{"title" => title},
+      last_succeeded_at: now,
+      state_changed_at: now,
+      next_check_at: DateTime.add(now, 1, :hour),
+      expires_at: DateTime.add(now, 1, :day)
+    })
+  end
+
+  test "a busy thread lists its tickets, pull requests, changes and facts", %{conn: conn} = c do
+    busy!(c)
+
+    watch!(c.thread, 38, :success, "Read the moon")
+    watch!(c.thread, 41, :failure, "Slots follow the tide")
+
+    files = [%{path: "lib/slots.ex", added: 70, deleted: 9}, %{path: "lib/moon.ex", added: 4}]
+    TestEnv.put(Diff, impl: Diff.Stub, answers: %{c.folder => %{uncommitted: files}})
+
+    view = open!(conn, "/chat/" <> c.thread.id)
+    open = "#workbench-tickets a[href='/tickets/quay/quay-2b']"
+    wait_for(view, open, "Open")
+    assert has_element?(view, open <> " + a[href='/tickets/quay/quay-1a']", "Closed")
+    wait_for(view, "#workbench-pulls button:first-of-type", "Checks failing")
+    wait_for(view, "#workbench-changes button", "+74")
+    assert has_element?(view, "#workbench-changes button", "−9")
+    wait_for(view, "#workbench-about", "25 percent of 200k in use")
+
+    view |> element("#workbench-pulls button", "#41") |> render_click()
+    assert render(view) =~ "Slots follow the tide"
+    view |> element("#workbench-changes button") |> render_click()
+    wait_for(view, "#diff-drawer")
+  end
+
+  test "a quiet thread has no empty section, and a shut workbench reads nothing",
+       %{conn: conn} = c do
+    TestEnv.put(Diff, impl: Diff.Stub, notify: self(), answers: %{c.folder => %{}})
+    {:ok, view, _html} = live(conn, "/chat/" <> c.thread.id)
+    refute_receive {:diff_stub, _call, _root}, 200
+    view |> element("#workbench-toggle") |> render_click()
+    assert_receive {:diff_stub, :list, _root}, 5_000
+    wait_for(view, "#workbench-about", "Began")
+    render_async(view)
+    refute has_element?(view, "#workbench-tickets, #workbench-pulls, #workbench-changes")
+  end
+
+  test "a link that serves one domain hears of no ticket of the other one", c do
+    session = busy!(c)
+    thread = Thread.load(c.thread.id)
+    ids = fn only -> for t <- told(c, thread, session, only)["tickets"], do: t.id end
+    assert Enum.sort(ids.(nil)) == ~w(quay-1a quay-2b rose-3c)
+    assert ids.(:work) == ~w(quay-2b quay-1a)
+
+    watch!(c.thread, 41, :failure, "Slots follow the tide")
+    assert [%{"title" => "Slots follow the tide"}] = told(c, thread, session, :work)["pulls"]
+    assert told(c, thread, session, :personal)["pulls"] == []
+  end
+
+  test "nor of a folder that only a project of the other one has", c do
+    {_out, 0} = System.cmd("git", ["init", "--quiet", "--initial-branch", "slots", c.folder])
+    thread = Thread.load(c.thread.id)
+    about = fn only -> told(c, thread, nil, only)["about"] end
+    assert %{folder: "" <> _, branch: "slots"} = about.(:work)
+
+    {:ok, garden} =
+      Projects.create(:owner, %{name: "Garden", domain: :personal, workdir: c.folder})
+
+    assert %{folder: nil, branch: nil, began: %DateTime{}} = about.(:work)
+    assert {:error, _} = RemoteDiff.files_json(thread, %{}, :work)
+    assert %{folder: "" <> _, branch: "slots"} = about.(nil)
+
+    # The owner opened that project for such links.
+    {:ok, _} = Projects.update_autonomy(:owner, garden, %{"linked_messages" => true})
+    assert %{folder: "" <> _, branch: "slots"} = about.(:work)
+  end
+
+  defp told(c, thread, session, only),
+    do: Info.to_json("thread:" <> c.thread.id, thread, session, only)
+
+  describe "a linked thread" do
+    setup do
+      FleetStub.use_stub!(thread_backoff: [20])
+      id = "0193a0a0-0000-7000-8000-000000000001"
+      on = %{"presence" => "working", "open" => true, "harness" => "claude", "domain" => "work"}
+      row = %{"key" => "thread:" <> id, "slug" => id, "name" => "Restore test"}
+      %{snapshot: Map.put(FleetStub.snapshot(), "agents", [Map.merge(on, row)]), id: id}
+    end
+
+    test "has what its machine says", %{conn: conn, id: id} = c do
+      ticket = %{"id" => "app-1", "title" => "Copy it", "status" => "open", "board" => "app"}
+      bare = %{ticket | "id" => "app-2", "title" => "No state"} |> Map.delete("status")
+      odd = %{"id" => 4}
+      about = %{"harness" => "claude", "model" => "Claude Opus", "branch" => "copy", "began" => 7}
+
+      FleetStub.online!("annex", c.snapshot, fn call ->
+        if call.request_path =~ ~r{/info\z},
+          do: Req.Test.json(call, %{"tickets" => [ticket, bare, odd], "about" => about}),
+          else: Plug.Conn.send_resp(call, 503, "")
+      end)
+
+      view = open!(conn, "/instances/annex/chat/" <> id)
+      wait_for(view, "#workbench-tickets a", "Copy it")
+      assert has_element?(view, "#workbench-tickets a > span + span", "Open")
+      assert has_element?(view, "#workbench-tickets a", "No state")
+      refute has_element?(view, "#workbench-tickets a[href$=app-2] > span + span")
+      assert has_element?(view, "#workbench-about", "copy")
+      refute has_element?(view, "#workbench-about", "Began")
+      refute has_element?(view, "#workbench-changes")
+      refute has_element?(view, "#workbench-away")
+    end
+
+    test "that goes out of reach keeps what stood there, and alarms nobody",
+         %{conn: conn, id: id} = c do
+      figures = Map.put(Ontic.Ops.HostTelemetry.unknown(), :cpu, 0.99)
+      load = Ontic.Ops.HostLoad.to_json(Ontic.Ops.HostLoad.snapshot({18.0, 14.2, 9.6}, 10))
+
+      told = %{
+        "telemetry" => Ontic.Ops.HostTelemetry.to_json(figures),
+        "host_load" => load,
+        "capabilities" => %{"telemetry" => true}
+      }
+
+      ticket = %{"id" => "app-1", "title" => "Copy it", "status" => "open", "board" => "app"}
+
+      FleetStub.online!("annex", Map.merge(c.snapshot, told), fn call ->
+        if call.request_path =~ ~r{/info\z},
+          do: Req.Test.json(call, %{"tickets" => [ticket]}),
+          else: Plug.Conn.send_resp(call, 503, "")
+      end)
+
+      view = open!(conn, "/instances/annex/chat/" <> id)
+      wait_for(view, "#workbench-tickets a", "Copy it")
+      wait_for(view, "#thread-meters [data-pressure=stuck]", "High pressure")
+
+      Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
+      message = {:fleet_changed, "annex", :status}
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Ontic.Fleet.Peer.topic(), message)
+
+      wait_for(view, "#workbench-away", "Last heard")
+      assert has_element?(view, "#workbench-tickets a", "Copy it")
+      assert has_element?(view, "#thread-meters", "99%")
+      refute has_element?(view, "#thread-meters [data-pressure]")
+      refute has_element?(view, "#thread-meters", "Work waits")
+    end
+
+    test "on an older Ontic has fewer sections and no zero", %{conn: conn, id: id} = c do
+      FleetStub.online!("annex", c.snapshot, &Plug.Conn.send_resp(&1, 404, ""))
+      view = open!(conn, "/instances/annex/chat/" <> id)
+      wait_for(view, "#thread-workbench[data-state=open]")
+      render_async(view)
+      refute has_element?(view, "#workbench-tickets, #workbench-changes, #workbench-about")
+    end
+  end
+end

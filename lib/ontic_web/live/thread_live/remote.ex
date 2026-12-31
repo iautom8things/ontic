@@ -5249,6 +5249,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           briefs={@briefs ++ @shows}
           thread={nil}
           thread_key={{@remote.instance, @remote.slug}}
+          info={%{thread: @remote.thread, session: nil}}
+          away={if @remote.offline, do: %{at: heard_at(@remote.instance)}}
           threads={@threads}
           focus={@domain_focus}
           native={
@@ -6462,6 +6464,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     />
     """
   end
+
+  defp heard_at(instance), do: with(%{last_seen_at: at} <- Store.get(instance), do: at)
 
   defp watched(%{instance: instance, thread: %{watch: "" <> _ = target} = thread}) do
     kind = target |> String.split(":") |> hd() |> atom([:agent, :thread, :worker])

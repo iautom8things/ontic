@@ -137,7 +137,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
   alias OnticWeb.Peer.{Piece, ReadController, Scope, ScribeNote}
-  alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Lineage, TurnEnd}
+  alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Info, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteLines, RemoteMove, RemoteTabs, RemoteUsage}
@@ -1566,6 +1566,14 @@ defmodule OnticWeb.Peer.OperatorController do
             do: item
 
       json(conn, Lineage.to_json(lineage_key(thread), page_size(params["limit"]), only, native))
+    end
+  end
+
+  # The tickets of the thread and the facts about it, for the workbench there.
+  def thread_info(conn, %{"slug" => slug}) do
+    with %Thread{} = thread <- allowed_thread(conn, slug) do
+      session = RemoteThread.session(thread, Runtime.lookup(thread.key))
+      json(conn, Info.to_json(lineage_key(thread), thread, session, Scope.one(conn)))
     end
   end
 

@@ -199,9 +199,13 @@ defmodule Ontic.Workers.Track do
 
   def opened(_command, _output), do: []
 
-  defp creates(command) do
-    [command | scripts(command)] |> Enum.flat_map(&steps/1) |> Enum.count(&create?/1)
-  end
+  defp creates(command), do: command |> all_steps() |> Enum.count(&create?/1)
+
+  @doc "How many of the commands that `command` runs match `regex`. What stands in a heredoc is none."
+  @spec count(String.t(), Regex.t()) :: non_neg_integer()
+  def count(command, regex), do: command |> all_steps() |> Enum.count(&(&1 =~ regex))
+
+  defp all_steps(command), do: Enum.flat_map([command | scripts(command)], &steps/1)
 
   # These ask gh for something else than a new pull request.
   defp create?(step) do

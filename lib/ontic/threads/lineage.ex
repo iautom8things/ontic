@@ -13,6 +13,7 @@ defmodule Ontic.Threads.Lineage do
   import Ontic.Repo.Dialect, only: [json_text: 2, one_of: 2]
 
   alias Ontic.Agents.{Agent, Presence}
+  alias Ontic.Bw.Opened
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Harness.Models
@@ -282,17 +283,46 @@ defmodule Ontic.Threads.Lineage do
 
   ### Workers
 
+  @doc """
+  The refs of the tickets of the conversation `key`: its own as a worker, then those it opened or
+  started a worker on, the newest first. `opts` are `record/2`'s.
+  """
+  @spec tickets(String.t(), keyword()) :: [String.t()]
+  def tickets(key, opts \\ []) do
+    wall = {opts[:only] || :all, opts[:linked] == true}
+    limit = opts[:limit] || @page
+
+    started =
+      from [worker: w] in started_workers(key, wall),
+        order_by: [desc: w.inserted_at],
+        limit: ^limit,
+        select: {w.ticket_ref, w.inserted_at}
+
+    askers = askers(key, wall)
+
+    opened =
+      from o in Opened,
+        where: o.session_id in subquery(askers) or o.session_id in subquery(helpers_of(askers)),
+        order_by: [desc: o.inserted_at],
+        limit: ^limit,
+        select: {o.ticket_id, o.inserted_at}
+
+    own = with "worker:" <> ref <- key, do: [ref], else: (_other -> [])
+    found = Enum.sort_by(Repo.all(started) ++ Repo.all(opened), &unix(elem(&1, 1)), :desc)
+    Enum.uniq(own ++ Enum.map(found, &elem(&1, 0)))
+  end
+
   # A worker that a helper started belongs to the conversation the helper works for.
   defp started_workers(key, wall) do
     askers = askers(key, wall)
+    wall |> any_worker() |> where(^by_starter(key, askers, helpers_of(askers)))
+  end
 
-    helpers =
-      from h in Session,
-        where: h.kind == :helper,
-        where: coalesce(h.root_session_id, h.parent_session_id) in subquery(askers),
-        select: h.id
-
-    wall |> any_worker() |> where(^by_starter(key, askers, helpers))
+  defp helpers_of(askers) do
+    from h in Session,
+      where: h.kind == :helper,
+      where: coalesce(h.root_session_id, h.parent_session_id) in subquery(askers),
+      select: h.id
   end
 
   defp any_worker(wall) do

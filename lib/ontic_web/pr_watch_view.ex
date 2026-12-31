@@ -610,17 +610,20 @@ defmodule OnticWeb.PrWatchView do
 
   @doc """
   The pull requests that the linked machine `instance` watches, from its snapshot, as its own
-  threads name them: by that machine's id of the watch.
+  threads name them: by that machine's id of the watch, and what needs a hand first.
   """
   @spec linked(String.t(), DomainFocus.focus()) :: [map()]
   def linked(instance, focus) do
     now = DateTime.utc_now()
 
-    for group <- instance |> Ontic.Fleet.Store.get() |> List.wrap() |> Remote.pr_watches(),
-        Remote.in_focus?(group.domain, focus) do
-      group = from_remote_group(group, now)
-      %{group | id: group.primary_watch.remote_id}
-    end
+    groups =
+      for group <- instance |> Ontic.Fleet.Store.get() |> List.wrap() |> Remote.pr_watches(),
+          Remote.in_focus?(group.domain, focus) do
+        group = from_remote_group(group, now)
+        %{group | id: group.primary_watch.remote_id}
+      end
+
+    Enum.sort_by(groups, &sort_key/1)
   end
 
   @doc """
