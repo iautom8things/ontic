@@ -8,12 +8,15 @@ defmodule Ontic.Cards.UpdateCallersTest do
   @moduletag :holds
   @moduletag spec: ["ontic.attention.answer_acts", "ontic.web.shell.req.update_from_card"]
 
+  import Ecto.Query, only: [from: 2]
   import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2]
 
   alias Ontic.{FleetStub, Holds, Instances, Projects, Repo, Threads, Tools}
+  alias Ontic.Cards.Act.UpdateMachines
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.{Hold, Notify}
   alias Ontic.Jobs.{DecisionAnswer, UpdateHere}
+  alias Ontic.Updates.Wish
 
   @annex {:owner, "peer:annex"}
   @annex_id "0197a000-0000-7000-8000-00000000000a"
@@ -344,6 +347,48 @@ defmodule Ontic.Cards.UpdateCallersTest do
       assert_received {:asked, "card_run", %{"ended" => words}}
       assert words =~ "shed runs 0.2.51." and words =~ "fir runs 0.2.51."
       assert [_once] = asked(c)
+    end
+
+    test "after a restart it waits until all the machines are known again", c do
+      answers = quay!(%{"decision-h-7" => %{"outcome" => "kept"}})
+      shows(c, all("0.2.50", :behind))
+      {:ok, "kept"} = decide()
+      says(answers, "go")
+      first = job!()
+      first |> Ecto.Changeset.change(state: "executing") |> Repo.update!()
+      assert :ok = perform_job(UpdateHere, first.args)
+      looks = job!().args
+
+      # What the tap left in the database, which a restart keeps.
+      names = [Instances.name(), "quay", "pine"]
+      fields = %{version: "0.2.51", machines: Map.new(names, &{&1, %{"stage" => "updating"}})}
+      {:ok, wish} = Wish.put(:owner, nil, fields)
+
+      # First this machine knows itself alone, then one more.
+      [mine, quay, pine] = all("0.2.51", :done)
+
+      for known <- [[mine], [mine, quay]] do
+        shows(c, known)
+        assert {:snooze, _seconds} = perform_job(UpdateHere, looks)
+        assert_received {:asked, "card_run", %{"began" => true} = told}
+        refute is_map_key(told, "ended") or is_map_key(told, "failed")
+      end
+
+      # A card for linked machines alone does not call them unlinked meanwhile.
+      act = %{"machines" => ["quay", "pine"], "version" => "0.2.51"}
+      shows(c, [mine])
+      assert UpdateMachines.stand(act, %{}) == :going
+
+      shows(c, [mine, quay, pine])
+      assert :ok = perform_job(UpdateHere, looks)
+      assert_received {:asked, "card_run", %{"ended" => words}}
+      assert words =~ "shed runs" and words =~ "quay runs" and words =~ "fir runs"
+
+      # One that never comes back holds the card for an hour at most.
+      old = DateTime.add(DateTime.utc_now(), -61, :minute)
+      Repo.update_all(from(w in Wish, where: w.id == ^wish.id), set: [inserted_at: old])
+      shows(c, [mine])
+      assert {:error, "quay and pine: not linked any more."} = UpdateMachines.stand(act, %{})
     end
 
     test "what cannot be done here is said on the card", c do
