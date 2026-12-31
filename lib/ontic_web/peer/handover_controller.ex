@@ -4,8 +4,9 @@ defmodule OnticWeb.Peer.HandoverController do
   (ontic.web.project.req.linked_handover):
 
     * `GET /peer/v1/operator/projects/:slug/handover` - the owner's questions, the archive,
-      the files in Downloads here, the list of sources and the acceptance runs with their
-      answers (`OnticWeb.ProjectLive.Acceptance.report/1`).
+      the files in Downloads here, the list of sources, the digest of the finished backfill
+      (`OnticWeb.ProjectLive.Handover.report/1`) and the acceptance runs with their answers
+      (`OnticWeb.ProjectLive.Acceptance.report/1`).
     * `POST` to the same address - one `step`: `questions` with `texts` by number, `archive`
       with the names of `files` in Downloads, `sources` with the id of the `list` to
       approve, `run` with the `harness` that answers the questions, or `mark` with the id of an
@@ -20,7 +21,7 @@ defmodule OnticWeb.Peer.HandoverController do
   require Logger
 
   alias Ontic.{Archive, Attention, Backfill, Evals, Handover, Instances, Projects, Repo, Sources}
-  alias OnticWeb.ProjectLive.Acceptance
+  alias OnticWeb.ProjectLive
 
   def show(conn, %{"slug" => slug}), do: answer(conn, slug, fn _project -> :ok end)
 
@@ -134,7 +135,8 @@ defmodule OnticWeb.Peer.HandoverController do
       "archive" => archive(Archive.for_project(project)),
       "downloads" => downloads(),
       "list" => list(Sources.proposed_list(project) || Sources.approved_list(project)),
-      "acceptance" => Acceptance.report(project)
+      "digest" => ProjectLive.Handover.report(project),
+      "acceptance" => ProjectLive.Acceptance.report(project)
     }
   end
 

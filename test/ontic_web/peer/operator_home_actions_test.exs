@@ -519,13 +519,18 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
       })
 
     id = "item-" <> item.id
-    assert detail(id) == %{"routine" => %{"n" => 1, "held" => %{}}}
+    assert detail(id)["routine"] == %{"n" => 1, "held" => %{}}
+    # Its project goes with it when a Handover tab shows the digest.
+    {:ok, triage} = Ontic.Projects.update(:owner, s.triage, %{handover_from: "the old desk"})
+    assert detail(id)["project_slug"] == triage.slug
+    {:ok, _plain} = Ontic.Projects.update(:owner, triage, %{handover_from: nil})
+    refute detail(id)["project_slug"]
 
     body = body(id, "confirm")
     assert %{"change" => change} = json_response(send_decision("digest", id, body), 200)
     assert Repo.get!(Fact, fact.id).review == :confirmed
     assert Pending.get(item.id).status == :open
-    assert detail(id) == nil
+    assert detail(id)["routine"] == nil
 
     assert json_response(send_decision("digest", id, undo(change)), 200) == %{
              "outcome" => "decided"

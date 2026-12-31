@@ -334,6 +334,7 @@ defmodule OnticWeb.Peer.ReadController do
         "ticket_dependencies" => true,
         "handover" => true,
         "handover_grade" => true,
+        "handover_digest" => true,
         "start_branch" => true,
         "start_effort" => true,
         "page_places" => true,

@@ -2,8 +2,8 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
   @moduledoc """
   The Handover tab of a project on a linked machine (ontic.web.project.req.linked_handover):
   the owner's questions, the archive from Downloads there and the list of sources, as on that
-  machine's own tab, then the acceptance runs and the owner's Right or Wrong for each answer.
-  The backfill and its review stay there.
+  machine's own tab, the digest of what the backfill added, then the acceptance runs and the
+  owner's Right or Wrong for each answer. The backfill and the merges it proposes stay there.
 
   `Ontic.Fleet.Handover` reads them when the tab opens and does one step per click. What was
   typed stays until that machine has saved it. While a run asks its questions the tab reads
@@ -11,7 +11,9 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
   """
   use OnticWeb, :html
 
-  import OnticWeb.HandoverComponents, only: [hs_lamp: 1, hs_step: 1, plural: 2, source_lines: 1]
+  import OnticWeb.HandoverComponents,
+    only: [digest_body: 1, hs_lamp: 1, hs_step: 1, plural: 2, source_lines: 1]
+
   import OnticWeb.ShellComponents, only: [lamp: 1]
   import OnticWeb.ProjectComponents, only: [day: 1, size: 1]
   import Phoenix.LiveView, only: [connected?: 1, put_flash: 3, start_async: 3]
@@ -204,6 +206,8 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
         archive: found["archive"],
         list: found["list"],
         approved_at: found["list"] && time(found["list"]["approved_at"]),
+        digest?: is_map_key(found, "digest"),
+        digest: found["digest"],
         acceptance: found["acceptance"],
         toggled: assigns.handover.toggled
       )
@@ -331,6 +335,8 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
           </:foot>
         </.hs_step>
 
+        <.digest :if={@digest?} digest={@digest} target={@step == "digest"} />
+
         <.acceptance
           :if={is_map(@acceptance)}
           acceptance={@acceptance}
@@ -340,12 +346,66 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
         />
       </ol>
       <p id="linked-handover-rest" class="mt-3 text-meta text-graphite">
-        {if(is_map(@acceptance),
-          do: "The backfill and its review are",
-          else: "The backfill, its review and the acceptance run are"
-        )} on this project's page on {@instance}.
+        {there(@digest?, is_map(@acceptance))} on this project's page on {@instance}.
       </p>
     </div>
+    """
+  end
+
+  # What only that machine's own page has. An older Ontic there sends less.
+  defp there(true, true), do: "The backfill and its merges are"
+  defp there(true, false), do: "The backfill, its merges and the acceptance run are"
+  defp there(false, true), do: "The backfill and its review are"
+  defp there(false, false), do: "The backfill, its review and the acceptance run are"
+
+  attr :digest, :any, required: true
+  attr :target, :boolean, required: true
+
+  defp digest(%{digest: nil} = assigns) do
+    ~H"""
+    <.hs_step id="hs-digest" n={5} title="Review what it added" state={:waiting} target={@target}>
+      <:lamp><.hs_lamp id="hs-digest-lamp" lamp={{:quiet, "Not yet"}} /></:lamp>
+      <p class="text-body-sm text-graphite">The digest shows here when the backfill is done.</p>
+    </.hs_step>
+    """
+  end
+
+  defp digest(%{digest: digest} = assigns) do
+    assigns =
+      assign(assigns,
+        settled_at: time(digest["settled_at"]),
+        body: %{
+          facts: digest["facts"],
+          secrets: digest["secrets"],
+          coverage: %{done: digest["coverage"]["done"], total: digest["coverage"]["total"]},
+          source_count: digest["source_count"],
+          by_source:
+            for(s <- digest["sources"], do: %{id: s["id"], label: s["label"], count: s["count"]}),
+          merges:
+            for(
+              m <- digest["merges"],
+              do: %{a_id: m["a_id"], b_id: m["b_id"], a: m["a"], b: m["b"], why: m["why"]}
+            )
+        }
+      )
+
+    ~H"""
+    <.hs_step
+      id="hs-digest"
+      n={5}
+      title="Review what it added"
+      state={if(@settled_at, do: :done, else: :call)}
+      target={@target}
+    >
+      <:lamp>
+        <.hs_lamp id="hs-digest-lamp" lamp={done_lamp(@settled_at)} />
+      </:lamp>
+      <:receipt :if={@settled_at}>You gave it a thumbs up.</:receipt>
+      <.digest_body stats={@digest["states"]} digest={@body} />
+      <p :if={!@settled_at} id="digest-on-home" class="mt-3 text-body-sm text-graphite">
+        Its card on Home has the thumbs up.
+      </p>
+    </.hs_step>
     """
   end
 

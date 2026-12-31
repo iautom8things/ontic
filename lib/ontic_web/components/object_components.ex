@@ -6131,13 +6131,19 @@ defmodule OnticWeb.ObjectComponents do
   defp remote_button(button, _kind, _meta), do: button
 
   # The questions, the archive and the grading are done from here, on the page of the linked
-  # project.
+  # project, and the digest is read there.
   defp handover_open(%Row{kind: :handover, group: group, data: data}, meta)
        when group in [:write, :import, :grade] do
     step = %{write: "questions", import: "archive", grade: "acceptance"}[group]
 
     with to when is_binary(to) <- Remote.handover_path(data.instance, meta[:project_slug], step),
          do: %{label: step_words(group), to: to, external?: false}
+  end
+
+  defp handover_open(%Row{kind: :digest, data: data}, meta) do
+    with to when is_binary(to) <-
+           Remote.handover_path(data.instance, meta[:project_slug], "digest"),
+         do: %{label: "Open the digest", to: to, external?: false, intent: :tertiary}
   end
 
   defp handover_open(_row, _meta), do: nil

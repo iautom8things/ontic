@@ -389,6 +389,42 @@ defmodule OnticWeb.FleetViewsTest do
     assert has_element?(view, "#object-peer-annex--item-g-open[href='#{href}']", "Grade it")
   end
 
+  @tag spec: "ontic.attention.remote_home_actions"
+  test "a peer's digest opens on its Handover tab here, when it sends it", %{conn: conn} do
+    detail = %{"project_slug" => "harbour"}
+
+    digest = %{
+      "id" => "item-d",
+      "group" => "thumbs_up",
+      "kind" => "digest",
+      "source" => "ontic",
+      "title" => "The backfill wrote 41 facts",
+      "action" => "thumbs_up",
+      "at" => "2026-12-09T09:05:00Z",
+      "detail" => detail,
+      "digest" => Ontic.Fleet.Remote.digest(detail)
+    }
+
+    snapshot = Map.put(FleetStub.snapshot(), "waiting", [digest])
+    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+    {:ok, view, _html} = live(conn, "/")
+    unless has_element?(view, "#object-peer-annex--item-d"), do: open_row(view, "d")
+    refute has_element?(view, "#object-peer-annex--item-d-open")
+
+    capabilities = Map.put(snapshot["capabilities"] || %{}, "handover_digest", true)
+    snapshot = Map.put(snapshot, "capabilities", capabilities)
+    FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+    {:ok, view, _html} = live(conn, "/")
+    unless has_element?(view, "#object-peer-annex--item-d"), do: open_row(view, "d")
+    href = "/instances/annex/projects/harbour?tab=handover&step=digest"
+
+    assert has_element?(
+             view,
+             "#object-peer-annex--item-d-open[href='#{href}']",
+             "Open the digest"
+           )
+  end
+
   defp open_row(view, id),
     do: view |> element("#waiting-row-peer-annex--item-#{id}-open") |> render_click()
 
