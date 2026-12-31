@@ -18,7 +18,7 @@ defmodule Ontic.Worktrees.TrashTest do
 
   setup do
     Ontic.TestEnv.put(Worktrees.Status, impl: Worktrees.Status)
-    room(1_000_000_000, 0.0)
+    room(0.0)
     root = Ontic.TestTmp.physical_dir!("trash")
     origin = Path.join(root, "origin")
     File.mkdir_p!(origin)
@@ -30,9 +30,14 @@ defmodule Ontic.Worktrees.TrashTest do
     %{repo: Path.join(root, "app")}
   end
 
-  # How much the trash may hold, and the part of the disk that must be free.
-  defp room(bytes, free, whole \\ true),
-    do: Ontic.TestEnv.put(Trash, most_bytes: bytes, least_free: free, whole: whole)
+  # The part of the disk that must be free.
+  defp room(free, whole \\ true), do: Ontic.TestEnv.put(Trash, least_free: free, whole: whole)
+
+  # A disk of which `free` says how many percent are free. It must be 20.
+  defp disk(free) do
+    df = fn _folders, _timeout -> "/dev/data 104857600 0 #{free.() * 1_048_576} 1% /data\n" end
+    Ontic.TestEnv.put(Trash, least_free: 0.2, whole: true, df: df)
+  end
 
   defp git!(dir, args) do
     {out, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
@@ -97,7 +102,7 @@ defmodule Ontic.Worktrees.TrashTest do
     assert Worktrees.branch_exists?(repo, "gone")
 
     # A full disk changes nothing for these.
-    room(0, 1.1)
+    room(1.1)
     assert :ok = Trash.empty([repo])
     refute File.exists?(young)
 
@@ -105,7 +110,9 @@ defmodule Ontic.Worktrees.TrashTest do
         do: assert(built?(path), path)
   end
 
-  test "over the cap the builds go first, then the oldest worktrees", %{repo: repo} do
+  test "on a short disk the builds go first, then the oldest worktrees, until it has room", %{
+    repo: repo
+  } do
     # What git ignores in any other folder stays with the worktree.
     [older, newer] =
       for {name, hours} <- [{"older", 5}, {"newer", 2}] do
@@ -115,29 +122,34 @@ defmodule Ontic.Worktrees.TrashTest do
         end)
       end
 
-    room(600_000, 0.0)
+    # One build is enough.
+    disk(fn -> if built?(older), do: 19, else: 20 end)
+    assert :ok = Trash.empty([repo])
+    refute built?(older)
+    assert built?(newer)
+
+    disk(fn -> if built?(newer), do: 19, else: 20 end)
     assert :ok = Trash.empty([repo])
     assert File.dir?(older) and File.dir?(newer)
-    refute built?(older) or built?(newer)
+    refute built?(newer)
 
-    room(400_000, 0.0)
+    disk(fn -> if File.dir?(older), do: 19, else: 20 end)
     assert :ok = Trash.empty([repo])
     refute File.exists?(older)
     assert File.dir?(newer)
 
-    # The disk is short, whatever the folder holds.
-    room(1_000_000_000, 1.1)
+    room(1.1)
     assert :ok = Trash.empty([repo])
     refute File.exists?(newer)
   end
 
   test "where whole folders stay, as on macOS, only builds go and only for room", %{repo: repo} do
     old = put_away!(repo, "old", 100)
-    room(1_000_000_000, 0.0, false)
+    room(0.0, false)
     assert :ok = Trash.empty([repo])
     assert built?(old)
 
-    room(0, 1.1, false)
+    room(1.1, false)
     assert :ok = Trash.empty([repo])
     assert File.exists?(Path.join(old, ".gitignore"))
     refute built?(old)
@@ -177,7 +189,7 @@ defmodule Ontic.Worktrees.TrashTest do
     assert File.dir?(path)
 
     fake_wt!(%{})
-    room(0, 1.1)
+    room(1.1)
     send(self(), {:repos_catalog_updated, 1})
     assert :ok = perform_job(WorktreeSweep, %{only: "trash"})
     refute File.exists?(path)
@@ -218,21 +230,23 @@ defmodule Ontic.Worktrees.TrashTest do
     assert git_calls(log) == ["drop-databases --json", "drop-databases --json"]
   end
 
-  test "one line in the log names what went and its size", %{repo: repo} do
+  test "one line in the log names what went and what the disk has free before and after", %{
+    repo: repo
+  } do
     Logger.put_module_level(Trash, :info)
     on_exit(fn -> Logger.delete_module_level(Trash) end)
-    old = repo |> put_away!("old", 13) |> Path.basename()
-    young = repo |> put_away!("young", 2) |> Path.basename()
-    log = capture_log(fn -> assert :ok = Trash.empty([repo]) end)
+    old = put_away!(repo, "old", 13)
+    young = put_away!(repo, "young", 2)
+    disk(fn -> if File.dir?(old), do: 27, else: 30 end)
 
-    assert log =~
-             ~r/emptied the worktree trash, \d+ MB: 1 over 12 hours old: #{old} \(.*, \d+ MB\)/
+    assert capture_log(fn -> assert :ok = Trash.empty([repo]) end) =~
+             "emptied the worktree trash, 27.0 GB free on /data before, 30.0 GB after, " <>
+               "1 over 12 hours old: #{Path.basename(old)} (over 12 hours old)\n"
 
-    refute log =~ young
+    disk(fn -> if built?(young), do: 19, else: 20 end)
 
-    room(0, 0.0, false)
-    log = capture_log(fn -> assert :ok = Trash.empty([repo]) end)
-    assert log =~ "1 only the builds: #{young} (only the builds, "
+    assert capture_log(fn -> assert :ok = Trash.empty([repo]) end) =~
+             "1 only the builds: #{Path.basename(young)} (only the builds)"
 
     # Nothing goes, so there is no line.
     refute capture_log(fn -> assert :ok = Trash.empty([repo]) end) =~ "emptied"
@@ -255,7 +269,7 @@ defmodule Ontic.Worktrees.TrashTest do
     assert File.dir?(kept)
 
     # Where whole folders stay, as on macOS, no database goes either.
-    room(0, 1.1, false)
+    room(1.1, false)
     assert :ok = Trash.empty([repo])
     assert git_calls(log) == ["drop-databases --json"]
   end

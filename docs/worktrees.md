@@ -38,12 +38,12 @@ The branch always stays.
 
 Every 15 minutes Ontic also empties the folders `wt` keeps put-away worktrees in,
 `~/.cache/wt/trash` or `.wt-trash` beside the repo. While
-a folder holds over 10 GB, or its disk has less than 20% free, the builds in it go. On
-Linux the oldest worktrees go after them, and one put away over 12 hours ago goes in
+the disk of a folder has less than 20% free, the builds in it go. On
+Linux the oldest worktrees go after them. It stops once 20% is free. On Linux one put away over 12 hours ago goes in
 any case. Ontic never empties one with changed or
 untracked files, with a commit that neither origin nor a merged pull request has, with
 a lock, or with a process inside. Files that git ignores there are gone. Ontic's log names
-what went and how big it was.
+what went and how much of the disk was free before and after.
 
 To keep a worktree for good, run
 `git worktree lock PATH`. Without `wt`, Ontic puts nothing away.

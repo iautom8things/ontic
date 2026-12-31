@@ -7,9 +7,9 @@ defmodule Ontic.Worktrees.Trash do
   it gets:
 
     * a worktree put away over 12 hours ago goes;
-    * while the folder holds over 10 GB, or less than 20% of its disk is free, the
-      builds go first, since they can be made again, and then whole worktrees, the
-      oldest first.
+    * while less than 20% of its disk is free, the builds go first, since they can be made
+      again, and then whole worktrees, the oldest first. How much the folder holds says
+      little, since copies of a build share their blocks on some disks.
 
   Whole worktrees go only where `:whole` is on, which config/runtime.exs says for Linux. On
   a Mac an ignored file of the owner's, such as .env, could not come back, so there only
@@ -25,7 +25,7 @@ defmodule Ontic.Worktrees.Trash do
   `git worktree remove` without `--force` takes a worktree away, so git checks it once more.
 
   Config, `config :ontic, Ontic.Worktrees.Trash`: `:whole` (default false),
-  `:most_bytes` and `:least_free`.
+  `:least_free` and `:df`, which reads the disks.
   """
   require Logger
 
@@ -33,7 +33,6 @@ defmodule Ontic.Worktrees.Trash do
   alias Ontic.Ops.Capacity.Readings
   alias Ontic.Worktrees
 
-  @most_bytes 10 * 1024 * 1024 * 1024
   @least_free 0.2
   @keep_hours 12
   @most_names 40
@@ -45,11 +44,14 @@ defmodule Ontic.Worktrees.Trash do
   def empty(repos, now \\ DateTime.utc_now()) do
     with [_ | _] = entries <- Enum.flat_map(repos, &entries/1),
          {:ok, busy} <- cwds() do
+      folders = entries |> Enum.map(&Path.dirname(&1.path)) |> Enum.uniq()
+      before = disks(folders)
+
       entries
       |> Enum.reject(&(&1.locked? or in_use?(&1.path, busy)))
       |> Enum.sort_by(& &1.put_away_at, DateTime)
       |> empty_entries(now)
-      |> log()
+      |> log(before, disks(folders))
 
       if setting(:whole, false), do: drop_databases(entries)
     end
@@ -71,17 +73,9 @@ defmodule Ontic.Worktrees.Trash do
     {old, young} =
       Enum.split_with(entries, &(whole? and DateTime.before?(&1.put_away_at, limit)))
 
-    aged = for entry <- old, gone <- went(entry, &remove/1), do: gone
-    folders = Enum.group_by(young, &Path.dirname(&1.path))
-
-    builds =
-      for {folder, entries} <- folders,
-          full?(folder),
-          entry <- entries,
-          gone <- went(entry, &drop_builds/1),
-          do: gone
-
-    capped = if whole?, do: Enum.flat_map(folders, &make_room/1), else: []
+    aged = Enum.filter(old, &remove/1)
+    builds = make_room(young, &drop_builds/1)
+    capped = if whole?, do: make_room(young, &remove/1), else: []
 
     [
       {"over #{@keep_hours} hours old", aged},
@@ -90,48 +84,32 @@ defmodule Ontic.Worktrees.Trash do
     ]
   end
 
-  defp make_room({folder, entries}) do
-    Enum.reduce_while(entries, [], fn entry, gone ->
-      if full?(folder),
-        do: {:cont, gone ++ went(entry, &remove/1)},
-        else: {:halt, gone}
-    end)
-  end
+  defp make_room(entries, fun),
+    do: Enum.filter(entries, &(short?(Path.dirname(&1.path)) and fun.(&1)))
 
-  # The name and the size of what `fun` deleted of the entry, or nothing.
-  defp went(entry, fun) do
-    before = kb(entry.path)
-    if fun.(entry), do: [{Path.basename(entry.path), before - kb(entry.path)}], else: []
-  end
-
-  # Nobody can look up afterwards which ones went, so the log names them.
-  defp log(groups) do
-    gone = for {why, entries} <- groups, {name, kb} <- entries, do: {why, name, kb}
+  # Nobody can look up afterwards which ones went, so the log names them. Copies of a build
+  # share their blocks, so only the disk itself knows how much room came back.
+  defp log(groups, before, now) do
+    gone = for {why, entries} <- groups, %{path: path} <- entries, do: {why, path}
 
     if gone != [] do
       {named, more} = Enum.split(gone, @most_names)
       counts = for {why, [_ | _] = entries} <- groups, do: "#{length(entries)} #{why}"
-      names = Enum.map_join(named, ", ", fn {why, name, kb} -> "#{name} (#{why}, #{mb(kb)})" end)
-      all = gone |> Enum.map(&elem(&1, 2)) |> Enum.sum() |> mb()
+      names = Enum.map_join(named, ", ", fn {why, path} -> "#{Path.basename(path)} (#{why})" end)
       rest = if more == [], do: "", else: ", and #{length(more)} more"
 
+      free =
+        for %{device: device, mount: mount, free: free} <- before,
+            %{device: ^device, free: free_now} <- now,
+            do: "#{gb(free)} GB free on #{mount} before, #{gb(free_now)} GB after"
+
       Logger.info(
-        "emptied the worktree trash, #{all}: #{Enum.join(counts, ", ")}: #{names}#{rest}"
+        "emptied the worktree trash, #{Enum.join(free ++ counts, ", ")}: " <> names <> rest
       )
     end
   end
 
-  defp mb(kb), do: "#{round(kb / 1024)} MB"
-
-  defp kb(path) do
-    with true <- File.dir?(path),
-         {:ok, {out, _status}} <- Cmd.run_leaf("du", ["-sk", path], timeout: @remove_timeout),
-         {kb, _rest} <- Integer.parse(out) do
-      kb
-    else
-      _none -> 0
-    end
-  end
+  defp gb(bytes), do: Float.round(bytes / 1024 ** 3, 1)
 
   ## What is there
 
@@ -195,16 +173,15 @@ defmodule Ontic.Worktrees.Trash do
   defp in_use?(path, busy),
     do: Enum.any?(busy, &(&1 == path or String.starts_with?(&1, path <> "/")))
 
-  defp full?(folder), do: too_big?(folder) or short?(folder)
-
-  defp too_big?(folder), do: kb(folder) * 1024 > setting(:most_bytes, @most_bytes)
-
   defp short?(folder) do
-    case [folder] |> Readings.df(@timeout) |> DiskWatch.parse() do
+    case disks([folder]) do
       [%{size: size, free: free} | _] -> free < size * setting(:least_free, @least_free)
       [] -> false
     end
   end
+
+  defp disks(folders),
+    do: folders |> setting(:df, &Readings.df/2).(@timeout) |> DiskWatch.parse()
 
   defp setting(key, default), do: Keyword.get(Ontic.Env.get(__MODULE__, []), key, default)
 
