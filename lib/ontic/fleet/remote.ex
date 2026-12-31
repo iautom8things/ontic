@@ -2499,6 +2499,23 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
+  @doc """
+  Starts a peer's session again: `POST /peer/v1/operator/sessions/:id/continue`. Answers the
+  slug of its thread there, which then takes the message.
+  """
+  @spec continue_session(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def continue_session(instance, id) do
+    with {:ok, req} <- Peer.rpc(instance) do
+      req
+      |> Req.post(
+        url: "/peer/v1/operator/sessions/#{URI.encode(id)}/continue",
+        json: %{},
+        receive_timeout: to_timeout(second: 45)
+      )
+      |> answer()
+    end
+  end
+
   @doc "Looks up a ticket on a peer's boards: `GET /peer/v1/tickets/:ref`."
   @spec get_ticket(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_ticket(instance, ref), do: get_ticket(instance, ref, nil)

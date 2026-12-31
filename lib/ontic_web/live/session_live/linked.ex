@@ -39,8 +39,41 @@ defmodule OnticWeb.SessionLive.Linked do
   def asker_json(%{name: name, path: path}), do: %{"name" => name, "thread" => slug(path)}
   def asker_json(nil), do: nil
 
-  defp slug("/chat/" <> slug), do: if(Thread.load(slug), do: slug)
-  defp slug(_none), do: nil
+  @doc """
+  How the session goes on, as its page here has it: whether it takes a message, or the line that
+  says why not, and the thread of the nearest way on. A helper that cannot resume leads to the
+  thread it answers, so `go?` says whether the link may see that one.
+  """
+  @spec way_json(map(), boolean()) :: map()
+  def way_json(%{send: send, line: line, go: go}, go?) do
+    go =
+      with {kind, path} when go? or send != nil <- go,
+           slug when slug != nil <- slug(path),
+           do: %{"kind" => kind, "thread" => slug},
+           else: (_none -> nil)
+
+    %{"send" => send, "line" => line, "go" => go}
+  end
+
+  @doc "What `way_json/2` said, as `OnticWeb.SessionLive` keeps it, or nil from an older Ontic."
+  @spec way(map(), String.t()) :: map() | nil
+  def way(%{"way" => %{} = json}, instance) do
+    go =
+      with %{"kind" => kind, "thread" => slug} <- json["go"],
+           path when path != nil <- thread_path(instance, slug),
+           do: {if(kind == "new_chat", do: :new_chat, else: :thread), path},
+           else: (_none -> nil)
+
+    send = Enum.find([:live, :resume], &(to_string(&1) == json["send"]))
+    %{send: send, line: if(is_binary(json["line"]), do: json["line"]), go: go}
+  end
+
+  def way(_older, _instance), do: nil
+
+  @doc "The slug of the thread at `path` here, or nil for none."
+  @spec slug(String.t() | nil) :: String.t() | nil
+  def slug("/chat/" <> slug), do: if(Thread.load(slug), do: slug)
+  def slug(_none), do: nil
 
   defp turn_json(turn, row, focus) do
     {entries, _known} =

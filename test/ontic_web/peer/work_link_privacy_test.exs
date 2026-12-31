@@ -229,6 +229,53 @@ defmodule OnticWeb.Peer.WorkLinkPrivacyTest do
       link!(["work", "personal"])
       assert [%{"place" => "chat", "id" => "quillfeather"}] = find("wombat")
     end
+
+    test "goes unnamed on the page of a session, which has no way into its own chat", c do
+      store = transcript!(c, [{0, "The wombat books a crane"}])
+      threaded = session!(c, 0, store)
+      own = session!(c, 1, store, %{thread_id: nil})
+
+      asked = %{
+        kind: :helper,
+        thread_id: nil,
+        title: "Count",
+        harness_session_id: "h"
+      }
+
+      helper = session!(c, 2, store, Map.put(asked, :parent_session_id, own.id))
+
+      read = fn session ->
+        :get |> call("/peer/v1/sessions/#{session.id}") |> json_response(200)
+      end
+
+      thread = c.thread.id
+
+      assert %{"name" => "Another agent", "agent" => nil, "thread" => ^thread} =
+               page = read.(threaded)
+
+      refute inspect(page) =~ ~r/quillfeather/i
+
+      assert %{"name" => "Another agent", "thread" => nil, "way" => nil} = page = read.(own)
+      refute inspect(page) =~ ~r/quillfeather/i
+      assert %{"asker" => %{"name" => "Another agent", "thread" => nil}} = page = read.(helper)
+      refute inspect(page) =~ ~r/quillfeather/i
+
+      go_on = "/peer/v1/operator/sessions/#{own.id}/continue"
+      assert :post |> call(go_on, %{}) |> json_response(404)
+
+      link!(["work", "personal"])
+      assert %{"name" => "Quillfeather", "agent" => "Quillfeather"} = read.(own)
+      assert %{"asker" => %{"name" => "Quillfeather"}} = read.(helper)
+    end
+  end
+
+  test "a login that the link may not use has no name on the page of a session", c do
+    session = session!(c, 0, transcript!(c, [{0, "Hello"}]), %{profile: "my-garden"})
+    read = fn -> :get |> call("/peer/v1/sessions/#{session.id}") |> json_response(200) end
+    {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "my-garden"}, :personal)
+    assert %{"profile" => nil, "domain" => nil} = read.()
+    link!(["work", "personal"])
+    assert %{"profile" => "my-garden"} = read.()
   end
 
   test "an agent of the link's domain keeps its name", c do
