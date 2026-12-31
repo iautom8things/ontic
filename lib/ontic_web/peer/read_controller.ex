@@ -423,112 +423,30 @@ defmodule OnticWeb.Peer.ReadController do
       "follower" => follower(),
       "updates" => updates(not whole?),
       "capabilities" => %{
-        "schedules" => true,
-        "memory" => true,
         # Whether the owner sees and approves its kinds of fact from the reading machine.
         "memory_kinds" => whole?,
         # Whether it lists its people and merges two things for the reading machine.
         "memory_things" => whole?,
         # Whether its setup pages open in a frame on the reading machine.
         "setup_pages" => whole?,
-        # Whether it finds agents, tickets, facts and sessions for the reading machine.
-        "search" => true,
-        "experiments" => true,
         # Whether the owner tries a change on its agents from the reading machine.
         "eval_changes" => whole?,
         # Whether the owner sets up a sweep of them from there.
         "eval_sweeps" => whole?,
-        "schedule_details" => true,
-        "schedule_edits" => true,
-        "pull_requests" => true,
-        "sessions" => true,
-        "subscriptions" => true,
-        "event_logins" => true,
-        "event_direct" => true,
-        "usage" => true,
-        "project_edit" => true,
-        "project_autonomy" => true,
-        "project_uploads" => true,
-        "project_work" => true,
-        "project_worktrees" => true,
-        "project_facts" => true,
-        "project_archived" => true,
-        "project_archive" => true,
-        "project_sources" => true,
-        "project_accounts" => true,
-        "project_timeline" => true,
-        "project_truth" => true,
-        "project_list" => true,
-        "project_impact" => true,
-        "project_fact" => true,
-        "project_backfill" => true,
-        "repos" => true,
-        "telemetry" => true,
-        "artifacts" => true,
         "harnesses" => Instances.enabled_harnesses(),
         "profiles" => profiles,
         "skills" =>
           if(seen? and scanned?(host, :skills_error), do: Enum.map(host.skills, & &1.name)),
         "mounts" => if(scanned?(host, :mounts_error), do: mount_names(host.mounts, key_focus)),
-        "boards" => boards(key_focus),
         "mcpd_cards" => match?(:ok, Poller.status()),
         "worker_cap" => Workers.cap(),
         # The runs of an eval it takes at once from a linked machine.
         "eval_runs" => Ontic.Evals.Experiments.at_once(),
-        "cli_sessions" => true,
-        "backfill_sessions" => true,
         "backfill_harnesses" => Enum.map(Ontic.Archive.harnesses(), &Atom.to_string/1),
-        "backfill_tail" => true,
-        "home_actions" => true,
-        # Clear stale there takes this machine's old reports, digests and notes too.
-        "clear_stale" => true,
-        # A flagged ticket here takes its label off and asks its agent what it needs.
-        "flags" => true,
-        "snooze" => true,
-        "row_acts" => true,
-        "worker_pins" => true,
-        # A worker's card there can ask for the rest (ontic.workers.linked_card).
-        "worker_card" => true,
-        # And Peek there for what the worker does now.
-        "worker_peek" => true,
-        "thread_pictures" => true,
-        # A card here takes the owner's own words as the answer, and a note after it.
-        "own_words" => true,
-        "approval_notes" => true,
-        # An ask that hit a workspace limit takes Raise permanently.
-        "raise_limit" => true,
-        # The Operator here takes a failure of this machine from the page there.
-        "diagnose" => true,
-        # The owner can ask about a card that waits here (ontic.attention.card_asks).
-        "card_asks" => true,
-        # An answer there can change the text of a draft (ontic.attention.draft_asks).
-        "draft_asks" => true,
         # Whether a chief of staff works here, so the owner can use it in place of the one there.
         "chief_here" => Ontic.Agents.Rest.here?(),
         # The Operator's slug, when an agent's message over this link gets to it.
         "operator" => if(seen?, do: Ontic.Messages.operator_for(one)),
-        "thread_tree" => true,
-        "start_ids" => true,
-        "swarms" => true,
-        "start_places" => true,
-        "start_host" => true,
-        "tickets" => true,
-        "ticket_changes" => true,
-        "ticket_dependencies" => true,
-        "handover" => true,
-        "handover_grade" => true,
-        "handover_digest" => true,
-        "start_branch" => true,
-        "worker_sessions" => true,
-        "start_effort" => true,
-        "page_places" => true,
-        "pr_watches" => true,
-        # Watch PR there can ask for the repositories and who can wake here.
-        "pr_watch_form" => true,
-        "flows" => true,
-        "owner_edits" => true,
-        # A shared project's threads take the owner's files (ontic.access.req.shared_project).
-        "shared_files" => true,
         # Whether the owner and agents there start threads in the projects opened to this link.
         "shared_starts" => full?,
         # Whether the owner there reads and changes the tickets of those projects.
@@ -539,16 +457,11 @@ defmodule OnticWeb.Peer.ReadController do
         # Whether it checks its programs and MCP servers for the reading machine.
         "machine_check" => may_update?,
         # Whether the owner sees and changes its settings from the reading machine.
-        "settings" => may_update?,
-        "measure_limits" => true
+        "settings" => may_update?
       }
     }
     |> Map.merge(load_json())
   end
-
-  defp boards(:none), do: []
-  defp boards(:all), do: Ontic.Bw.boards()
-  defp boards(one), do: Ontic.Bw.boards({:domain, one})
 
   # The sources that this machine has not read for some time, so that Home there does not say
   # All clear. An older Ontic sends no `since` and names mcpd also where it never was.

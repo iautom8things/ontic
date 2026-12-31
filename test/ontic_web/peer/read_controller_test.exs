@@ -557,12 +557,8 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     {:ok, _} = Ontic.Projects.archive(:owner, project.("gone", :work, %{}))
 
     sent = fn query ->
-      %{"leads" => leads, "capabilities" => caps} =
-        read("/peer/v1/snapshot" <> query) |> json_response(200)
+      %{"leads" => leads} = read("/peer/v1/snapshot" <> query) |> json_response(200)
 
-      assert caps["start_places"]
-      assert caps["start_branch"]
-      assert caps["start_effort"]
       for %{"slug" => slug} = row <- leads, slug =~ "-#{u}", do: Map.delete(row, "slug")
     end
 
@@ -1192,7 +1188,6 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     snap = read("/peer/v1/snapshot") |> json_response(200)
     encoded = Jason.encode!(snap)
 
-    assert snap["capabilities"]["pr_watches"] == true
     assert Enum.any?(snap["pr_watches"], &(&1["id"] == work_pr.id))
     refute Enum.any?(snap["pr_watches"], &(&1["id"] == personal_pr.id))
 
@@ -1500,7 +1495,6 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     encoded = Jason.encode!(snap)
 
     assert snap["build"] == %{"sha" => "99283b6b", "version" => "0.2.0"}
-    assert snap["capabilities"]["flows"] == true
 
     # Only active work flows are returned for a work-only key.
     assert Enum.any?(snap["flows"], &(&1["id"] == work_run.id))

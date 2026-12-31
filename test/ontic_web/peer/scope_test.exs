@@ -448,7 +448,6 @@ defmodule OnticWeb.Peer.ScopeTest do
     end
 
     assert snapshot["pr_watches"] == []
-    assert Enum.map(snapshot["capabilities"]["boards"], &Path.basename/1) == ["oakfield"]
 
     assert snapshot["truncated"] == %{
              "workers" => 0,
@@ -460,7 +459,6 @@ defmodule OnticWeb.Peer.ScopeTest do
     allow!(["work", "personal"])
     snapshot = call(:get, "/peer/v1/snapshot") |> json_response(200)
     assert length(snapshot["pr_watches"]) == 1
-    assert length(snapshot["capabilities"]["boards"]) == 2
     assert "chief-of-staff" in Enum.map(snapshot["agents"], & &1["slug"])
 
     for list <- ~w(agents workers waiting leads) do

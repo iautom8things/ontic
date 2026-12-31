@@ -79,12 +79,7 @@ defmodule Ontic.Fleet.Peer do
   @max_refusals 8
   @answer_ms to_timeout(second: 30)
   # What a machine says it takes from the owner's pages here that changes something there.
-  @acts ~w(row_acts worker_pins owner_edits home_actions clear_stale raise_limit flags draft_asks
-           snooze own_words approval_notes card_asks diagnose schedule_edits project_edit
-           project_autonomy project_uploads project_archive ticket_changes handover
-           handover_grade handover_digest start_ids start_places start_host start_branch
-           start_effort page_places pr_watch_form eval_changes eval_sweeps updates machine_check
-           measure_limits shared_files)
+  @acts ~w(eval_changes eval_sweeps updates machine_check)
   # A pause between two tries to connect, and the time a slow snapshot may take.
   @away_s 180
   @busy_ms 2_000

@@ -2708,8 +2708,7 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   Subscribes the agent `slug` on `instance` to events of `source`, a login of this machine
   (ontic.events.linked) or of that one. That machine keeps the subscription, and asks this one for
-  the events of a login here. An older Ontic answers `{:error, :updating}`. One without the
-  capability `event_logins` takes every login for one of this machine, so ask for that first.
+  the events of a login here. An older Ontic answers `{:error, :updating}`.
   """
   @spec subscribe(String.t(), String.t(), Ontic.Events.Source.t(), map()) ::
           :ok | {:error, :offline | :timeout | :updating | {:refused, String.t()}}
@@ -4344,8 +4343,7 @@ defmodule Ontic.Fleet.Remote do
 
   @doc """
   Reads what the Watch PR sheet offers for a peer: its repositories, and who can wake there for
-  the pull requests of `repo`, `target` among them while it can. A peer that sends
-  `pr_watch_form` among its capabilities has it.
+  the pull requests of `repo`, `target` among them while it can.
   """
   @spec get_watch_form(String.t(), String.t(), String.t()) ::
           {:ok, %{repos: [map()], targets: [map()]}} | {:error, term()}

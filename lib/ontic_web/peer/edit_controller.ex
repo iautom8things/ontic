@@ -4,9 +4,8 @@ defmodule OnticWeb.Peer.EditController do
   decisions and starts of `OnticWeb.Peer.OperatorController`: the wake triggers
   of a pull request watch, the end of a flow, and a thread's agent
   (ontic.web.threads.req.linked_agent). All take the operator key only and touch
-  only a domain that key serves: anything else reads as one that is not here. The
-  snapshot's capability `owner_edits` says that this machine knows the first two,
-  and a thread's `agent` that it has the last.
+  only a domain that key serves: anything else reads as one that is not here. A
+  thread's `agent` says that this machine has the last.
   """
   use OnticWeb, :controller
 
