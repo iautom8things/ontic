@@ -385,7 +385,8 @@ defmodule OnticWeb.Peer.AgentController do
   # An older Ontic has no such route, so an act that is not known here answers as it does.
   def act(conn, %{"tool" => tool} = params) do
     args = if is_map(params["args"]), do: params["args"], else: %{}
-    opts = [work_only: domain(conn) == :work, link: Scope.one(conn)]
+    link = Scope.one(conn)
+    opts = [work_only: domain(conn) == :work, link: link, request: params["request"]]
 
     cond do
       tool not in ForLink.Acts.tools() ->

@@ -61,7 +61,8 @@ defmodule Ontic.Helpers.Watcher do
   @supervisor Ontic.Helpers.Watchers
 
   @doc """
-  Starts the watcher of a helper: `%{helper_id:, parent_id:, label:}`, and
+  Starts the watcher of a helper: `%{helper_id:, parent_id:, label:}`, with no parent when
+  another machine asked, and
   optionally `:harness`, `:council` (`%{id:, position:}`) and `:held`, the
   `{seq, text}` of a turn that waited for its helpers when Ontic stopped.
   """
@@ -102,7 +103,7 @@ defmodule Ontic.Helpers.Watcher do
   def init(%{helper_id: id, parent_id: parent_id} = args) do
     Ontic.Env.adopt_callers(args[:test_callers])
     :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(id))
-    :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(parent_id))
+    if parent_id, do: Phoenix.PubSub.subscribe(Ontic.PubSub, Runtime.topic(parent_id))
     :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
 
     state =
@@ -300,6 +301,9 @@ defmodule Ontic.Helpers.Watcher do
   defp shutdown_exit?({:shutdown, _}), do: true
   defp shutdown_exit?(_reason), do: false
 
+  # An agent on another machine asked (Ontic.Helpers.Guest).
+  defp parent_key(nil), do: nil
+
   defp parent_key(parent_id) do
     case Repo.get(Session, parent_id) do
       %Session{kind: :chat, thread_id: tid} when is_binary(tid) -> {:thread, tid}
@@ -398,7 +402,7 @@ defmodule Ontic.Helpers.Watcher do
   defp finish(state, outcome) do
     demonitor_helper(state.helper_monitor)
     Phoenix.PubSub.unsubscribe(Ontic.PubSub, Runtime.topic(state.helper_id))
-    Phoenix.PubSub.unsubscribe(Ontic.PubSub, Runtime.topic(state.parent_topic_id))
+    if id = state.parent_topic_id, do: Phoenix.PubSub.unsubscribe(Ontic.PubSub, Runtime.topic(id))
     Phoenix.PubSub.unsubscribe(Ontic.PubSub, Presence.topic())
     Registry.unregister(Ontic.Runtime.Registry, key(state.helper_id))
     # Target this run only, even if the owner reopens the row during delivery.

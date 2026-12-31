@@ -574,7 +574,7 @@ defmodule Ontic.Messages do
         if(files != [] and personal?(session), do: :personal, else: target_domain(session))
 
     if is_binary(text) and String.trim(text) != "" do
-      message_id = new_message_id()
+      message_id = Map.get(caller, :message_id) || new_message_id()
 
       attrs = %{
         message_id: message_id,
@@ -603,6 +603,17 @@ defmodule Ontic.Messages do
     else
       {:error, "text is required."}
     end
+  end
+
+  @doc """
+  Queues `text`, how the helper `session` ended, for the session `to` on the machine `instance`
+  that asked it (`Ontic.Helpers.Guest`). The other machine takes a message `id` once.
+  """
+  @spec answer_asker(Session.t(), String.t(), String.t(), String.t(), String.t()) ::
+          {:ok, map()} | {:error, String.t()}
+  def answer_asker(%Session{} = session, instance, to, text, id) do
+    caller = %{session: session, agent: Agents.get(session.agent_id), message_id: id}
+    send_remote(caller, instance, to, text, "messages.send", [], session_domain(session))
   end
 
   defp enqueue_remote(attrs) do
@@ -732,7 +743,11 @@ defmodule Ontic.Messages do
                       receive_new(from, domain, to, text, message_id, land, files?)
                 end
 
-              if done?(answer), do: Files.landed(instance, message_id)
+              if done?(answer) do
+                Files.landed(instance, message_id)
+                Ontic.Helpers.Away.heard(instance, message_id)
+              end
+
               answer
 
             answer ->

@@ -65,7 +65,7 @@ defmodule Ontic.Helpers do
   alias Ontic.{Agents, Domains, Ledger, Pending, Repo, Runtime, Workers}
   alias Ontic.Agents.Version
   alias Ontic.Harness.Models
-  alias Ontic.Helpers.{Open, Watcher}
+  alias Ontic.Helpers.{Guest, Open, Watcher}
   alias Ontic.Projects.Project
   alias Ontic.Runtime.{Inbox, Places, Profiles, Records}
   alias Ontic.Sessions.{Session, Turn}
@@ -173,26 +173,38 @@ defmodule Ontic.Helpers do
   """
   @spec ask(Session.t(), map()) :: {:ok, map()} | {:error, String.t()}
   def ask(%Session{} = parent, args) do
-    with {:ok, brief} <- brief(args[:brief]),
-         {:ok, title} <- helper_title(args[:topic]),
-         {:ok, harness} <- harness(args[:harness]),
-         project = project(parent),
-         {:ok, profile} <- profile(parent, project, harness, args[:profile]),
-         {:ok, model, effort} <- Models.check(harness, profile, args[:model], args[:effort]),
-         {:ok, template} <- template() do
-      run = %{
-        harness: harness,
-        model: model,
-        effort: effort,
-        profile: profile,
-        brief: brief,
-        title: title
-      }
+    project = project(parent)
 
+    with {:ok, run} <- checked(parent, project, args),
+         {:ok, template} <- template() do
       locked(parent, fn ->
         with :ok <- room(parent, "helpers.ask", 1, args),
              do: start(parent, template, project, run)
       end)
+    end
+  end
+
+  @doc """
+  What a helper for `args` would run, checked and with nothing written. Without a `parent` it is
+  for an agent on another machine (`Ontic.Helpers.Guest`), and `project` can be its domain.
+  """
+  @spec checked(Session.t() | nil, Project.t() | Domains.domain() | nil, map()) ::
+          {:ok, map()} | {:error, String.t()}
+  def checked(parent, project, args) do
+    with {:ok, brief} <- brief(args[:brief]),
+         {:ok, title} <- helper_title(args[:topic]),
+         {:ok, harness} <- harness(args[:harness]),
+         {:ok, profile} <- profile(parent, project, harness, args[:profile]),
+         {:ok, model, effort} <- Models.check(harness, profile, args[:model], args[:effort]) do
+      {:ok,
+       %{
+         harness: harness,
+         model: model,
+         effort: effort,
+         profile: profile,
+         brief: brief,
+         title: title
+       }}
     end
   end
 
@@ -509,7 +521,8 @@ defmodule Ontic.Helpers do
 
     cond do
       not owed?(row) ->
-        Runtime.work(parent_id, {:work_done, %{work_id: work_id(id), status: :completed}})
+        if parent_id,
+          do: Runtime.work(parent_id, {:work_done, %{work_id: work_id(id), status: :completed}})
 
       row.council_id ->
         settle_completed(row)
@@ -583,12 +596,19 @@ defmodule Ontic.Helpers do
       when is_binary(cid),
       do: outcome == :running
 
-  def owed?(%Session{kind: :helper, id: id}),
-    do:
-      not Repo.exists?(from r in Inbox.Row, where: r.message_id == ^answer_id(id)) and
-        not Ontic.Flows.step_session?(id)
+  # Without a parent here, an agent on another machine may have asked it.
+  def owed?(%Session{kind: :helper, parent_session_id: nil, id: id}) do
+    if Guest.asked?(id), do: Guest.owed?(id), else: unanswered?(id)
+  end
+
+  def owed?(%Session{kind: :helper, id: id}), do: unanswered?(id)
 
   def owed?(_row), do: false
+
+  defp unanswered?(id) do
+    not Repo.exists?(from r in Inbox.Row, where: r.message_id == ^answer_id(id)) and
+      not Ontic.Flows.step_session?(id)
+  end
 
   @answer_stops ~w(end_turn max_tokens max_turn_requests refusal)
   @unanswered_stops %{
@@ -623,9 +643,9 @@ defmodule Ontic.Helpers do
     end
   end
 
-  def settle_completed(%Session{kind: :helper, parent_session_id: parent} = row)
-      when is_binary(parent) do
-    with %{ended_at: %DateTime{}} = turn <- Records.last_turn(row.id),
+  def settle_completed(%Session{kind: :helper, parent_session_id: parent} = row) do
+    with true <- asked?(row),
+         %{ended_at: %DateTime{}} = turn <- Records.last_turn(row.id),
          nil <- Records.open_turn(row.id),
          [] <- Inbox.waiting(row.id),
          true <- row.status == :ended or Open.list(row.id) == [] do
@@ -658,9 +678,9 @@ defmodule Ontic.Helpers do
   agent it started: nothing to continue, so it starts with that agent's answer.
   """
   @spec watch_waiting(Session.t()) :: :ok | :none
-  def watch_waiting(%Session{kind: :helper, parent_session_id: parent} = row)
-      when is_binary(parent) do
-    with %{ended_at: %DateTime{}} = turn <- Records.last_turn(row.id),
+  def watch_waiting(%Session{kind: :helper} = row) do
+    with true <- asked?(row),
+         %{ended_at: %DateTime{}} = turn <- Records.last_turn(row.id),
          nil <- Records.open_turn(row.id),
          [] <- Inbox.waiting(row.id),
          [_ | _] <- Open.list(row.id) do
@@ -674,6 +694,12 @@ defmodule Ontic.Helpers do
 
   def watch_waiting(_row), do: :none
 
+  # A session here asked it, or one on another machine.
+  defp asked?(%Session{parent_session_id: parent} = row),
+    do: is_binary(parent) or Guest.owed?(row.id)
+
+  defp open_work_item(%Session{parent_session_id: nil}), do: :ok
+
   defp open_work_item(%Session{council_id: nil} = row),
     do:
       Runtime.work(
@@ -685,9 +711,13 @@ defmodule Ontic.Helpers do
 
   @doc "Restores the watcher and the caller's work item before relaunch."
   @spec watch(Session.t()) :: :ok
-  def watch(%Session{kind: :helper, parent_session_id: parent} = row) when is_binary(parent) do
-    open_work_item(row)
-    start_watcher(row, awaiting_launch: true)
+  def watch(%Session{kind: :helper} = row) do
+    if asked?(row) do
+      open_work_item(row)
+      start_watcher(row, awaiting_launch: true)
+    else
+      :ok
+    end
   end
 
   def watch(_row), do: :ok
@@ -823,6 +853,86 @@ defmodule Ontic.Helpers do
   end
 
   @doc """
+  Starts the checked `run` for an agent on another machine (`Ontic.Helpers.Guest`). `asked` has
+  the `:permission`, the `:brief` with who asked, the message's `:from`, and `:opened`, which
+  keeps who asked once the session is there. With no free place it starts nothing.
+  """
+  @spec start_guest(map(), Project.t() | nil, map()) :: {:ok, map()} | {:error, String.t()}
+  def start_guest(run, project, asked) do
+    opts = [
+      kind: :helper,
+      project: project,
+      harness: run.harness,
+      profile: run.profile,
+      title: run.title,
+      model: run.model,
+      effort: run.effort,
+      permission: asked.permission
+    ]
+
+    with {:ok, template} <- template(),
+         {:ok, ref} <- Places.book(),
+         {:ok, id} <- booked(template, opts, ref) do
+      asked.opened.(id)
+      row = Repo.get!(Session, id)
+      :ok = start_watcher(row, [])
+
+      case Runtime.send_peer(id, asked.brief, asked.from) do
+        :ok ->
+          if is_nil(run.title), do: Ontic.House.queue_title(id, row.domain, nil, run.brief)
+          label = label(row)
+
+          {:ok,
+           %{
+             helper: label,
+             title: run.title,
+             session_id: id,
+             harness: Atom.to_string(run.harness),
+             model: run.model,
+             effort: run.effort,
+             profile: run.profile,
+             message:
+               "Asked #{label} on #{Ontic.Instances.name()}. It runs there on the #{Models.name(run.harness)} login #{run.profile}. Its answer comes to you as a message when it finishes, so you can end your turn now."
+           }}
+
+        {:error, reason} ->
+          _ = Watcher.stop(id)
+          _ = Runtime.end_session(id)
+
+          {:error,
+           "The helper started, but did not take its brief. " <>
+             Ontic.Reason.words(reason, "A helper's brief")}
+      end
+    else
+      :full ->
+        {:error,
+         "all #{Places.limit()} places for agents are taken, so nothing was started. Try again later, or ask one here."}
+
+      {:error, {:refused, why}} ->
+        {:error, why}
+
+      {:error, why} when is_binary(why) ->
+        {:error, why}
+
+      {:error, reason} ->
+        {:error,
+         "The helper did not start. " <> Ontic.Reason.words(reason, "The start of a helper")}
+    end
+  end
+
+  defp booked(template, opts, ref) do
+    case Runtime.start_session(template, opts) do
+      {:ok, id} ->
+        Places.assign(ref, id)
+        {:ok, id}
+
+      error ->
+        Places.give(ref)
+        error
+    end
+  end
+
+  @doc """
   Opens a helper's session, with its program when the machine has a place for
   one more turn. Without one the session waits in line (`:in_line`), and its
   program starts when its place comes (`Ontic.Runtime.Places`). Either way it
@@ -832,15 +942,7 @@ defmodule Ontic.Helpers do
   def open(template, opts) do
     case Places.book() do
       {:ok, ref} ->
-        case Runtime.start_session(template, opts) do
-          {:ok, id} ->
-            Places.assign(ref, id)
-            {:ok, id, :placed}
-
-          error ->
-            Places.give(ref)
-            error
-        end
+        with {:ok, id} <- booked(template, opts, ref), do: {:ok, id, :placed}
 
       :full ->
         with {:ok, id} <- Runtime.start_session(template, [in_line: true] ++ opts),
@@ -1859,6 +1961,9 @@ defmodule Ontic.Helpers do
   message, or ended already.
   """
   @spec finish(map(), {:answered, String.t()} | {:ended, term()}) :: :ok
+  def finish(%{helper_id: id, parent_id: nil, label: label}, outcome),
+    do: Guest.tell(id, guest_words("#{label} on #{Ontic.Instances.name()}", outcome))
+
   def finish(%{helper_id: id, parent_id: parent_id, label: label} = state, outcome) do
     {text, line} = words(label, id, outcome)
 
@@ -1901,6 +2006,12 @@ defmodule Ontic.Helpers do
     line = "#{label} ended without an answer: #{why(reason)}."
     {line <> "\n\nIts thread: " <> thread_url(id), line}
   end
+
+  # The link to its thread is one of this machine, so it stays out.
+  defp guest_words(label, {:answered, answer}), do: "#{label} answered:\n\n#{answer}"
+
+  defp guest_words(label, {:ended, reason}),
+    do: "#{label} ended without an answer: #{why(reason)}."
 
   @doc "Why a helper ended without an answer, in words."
   @spec why(term()) :: String.t()
@@ -2209,6 +2320,11 @@ defmodule Ontic.Helpers do
     {text, _line} = words(label(row), row.id, {:ended, :host_restarted})
     _ = deliver(parent_id, text, row.id)
     :ok
+  end
+
+  def restarted(%Session{kind: :helper, parent_session_id: nil} = row) do
+    _ = Watcher.stop(row.id)
+    if asked?(row), do: finish(watched(row, nil), {:ended, :host_restarted}), else: :ok
   end
 
   def restarted(_row), do: :ok

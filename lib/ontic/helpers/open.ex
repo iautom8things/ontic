@@ -22,6 +22,7 @@ defmodule Ontic.Helpers.Open do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Flows.Run
+  alias Ontic.Helpers.Away
   alias Ontic.Holds.Hold
   alias Ontic.{Helpers, Repo, Runtime}
   alias Ontic.Runtime.{Inbox, Reaper, Records}
@@ -52,7 +53,8 @@ defmodule Ontic.Helpers.Open do
   def recorded(ids) do
     ids = List.wrap(ids)
 
-    helpers(ids) ++ councils(ids) ++ flows(ids) ++ workers(ids) ++ unsent(ids) ++ questions(ids)
+    helpers(ids) ++
+      away(ids) ++ councils(ids) ++ flows(ids) ++ workers(ids) ++ unsent(ids) ++ questions(ids)
   end
 
   defp helpers(ids) do
@@ -67,6 +69,9 @@ defmodule Ontic.Helpers.Open do
     |> Enum.filter(&Helpers.owed?/1)
     |> Enum.map(&"#{Helpers.label(&1)} (#{Helpers.thread_url(&1.id)})")
   end
+
+  defp away(ids),
+    do: for(row <- Away.open(ids), do: "#{row.label || "a helper"} on #{row.instance}")
 
   defp councils(ids) do
     Repo.all(

@@ -46,44 +46,49 @@ defmodule Ontic.Tools.Status.Elsewhere do
     if instance in [nil, "", Ontic.Instances.name()] do
       here.()
     else
-      params = %{"args" => args, "request" => Ecto.UUID.generate()}
+      case post(instance, "/tools/" <> tool, args, ctx, what, Ecto.UUID.generate()) do
+        {:ok, answer} ->
+          answer = Map.new(answer, fn {key, value} -> {key, there(value, instance)} end)
+          {:ok, Map.put(answer, "instance", instance)}
 
-      with {:ok, answer} <- post(instance, "/tools/" <> tool, params, ctx, what) do
-        answer = Map.new(answer, fn {key, value} -> {key, there(value, instance)} end)
-        {:ok, Map.put(answer, "instance", instance)}
+        {_unsure_or_refused, why} ->
+          {:error, why}
       end
     end
   end
 
-  # A read may borrow the key of the other domain. An act may not: it carries words there.
-  defp post(instance, path, params, ctx, what) do
-    domain = domain(ctx)
-
+  @doc """
+  Sends one act with `args` under the id `request`, and once more when no answer comes. `unsure`
+  is an act that may have been done.
+  """
+  @spec post(String.t(), String.t(), map(), Context.t(), String.t(), String.t()) ::
+          {:ok, map()} | {:error, String.t()} | {:unsure, String.t()}
+  def post(instance, path, args, ctx, what, request) do
+    # A read may borrow the key of the other domain. An act may not: it carries words there.
     with {:ok, peer, key} <- reached(instance, ctx, what),
-         :ok <- own_domain(domain, key, instance, what) do
+         :ok <- own_domain(domain(ctx), key, instance, what) do
+      params = %{"args" => args, "request" => request}
       send = fn -> AgentRpc.ask(peer, key, :post, path, params, from(ctx)) end
 
       case send.() do
-        {:ok, answer} ->
-          {:ok, answer}
-
-        {:cross_domain, other} ->
-          {:error, "The #{what} on #{instance} are in the #{other} domain."}
-
-        {:error, why} ->
-          {:error, why}
-
-        {:unsure, _why} ->
-          again(send)
+        {:unsure, _why} -> again(send)
+        answer -> told(answer, instance, what)
       end
     end
   end
+
+  defp told({:cross_domain, other}, instance, what),
+    do: {:error, "The #{what} on #{instance} are in the #{other} domain."}
+
+  defp told(answer, _instance, _what), do: answer
 
   # The first one can have been done, whatever keeps the second one from an answer.
   defp again(send) do
     case send.() do
       {:ok, answer} -> {:ok, answer}
-      {_other, why} -> {:error, "#{why} It may have been done there. Look before you try again."}
+      # That machine says so itself when it broke off in between.
+      {:error, "This may have been done." <> _ = why} -> {:unsure, why}
+      {_other, why} -> {:unsure, "#{why} It may have been done there. Look before you try again."}
     end
   end
 
