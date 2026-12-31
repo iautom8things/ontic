@@ -24,14 +24,14 @@ defmodule Ontic.Holds.About do
   (`load/2`).
   """
 
-  alias Ontic.{Artifacts, Attachments, Parts, Paths, Repo}
+  alias Ontic.{Artifacts, Attachments, Parts, Repo}
   alias Ontic.Fleet.{Contents, Remote}
   alias Ontic.Holds.Hold
   alias Ontic.Messages.Files
   alias Ontic.Ops.Disk
   alias Ontic.Projects.Shared
   alias Ontic.Sessions.Session
-  alias Ontic.Tools.{Context, Thread}
+  alias Ontic.Tools.Thread
 
   @max 6
   # A question waits no longer than this for its copies.
@@ -430,15 +430,14 @@ defmodule Ontic.Holds.About do
     end
   end
 
-  # Where the file really lies. The copy counts as the thread's own from then on, also for a
-  # linked machine, so a work thread copies nothing personal, whatever link leads there.
+  # Where the file really lies.
   defp source(session, name, only) do
     with path when is_binary(path) <- Thread.resolve(name, Thread.workdir(session)),
          {:ok, real} <- Disk.realpath(path),
          false <-
-           only != nil and not own?(session, real) and
+           only != nil and not Files.arrived?(session, real) and
              Enum.any?([path, real], &Shared.closed_path?(only, &1)),
-         :ok <- allowed(session, path, real),
+         :ok <- allowed(session, path),
          {:ok, _stat} <- Disk.stat(real) do
       {:ok, real}
     else
@@ -450,23 +449,10 @@ defmodule Ontic.Holds.About do
     end
   end
 
-  # What came to this very thread is its own, also in a personal project on a work login.
-  defp allowed(session, path, real) do
-    scope = Context.read_scope(session)
-
-    if not own?(session, real) and
-         (Files.personal?(path, scope) or Files.personal?(real, scope)),
-       do: {:error, "it is personal, and this session works in work."},
-       else: :ok
-  end
-
-  defp own?(session, real) do
-    {domain, thread} = Attachments.scope(session)
-
-    case Disk.realpath(Paths.attachments_dir(domain, thread)) do
-      {:ok, dir} -> String.starts_with?(real, dir <> "/")
-      _none -> false
-    end
+  defp allowed(session, path) do
+    if Files.closed?(session, path),
+      do: {:error, "it is personal, and this session works in work."},
+      else: :ok
   end
 
   defp file(session, given, real) do
@@ -549,6 +535,7 @@ defmodule Ontic.Holds.About do
 
   defp shown_part(session, ref) do
     with {:ok, input, opts} <- Artifacts.shown_part(session, ref),
+         :ok <- if(opts[:path], do: allowed(session, opts[:path]), else: :ok),
          {:ok, part} <- checked(input, opts),
          do: keep(session, part)
   end

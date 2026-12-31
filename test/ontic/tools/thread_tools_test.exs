@@ -164,6 +164,50 @@ defmodule Ontic.Tools.ThreadToolsTest do
     assert error =~ "can hold secrets"
   end
 
+  @tag spec: "ontic.tools.show_image"
+  test "a work session shows no personal picture through a link, but its own project's and thread's",
+       %{repo: repo, pm: pm} do
+    alias Ontic.{Attachments, Projects}
+
+    home = Ontic.TestTmp.dir!("show-image-home")
+    own = Path.join(home, "garden")
+    File.mkdir_p!(own)
+    png = Path.expand("../../../priv/static/images/logo.svg", __DIR__) |> File.read!()
+    for dir <- [home, own], do: File.write!(Path.join(dir, "plan.svg"), png)
+
+    # The folder of one personal project lies in that of another.
+    {:ok, _} = Projects.create(:owner, %{name: "Home", domain: :personal, workdir: home})
+
+    {:ok, garden} =
+      Projects.create(:owner, %{name: "Garden", domain: :personal, workdir: own})
+
+    {:ok, kept} = Attachments.put({:personal, Ecto.UUID.generate()}, png, "kept.svg")
+
+    links =
+      for {name, target} <- [{"a.svg", kept.path}, {"b.svg", Path.join(home, "plan.svg")}] do
+        link = Path.join(repo, name)
+        File.ln_s!(target, link)
+        link
+      end
+
+    login = %{profile: "work", domain: :work, cwd: repo}
+    work = session!(pm, login)
+    mine = session!(pm, Map.put(login, :project_id, garden.id))
+    image = &Tools.call(Tools.Context.for_session(&1), "thread.show_image", %{"path" => &2})
+
+    for session <- [work, mine], path <- [kept.path | links] do
+      assert {:error, why} = image.(session, path)
+      assert why =~ "it is personal"
+    end
+
+    plan = Path.join(own, "plan.svg")
+    assert {:error, _personal} = image.(work, plan)
+    assert {:ok, %{image: %{name: "plan.svg"}}} = image.(mine, plan)
+
+    {:ok, came} = Attachments.put(Attachments.scope(mine), png, "came.svg")
+    assert {:ok, _shown} = image.(mine, came.path)
+  end
+
   @tag spec: "ontic.tools.show_file"
   test "in a repo project's session a relative path falls back to checkout while refusing secrets and personal repos",
        %{repo: repo, pm: pm} do

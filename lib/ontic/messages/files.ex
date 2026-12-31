@@ -14,9 +14,10 @@ defmodule Ontic.Messages.Files do
   """
   require Logger
 
-  alias Ontic.{Attachments, Bw, Paths, Secrets}
+  alias Ontic.{Attachments, Bw, Paths, Repo, Secrets}
   alias Ontic.Fleet.{AgentRpc, Outbox, Peer}
   alias Ontic.Ops.Disk
+  alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Tools.Context
 
@@ -99,19 +100,54 @@ defmodule Ontic.Messages.Files do
   def personal?(path, scope),
     do: Bw.allow_path(path, scope) != :ok or (work?(scope) and personal_copy?(path))
 
+  @doc """
+  Whether the file at `path`, which may be a link, is closed to `session`: its copy would count
+  as the thread's own from then on, so a work thread copies nothing personal, whatever link
+  leads there. What belongs to the session's own project or came to its thread stays open,
+  also on a work login.
+  """
+  @spec closed?(Session.t(), Path.t()) :: boolean()
+  def closed?(session, path) do
+    scope = Context.read_scope(session)
+    real = real(path)
+
+    work?(scope) and (personal?(path, scope) or personal?(real, scope)) and
+      not arrived?(session, real) and not in_own_folder?(session, real, scope)
+  end
+
+  @doc "Whether the file that really lies at `real` came to the very thread of `session`."
+  @spec arrived?(Session.t(), Path.t()) :: boolean()
+  def arrived?(session, real) do
+    {domain, thread} = Attachments.scope(session)
+    inside?(real, Paths.attachments_dir(domain, thread))
+  end
+
+  # `personal?/2` leaves the session's own folders open, unless they lie in a folder of
+  # another personal project.
+  defp in_own_folder?(session, real, scope) do
+    project = session.project_id && Repo.get(Project, session.project_id)
+
+    Enum.any?([session.worktree, project && project.workdir], fn
+      "/" <> _ = folder -> inside?(real, folder) and personal?(Path.expand(folder), scope)
+      _none -> false
+    end)
+  end
+
+  defp inside?(real, folder), do: String.starts_with?(real, real(folder) <> "/")
+
+  defp real(path) do
+    case Disk.realpath(path) do
+      {:ok, real} -> real
+      _none -> Path.expand(path)
+    end
+  end
+
   defp work?(scope), do: elem(scope, 1) == :work
 
   # What came to a personal chat.
   defp personal_copy?(path) do
     kept = Path.join([Paths.state_dir(), "attachments", "personal"])
-
-    real =
-      case Disk.realpath(kept) do
-        {:ok, real} -> real
-        _none -> kept
-      end
-
-    Enum.any?([kept, real], &String.starts_with?(path, &1 <> "/"))
+    Enum.any?([kept, real(kept)], &String.starts_with?(path, &1 <> "/"))
   end
 
   defp fits(bytes) when bytes <= @max_bytes, do: :ok
