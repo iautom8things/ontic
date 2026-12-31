@@ -130,7 +130,7 @@ defmodule OnticWeb.ThreadLive do
   }
 
   alias OnticWeb.LiveReply
-  alias OnticWeb.ThreadLive.{Act, RemoteHealth, TurnEnd}
+  alias OnticWeb.ThreadLive.{Act, RemoteHealth, SentCalls, TurnEnd}
 
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.Swarm, as: ThreadSwarm
@@ -3510,7 +3510,7 @@ defmodule OnticWeb.ThreadLive do
   # harness drops the result, use the sender's turn and delivery order.
   defp message_entries(entries, session_ids, receipts? \\ true) do
     runs = Enum.filter(entries, &(&1.type == :run))
-    messages = Enum.filter(runs, &message_run?/1)
+    messages = Enum.filter(runs, &SentCalls.sends?/1)
     unkeyed = Enum.reject(runs, & &1[:turn_key])
     unmatched = if receipts?, do: unkeyed, else: []
 
@@ -3522,23 +3522,7 @@ defmodule OnticWeb.ThreadLive do
       turns = Thread.message_turns(session_ids, bounds)
       entries = entries |> attach_receipts(unmatched, turns) |> Thread.put_plans(turns)
 
-      Enum.map(entries, fn entry ->
-        if message_run?(entry) do
-          turn = Thread.recorded_turn(entry, turns)
-
-          sender =
-            case entry[:turn_key] do
-              {id, _} -> id
-              _ -> entry[:session_id] || (turn && turn.session_id) || hd(session_ids)
-            end
-
-          if sender in session_ids,
-            do: Map.merge(entry, %{message_sender: sender, message_turn: turn}),
-            else: entry
-        else
-          entry
-        end
-      end)
+      SentCalls.senders(entries, session_ids, turns)
     end
   end
 
@@ -3559,99 +3543,9 @@ defmodule OnticWeb.ThreadLive do
     end)
   end
 
-  # The originating session comes from the page that loaded this run.
-  # Resolve its deliveries only when rendering, under the current focus.
-  defp link_message_entries(entries, focus) do
-    runs = Enum.filter(entries, & &1[:message_sender])
-
-    if runs == [] do
-      entries
-    else
-      senders = Enum.uniq_by(runs, & &1.message_sender) |> Enum.map(& &1.message_sender)
-
-      claimed =
-        for run <- runs,
-            call <- run.calls,
-            message_call?(call),
-            id = call[:sent_message_id],
-            into: MapSet.new(),
-            do: {run.message_sender, id}
-
-      ids = Enum.map(claimed, &elem(&1, 1))
-
-      turns =
-        for run <- runs,
-            run.message_turn,
-            Enum.any?(run.calls, &(message_call?(&1) and is_nil(&1[:sent_message_id]))),
-            uniq: true,
-            do: run.message_turn
-
-      sent = Messages.sent(senders, ids, turns, OnticWeb.SentMessage.scope(focus))
-      key = &{&1.sender_session_id, &1.message_id}
-      by_id = Map.new(sent, &{key.(&1), &1})
-      available = Enum.reject(sent, &MapSet.member?(claimed, key.(&1)))
-
-      Enum.map(entries, fn
-        %{message_sender: sid, message_turn: turn, calls: calls} = run ->
-          rows = message_turn_rows(turn, available)
-          {calls, _} = Enum.map_reduce(calls, rows, &message_call(&1, &2, by_id, sid))
-          %{run | calls: calls}
-
-        entry ->
-          entry
-      end)
-    end
-  end
-
   defp active_chain(%{assigns: %{session_id: id, resume_chain: [id | _] = chain}}), do: chain
   defp active_chain(%{assigns: %{session_id: nil}}), do: []
   defp active_chain(%{assigns: %{session_id: id}}), do: [id]
-
-  defp message_run?(%{type: :run, calls: calls}), do: Enum.any?(calls, &message_call?/1)
-  defp message_run?(_entry), do: false
-
-  defp message_call?(%{tool: tool, status: status}),
-    do: tool in ["messages.send", "messages.reply"] and status not in [:failed, :denied]
-
-  defp message_turn_rows(turn, available) do
-    if turn do
-      Enum.filter(available, fn row ->
-        row.sender_session_id == turn.session_id and
-          DateTime.compare(row.inserted_at, turn.started_at) != :lt and
-          (is_nil(turn.ended_at) or DateTime.compare(row.inserted_at, turn.ended_at) != :gt)
-      end)
-    else
-      []
-    end
-  end
-
-  defp message_call(call, rows, by_id, sid) do
-    call = call[:original_call] || call
-
-    if message_call?(call) do
-      case call[:sent_message_id] do
-        nil ->
-          case Enum.split_while(rows, &(&1.via != call.tool)) do
-            {before, [row | after_row]} ->
-              {Messages.call_words(Map.put(call, :original_call, call), row), before ++ after_row}
-
-            {_before, []} ->
-              {call, rows}
-          end
-
-        id ->
-          case by_id[{sid, id}] do
-            %{via: tool} = row when tool == call.tool ->
-              {Messages.call_words(Map.put(call, :original_call, call), row), rows}
-
-            _ ->
-              {call, rows}
-          end
-      end
-    else
-      {call, rows}
-    end
-  end
 
   ## Helpers (ontic.helpers)
 
@@ -9223,7 +9117,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_info({:domain_focus_changed, _focus}, socket) do
     runs =
       for {_, run} <- socket.assigns.runs,
-          run[:turn_key] || run[:write_scope] || entry_refs(run) != [] || message_run?(run),
+          run[:turn_key] || run[:write_scope] || entry_refs(run) != [] || SentCalls.sends?(run),
           do: run
 
     cited_entries =
@@ -9441,7 +9335,7 @@ defmodule OnticWeb.ThreadLive do
     runs = for {_, run} <- socket.assigns.runs, run[:message_sender], do: run
 
     runs
-    |> link_message_entries(socket.assigns.domain_focus)
+    |> SentCalls.words(socket.assigns.domain_focus)
     |> Enum.zip(runs)
     |> Enum.reduce(socket, fn
       {run, run}, socket ->
@@ -9815,7 +9709,7 @@ defmodule OnticWeb.ThreadLive do
 
   # An agent read a message this one sent it.
   defp on_session(socket, :message_read) do
-    put_entries(socket, for({_, run} <- socket.assigns.runs, message_run?(run), do: run))
+    put_entries(socket, for({_, run} <- socket.assigns.runs, SentCalls.sends?(run), do: run))
   end
 
   defp on_session(socket, {:notices_together, id, n}),
@@ -10764,7 +10658,7 @@ defmodule OnticWeb.ThreadLive do
         turn_receipts(socket, keys)
       end)
 
-    entries = link_message_entries(entries, socket.assigns.domain_focus)
+    entries = SentCalls.words(entries, socket.assigns.domain_focus)
     entries = scope_writes(entries, session, socket.assigns)
     socket = socket |> remember_refs(entries, session) |> resolve_links_batch(entries)
 

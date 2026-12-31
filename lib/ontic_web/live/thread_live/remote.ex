@@ -62,6 +62,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       evidence_drawer: 1,
       helper_wait: 1,
       citation_mark: 1,
+      call_line: 1,
+      evidence_row: 1,
       council: 1,
       council_drawer: 1,
       council_room: 1,
@@ -158,6 +160,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemotePullRequests,
     RemoteTabs,
     RemoteUsage,
+    SentCalls,
     TakenBack,
     Thread
   }
@@ -347,6 +350,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       read.entries
       |> Enum.map(&asked(&1, id))
       |> RemoteLines.with_started(only)
+      # A session that runs can have stored nothing yet.
+      |> SentCalls.for_link(Enum.uniq(read.store ++ List.wrap(id)), only)
       |> RemoteActivity.scoped(id || (read.session && read.session.id), only || :all)
       |> RemoteMove.with_cards(thread, only)
       |> RemoteCouncil.with_cards(thread, only)
@@ -971,10 +976,11 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp permission(_thread), do: nil
 
-  defp mark_json(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
+  @doc false
+  def mark_json(%{shape: shape, hue: hue}), do: %{"shape" => shape, "hue" => hue}
   # A plain thread wears the mark of its program.
-  defp mark_json(:harness), do: "harness"
-  defp mark_json(_tile), do: nil
+  def mark_json(:harness), do: "harness"
+  def mark_json(_tile), do: nil
 
   @doc """
   An entry as the other machine draws it, or nothing for an entry it
@@ -1052,8 +1058,17 @@ defmodule OnticWeb.ThreadLive.Remote do
     evidence = joined([command, tally && ThreadComponents.evidence_label(tally)])
     # An older Ontic reads what the turn came to in the same words, and this one by itself.
     label = joined([evidence, tally && ThreadComponents.outcome_words(run)])
+    calls = Entries.visible_calls(run)
+    pinned = run[:pinned] && Enum.find(calls, &(&1.call_id == run.pinned))
 
-    if label || run[:head?],
+    sent =
+      for call <- calls, Map.has_key?(call, :recipient_id), do: RemoteActivity.sent_json(call)
+
+    asked = for %{asked_ref: "" <> _ = ref} <- calls, uniq: true, do: ref
+    # A turn that only cited facts has a line too, once `with_facts/3` read what it cited.
+    bare? = !label and !run[:head?] and !pinned and sent == [] and asked == []
+
+    if !bare? or run[:turn_key],
       do: [
         base(run, "run")
         |> Map.merge(%{
@@ -1061,6 +1076,12 @@ defmodule OnticWeb.ThreadLive.Remote do
           "answer" => answer_json(run),
           "label" => label,
           "evidence" => evidence,
+          "tally" => tally && RemoteActivity.tally_json(tally),
+          "command" => run[:command],
+          "pinned" => pinned && RemoteActivity.call_json(pinned, []),
+          "sent" => sent,
+          "asked" => asked,
+          "bare" => bare?,
           "tests" => tests_json(ThreadComponents.turn_tests(run)),
           "edited" => ThreadComponents.turn_diff_stats(run)
         })
@@ -1192,8 +1213,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     receipts = receipts(entries, focus)
 
     entries =
-      for entry <- entries do
+      for entry <- entries, not (entry["bare"] == true and receipts[entry["turn"]] == nil) do
         {turn, entry} = Map.pop(entry, "turn")
+        entry = Map.delete(entry, "bare")
         receipt = receipts[turn]
         entry = if receipt, do: Map.put(entry, "receipt", receipt), else: entry
         facts = for ref <- cited.(entry), fact = known[ref], into: %{}, do: {ref, fact}
@@ -1341,7 +1363,10 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # What a link that serves `only` one domain, or every one for nil, hears of `entries`.
   defp told_of(entries, id, only) do
-    entries |> RemoteActivity.scoped(id, only || :all) |> Enum.flat_map(&json(&1, id))
+    entries
+    |> SentCalls.for_link(List.wrap(id), only)
+    |> RemoteActivity.scoped(id, only || :all)
+    |> Enum.flat_map(&json(&1, id))
   end
 
   @doc """
@@ -1471,6 +1496,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       said: %{},
       # The cards of pull requests among them, by id (`RemotePullRequests`).
       cards: %{},
+      # The turns that asked the owner something, by id (`open_questions/2`).
+      asking: %{},
       # The rows of those entries, oldest first.
       rows: [],
       # The pictures, charts, widgets and files among them by id, as {state, entry}: :far from
@@ -1857,7 +1884,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       said:
         Enum.into(entries, said, &{"entry-" <> &1.id, {if(!open?(&1), do: &1[:text]), &1[:at]}}),
       newest: Enum.max(List.wrap(newest) ++ times, DateTime, fn -> nil end),
-      cards: RemotePullRequests.keep(socket.assigns.remote.cards, entries)
+      cards: RemotePullRequests.keep(socket.assigns.remote.cards, entries),
+      asking:
+        for(
+          %{asked: [_ | _]} = run <- entries,
+          into: socket.assigns.remote.asking,
+          do: {run.id, run}
+        )
     )
     |> put_edited(entries, where)
     |> put_councils(entries)
@@ -2052,7 +2085,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       end
 
     socket
-    |> put(rows: [], said: %{}, cards: %{}, first_day: first, last_day: last)
+    |> put(rows: [], said: %{}, cards: %{}, asking: %{}, first_day: first, last_day: last)
     |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"], earlier: false)
     |> put(newer: page["newer"] || :end, newer_loading: false, find: nil)
     |> put(jumps: socket.assigns.remote.jumps + 1)
@@ -2075,7 +2108,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp to_the_end(%{assigns: %{remote: remote}} = socket) do
     socket
-    |> put(rows: [], said: %{}, cards: %{})
+    |> put(rows: [], said: %{}, cards: %{}, asking: %{})
     |> put(newer: nil, newer_loading: false, earlier: false)
     |> put(jumps: remote.jumps + 1, returning: true)
     |> draw_kept(Store.page(remote.instance, remote.slug))
@@ -2372,7 +2405,15 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> clear_side()
      |> put(ref: nil, pid: nil, closed: true, gone: status == 404, loaded: true)
      # A read on its way finds none of these and is dropped.
-     |> put(shown: %{}, workbench: nil, said: %{}, cards: %{}, councils: %{}, rows: [])
+     |> put(
+       shown: %{},
+       workbench: nil,
+       said: %{},
+       cards: %{},
+       asking: %{},
+       councils: %{},
+       rows: []
+     )
      |> put(answered: %{})
      |> put(named: nil, started: nil, plan: [], thought: nil, offer: [], find: nil)
      |> put(counts: @no_counts, watching: false, editing: false)
@@ -2476,6 +2517,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   # The stream brings the new place with the thread.
   def handle_info(:place_done, socket), do: {:noreply, put(socket, place: false)}
 
+  def handle_info({:attention, :changed}, socket), do: {:noreply, refresh_questions(socket)}
+
   def handle_info({:domain_focus_changed, _focus}, socket),
     do: {:noreply, socket |> refresh_worker() |> put_limits() |> refresh_cards()}
 
@@ -2527,6 +2570,18 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: {:noreply, OnticWeb.WorkerCards.operate(socket, machine, act, ref)}
 
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  # A question that a turn asked was answered there, or a new one came.
+  defp refresh_questions(%{assigns: %{remote: %{asking: asking}}} = socket) do
+    for run <- asking |> Map.values() |> open_questions(socket),
+        run != asking[run.id],
+        reduce: socket do
+      socket ->
+        socket
+        |> put(asking: Map.put(socket.assigns.remote.asking, run.id, run))
+        |> stream_insert(:entries, run, update_only: true)
+    end
+  end
 
   # The checks of a pull request moved there.
   defp refresh_cards(%{assigns: %{remote: remote, domain_focus: focus}} = socket) do
@@ -2974,7 +3029,15 @@ defmodule OnticWeb.ThreadLive.Remote do
         {lined, first, last} = with_days(entries)
 
         socket
-        |> put(first_day: first, last_day: last, said: %{}, cards: %{}, rows: [], newest: nil)
+        |> put(
+          first_day: first,
+          last_day: last,
+          said: %{},
+          cards: %{},
+          asking: %{},
+          rows: [],
+          newest: nil
+        )
         |> put(cursor: page["cursor"], earlier_turns: page["earlier_turns"])
         |> drew(entries)
         |> LiveReply.forget()
@@ -3366,7 +3429,28 @@ defmodule OnticWeb.ThreadLive.Remote do
         if entry.id in in_blocks, do: %{entry | render_blocks: true}, else: entry
       end
 
-    RemotePullRequests.fill(entries, remote, socket.assigns.domain_focus)
+    entries
+    |> open_questions(socket)
+    |> RemotePullRequests.fill(remote, socket.assigns.domain_focus)
+  end
+
+  # How many of the questions that a turn asked still wait, from that machine's snapshot.
+  defp open_questions(entries, %{assigns: %{remote: remote}} = socket) do
+    if Enum.any?(entries, &match?(%{asked: [_ | _]}, &1)) do
+      open =
+        for %Row{kind: kind, data: %{hold: hold}} <- holds(socket.assigns[:attention], remote),
+            kind in [:question, :decision_ask] and Ontic.Holds.Hold.asking?(hold),
+            do: hold.ref
+
+      for entry <- entries do
+        case entry do
+          %{asked: [_ | _] = asked} -> %{entry | questions: Enum.count(asked, &(&1 in open))}
+          _other -> entry
+        end
+      end
+    else
+      entries
+    end
   end
 
   @doc "`entries` as `instance` sent them, for the thread's components."
@@ -3491,11 +3575,17 @@ defmodule OnticWeb.ThreadLive.Remote do
     at && switch(json, at, key)
   end
 
-  defp decode("run", json, _instance),
+  defp decode("run", json, instance),
     do: %{
       id: json["id"],
       type: :remote_run,
       label: json["evidence"] || json["label"],
+      tally: RemoteActivity.tally(json["tally"]),
+      command: if(is_binary(json["command"]), do: json["command"]),
+      pinned: RemoteActivity.step(json["pinned"]),
+      sent: RemoteActivity.sent(json["sent"], instance),
+      asked: for(ref <- List.wrap(json["asked"]), is_binary(ref), do: ref),
+      questions: 0,
       tests: tests(json["tests"]),
       edited: edited(json["edited"]),
       receipt: RemoteActivity.receipt(json["receipt"]),
@@ -6494,6 +6584,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                     entry={entry}
                     thread={@voice}
                     href={activity?(@remote) && activity_path(@remote, entry.id)}
+                    call_href={activity?(@remote) && (&activity_path(@remote, entry.id, &1))}
                     diff={@diff?}
                   />
                   <PrComponents.inline_receipt
@@ -7635,11 +7726,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :entry, :map, required: true
   attr :thread, :map, required: true
   attr :href, :any, default: nil, doc: "opens the turn in Activity"
+  attr :call_href, :any, default: nil, doc: "opens one call of it there"
   attr :diff, :boolean, required: true
 
-  # A finished turn's one line on the other machine: what its evidence
-  # holds, and what it came to as on that machine's own page.
-  defp run_line(assigns) do
+  # A finished turn on the other machine, drawn as on that machine's own page: whom it wrote to,
+  # the failed call that ended it, what its evidence holds and what it came to.
+  defp run_line(%{entry: entry} = assigns) do
+    cited? = entry.label == nil and ThreadComponents.receipt?(entry.receipt)
+    cited = cited? && %{refs: 0, commands: 0, facts: 0}
+    assigns = assign(assigns, tally: entry.tally || cited)
+
     ~H"""
     <div data-entry="run" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
       <p
@@ -7653,18 +7749,29 @@ defmodule OnticWeb.ThreadLive.Remote do
         />
         <b class="min-w-0 truncate font-semibold">{@entry[:answer][:name] || @thread.name}</b>
         <time :if={@entry.at} class="shrink-0 text-caption text-graphite tabular-nums">
-          {Stamp.clock(@entry.at)}
+          {Stamp.stamp(@entry.at)}
         </time>
         <span :if={@entry[:answer][:note]} class="-ml-1 min-w-0 truncate text-caption text-graphite">
           · {@entry.answer.note}
         </span>
       </p>
+      <.call_line :for={call <- @entry.sent} call={call} />
+      <.call_line :if={@entry.pinned} call={@entry.pinned} href={@call_href} pinned />
       <div
-        :if={@entry.label || @entry.edited || @entry.tests}
-        class="flex min-w-0 max-w-(--o-measure) flex-wrap items-center gap-x-3 gap-y-0.5"
+        :if={@entry.label || @tally || @entry.edited || @entry.tests || @entry.questions > 0}
+        class="flex min-w-0 max-w-(--o-measure) flex-wrap items-center gap-x-3 gap-y-0.5 [[data-activity=zen]_&]:hidden"
       >
+        <.evidence_row
+          :if={@tally && @href}
+          id={@entry.id <> "-evidence"}
+          tally={@tally}
+          receipt={@entry.receipt}
+          command={@entry.command}
+          href={@href}
+        />
+        <%!-- An older Ontic there sends the words alone. --%>
         <p
-          :if={@entry.label}
+          :if={@entry.label && !(@tally && @href)}
           id={@entry.id <> "-evidence"}
           class="flex min-w-0 items-center gap-2 text-body-sm text-graphite"
         >
@@ -7680,7 +7787,13 @@ defmodule OnticWeb.ThreadLive.Remote do
             <span class="min-w-0 truncate">{@entry.label}</span>
           </.link>
         </p>
-        <.turn_outcome id={@entry.id} tests={@entry.tests} stats={@entry.edited} diff={@diff} />
+        <.turn_outcome
+          id={@entry.id}
+          tests={@entry.tests}
+          questions={@entry.questions}
+          stats={@entry.edited}
+          diff={@diff}
+        />
       </div>
     </div>
     """

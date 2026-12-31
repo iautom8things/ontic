@@ -2134,6 +2134,19 @@ defmodule Ontic.Messages do
     end)
   end
 
+  @doc "When each of the messages `ids` (`delivery_id` of a call) was read, of those that were."
+  @spec read([String.t()]) :: %{String.t() => DateTime.t()}
+  def read([]), do: %{}
+
+  def read(ids) do
+    rows = from r in Inbox.Row, where: r.id in ^ids and not is_nil(r.delivered_at)
+
+    for row <- Repo.all(rows),
+        is_nil(row.attachments["skipped"]),
+        into: %{},
+        do: {row.id, row.delivered_at}
+  end
+
   # Where an outbox row stands until it arrives, as the thread's lamp
   # kind and words: queued waits on the other machine, held on the owner's
   # answer, denied is their answer, and failed broke.
@@ -2366,7 +2379,9 @@ defmodule Ontic.Messages do
             call.sent_message_id == recipient.message_id,
           do: {recipient.sender_session_id, recipient.message_id}
         ),
-      recipient_mark: recipient.mark
+      recipient_mark: recipient.mark,
+      recipient_visible: recipient[:visible] == true,
+      delivery_id: recipient.id
     })
     |> Map.merge(Map.take(recipient, [:read_at]))
   end
