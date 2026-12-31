@@ -66,6 +66,17 @@ defmodule Ontic.Sentry.Ask do
     |> Enum.join("\n\n")
   end
 
+  @doc "What stands in the ticket of `row`: its type and file when they are known, counts and address."
+  @spec about(Incident.t(), Link.t()) :: String.t()
+  def about(row, link) do
+    one = entry(row, %{pulls: [], tickets: [], workers: []})
+
+    counts =
+      "#{count(row.count, "event")}, #{count(row.users, "user")} since #{Date.to_iso8601(DateTime.to_date(row.first_seen))}"
+
+    Enum.join(for(l <- [what(one), counts, url(row.url, link)], l, do: l), "\n")
+  end
+
   defp opening(%{incidents: incidents, code: code}) do
     count =
       case length(incidents) do

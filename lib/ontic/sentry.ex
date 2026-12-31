@@ -9,10 +9,12 @@ defmodule Ontic.Sentry do
   """
   import Ecto.Query
 
-  alias Ontic.{Instances, Repo}
+  alias Ontic.{Instances, Repo, Stamp}
   alias Ontic.Events.{Source, Subscription}
   alias Ontic.Jobs.SentryClock
   alias Ontic.Sentry.{Days, Effects, Incident, Link, State}
+
+  @shadow_days 3
 
   @doc """
   Runs `fun` with the link in one transaction, under the link's lock, when this machine is its Home
@@ -102,15 +104,36 @@ defmodule Ontic.Sentry do
   end
 
   @doc """
+  Whether the owner can end the shadow of `link` now, else why not. It has to be in shadow for
+  three days, here at its Home, on an Ontic that sends its questions.
+  """
+  @spec can_activate(Link.t(), DateTime.t()) :: :ok | {:error, String.t()}
+  def can_activate(link, at \\ DateTime.utc_now()) do
+    ready = DateTime.add(link.shadow_at || link.inserted_at, @shadow_days, :day)
+
+    cond do
+      gone(link) == :watch_moved -> {:error, "#{link.home_machine} watches this Sentry project."}
+      link.status == :active -> {:error, "This watch asks already."}
+      link.status != :shadow -> {:error, "This watch does not run."}
+      DateTime.before?(at, ready) -> {:error, "It tries out until #{Stamp.stamp(ready, at)}."}
+      not sends?() -> {:error, "Ontic can't send its questions yet."}
+      true -> :ok
+    end
+  end
+
+  # The part that sends a question to the PM sets this. Before it nobody would get one.
+  defp sends?, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :sends, false)
+
+  @doc """
   Ends the shadow of a watch: from `at` on its questions count. What it only wrote down before did
   not happen. An incident with an event in the last day begins as new, with its real history, and
   an older one is closed.
   """
   @spec activate(String.t(), pos_integer(), DateTime.t()) ::
-          {:ok, :active | :not_in_shadow} | {:error, :not_home}
+          {:ok, :active} | {:ok, {:error, String.t()}} | {:error, :not_home}
   def activate(link_id, home_gen, at \\ DateTime.utc_now()) do
-    write(link_id, home_gen, fn
-      %Link{status: :shadow} = link ->
+    write(link_id, home_gen, fn link ->
+      with :ok <- can_activate(link, at) do
         begun = %{status: :active, active_at: at, next_ask_at: at, urgent_ask_at: at}
         link = Repo.update!(Ecto.Changeset.change(link, begun))
 
@@ -121,9 +144,7 @@ defmodule Ontic.Sentry do
 
         SentryClock.set!(link)
         :active
-
-      _link ->
-        :not_in_shadow
+      end
     end)
   end
 

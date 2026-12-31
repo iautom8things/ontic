@@ -115,8 +115,9 @@ defmodule Ontic.Sentry.Setup do
     {length(rows), Base.encode16(:crypto.hash(:sha256, text), case: :lower)}
   end
 
-  # Nothing is written to its rows from here on, so their digest stays true.
-  defp pause(id) do
+  @doc "Pauses the link `id`. Nothing is written to its rows from here on, so their digest stays true."
+  @spec pause(String.t()) :: Link.t()
+  def pause(id) do
     {:ok, link} =
       Repo.transaction(fn ->
         Sentry.lock!(id)

@@ -45,6 +45,7 @@ defmodule Ontic.Sentry.Link do
     field :next_ask_at, :utc_datetime_usec
     field :urgent_ask_at, :utc_datetime_usec
     field :days, :map, default: %{}
+    field :shadow_at, :utc_datetime_usec
     field :active_at, :utc_datetime_usec
     field :away_since, :utc_datetime_usec
     field :ended_at, :utc_datetime_usec
