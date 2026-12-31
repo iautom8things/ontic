@@ -15,7 +15,7 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
   alias Ontic.Sessions.Session
   alias OnticWeb.{ThreadComponents, ThreadGuard, ThreadLive}
   alias OnticWeb.Peer.Scope
-  alias OnticWeb.ThreadLive.{Entries, Thread}
+  alias OnticWeb.ThreadLive.{Entries, RemoteSwarm, Thread}
 
   @doc "What a helper or a council told the thread, as its one line, or nil for any other message."
   @spec told(map()) :: map() | nil
@@ -52,7 +52,10 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
 
       %{type: :swarm, swarm_id: id} = entry ->
         swarm = Swarms.get(id)
-        if swarm && only in [nil, swarm.domain], do: Map.put(entry, :swarm, swarm), else: entry
+
+        if swarm && only in [nil, swarm.domain],
+          do: Map.merge(entry, %{swarm: swarm, card: RemoteSwarm.json(id, only)}),
+          else: entry
 
       entry ->
         entry
@@ -91,7 +94,8 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
   def started(%{type: :swarm, swarm: swarm} = entry) do
     n = swarm.id |> Swarms.members() |> Enum.count(&(&1.role != :coordinator))
     words = "Started a swarm of #{if n == 1, do: "1 agent", else: "#{n} agents"} on #{swarm.goal}"
-    [line(entry.id, words, entry.at, %{"inner" => true, "icon" => "hero-user-group-micro"})]
+    more = %{"icon" => "hero-user-group-micro", "swarm" => entry.card}
+    [line(entry.id, words, entry.at, Map.put(more, "inner", true))]
   end
 
   def started(_unknown_or_running), do: []

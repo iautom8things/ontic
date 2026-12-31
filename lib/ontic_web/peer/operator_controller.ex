@@ -124,6 +124,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Mcpd.{Cards, Poller}
   alias Ontic.Projects.{Lead, LeadPin, Project, Setup}
   alias Ontic.PrWatcher
+  alias Ontic.Swarms
   alias Ontic.PrWatcher.Watch, as: PrWatch
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Workers.{Admission, Commitment, OwnerInstruction, Proposal, Tickets}
@@ -141,12 +142,13 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteCouncil, RemoteLines, RemoteMove}
-  alias OnticWeb.ThreadLive.{RemoteHealth, RemoteTabs, RemoteUsage}
+  alias OnticWeb.ThreadLive.{RemoteHealth, RemoteSwarm, RemoteTabs, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.{UpdateComponents, WorkerCards}
 
   # agent-usage keeps its own answer for 15 minutes.
   @usage_ms to_timeout(minute: 5)
+  @swarms_ms 500
 
   # How long a line of thinking stands before the next one goes out.
   @thought_ms 1_000
@@ -719,8 +721,13 @@ defmodule OnticWeb.Peer.OperatorController do
             counts: nil,
             health: page["health"],
             commands: page["commands"],
-            unread: Map.new(RemoteActivity.unread(page["entries"]), &{&1["id"], &1})
+            unread: Map.new(RemoteActivity.unread(page["entries"]), &{&1["id"], &1}),
+            # The cards of swarms this stream sent, by swarm, and whether they are read again soon.
+            swarms: %{},
+            swarms_wait: nil
           }
+
+          stream = if opened?(conn), do: stream, else: put_swarms(stream, page["entries"])
 
           # The page does not wait for them.
           send(self(), :thread_counts)
@@ -989,6 +996,16 @@ defmodule OnticWeb.Peer.OperatorController do
           do: follow(conn, s),
           else: emit(conn, s, "side", SideChatLive.json(newest_view(view)))
 
+      # A post, a member or the state of a member's worker changed.
+      {:swarm_changed, id} when is_map_key(s.swarms, id) ->
+        follow(conn, swarms_later(s))
+
+      {:thread_changed, {:worker, ref}} when s.swarms != %{} ->
+        follow(conn, if(RemoteSwarm.member?(s.swarms, ref), do: swarms_later(s), else: s))
+
+      :thread_swarms ->
+        with {:ok, conn, s} <- maybe_swarms(conn, %{s | swarms_wait: nil}), do: follow(conn, s)
+
       # The owner opened or closed a project to such links, or gave one another lead.
       {:thread_changed, :lead} ->
         if opened?(conn) and not still?(conn, Thread.load(s.thread.slug)),
@@ -1005,6 +1022,8 @@ defmodule OnticWeb.Peer.OperatorController do
       :thread_heartbeat ->
         send(self(), :thread_counts)
         beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
+        # Members on other machines are as those last said, which tells this stream nothing.
+        s = if s.swarms == %{}, do: s, else: swarms_later(s)
 
         with true <- not opened?(conn) or still?(conn, Thread.load(s.thread.slug)),
              {:ok, conn} <- chunk(conn, ": heartbeat\n\n") do
@@ -1202,6 +1221,7 @@ defmodule OnticWeb.Peer.OperatorController do
     s = %{s | run: Enum.find(changed, s.run, &is_map_key(&1, "turn"))}
     {changed, facts} = RemoteThread.with_facts(changed, key_focus(conn), s.facts)
     s = put_unread(s, changed)
+    s = if opened?(conn), do: s, else: put_swarms(s, changed)
 
     live = RemoteThread.live(s.state, s.waits, Scope.one(conn))
 
@@ -1283,6 +1303,30 @@ defmodule OnticWeb.Peer.OperatorController do
     changed = Enum.reject(cards, &(&1 == councils[id]))
     s = %{s | councils: councils |> Map.delete(id) |> Map.merge(RemoteCouncil.open(cards))}
     maybe_entries(conn, s, changed)
+  end
+
+  # The swarms whose cards went out change after that.
+  defp put_swarms(%{swarms: known} = s, entries) do
+    cards = RemoteSwarm.cards(entries)
+    for {id, _entry} <- cards, not is_map_key(known, id), do: :ok = Swarms.subscribe(id)
+    %{s | swarms: Map.merge(known, cards)}
+  end
+
+  # Members change state in bursts, so the cards are read once for all of them.
+  defp swarms_later(%{swarms_wait: nil} = s),
+    do: %{s | swarms_wait: Process.send_after(self(), :thread_swarms, @swarms_ms)}
+
+  defp swarms_later(s), do: s
+
+  # The cards that changed go out again, and those of deleted swarms go.
+  defp maybe_swarms(conn, %{swarms: was} = s) do
+    {gone, now} =
+      was |> RemoteSwarm.again(Scope.one(conn)) |> Enum.split_with(&(elem(&1, 1) == nil))
+
+    s = %{s | swarms: Map.new(now)}
+
+    with {:ok, conn} <- maybe_dropped(conn, for({id, nil} <- gone, do: was[id]["id"])),
+         do: maybe_entries(conn, s, for({id, entry} <- now, entry != was[id], do: entry))
   end
 
   # The entries of a reply the program took back.

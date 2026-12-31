@@ -365,6 +365,73 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert {"status", %{"status" => _}} = List.last(told)
   end
 
+  @tag spec: "ontic.web.threads.req.linked_swarm"
+  test "the stream sends the card of a swarm as it began, and again when it changes", %{s: s} do
+    alias Ontic.Swarms.{Member, Post, Swarm}
+    swarm = Repo.insert!(%Swarm{goal: "prices in francs", domain: s.triage.domain})
+
+    [_lead, rates] =
+      for {handle, role, type, target} <- [
+            {"lead", :coordinator, :agent, s.pm.id},
+            {"rates", :author, :worker, "pay-rates"}
+          ] do
+        Repo.insert!(%Member{
+          swarm_id: swarm.id,
+          handle: handle,
+          role: role,
+          target_type: type,
+          target_id: target
+        })
+      end
+
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    stream = open_stream("triage-pm")
+    await_sse("page", "Triage PM")
+
+    file = Path.join(Ontic.TestTmp.dir!("swarm-replay"), "swarm.jsonl")
+    call = %{call_id: "c-swarm"}
+
+    events = [
+      Map.merge(call, %{event: "tool_started", name: "mcp__ontic__swarm.start", input: %{}}),
+      Map.merge(call, %{
+        event: "tool_updated",
+        status: "completed",
+        output: Jason.encode!(%{swarm: swarm.id, members: []})
+      })
+    ]
+
+    File.write!(file, Enum.map_join(events, "\n", &Jason.encode!/1))
+    :ok = Runtime.send_message(id, "m-swarm", "!replay #{file}\n!hang")
+
+    card = fn text ->
+      "entries"
+      |> await_sse(text)
+      |> Map.fetch!("entries")
+      |> Enum.find_value(& &1["swarm"])
+    end
+
+    assert %{"goal" => "prices in francs", "members" => members} = card.("Started a swarm")
+    assert [%{"handle" => "rates", "ref" => "pay-rates"}] = members
+
+    Repo.insert!(%Post{
+      swarm_id: swarm.id,
+      n: 1,
+      by: :member,
+      member_id: rates.id,
+      text: "At six."
+    })
+
+    Phoenix.PubSub.broadcast(Ontic.PubSub, "swarm:" <> swarm.id, {:swarm_changed, swarm.id})
+    assert %{"newest" => %{"handle" => "rates", "text" => "At six."}} = card.("At six.")
+
+    swarm |> Ecto.Changeset.change(status: :stopped) |> Repo.update!()
+    :ok = Ontic.Swarms.delete(Ontic.Workers.owner(), swarm.id)
+    assert %{"ids" => ids} = await_sse("dropped", swarm.id)
+    assert ids == ["swarm-" <> swarm.id]
+    FleetStreamAdapter.stop(stream)
+  end
+
   @tag spec: "ontic.web.threads.req.linked_since"
   test "the page says when they last saw the thread and what happened since", %{s: s} do
     visit = ~U[2026-12-09 08:00:00.000000Z]

@@ -139,7 +139,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     TicketComponents
   }
 
-  alias OnticWeb.{ObjectComponents, PartComponents, ThreadLive}
+  alias OnticWeb.{ObjectComponents, PartComponents, SwarmComponents, ThreadLive}
   alias OnticWeb.Live.Shell
   alias OnticWeb.LiveReply
   alias OnticWeb.Components.{LinkedAgentSheet, PrComponents, SideChatComponents}
@@ -162,9 +162,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteMove,
     RemoteNames,
     RemotePullRequests,
-    RemoteWorkers,
+    RemoteSwarm,
     RemoteTabs,
     RemoteUsage,
+    RemoteWorkers,
     SentCalls,
     TakenBack,
     Thread
@@ -1581,6 +1582,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       # The councils whose card this page drew, by id, and the one that is open.
       councils: %{},
       council: nil,
+      # The swarms whose card this page drew, by id, and those that list all their members.
+      swarms: %{},
+      unfolded: MapSet.new(),
       # Whether the place menu is open.
       place: false,
       ref: nil,
@@ -1976,6 +1980,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     )
     |> put_edited(entries, where)
     |> put_councils(entries)
+    |> put_swarms(entries)
     |> place_shown(entries)
   end
 
@@ -2529,6 +2534,7 @@ defmodule OnticWeb.ThreadLive.Remote do
        asking: %{},
        lines: %{},
        councils: %{},
+       swarms: %{},
        rows: [],
        last_run: nil,
        since: nil,
@@ -3769,6 +3775,16 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
   end
 
+  defp decode("system", %{"swarm" => %{} = swarm} = json, instance) do
+    case RemoteSwarm.decode(swarm, instance) do
+      nil ->
+        decode("system", Map.delete(json, "swarm"), instance)
+
+      swarm ->
+        %{id: json["id"], type: :swarm, swarm: swarm, all?: false, at: time(json["at"])}
+    end
+  end
+
   defp decode("system", json, instance) do
     icon = json["icon"]
     open = json["open"]
@@ -4323,6 +4339,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{card | open: if(is_binary(open), do: open)}
   end
 
+  # What was unfolded stays so when the card comes again.
+  defp seated(%{type: :swarm, swarm: %{id: id}} = card, remote),
+    do: %{card | all?: id in remote.unfolded}
+
   # The line of a council that answered opens its room.
   defp seated(%{type: :system, council_id: "" <> _ = id} = line, remote),
     do: %{line | open: council_path(remote, id, nil)}
@@ -4332,6 +4352,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp put_councils(%{assigns: %{remote: %{councils: cards}}} = socket, entries) do
     new = for %{type: :council, council_id: id} = card <- entries, into: %{}, do: {id, card}
     if new == %{}, do: socket, else: put(socket, councils: Map.merge(cards, new))
+  end
+
+  defp put_swarms(%{assigns: %{remote: %{swarms: cards}}} = socket, entries) do
+    new = for %{type: :swarm, swarm: %{id: id}} = card <- entries, into: %{}, do: {id, card}
+    if new == %{}, do: socket, else: put(socket, swarms: Map.merge(cards, new))
   end
 
   defp council_path(remote, id, nil), do: page_path(remote, council: id)
@@ -4896,6 +4921,18 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("show_earlier", _params, %{assigns: %{remote: %{cursor: cursor}}} = socket) do
     # A second tap may come after the last page.
     {:noreply, if(is_binary(cursor), do: earlier(socket, @limit), else: socket)}
+  end
+
+  def handle_event("swarm_more", %{"id" => id}, %{assigns: %{remote: remote}} = socket) do
+    case remote.swarms do
+      %{^id => card} ->
+        card = %{card | all?: true}
+        socket = put(socket, unfolded: MapSet.put(remote.unfolded, id))
+        {:noreply, socket |> put_swarms([card]) |> redraw(card)}
+
+      _gone ->
+        {:noreply, socket}
+    end
   end
 
   # The history strip asks for the owner's turns that the page lacks, as on a thread here.
@@ -7083,10 +7120,15 @@ defmodule OnticWeb.ThreadLive.Remote do
                     entry={entry}
                     href={&council_path(@remote, entry.council_id, &1)}
                   />
+                  <SwarmComponents.card
+                    :if={entry.type == :swarm}
+                    swarm={entry.swarm}
+                    all?={entry.all?}
+                  />
                   <.waiting :if={waits?(entry)} entry={entry} thread={@voice} />
                   <.entry
                     :if={
-                      entry.type not in ~w(remote_run pull_request not_shown proposal council)a and
+                      entry.type not in ~w(remote_run pull_request not_shown proposal council swarm)a and
                         not waits?(entry) and entry[:worker] == nil
                     }
                     entry={entry}

@@ -15,8 +15,8 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
   alias Ontic.Context.Checkpoint
   alias Ontic.Holds.Hold
   alias Ontic.Sessions.{Session, Turn}
-  alias Ontic.Swarms.{Member, Swarm}
-  alias OnticWeb.ThreadLive.{Remote, RemoteActivity, Thread}
+  alias Ontic.Swarms.{Member, Post, Swarm}
+  alias OnticWeb.ThreadLive.{Remote, RemoteActivity, RemoteSwarm, Thread}
 
   @key "over-there"
   @start ~U[2026-12-18 10:00:00.000000Z]
@@ -570,6 +570,48 @@ defmodule OnticWeb.Peer.LinkedHistoryTest do
     words = Enum.map(lines.(), & &1["text"])
     assert "The worker Water the beds did not start. The folder is gone." in words
     assert "Started a swarm of 0 agents on seeds for spring" in words
+
+    # A member whose project or machine left the swarm's domain since it joined.
+    for {handle, ref, peer} <- [
+          {"crane", "crane-1", nil},
+          {"beds", "bed-1", nil},
+          {"pier", "pier-1", "quayside"},
+          {"annexed", "annex-1", "annex"}
+        ] do
+      Repo.insert!(%Member{
+        swarm_id: swarm.id,
+        handle: handle,
+        role: :author,
+        target_type: :worker,
+        target_id: ref,
+        peer: peer
+      })
+    end
+
+    members = fn only ->
+      Map.new(RemoteSwarm.json(swarm.id, only)["members"], &{&1["handle"], &1})
+    end
+
+    all = members.(nil)
+    assert %{"title" => "Water the beds", "ref" => "bed-1"} = all["beds"]
+    assert %{"machine" => "quayside", "ref" => "pier-1"} = all["pier"]
+
+    work = members.(:work)
+    assert work["crane"] == all["crane"]
+    assert work["annexed"] == all["annexed"]
+    assert Enum.sort(Map.keys(work["beds"])) == ["handle", "presence"]
+    assert Enum.sort(Map.keys(work["pier"])) == ["handle", "presence"]
+
+    # Nor what one of them wrote last.
+    beds = Repo.get_by!(Member, swarm_id: swarm.id, handle: "beds")
+    post = %Post{swarm_id: swarm.id, n: 1, by: :member, member_id: beds.id, text: "All wet."}
+    Repo.insert!(post)
+    assert %{"text" => "All wet."} = RemoteSwarm.json(swarm.id, nil)["newest"]
+    assert RemoteSwarm.json(swarm.id, :work)["newest"] == nil
+
+    assert raw(c, "").resp_body =~ "quayside"
+    link!(["work"])
+    refute raw(c, "").resp_body =~ ~r/quayside|Water the beds|pier-1/
 
     # A link that sees an opened project alone hears only who answered.
     {page, _state, _id} =
