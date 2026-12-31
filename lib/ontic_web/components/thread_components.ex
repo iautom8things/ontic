@@ -5387,6 +5387,32 @@ defmodule OnticWeb.ThreadComponents do
     end
   end
 
+  # A commit that this machine has opens on GitHub (ontic.web.threads.req.commit_links).
+  defp prose_part(%{part: {:commit_ref, key, form, html, _i}} = assigns) do
+    commit =
+      with commit when not is_map(commit) <- Entities.lookup(assigns.links, :commit, key), do: nil
+
+    assigns = assign(assigns, :html, Markdown.commit_html(key, form, html, commit))
+    ~H"{raw(@html)}"
+  end
+
+  # A build that this machine has read about opens the update page at it
+  # (ontic.web.threads.req.build_links).
+  defp prose_part(%{part: {:build_ref, version, label, html, i}} = assigns) do
+    case Entities.lookup(assigns.links, :build, version) do
+      %{} = build ->
+        assigns = assign(assigns, i: i, build: build, label: label)
+
+        ~H"""
+        <.entity_ref id={"#{@id}-build-#{@i}"} entity={@build} label={@label} />
+        """
+
+      _unknown ->
+        assigns = assign(assigns, :html, html)
+        ~H"{raw(@html)}"
+    end
+  end
+
   # Names before ids: a project or agent written as its bare slug or path reads as its name.
   # Words the agent chose for a link read as written. A link that leads nowhere says so, and so
   # does one to the thread that the page shows.

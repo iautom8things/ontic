@@ -24,7 +24,8 @@ defmodule Ontic.Updates.Nightlies do
 
   @repo repo
   @release ~r/\Av(\d+\.\d+\.\d+)\z/
-  @kept 30
+  # Some days bring 80. A build that an agent named last week still opens.
+  @kept 400
 
   @type change :: %{group: String.t(), text: String.t(), url: String.t()}
   @type build :: %{version: String.t(), at: DateTime.t() | nil, changes: [change()]}

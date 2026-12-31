@@ -84,7 +84,7 @@ defmodule OnticWeb.Markdown do
 
   alias Ontic.Bw.Store
   alias Ontic.MarkdownBlocks
-  alias OnticWeb.{CardLinks, PageLinks, PullLinks}
+  alias OnticWeb.{BuildLinks, CardLinks, CommitLinks, PageLinks, PullLinks}
 
   @marker ~r/\[\[(f-\w+)\]\]/
   # The start of a marker still arriving at the end of a streaming prefix.
@@ -120,6 +120,8 @@ defmodule OnticWeb.Markdown do
           | {:uuid_ref, String.t(), String.t(), non_neg_integer()}
           | {:pull_ref, PullLinks.key(), pull_form(), String.t(), non_neg_integer()}
           | {:card_ref, CardLinks.key(), :text | :again, non_neg_integer()}
+          | {:commit_ref, CommitLinks.key(), :text | :code, String.t(), non_neg_integer()}
+          | {:build_ref, BuildLinks.key(), String.t(), String.t(), non_neg_integer()}
 
   @typedoc """
   How a pull request was named: by a link with words, by its bare address, by its number in the
@@ -237,11 +239,13 @@ defmodule OnticWeb.Markdown do
 
   @doc """
   The pages `text` links by hand and the UUIDs it names, as
-  `{:project | :agent | :chat | :session, key}`, `{:uuid, id}`, `{:pull, key}` and
-  `{:card, ref}`, once each: what a page looks up so the reply's links and chips know their
+  `{:project | :agent | :chat | :session, key}`, `{:uuid, id}`, `{:pull, key}`,
+  `{:card, ref}`, `{:commit, key}` and `{:build, version}`, once each: what a page looks up so the reply's links and chips know their
   targets (ontic.web.threads.req.entity_links). The scan is pure.
   """
-  @spec entity_keys(String.t() | nil) :: [{entity_kind() | :uuid | :pull | :card, String.t()}]
+  @spec entity_keys(String.t() | nil) :: [
+          {entity_kind() | :uuid | :pull | :card | :commit | :build, String.t()}
+        ]
   def entity_keys(nil), do: []
 
   def entity_keys(text) do
@@ -258,7 +262,9 @@ defmodule OnticWeb.Markdown do
     uuids = for [id] <- Regex.scan(@uuid_word, text), do: {:uuid, id}
     pulls = for key <- PullLinks.keys(text), do: {:pull, key}
     cards = for key <- CardLinks.keys(text), do: {:card, key}
-    Enum.uniq(links ++ paths ++ uuids ++ pulls ++ cards)
+    commits = for key <- CommitLinks.keys(text), do: {:commit, key}
+    builds = for key <- BuildLinks.keys(text), do: {:build, key}
+    Enum.uniq(links ++ paths ++ uuids ++ pulls ++ cards ++ commits ++ builds)
   end
 
   # The path of a thing in Ontic that stands in the text with no link around it.
@@ -328,6 +334,9 @@ defmodule OnticWeb.Markdown do
   `{:pull_ref, key, form, label, i}` (`OnticWeb.PullLinks`), and `pull_html/3` draws one the
   page does not know. The ref of a decision card in the text becomes `{:card_ref, ref, form, i}`
   (`OnticWeb.CardLinks`). In inline code it stays code, where h-4 is a height.
+  What may be a commit becomes `{:commit_ref, key, form, html, i}` (`OnticWeb.CommitLinks`), and
+  what may be a build of Ontic `{:build_ref, version, label, html, i}` (`OnticWeb.BuildLinks`),
+  in the text or alone in inline code. `html` is how it reads when the page knows none.
 
   `tickets: [prefix]` are prefixes of ticket ids that this machine has no board for, such as
   those of a linked machine.
@@ -569,7 +578,7 @@ defmodule OnticWeb.Markdown do
       |> literal(markers)
       |> Kernel.<>(fold)
       |> alone()
-      |> split(refs, acc.entities, uuids)
+      |> split(refs, written(acc.entities, opts), uuids)
 
     {parts, acc.seen}
   end
@@ -626,6 +635,8 @@ defmodule OnticWeb.Markdown do
       {:uuid_ref, _id, html, _i} -> html
       {:pull_ref, key, form, label, _i} -> pull_html(key, form, label)
       {:card_ref, ref, _form, _i} -> ref
+      {:commit_ref, key, form, html, _i} -> commit_html(key, form, html)
+      {:build_ref, _version, _label, html, _i} -> html
     end)
   end
 
@@ -705,6 +716,57 @@ defmodule OnticWeb.Markdown do
     end
   end
 
+  @doc """
+  A commit as a link to its page on GitHub, with its first line as the title where `commit` says
+  it. One that the page does not know reads as `html`, as it was written, unless its repo stands
+  beside it.
+  """
+  @spec commit_html(CommitLinks.key(), :text | :code, String.t(), CommitLinks.commit() | nil) ::
+          String.t()
+  def commit_html(key, form, html, commit \\ nil) do
+    case if(commit, do: commit.href, else: CommitLinks.github(key)) do
+      nil ->
+        html
+
+      href ->
+        shown = written(form, CommitLinks.short(key))
+        title = if commit, do: ~s( title="#{escape(commit.name)}"), else: ""
+
+        links_out(
+          ~s(<a href="#{href}" target="_blank" rel="noopener noreferrer"#{title}>#{shown}</a>)
+        )
+    end
+  end
+
+  defp written(:code, label), do: "<code>#{escape(label)}</code>"
+  defp written(:text, label), do: escape(label)
+
+  # What may be a commit or a build, with the HTML it has when it is none: a long hash is an id.
+  defp written(entities, opts) when is_list(opts) do
+    id = sheet_prefix(Keyword.fetch!(opts, :id), "")
+
+    for {entity, i} <- Enum.with_index(entities) do
+      case entity do
+        {{kind, form}, key, label} when kind in [:commit, :build] ->
+          {html, _none} =
+            form
+            |> written(label)
+            |> references(%{
+              id: "#{id}-w#{i}",
+              sheet: opts[:ref_sheet],
+              files: [],
+              prefixes: [],
+              uuids: nil
+            })
+
+          {{kind, form, html}, key, label}
+
+        _other ->
+          entity
+      end
+    end
+  end
+
   # Rewrites the inline nodes: a text node with tokens becomes raw HTML
   # with a slot per token, a link to a refused scheme becomes its text, and
   # an image becomes a link. Code keeps its literal. With a vocabulary, an
@@ -755,7 +817,8 @@ defmodule OnticWeb.Markdown do
 
   defp inline(%MDEx.Code{literal: slug} = code, ctx, acc) do
     with :error <- vocab_slot(slug, ctx, acc, fn _slug -> true end),
-         :error <- pull_code(slug, ctx, acc) do
+         :error <- pull_code(slug, ctx, acc),
+         :error <- ref_code(slug, ctx, acc) do
       {[code], acc}
     else
       {:ok, raw, acc} -> {[raw], acc}
@@ -840,6 +903,9 @@ defmodule OnticWeb.Markdown do
     entity_slot(kind, key, path, acc)
   end
 
+  defp ref_slot({kind, key}, label, acc) when kind in [:commit, :build],
+    do: entity_slot({kind, :text}, key, label, acc)
+
   defp ref_slot(key, label, acc), do: pull_slot(key, :text, label, acc)
 
   # The number of a pull request that a reply named before comes with no more words.
@@ -862,6 +928,25 @@ defmodule OnticWeb.Markdown do
   end
 
   defp pull_code(_code, _ctx, _acc), do: :error
+
+  # A commit or a build that is the whole of inline code.
+  defp ref_code(code, %{scan?: true}, acc) do
+    case commits_and_builds(code) do
+      [{0, size, {kind, key}}] when size == byte_size(code) ->
+        {raw, acc} = entity_slot({kind, :code}, key, code, acc)
+        {:ok, raw, acc}
+
+      _other_code ->
+        :error
+    end
+  end
+
+  defp ref_code(_code, _ctx, _acc), do: :error
+
+  defp commits_and_builds(text) do
+    commits = for {at, size, key} <- CommitLinks.scan(text), do: {at, size, {:commit, key}}
+    commits ++ for {at, size, key} <- BuildLinks.scan(text), do: {at, size, {:build, key}}
+  end
 
   defp default_inline(other, ctx, acc) do
     {other, acc} = node(other, ctx, acc)
@@ -925,7 +1010,7 @@ defmodule OnticWeb.Markdown do
   end
 
   # `text` as `{:text, text}` and `{:slot, raw}` pieces: the slugs first, then the pull
-  # requests and the decision cards in what is left.
+  # requests, the decision cards, the commits and the builds in what is left.
   defp bare(text, ctx, acc) do
     {pieces, acc} = bare_slugs(text, ctx, acc)
 
@@ -937,7 +1022,8 @@ defmodule OnticWeb.Markdown do
 
   defp bare_refs(text, ctx, acc) do
     {pieces, {at, acc}} =
-      (PullLinks.scan(text) ++ CardLinks.scan(text, ctx.vocab) ++ paths_in(text))
+      (PullLinks.scan(text) ++
+         CardLinks.scan(text, ctx.vocab) ++ paths_in(text) ++ commits_and_builds(text))
       |> Enum.sort()
       |> Enum.flat_map_reduce({0, acc}, fn {start, size, key}, {at, acc} ->
         {raw, acc} = ref_slot(key, binary_part(text, start, size), acc)
@@ -1945,6 +2031,12 @@ defmodule OnticWeb.Markdown do
 
               {{:card, form}, key, _label} ->
                 {{:card_ref, key, form, i}, n}
+
+              {{:commit, form, html}, key, _label} ->
+                {{:commit_ref, key, form, html, i}, n}
+
+              {{:build, _form, html}, key, label} ->
+                {{:build_ref, key, label, html, i}, n}
 
               {kind, key, label} ->
                 {{:entity, kind, key, label, i}, n}

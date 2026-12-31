@@ -244,6 +244,20 @@ defmodule OnticWeb.MachineUpdatesTest do
     assert_receive {"/peer/v1/operator/updates", %{"ask" => "approve"}}
   end
 
+  @tag spec: "ontic.web.threads.req.build_links"
+  test "a link to one build shows what it changed first, also an old one", %{conn: conn} do
+    UpdaterStub.install!(UpdaterStub.approval())
+    Ontic.NightliesStub.github!()
+    {:ok, _builds} = Ontic.Updates.Nightlies.know(["0.2.51"])
+    {:ok, page, _html} = live(conn, ~p"/updates?build=0.2.51")
+    assert has_element?(page, "#asked-build h3", "0.2.51")
+    assert has_element?(page, "#asked-build", "Open a preview")
+    {:ok, page, _html} = live(conn, ~p"/updates?build=0.1.7")
+    assert has_element?(page, "#asked-build", "no list of what build 0.1.7 changed")
+    {:ok, page, _html} = live(conn, ~p"/updates?build=x")
+    refute has_element?(page, "#asked-build")
+  end
+
   @tag spec: "ontic.web.shell.req.linked_updates"
   test "a linked machine has the same row, and its buttons ask that machine", %{conn: conn} do
     linked!()

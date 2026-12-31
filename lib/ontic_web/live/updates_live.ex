@@ -8,7 +8,7 @@ defmodule OnticWeb.UpdatesLive do
   alias Ontic.{Stamp, Updates}
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Updates.Nightlies
-  alias OnticWeb.UpdateComponents
+  alias OnticWeb.{BuildLinks, UpdateComponents}
 
   @steps [
     waiting_for_quiet: "Wait for quiet",
@@ -27,9 +27,23 @@ defmodule OnticWeb.UpdatesLive do
      socket
      |> assign(linked: linked())
      |> assign(machine_update: machine, builds: [], builds_error: nil, reading_builds: false)
+     |> assign(asked: nil)
      |> put_snapshot(snapshot)
      |> put_builds(machine && Nightlies.known())
      |> read_builds()}
+  end
+
+  # The build that a link names, such as one in an agent's message.
+  @impl Phoenix.LiveView
+  def handle_params(params, _uri, socket) do
+    asked =
+      with "" <> text <- params["build"], [version] <- BuildLinks.keys(text) do
+        {version, Enum.find(Nightlies.known(), &(&1.version == version))}
+      else
+        _none -> nil
+      end
+
+    {:noreply, assign(socket, :asked, asked)}
   end
 
   @impl Phoenix.LiveView
@@ -125,6 +139,21 @@ defmodule OnticWeb.UpdatesLive do
       <.settings_page id="updates-page" active={@nav_active}>
         <.page_head crumbs={@crumbs} show_current_crumb={false} />
         <div class="grid min-w-0 max-w-(--o-layout-object) gap-5">
+          <section
+            :if={@asked}
+            id="asked-build"
+            aria-label={"Build " <> elem(@asked, 0)}
+            class="rounded-xl border border-line bg-raised p-4 desk:p-5"
+          >
+            <.build
+              :if={build = elem(@asked, 1)}
+              place={if {:waiting, build} in @builds, do: :waiting}
+              build={build}
+            />
+            <p :if={!elem(@asked, 1)} class="text-body-sm text-ink-2">
+              This machine has no list of what build {elem(@asked, 0)} changed.
+            </p>
+          </section>
           <section
             :if={@machine_update}
             id="machine-updates"
@@ -404,7 +433,7 @@ defmodule OnticWeb.UpdatesLive do
   defp message(_),
     do: "Ontic couldn’t confirm the update. Check the deployment log before trying again."
 
-  attr :place, :atom, required: true
+  attr :place, :atom, required: true, doc: ":waiting for one that is not installed yet"
   attr :build, :map, required: true
 
   # One build with what it changed.

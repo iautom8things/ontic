@@ -17,14 +17,16 @@ defmodule OnticWeb.Entities do
   alias Ontic.{Helpers, Repo, Threads}
   alias Ontic.Agents.Version
   alias Ontic.Domains.ProfileDomain
-  alias OnticWeb.{CardLinks, DomainFocus, Markdown, PageLinks, PullLinks}
+  alias OnticWeb.{BuildLinks, CardLinks, CommitLinks, DomainFocus, Markdown, PageLinks, PullLinks}
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
-  @type key :: {:project | :agent | :chat | :session | :uuid | :pull | :card, String.t()}
+  @type key ::
+          {:project | :agent | :chat | :session | :uuid | :pull | :card | :commit | :build,
+           String.t()}
 
   @type entity :: %{
           required(:kind) => :project | :agent | :thread | :session | :page,
@@ -168,13 +170,19 @@ defmodule OnticWeb.Entities do
     end
   end
 
-  @doc "`links` for prose in which the number of a pull request alone means `repo`, or nothing."
+  @doc """
+  `links` for prose in which the number of a pull request or the hash of a commit alone means
+  `repo`, or nothing.
+  """
   @spec in_repo(links(), String.t() | nil) :: links()
   def in_repo(links, repo) do
     if links[:repo] == repo,
       do: links,
       else:
-        %{links | known: Map.reject(links.known, &match?({{:pull, _key}, _}, &1))}
+        %{
+          links
+          | known: Map.reject(links.known, fn {{kind, _}, _} -> kind in [:pull, :commit] end)
+        }
         |> Map.put(:repo, repo)
   end
 
@@ -186,6 +194,8 @@ defmodule OnticWeb.Entities do
       keys -> %{links | known: Map.merge(links.known, find(keys, links[:repo]))}
     end
   end
+
+  defp kind(kind, found), do: Map.new(found, fn {key, entity} -> {{kind, key}, entity} end)
 
   defp pulls(keys, repo),
     do: for({key, pull} <- PullLinks.find(keys, repo), into: %{}, do: {{:pull, key}, pull})
@@ -230,7 +240,7 @@ defmodule OnticWeb.Entities do
       :agent ->
         page({:ok, PageLinks.there(instance, "/agents/" <> key)})
 
-      :uuid ->
+      _named_by_it ->
         :unknown
     end
   end
@@ -265,12 +275,16 @@ defmodule OnticWeb.Entities do
   defp find(keys, repo) do
     {pulls, keys} = Enum.split_with(keys, &match?({:pull, _key}, &1))
     {cards, keys} = Enum.split_with(keys, &match?({:card, _ref}, &1))
+    {commits, keys} = Enum.split_with(keys, &match?({:commit, _key}, &1))
+    {builds, keys} = Enum.split_with(keys, &match?({:build, _version}, &1))
     {by_id, by_slug} = Enum.split_with(keys, &(id_of(&1) != nil))
 
     pulls
     |> Enum.map(&elem(&1, 1))
     |> pulls(repo)
     |> Map.merge(cards(cards))
+    |> Map.merge(kind(:commit, CommitLinks.find(Enum.map(commits, &elem(&1, 1)), repo)))
+    |> Map.merge(kind(:build, BuildLinks.find(Enum.map(builds, &elem(&1, 1)))))
     |> Map.merge(find_ids(by_id))
     |> Map.merge(Map.new(by_slug, &{&1, find_slug(&1)}))
   end
