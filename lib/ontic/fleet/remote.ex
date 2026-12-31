@@ -1039,7 +1039,7 @@ defmodule Ontic.Fleet.Remote do
   presence, why, dismiss?, own_presence, harness, mark, session_id, last_active_at, created_at, waiting, guard_count,
   down, open, pinned, pinned_at, pins?, acts?, shared?, project, project_slug, of_project, repo_key, no_repo?, lead?, domain,
   started_by, starter_name, parent_slug, opener, moved_to, owner_last_wrote_at, unread_reply?,
-  finished_at, helpers, completed_24h, completed_7d}`, where `acts?` says that its
+  finished_at, helpers, completed_24h, completed_3h, completed_7d}`, where `acts?` says that its
   machine takes the sidebar's actions (`row_act/4`), `pins?` that it takes a pin for this row
   (`pinned_at` is nil from an older Ontic, also on a pinned one), `shared?` that its project is of a domain
   the link does not serve and the owner opened it to this machine
@@ -1221,9 +1221,17 @@ defmodule Ontic.Fleet.Remote do
       failed?: agent["failed"] == true,
       finished_at: time(agent["finished_at"]),
       completed_24h: count.("completed_24h"),
+      completed_3h: parts(agent["completed_3h"]),
       completed_7d: count.("completed_7d")
     }
   end
+
+  # Eight counts, or nil from an older Ontic.
+  defp parts([_, _, _, _, _, _, _, _] = parts) do
+    if Enum.all?(parts, &(is_integer(&1) and &1 >= 0)), do: parts
+  end
+
+  defp parts(_none), do: nil
 
   @doc """
   What the linked machines have of `project`: its `leads` and its open `threads`, as

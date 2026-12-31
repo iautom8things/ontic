@@ -299,8 +299,8 @@ defmodule OnticWeb.RailPeers do
       failed?: agent[:failed?] == true,
       owner_last_wrote_at: agent[:owner_last_wrote_at],
       done:
-        if(agent[:completed_7d],
-          do: %{day: agent[:completed_24h] || 0, week: agent.completed_7d}
+        if(agent[:completed_24h],
+          do: %{day: agent.completed_24h, parts: agent[:completed_3h]}
         ),
       helpers: for(helper <- agent[:helpers] || [], do: peer_helper(helper, agent)),
       place: places[agent.key] || %{key: peer_key(agent)}

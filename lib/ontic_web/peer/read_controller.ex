@@ -1157,7 +1157,9 @@ defmodule OnticWeb.Peer.ReadController do
       # An older Ontic draws this number. A newer one counts the helpers and threads it is sent.
       "active_descendants" => counts.active,
       "helpers" => helpers_json(agent, key_focus),
-      "completed_24h" => counts.day,
+      "completed_24h" => Enum.sum(counts.day),
+      # The same in eight parts of three hours, the oldest first.
+      "completed_3h" => if(Enum.sum(counts.day) > 0, do: counts.day),
       "completed_7d" => counts.week
     }
     |> Map.reject(fn {_field, value} -> value in [nil, false, 0, []] end)

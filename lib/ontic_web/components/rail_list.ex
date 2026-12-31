@@ -7,7 +7,7 @@ defmodule OnticWeb.RailList do
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.Starters
   alias Ontic.ThreadGroups
-  alias OnticWeb.{DomainFocus, RailDays, RailTree}
+  alias OnticWeb.{DomainFocus, RailDays, RailTree, Skyline}
   alias OnticWeb.Live.Shell
 
   import OnticWeb.ShellComponents, only: [instance_name: 0]
@@ -59,8 +59,8 @@ defmodule OnticWeb.RailList do
   Options: `mode`, `view`, `machine` (keeps the rows of one machine), `project`, `index`
   (the thread groups), `members` (their rows on other machines), `peers` (other
   machines' open threads, `OnticWeb.RailPeers.peer_rows/4`), `known` (`RailPeers.known/2`), `asks` (Home's places,
-  `Ontic.Attention.thread_places/1`), `focus`, `open` and `all?`, as
-  `OnticWeb.RailDays.split/2` takes them.
+  `Ontic.Attention.thread_places/1`), `focus`, `scale` (`OnticWeb.Skyline.hold/3`), `open` and
+  `all?`, as `OnticWeb.RailDays.split/2` takes them.
   """
   @spec list([{String.t(), [map()]}], keyword()) :: %{
           key: String.t(),
@@ -79,7 +79,9 @@ defmodule OnticWeb.RailList do
     key = if fixed?, do: "threads", else: "quiet"
     peers = (opts[:peers] || []) ++ (opts[:members] || [])
 
-    all = placed(sections, peers, opts[:focus])
+    all =
+      for row <- placed(sections, peers, opts[:focus]), do: Skyline.put_peak(row, opts[:scale])
+
     {rows, others} = Enum.split_with(all, &of?(&1, opts[:project]))
 
     {rows, away} =
@@ -208,6 +210,21 @@ defmodule OnticWeb.RailList do
     here = for {key, rows} <- groups, rows = Enum.filter(rows, & &1[:place]), do: {key, rows}
     trees = here |> placed(peers, focus) |> RailTree.build()
     for row <- RailTree.rows(trees), into: %{}, do: {row.slug, row.active}
+  end
+
+  @doc """
+  The scale the bars of these rows share (`OnticWeb.Skyline.hold/3`). `groups` are
+  `Shell.threads/0`'s and `agents` `Ontic.Fleet.Remote.agents/1`'s, whose work shows under no
+  focus only, as in `placed/3`.
+  """
+  @spec scale(Skyline.scale() | nil, map(), [map()], DomainFocus.focus()) :: Skyline.scale() | nil
+  def scale(held, groups, agents, focus) do
+    here = for {_key, rows} <- groups, row <- rows, do: row[:done]
+
+    there =
+      if focus in [nil, :all], do: for(row <- agents, do: %{parts: row[:completed_3h]}), else: []
+
+    Skyline.hold(held, here ++ there)
   end
 
   @doc """

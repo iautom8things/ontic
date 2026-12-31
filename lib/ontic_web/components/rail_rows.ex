@@ -901,13 +901,14 @@ defmodule OnticWeb.RailRows do
           </span>
           <ShellComponents.act_room row={@row} />
           <ShellComponents.machine_line :if={@machine} row={@row} instance={@machine} />
-          <ShellComponents.row_meta
-            :if={!@machine}
-            row={@row}
-            bare={@row.presence == :working}
-            quiet?={@row.presence in [:idle, :off]}
-            class="text-caption leading-caption"
-          />
+          <OnticWeb.Skyline.beside :if={!@machine} row={@row} class="text-caption">
+            <ShellComponents.row_meta
+              row={@row}
+              bare={@row.presence == :working}
+              quiet?={@row.presence in [:idle, :off]}
+              class="text-caption leading-caption"
+            />
+          </OnticWeb.Skyline.beside>
         </span>
         <.token_size :if={@row[:tokens] && (@row[:count] || 0) == 0} tokens={@row.tokens} />
         <.guard_mark :if={(@row[:guard_count] || 0) > 0} count={@row.guard_count} />

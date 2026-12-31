@@ -1,7 +1,7 @@
 # Look as data: token store, write checks and live delivery
 
 Ontic's look is data. Every color, font, size, space step, radius, shadow,
-duration, kind tint, harness color and agent hue is one of 211 typed `--o-` tokens kept in
+duration, kind tint, harness color and agent hue is one of 215 typed `--o-` tokens kept in
 Postgres as immutable versions written through the ledger and cached in
 `persistent_term`. `Ontic.Look.set/4` takes an `expected_version`, so two
 writers cannot clobber each other. Every value passes its type's grammar. A value outside
@@ -32,7 +32,7 @@ tripwire 4). Stages S0 (S0d), A0, A2, A3b, B2 and X advance it.
 id: ontic.look
 kind: module
 status: draft
-summary: "The look is 211 typed --o- tokens stored as immutable versions through the ledger and cached in persistent_term. Look.set/4 takes expected_version and refuses a stale one; every value passes its type's grammar, and a value outside its bounds or a declared color pair under its floor (Ontic.Look.Pairs: text 4.5:1, non-text 3:1, floating fills opaque, agent hues 0.08 apart and 0.06 from kind tints and harness colors) or a break in the thread's rhythm (Ontic.Look.Rhythm) commits with warnings, returned by every set, Undo and Restore and listed on the change card. Undo of vN reverts only tokens still holding vN's values and otherwise refuses with the version to undo first; Restore writes a new version, and Restore to v1 from any version yields the seed. Every LiveView renders one style element that updates on every open page within 5 seconds of the commit with no deploy; ?look=default and a seed-scoped link recover a broken look, and Undo, Restore and decision controls render on the seed-only --o-safe-* scope. ontic.lint.literals refuses literal colors and Tailwind bracket values outside priv/look and the safe-scope file and literal gaps in thread prose, ontic.lint.controls refuses the hand-rolled controls docs/design/STYLE.md names, rule by rule, and the guide's Lessons log names only checks that exist."
+summary: "The look is 215 typed --o- tokens stored as immutable versions through the ledger and cached in persistent_term. Look.set/4 takes expected_version and refuses a stale one; every value passes its type's grammar, and a value outside its bounds or a declared color pair under its floor (Ontic.Look.Pairs: text 4.5:1, non-text 3:1, floating fills opaque, agent hues 0.08 apart and 0.06 from kind tints and harness colors) or a break in the thread's rhythm (Ontic.Look.Rhythm) commits with warnings, returned by every set, Undo and Restore and listed on the change card. Undo of vN reverts only tokens still holding vN's values and otherwise refuses with the version to undo first; Restore writes a new version, and Restore to v1 from any version yields the seed. Every LiveView renders one style element that updates on every open page within 5 seconds of the commit with no deploy; ?look=default and a seed-scoped link recover a broken look, and Undo, Restore and decision controls render on the seed-only --o-safe-* scope. ontic.lint.literals refuses literal colors and Tailwind bracket values outside priv/look and the safe-scope file and literal gaps in thread prose, ontic.lint.controls refuses the hand-rolled controls docs/design/STYLE.md names, rule by rule, and the guide's Lessons log names only checks that exist."
 surface:
   - "lib/ontic/look.ex"
   - "lib/ontic/look/version.ex"
@@ -60,7 +60,7 @@ decisions:
 ```spec-requirements
 - id: ontic.look.req.seed
   priority: must
-  statement: "priv/look holds the seed: 211 tokens in six groups (color 80, type 30, space 71, motion 14, kinds 6, agents 10), each with a name, a group, a type (color, dimension, number, duration, cubic_bezier, font_family or shadow) and either a light and a dark value or one shared value. Every seed value passes its type's grammar and raises no bounds, contrast or hue-gap warning, and v1 of the store (`Ontic.Look.tokens/0` at `Ontic.Look.version/0` 1) holds exactly the seed values."
+  statement: "priv/look holds the seed: 215 tokens in six groups (color 84, type 30, space 71, motion 14, kinds 6, agents 10), each with a name, a group, a type (color, dimension, number, duration, cubic_bezier, font_family or shadow) and either a light and a dark value or one shared value. Every seed value passes its type's grammar and raises no bounds, contrast or hue-gap warning, and v1 of the store (`Ontic.Look.tokens/0` at `Ontic.Look.version/0` 1) holds exactly the seed values."
 - id: ontic.look.req.value_grammar
   priority: must
   statement: "Ontic.Look.set/4 refuses a change unless each value matches its token's type grammar: color as hex, rgb(), rgba() or oklch(); dimension as a number with px, rem, em, ch or %, as 0, or as the closed form calc(var(--o-spacing) * N); number as a plain number or a percentage; duration in ms or s; cubic_bezier as cubic-bezier() with four numbers; font_family as letters, digits, spaces, hyphens, commas and quotes; shadow as none or a shadow built from those parts. A value holding a semicolon, a brace, <, >, @, a backslash, url( or /* is refused whatever its type, and so is a change naming a token the store does not have, and an entry that is not a map with a token and its values, even beside a valid change for the same token. A refused call returns each failing token with its reason and writes no token, version or change; `Ontic.Look.validate/1` gives the same answer without writing."
@@ -163,7 +163,7 @@ decisions:
   given:
     - "the seed copied from j-ontic tokens.json v5 into priv/look/"
   when:
-    - "the store loads it and runs every write check over all 211 tokens in both themes"
+    - "the store loads it and runs every write check over all 215 tokens in both themes"
   then:
     - "it finds 79 color, 29 type, 70 space, 14 motion, 6 kinds and 10 agents tokens, each typed, reports no grammar failure and no bounds, contrast or hue-gap warning; v1's tokens equal the seed value for value"
 - id: ontic.look.scn.type_scale_steps

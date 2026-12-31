@@ -61,6 +61,7 @@ defmodule Ontic.Look.Pairs do
   @kinds ~w(kind-person kind-decision kind-ticket kind-artifact kind-source kind-note)
   @agents for n <- 1..8, do: "agent-#{n}"
   @chart_series ~w(chart-series-1 chart-series-2 chart-series-3 chart-series-4)
+  @skyline ~w(skyline-1 skyline-2 skyline-3 skyline-4)
   @harnesses ~w(harness-claude harness-codex harness-antigravity harness-grok)
   @domains ~w(domain-work domain-personal)
   @spaces ~w(space-1 space-2 space-3 space-4)
@@ -159,6 +160,18 @@ defmodule Ontic.Look.Pairs do
            for(bg <- @surfaces, do: {:non_text, "icon", bg}),
            for(bg <- ~w(canvas shelf raised), do: {:non_text, "mark", bg}),
            for(fg <- @chart_series, do: {:non_text, fg, "canvas"}),
+           # A row's bars in the sidebar, the oldest at 68 percent (OnticWeb.Skyline).
+           for(
+             fg <- @skyline,
+             bg <- ~w(canvas shelf),
+             side <- [
+               fg,
+               {:over,
+                {:mix, "the oldest bar of " <> fg,
+                 "color-mix(in srgb, var(--o-#{fg}) 68%, transparent)"}, bg}
+             ],
+             do: {:non_text, side, bg}
+           ),
            for(fg <- @kinds, bg <- ~w(canvas raised), do: {:non_text, fg, bg}),
            for(fg <- ~w(live stuck), bg <- ~w(canvas shelf raised), do: {:non_text, fg, bg}),
            # The waiting ring on an agent's mark.
@@ -195,6 +208,12 @@ defmodule Ontic.Look.Pairs do
            for(
              a <- @chart_series,
              b <- @kinds ++ ~w(turn live stuck),
+             do: {:hue_gap, a, b, @hue_gap}
+           ),
+           # The four levels apart from each other and from the signals.
+           for(
+             {a, i} <- Enum.with_index(@skyline),
+             b <- Enum.drop(@skyline, i + 1) ++ ~w(turn live stuck),
              do: {:hue_gap, a, b, @hue_gap}
            ),
            for(a <- @harnesses, b <- @kinds, do: {:hue_gap, a, b, @hue_gap}),

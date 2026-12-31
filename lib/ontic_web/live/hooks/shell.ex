@@ -2204,7 +2204,7 @@ defmodule OnticWeb.Live.Shell do
           optional(:thread_id) => String.t() | nil,
           optional(:place) => map(),
           optional(:owner_last_wrote_at) => DateTime.t() | nil,
-          optional(:done) => %{day: non_neg_integer(), week: non_neg_integer()},
+          optional(:done) => %{day: non_neg_integer(), parts: [non_neg_integer()]},
           optional(:theirs?) => boolean(),
           optional(:runs) => String.t(),
           optional(:why) => String.t(),
@@ -2303,7 +2303,7 @@ defmodule OnticWeb.Live.Shell do
         home: if(agents?, do: project_row(thread[:project], thread[:project_slug]))
       },
       owner_last_wrote_at: started.owner_last_wrote_at,
-      done: Map.take(counts, [:day, :week]),
+      done: %{day: Enum.sum(counts.day), parts: counts.day},
       theirs?: Tree.theirs?(info),
       away_workers: away_workers(thread)
     })

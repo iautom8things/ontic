@@ -184,7 +184,8 @@ defmodule Ontic.Fleet.RemoteTest do
            ] =
              Remote.agents()
 
-    assert {old.helpers, old.completed_24h, old.completed_7d} == {[], nil, nil}
+    assert {old.helpers, old.completed_24h, old.completed_3h, old.completed_7d} ==
+             {[], nil, nil, nil}
 
     caps = %{"thread_tree" => true}
 
@@ -198,6 +199,21 @@ defmodule Ontic.Fleet.RemoteTest do
     assert new.owner_last_wrote_at == ~U[2026-12-09 09:00:00.000000Z] and new.unread_reply?
     assert new.no_answer? and new.failed?
     assert {new.completed_24h, new.completed_7d} == {0, 0}
+
+    for {parts, read} <- [
+          {[0, 0, 0, 0, 0, 2, 0, 1], [0, 0, 0, 0, 0, 2, 0, 1]},
+          {[1, 2], nil},
+          {[0, 0, 0, 0, 0, 0, 0, "3"], nil},
+          {[0, 0, 0, 0, 0, 0, 0, -3], nil}
+        ] do
+      counts = Map.merge(agent, %{"completed_24h" => 3, "completed_3h" => parts})
+      put_snapshot!("annex", %{snapshot: %{"agents" => [counts], "capabilities" => caps}})
+      assert [%{completed_24h: 3, completed_3h: ^read}] = Remote.agents()
+    end
+
+    put_snapshot!("annex", %{
+      snapshot: %{"agents" => [Map.merge(agent, sent)], "capabilities" => caps}
+    })
 
     assert [%{id: "h1", key: "annex--h1", harness: :codex, presence: :working} = helper] =
              new.helpers

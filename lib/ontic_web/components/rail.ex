@@ -319,7 +319,13 @@ defmodule OnticWeb.Rail do
   end
 
   defp updated(%{focus: focus}, socket),
-    do: {:ok, socket |> assign(:focus, focus) |> drop_filters() |> seed_usage_rings() |> settle()}
+    do:
+      {:ok,
+       socket
+       |> assign(focus: focus, scale: nil)
+       |> drop_filters()
+       |> seed_usage_rings()
+       |> settle()}
 
   defp updated(%{mode: mode}, socket),
     do: {:ok, socket |> assign(:mode, RailModeCookie.mode(mode)) |> settle()}
@@ -399,6 +405,7 @@ defmodule OnticWeb.Rail do
      |> assign_new(:mode, &Shell.rail_mode/0)
      |> assign_new(:anchor, fn -> nil end)
      |> assign_new(:held, fn -> nil end)
+     |> assign_new(:scale, fn -> nil end)
      |> assign_new(:seen, &MapSet.new/0)
      |> then(&if(Map.has_key?(&1.assigns, :peers), do: &1, else: put_fleet(&1)))
      |> assign_new(:places, fn -> places(connected?(socket), preload) end)
@@ -693,7 +700,14 @@ defmodule OnticWeb.Rail do
   end
 
   # What the render reads beside the assigns it is worked out from.
-  defp work_out(%{assigns: assigns} = socket) do
+  defp work_out(socket) do
+    socket =
+      update(socket, :scale, fn held, assigns ->
+        RailList.scale(held, assigns.threads, assigns.peer_agents, assigns.focus)
+      end)
+
+    assigns = socket.assigns
+
     peer_projects =
       Enum.filter(
         assigns.peer_projects,
@@ -1921,6 +1935,7 @@ defmodule OnticWeb.Rail do
           if(assigns.rows?, do: RailPeers.known(assigns.threads, assigns.peer_agents), else: %{}),
         pins?: "pins" in assigns.folds,
         focus: assigns.focus,
+        scale: assigns.scale,
         asks: assigns.asks,
         open: open,
         all?: assigns.more?
