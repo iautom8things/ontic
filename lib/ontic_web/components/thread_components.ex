@@ -11309,7 +11309,9 @@ defmodule OnticWeb.ThreadComponents do
                 }
               }
               slot.append(bubble)
-              const timer = setTimeout(() => this.finish(message_id, !localCommand), 8000)
+              // A command waits for its answer, which a linked machine gives within 45 seconds.
+              // Without one its words come back.
+              const timer = setTimeout(() => this.finish(message_id, true), localCommand ? 60000 : 8000)
               const item = {id: message_id, text, prior: this.confirmedOwners(text), reason: "Not sent"}
               this.pending.set(message_id, {bubble, timer, item, payload, keeps: !attached && !localCommand})
               this.storeRecovery()

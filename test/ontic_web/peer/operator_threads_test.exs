@@ -22,6 +22,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     ]
 
   import Ontic.ToolsHelpers, only: [session!: 2]
+  import Phoenix.LiveViewTest, only: [has_element?: 2, has_element?: 3, live: 2]
 
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
   alias Ontic.Ledger.Change
@@ -53,6 +54,8 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     |> put_req_header("authorization", "Bearer " <> key)
     |> dispatch(OnticWeb.AgentEndpoint, method, path, params)
   end
+
+  defp owner_conn, do: log_in_user(build_conn(), Ontic.AccountsFixtures.owner_fixture())
 
   defp start!(agent) do
     {:ok, id} = Runtime.start_session(agent, [])
@@ -1659,7 +1662,13 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     url = "/peer/v1/operator/threads/#{env_slug()}/act/"
 
     assert %{"message_id" => "wait-3", "text" => "Then 3"} =
-             call("operator-key", :post, url <> "take_back") |> json_response(200)
+             call("operator-key", :post, url <> "take_back", %{"ref" => "r-1"})
+             |> json_response(200)
+
+    # Its answer got lost on the way. The same tap again takes no second message back.
+    assert %{"message_id" => "wait-3", "text" => "Then 3"} =
+             call("operator-key", :post, url <> "take_back", %{"ref" => "r-1"})
+             |> json_response(200)
 
     assert %{"outcome" => "sent"} =
              call("operator-key", :post, url <> "send_now", %{"message_id" => "wait-2"})
@@ -1738,6 +1747,8 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     url = "/peer/v1/operator/threads/#{thread.id}"
     stream = open_stream(thread.id)
     assert %{"side" => nil} = await_sse("page", "Fix login")
+    # The thread's own page on this machine stays as it is.
+    {:ok, here, _html} = live(owner_conn(), "/chat/#{thread.id}")
 
     assert %{"turns" => [%{"question" => "!reply Four tests."}]} =
              call("operator-key", :post, url <> "/act/side_ask", %{
@@ -1750,6 +1761,8 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     assert call("operator-key", :post, url <> "/act/side_close").status == 200
     assert %{"turns" => []} = await_sse("side", "closed")
+    assert has_element?(here, "#thread-title", "Fix login")
+    refute has_element?(here, "#side-chat")
     FleetStreamAdapter.stop(stream)
   end
 
