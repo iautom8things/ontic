@@ -6578,6 +6578,7 @@ defmodule OnticWeb.ThreadComponents do
                   id={"evidence-fact-" <> ref}
                   fact={@facts[ref] && @facts[ref].fact}
                   href={@facts[ref] && @facts[ref].href}
+                  patch={@facts[ref] && @facts[ref][:patch] == true}
                   label={fact_label(@facts[ref])}
                   now={replacement_value(@facts[ref])}
                   glyph={fact_glyph(@facts[ref])}
@@ -6658,6 +6659,7 @@ defmodule OnticWeb.ThreadComponents do
           ref={ref}
           fact={@facts[ref] && @facts[ref].fact}
           href={@facts[ref] && @facts[ref].href}
+          patch={@facts[ref] && @facts[ref][:patch] == true}
           label={fact_label(@facts[ref])}
           now={replacement_value(@facts[ref])}
           glyph={fact_glyph(@facts[ref])}
@@ -7226,6 +7228,7 @@ defmodule OnticWeb.ThreadComponents do
           id={@run.id <> "-fact-" <> ref}
           fact={@facts[ref] && @facts[ref].fact}
           href={@facts[ref] && @facts[ref].href}
+          patch={@facts[ref] && @facts[ref][:patch] == true}
           label={fact_label(@facts[ref])}
           now={replacement_value(@facts[ref])}
           glyph={fact_glyph(@facts[ref])}
@@ -7238,6 +7241,7 @@ defmodule OnticWeb.ThreadComponents do
             id={@run.id <> "-fact-" <> ref}
             fact={@facts[ref] && @facts[ref].fact}
             href={@facts[ref] && @facts[ref].href}
+            patch={@facts[ref] && @facts[ref][:patch] == true}
             label={fact_label(@facts[ref])}
             now={replacement_value(@facts[ref])}
             glyph={fact_glyph(@facts[ref])}

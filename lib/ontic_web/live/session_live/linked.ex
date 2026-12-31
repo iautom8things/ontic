@@ -10,7 +10,7 @@ defmodule OnticWeb.SessionLive.Linked do
 
   alias OnticWeb.Markdown
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{RemoteFact, Thread}
 
   @by %{"owner" => :owner, "agent" => :agent, "peer" => :peer, "system" => :system}
 
@@ -162,7 +162,7 @@ defmodule OnticWeb.SessionLive.Linked do
           drawn?(entry, of),
           do:
             entry
-            |> Map.update!(:facts, &Map.new(&1, fn fact -> ticket_page(fact) end))
+            |> Map.update!(:facts, &elsewhere(&1, of))
             |> place(of)
         )
     }
@@ -171,7 +171,13 @@ defmodule OnticWeb.SessionLive.Linked do
   defp turn(json, _of),
     do: %{seq: json["seq"], said?: false, by: json["by"], started_at: json["started_at"]}
 
-  # This page has no drawer, so a ticket's chip leads to its page.
+  # This page has no drawer, so a fact opens beside its thread and a ticket on its page.
+  defp elsewhere(facts, %{instance: instance, slug: slug}) do
+    for {name, fact} <- RemoteFact.open(facts, instance, slug), into: %{} do
+      ticket_page({name, Map.replace(fact, :patch, false)})
+    end
+  end
+
   defp ticket_page({{:ticket, key} = name, ticket}) do
     id = Markdown.ticket_id(key)
     {name, Map.put(ticket, :href, ~p"/tickets/#{ticket.board}/#{id}")}

@@ -1057,24 +1057,26 @@ defmodule OnticWeb.ProjectLive.Facts do
 
   @doc "The name of the agent whose change made an agent-changed fact, or nil."
   @spec changed_by(Fact.t()) :: String.t() | nil
-  def changed_by(%Fact{predicate: "agreement", qualifiers: %{"role" => "delegated"}, id: id}),
-    do: author(id)
+  def changed_by(%Fact{} = fact),
+    do: with(%Change{} = change <- agent_change(fact), do: who(change))
 
-  def changed_by(%Fact{agent_changed: true, id: id}), do: author(id)
-  def changed_by(_fact), do: nil
+  @doc "The change that made an agent-changed fact, or nil."
+  @spec agent_change(Fact.t()) :: Change.t() | nil
+  def agent_change(%Fact{predicate: "agreement", qualifiers: %{"role" => "delegated"}, id: id}),
+    do: written(id)
 
-  defp author(id) do
-    case Repo.one(
-           from r in "change_rows",
-             join: c in Change,
-             on: c.id == r.change_id,
-             where: r.table_name == "facts" and r.row_id == ^id and r.op == "INSERT",
-             limit: 1,
-             select: c
-         ) do
-      nil -> nil
-      change -> who(change)
-    end
+  def agent_change(%Fact{agent_changed: true, id: id}), do: written(id)
+  def agent_change(_fact), do: nil
+
+  defp written(id) do
+    Repo.one(
+      from r in "change_rows",
+        join: c in Change,
+        on: c.id == r.change_id,
+        where: r.table_name == "facts" and r.row_id == ^id and r.op == "INSERT",
+        limit: 1,
+        select: c
+    )
   end
 
   @doc "The change that last wrote the fact's row, for its toast's Undo."

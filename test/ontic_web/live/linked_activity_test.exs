@@ -347,8 +347,33 @@ defmodule OnticWeb.LinkedActivityTest do
       output: Jason.encode!(%{session_id: helper.id})
     }
 
+    {:ok, node} =
+      Ontic.Ontology.create_node(:owner, %{
+        kind: :decision,
+        name: "Import plan",
+        project_id: s.triage.id
+      })
+
+    source = %{
+      kind: :slack_message,
+      locator: %{channel: "C07TRIAGE", ts: "1.1"},
+      title: "#triage-ops",
+      url: "https://slack.example/archives/C07TRIAGE/p11",
+      excerpt: "Every night, please"
+    }
+
+    {:ok, %{fact: %{ref: ref}}} =
+      Ontic.Ontology.assert({:system, :fixture}, %{
+        subject_id: node.id,
+        predicate: "status",
+        value: "Daily",
+        project_id: s.triage.id,
+        sources: [source]
+      })
+
     text =
-      "Check **triage** with triage-pm. See #{thread.id} and [the run](/sessions/#{session.id})." <>
+      "Check **triage** with triage-pm. See #{thread.id} and [the run](/sessions/#{session.id})" <>
+        " as [[#{ref}]] says." <>
         "\n\n## Evidence\n- `#{thread.id}` - The notes\n- `/agents/triage-pm` - Who asked"
 
     said = %{at: DateTime.to_iso8601(now), tools: []}
@@ -405,6 +430,31 @@ defmodule OnticWeb.LinkedActivityTest do
     assert has_element?(here, "#evidence-drawer a[href='/chat/#{helper.id}']")
     assert has_element?(there, "#evidence-drawer a[href='/instances/annex/chat/#{helper.id}']")
     refute has_element?(there, "#activity-elsewhere", "names as links")
+
+    # A right click on a name offers the page it opens.
+    for {view, path} <- [{here, "/chat/#{thread.id}"}, {there, on.("/chat/#{thread.id}")}] do
+      click = %{"kind" => "run", "id" => nil, "entity" => path, "x" => 1, "y" => 2}
+      view |> element("#dock-band") |> render_hook("msg_ctx_open", click)
+      assert has_element?(view, "#msg-ctx-entity-open[href='#{path}']", "Open Release notes")
+    end
+
+    # The fact opens in the panel its project's page has.
+    assert has_element?(here, "#entries a[data-chip][href='/projects/triage?fact=#{ref}']")
+    there |> element("#entries a[data-chip]") |> render_click()
+    assert_patch(there, @path <> "?fact=" <> ref)
+    {:ok, page, _html} = live(conn, "/projects/triage?fact=" <> ref)
+
+    for view <- [page, there] do
+      assert eventually(fn -> has_element?(view, "#fact-statement", "Import plan") end, 8_000)
+      assert has_element?(view, "#fact-sources", "#triage-ops")
+      assert has_element?(view, "#fact-sources blockquote", "Every night, please")
+      assert has_element?(view, "#fact-sources a[href='#{source.url}']")
+    end
+
+    assert has_element?(there, "#fact-open-memory[href='/memory?fact=#{ref}']")
+    refute has_element?(there, "#fact-actions")
+    there |> element("#fact-close") |> render_click()
+    refute has_element?(there, "#fact-panel")
   end
 
   @tag spec: "ontic.web.threads.req.linked_output"

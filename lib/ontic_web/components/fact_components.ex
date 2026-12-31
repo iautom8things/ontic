@@ -179,8 +179,8 @@ defmodule OnticWeb.FactComponents do
     """
   end
 
-  # Another machine's fact has no page here, so its chip is no link.
-  def chip(%{fact: %{state: _}} = assigns) do
+  # Another machine's fact that nothing opens here, so its chip is no link.
+  def chip(%{fact: %{state: _}, href: nil} = assigns) do
     assigns = assign(assigns, :state, assigns.fact.state)
 
     ~H"""
@@ -242,7 +242,8 @@ defmodule OnticWeb.FactComponents do
   defp chip_text(_state, _now, label), do: label
 
   @doc "How a fact's chip reads: retracted, put_away, retired, replaced, unreviewed or solid."
-  @spec chip_state(Fact.t()) :: String.t()
+  @spec chip_state(Fact.t() | %{state: String.t()}) :: String.t()
+  def chip_state(%{state: state}), do: state
   def chip_state(%Fact{end_reason: :retracted}), do: "retracted"
   def chip_state(%Fact{end_reason: :put_away}), do: "put_away"
   def chip_state(%Fact{retired_at: %DateTime{}}), do: "retired"
@@ -277,6 +278,12 @@ defmodule OnticWeb.FactComponents do
   attr :correcting, :any, default: nil, doc: "the correction form while Correct is open"
   attr :combining, :string, default: nil, doc: "the Combine editor's text while it is open"
 
+  attr :readonly, :boolean,
+    default: false,
+    doc: "a linked machine's fact beside a thread: a drawer with no actions and no History"
+
+  attr :memory, :string, default: nil, doc: "with `readonly`, the page here that acts on the fact"
+
   def fact_panel(assigns) do
     assigns =
       assign(assigns,
@@ -300,7 +307,7 @@ defmodule OnticWeb.FactComponents do
       id="fact-panel"
       width={:panel}
       close={JS.patch(@close)}
-      desk={:inline}
+      desk={if @readonly, do: :drawer, else: :inline}
       detents={[:medium, :large]}
       key={@panel.fact.ref}
       pad={false}
@@ -629,7 +636,7 @@ defmodule OnticWeb.FactComponents do
             nodes={@panel.map_nodes}
           />
         </details>
-        <div id="fact-history" class="mt-5">
+        <div :if={!@readonly} id="fact-history" class="mt-5">
           <details
             id={"fact-history-#{@fact.ref}"}
             phx-mounted={JS.ignore_attributes("open")}
@@ -678,7 +685,14 @@ defmodule OnticWeb.FactComponents do
       </div>
 
       <footer
-        :if={@correct? or @confirm? or @override? or @retract?}
+        :if={@memory}
+        id="fact-memory"
+        class="shrink-0 border-t border-line bg-raised px-4 pt-3 pb-safe-sheet desk:pb-3"
+      >
+        <.button navigate={@memory} id="fact-open-memory" intent={:secondary}>Open in Memory</.button>
+      </footer>
+      <footer
+        :if={!@readonly and (@correct? or @confirm? or @override? or @retract?)}
         id="fact-actions"
         class="grid shrink-0 auto-cols-fr grid-flow-col gap-2 border-t border-line bg-raised px-4 pt-3 pb-safe-sheet max-desk:rounded-none desk:rounded-b-xl desk:pb-3"
       >

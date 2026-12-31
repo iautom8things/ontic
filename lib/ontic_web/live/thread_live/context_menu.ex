@@ -67,12 +67,15 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
 
   @doc """
   The menu for a message of a linked machine's `thread`: its `text` and time as the page
-  drew them, and the `reference` that opens the thread on it.
+  drew them, and the `reference` that opens the thread on it. `drawn` holds the `links` of the
+  page and its `domain_focus`, for a name that was clicked.
   """
-  @spec linked(map(), String.t() | nil, DateTime.t() | nil, map(), String.t()) :: map() | nil
-  def linked(params, text, at, thread, reference) do
+  @spec linked(map(), {String.t() | nil, DateTime.t() | nil}, map(), String.t() | nil, map()) ::
+          map() | nil
+  def linked(params, {text, at}, thread, reference, drawn) do
     text = String.trim(text || "")
     image = image(params["image"])
+    entity = entity(drawn, params["entity"])
 
     author =
       if params["kind"] == "you",
@@ -90,11 +93,14 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
       text != "" ->
         author
         |> Map.merge(point(params))
-        |> Map.merge(%{id: params["id"], at: at, session: nil, entity: nil, reference: reference})
-        |> Map.put(:image, image)
+        |> Map.merge(%{id: params["id"], at: at, session: nil, reference: reference})
+        |> Map.merge(%{entity: entity, image: image})
 
-      image != nil ->
-        Map.merge(%{kind: :entity, id: nil, text: "", entity: nil, image: image}, point(params))
+      entity != nil or image != nil ->
+        Map.merge(
+          %{kind: :entity, id: nil, text: "", entity: entity, image: image},
+          point(params)
+        )
 
       true ->
         nil

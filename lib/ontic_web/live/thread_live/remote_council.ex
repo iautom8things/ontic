@@ -14,7 +14,7 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
   """
   alias Ontic.{Domains, Runtime, UUID}
   alias OnticWeb.{DomainFocus, Entities, Markdown, ThreadComponents}
-  alias OnticWeb.ThreadLive.{Council, CouncilRoom, Entries, Remote, Thread}
+  alias OnticWeb.ThreadLive.{Council, CouncilRoom, Entries, Remote, RemoteFact, Thread}
 
   @harnesses ~w(claude codex antigravity grok)a
   @outcomes ~w(running answered ended)a
@@ -254,14 +254,15 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
   def panes(_older), do: %{}
 
   @doc "The answer that `instance` sent, with its blocks and the facts and tickets it names."
-  @spec answer(map(), String.t(), String.t()) :: map() | :none
-  def answer(%{"answer" => %{} = json}, member, instance) do
+  @spec answer(map(), String.t(), String.t(), String.t()) :: map() | :none
+  def answer(%{"answer" => %{} = json}, member, instance, slug) do
     case Remote.decoded([json], instance) do
       [%{text: text, facts: facts, names: names}] when text != "" ->
         opts =
           [id: "council-answer-" <> member, ref_sheet: "thread-reference", evidence: false] ++
             ThreadComponents.entities(Entities.linked(instance, names))
 
+        facts = RemoteFact.open(facts, instance, slug)
         %{text: text, parts: Markdown.parts(text, opts), facts: facts, names: names}
 
       _unreadable ->
@@ -269,7 +270,7 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
     end
   end
 
-  def answer(_none, _member, _instance), do: :none
+  def answer(_none, _member, _instance, _slug), do: :none
 
   defp atom(word, known), do: Enum.find(known, &(to_string(&1) == word))
 
