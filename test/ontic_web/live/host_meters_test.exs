@@ -174,8 +174,8 @@ defmodule OnticWeb.HostMetersTest do
              ~r/Offline\s+for 3 min/
            )
 
-    at = Ontic.Stamp.clock(seen)
-    assert has_element?(view, "#thread-meters", "Last heard at #{at}. The figures are from then.")
+    at = Ontic.Stamp.at(seen)
+    assert has_element?(view, "#thread-meters", "Last heard #{at}. The figures are from then.")
     assert has_element?(view, "#thread-meters-working", "Agent1")
     assert_push_event(view, "machine:thread-meters", %{off: true, heard: ^slot})
   end
