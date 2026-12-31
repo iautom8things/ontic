@@ -457,6 +457,22 @@ defmodule OnticWeb.LinkedFilesTest do
   end
 
   @tag spec: "ontic.web.threads.req.linked_diff"
+  test "Open diff in a worker's menu lands with the Diff open, once annex says it has one", c do
+    annex!(c.thread)
+    {:ok, view, _html} = live(c.conn, c.path <> "?diff=1")
+    render_async(view)
+    assert has_element?(view, "#diff-total", "3 files")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_diff"
+  test "Open diff opens nothing in a thread that has none", c do
+    annex!(c.thread, takes: ["artifacts"])
+    {:ok, view, _html} = live(c.conn, c.path <> "?diff=1")
+    render_async(view)
+    refute has_element?(view, "#diff-sheet")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_diff"
   test "a finished turn names its files, and opens the Diff on those alone", c do
     annex!(c.thread,
       entries: [turn("run-1", ["lib/z.ex"]), turn("run-2", ["lib/a.ex", "app-feat-x/.env"])]

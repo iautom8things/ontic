@@ -1030,6 +1030,30 @@ defmodule OnticWeb.Peer.ScopeTest do
     end
   end
 
+  test "a worker's row says it has a Diff to a link that may read its folder", c do
+    root = Ontic.TestTmp.dir!("trees")
+    File.mkdir!(Path.join(root, ".git"))
+    ref = c.work.worker.ticket_ref
+    session = session!(Agents.get("worker"), %{kind: :worker, ticket_ref: ref, domain: :work})
+    change!(c.work.worker, session_id: session.id, worktree: root)
+
+    diff = fn domains ->
+      allow!(domains)
+      %{"workers" => rows} = json_response(call(:get, "/peer/v1/snapshot"), 200)
+      row = Enum.find(rows, &(&1["ref"] == ref))
+      refute Jason.encode!(row) =~ root
+      row["diff"]
+    end
+
+    assert diff.(["work"])
+    {:ok, _} = Projects.update(:owner, c.personal.project, %{workdir: root, repo_key: nil})
+    assert diff.(["work"]) == nil
+    assert diff.(["work", "personal"])
+
+    change!(Repo.reload!(c.work.worker), worktree_removed_at: DateTime.utc_now())
+    assert diff.(["work", "personal"]) == nil
+  end
+
   @tag spec: "ontic.attention.command_rows"
   test "a command's message that reached nobody names whom only to a link that may know", c do
     alias Ontic.CommandRoutines.{Routine, Run}

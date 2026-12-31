@@ -28,7 +28,10 @@ defmodule OnticWeb.Components.WorkerMenu do
       ref: ref,
       value: %{ticket: ref, instance: instance},
       open: if(worker.session_id, do: Remote.thread_path(instance, ref)),
-      diff: nil,
+      diff:
+        if(worker[:diff?] and not worker.down,
+          do: Remote.thread_path(instance, ref) <> "?diff=1"
+        ),
       pr: worker[:watch] && PrWatchView.pr_href(worker.watch),
       retry:
         cond do

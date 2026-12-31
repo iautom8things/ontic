@@ -1517,6 +1517,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       newest: nil,
       # The files its newest turn edited, for Diff.
       turn_files: [],
+      # Whether `?diff=1` asked for Diff and the page has not come yet.
+      diff_asked: false,
       # The councils whose card this page drew, by id, and the one that is open.
       councils: %{},
       council: nil,
@@ -2706,6 +2708,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> look(told)
     |> land_item()
     |> read_tab_now()
+    |> open_asked_diff()
     # What an open Activity missed while the stream was away.
     |> then(&if(loaded?, do: follow_started(&1), else: &1))
     |> showed(page)
@@ -4000,6 +4003,30 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def edit(socket, _params), do: socket
+
+  @doc """
+  Opens Diff for `?diff=1`, Open diff in a worker's menu, once its machine says that the thread
+  has one, and takes it off the address.
+  """
+  @spec diff(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
+  def diff(%{assigns: %{remote: remote}} = socket, "1") do
+    if connected?(socket),
+      do:
+        socket
+        |> put(diff_asked: true)
+        |> open_asked_diff()
+        |> push_patch(to: Fleet.thread_path(remote.instance, remote.slug), replace: true),
+      else: socket
+  end
+
+  def diff(socket, _asked), do: socket
+
+  defp open_asked_diff(%{assigns: %{remote: %{diff_asked: true, fresh: true}}} = socket) do
+    if takes?(socket, "diff"), do: send_update(DiffDrawer, id: "diff-drawer", open: true)
+    put(socket, diff_asked: false)
+  end
+
+  defp open_asked_diff(socket), do: socket
 
   ## Councils (ontic.web.threads.req.linked_council)
 

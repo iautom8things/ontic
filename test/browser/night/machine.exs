@@ -648,6 +648,18 @@ defmodule Ontic.Night.Seed do
         Map.merge(login, if(asked["quota"], do: ended, else: %{status: :idle}))
       )
 
+    # The one whose Diff opens has a real worktree, with a file that git does not know yet.
+    tree =
+      if asked["quota"] do
+        folder = Path.join([Path.dirname(Ontic.Repo.config()[:database]), "trees", ref])
+        File.mkdir_p!(folder)
+        {_, 0} = System.cmd("git", ["init", "-q", folder])
+        sam = ~w(-c user.name=Sam -c user.email=sam@example.com commit -q --allow-empty -m Start)
+        {_, 0} = System.cmd("git", ["-C", folder | sam])
+        File.write!(Path.join(folder, "mast.txt"), "Two coats of white.\n")
+        folder
+      end
+
     old_worker!(title, ref, 0, %{
       project_id: project.id,
       domain: :work,
@@ -656,7 +668,7 @@ defmodule Ontic.Night.Seed do
       pr_number: 41,
       session_id: session.id,
       session_ids: [session.id],
-      worktree: "/srv/trees/" <> ref,
+      worktree: tree || "/srv/trees/" <> ref,
       setup_log: "the lock file is older than the package list"
     })
 
