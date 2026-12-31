@@ -288,7 +288,13 @@ defmodule OnticWeb.PlaceMenuTest do
     view = page(conn, thread)
     open(view)
     render_async(view)
-    assert has_element?(view, "#place-why-annex", "A tap adds it there and moves the thread.")
+
+    assert has_element?(
+             view,
+             "#place-why-annex",
+             "One tap adds Payroll there and moves the thread"
+           )
+
     refute_received {:asked, "POST", _path}
 
     view |> element("#place-machine-annex:not([disabled])") |> render_click()

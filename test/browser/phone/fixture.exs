@@ -3847,6 +3847,10 @@ defmodule Ontic.PhoneProbes do
       %{path_info: ~w(peer v1 operator threads weather-far) ++ rest} = conn ->
         far_station(conn, rest)
 
+      # boathouse can take a project that it does not have.
+      %{method: "GET", request_path: "/peer/v1/operator/projects"} = conn ->
+        Req.Test.json(conn, %{"state" => "can"})
+
       # A thread of this machine, as sparebox sends it, with the acts of the place menu.
       %{path_info: ~w(peer v1 operator threads crane-far act) ++ [act]} = conn ->
         thread = ThreadLive.Thread.load(@crane_thread)

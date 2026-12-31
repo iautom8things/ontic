@@ -384,7 +384,7 @@ defmodule OnticWeb.PlaceMenu do
     fields =
       case offer do
         {:can, how} ->
-          why = "Does not have #{own}. A tap adds it there and moves the thread."
+          why = "One tap adds #{own} there and moves the thread"
           %{add: how, takes?: true, why: why}
 
         {:cannot, why} ->
@@ -601,7 +601,7 @@ defmodule OnticWeb.PlaceMenu do
       <p
         :if={machine.why}
         id={"place-why-" <> machine.name}
-        class="pr-2.5 pb-1 pl-8.5 text-meta text-pretty text-graphite"
+        class="pr-2.5 pb-1 pl-8.5 text-meta text-pretty text-graphite max-desk:-mt-2"
       >
         {machine.why}
       </p>
