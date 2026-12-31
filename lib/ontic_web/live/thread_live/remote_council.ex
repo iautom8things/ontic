@@ -149,7 +149,7 @@ defmodule OnticWeb.ThreadLive.RemoteCouncil do
 
         {:ok, text} ->
           entry = %{"id" => member.id, "type" => "agent", "text" => cut(text), "done" => true}
-          {[entry], _known} = Remote.with_facts([entry], focus)
+          {[entry], _known} = Remote.with_facts([entry], focus, Remote.known(thread))
           {:ok, %{"answer" => entry}}
 
         {:error, _reason} ->

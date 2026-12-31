@@ -816,14 +816,14 @@ defmodule OnticWeb.Markdown do
     {pieces, acc} = bare_slugs(text, ctx, acc)
 
     Enum.flat_map_reduce(pieces, acc, fn
-      {:text, text}, acc when ctx.scan? -> bare_refs(text, acc)
+      {:text, text}, acc when ctx.scan? -> bare_refs(text, ctx, acc)
       piece, acc -> {[piece], acc}
     end)
   end
 
-  defp bare_refs(text, acc) do
+  defp bare_refs(text, ctx, acc) do
     {pieces, {at, acc}} =
-      (PullLinks.scan(text) ++ CardLinks.scan(text))
+      (PullLinks.scan(text) ++ CardLinks.scan(text, ctx.vocab))
       |> Enum.sort()
       |> Enum.flat_map_reduce({0, acc}, fn {start, size, key}, {at, acc} ->
         {raw, acc} = ref_slot(key, binary_part(text, start, size), acc)

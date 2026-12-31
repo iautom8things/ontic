@@ -953,11 +953,13 @@ defmodule Ontic.Holds do
 
   def tell_note(_hold, _none), do: :ok
 
-  defp thread_slug(%Session{kind: :helper, id: id}), do: id
-  defp thread_slug(%Session{thread_id: "" <> id}), do: id
-  defp thread_slug(%Session{kind: :worker, ticket_ref: "" <> ticket}), do: ticket
+  @doc "The slug of the thread that a session writes in, as /chat/:slug takes it, or nil."
+  @spec thread_slug(Session.t()) :: String.t() | nil
+  def thread_slug(%Session{kind: :helper, id: id}), do: id
+  def thread_slug(%Session{thread_id: "" <> id}), do: id
+  def thread_slug(%Session{kind: :worker, ticket_ref: "" <> ticket}), do: ticket
 
-  defp thread_slug(%Session{agent_id: id}),
+  def thread_slug(%Session{agent_id: id}),
     do: with(%{slug: slug} <- Agents.get(id), do: slug)
 
   # It stands in the owner's own message, so it holds only what Ontic knows by itself: no word of

@@ -5456,18 +5456,26 @@ defmodule OnticWeb.ThreadComponents do
     %{pull: pull, form: form, label: label} = assigns
     words = if form in [:link, :again], do: label, else: pull.name
     says = if form != :again, do: PullLinks.says(pull, words)
-    assigns = assign(assigns, words: words, says: says)
+    # One of a linked machine that no list here has opens on GitHub.
+    away? = String.starts_with?(pull.href, "https://")
+
+    to =
+      if away?,
+        do: %{href: pull.href, target: "_blank", rel: "noopener noreferrer"},
+        else: %{navigate: pull.href}
+
+    assigns = assign(assigns, words: words, says: says, to: to, away?: away?)
 
     ~H"""
     <.link
-      navigate={@pull.href}
+      {@to}
       id={@id}
       class="o-chip relative text-ink"
       data-entity="pull"
       data-entity-name={@pull.name}
       title={@pull.title || nil}
       phx-no-format
-    ><.icon name="hero-code-bracket-square-micro" class="size-3.5 text-graphite" /><span class="md-entity-title">{@words}</span><span :if={@says} class="md-entity-meta ml-(--o-sp-0_5)! whitespace-normal! text-graphite"> {@says}</span></.link>
+    ><.icon name="hero-code-bracket-square-micro" class="size-3.5 text-graphite" /><span class="md-entity-title">{@words}</span><span :if={@says} class="md-entity-meta ml-(--o-sp-0_5)! whitespace-normal! text-graphite"> {@says}</span><span :if={@away?} class="hero-arrow-top-right-on-square-micro md-url-icon" aria-hidden="true"></span></.link>
     """
   end
 
