@@ -266,6 +266,7 @@ defmodule Ontic.Application do
           Ontic.Bw.Watcher,
           # Linked machines that read this one at the same time share one snapshot.
           OnticWeb.Peer.SnapshotCache,
+          OnticWeb.Peer.SnapshotNews,
           Ontic.Fleet.Manager,
           Ontic.Fleet.Pages,
           # Gives each account's Work or Personal mark to its profiles here.
