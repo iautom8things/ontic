@@ -20,7 +20,7 @@ defmodule OnticWeb.UserAuth do
   import Phoenix.Controller
 
   alias Ontic.Accounts
-  alias Ontic.Accounts.{Scope, UserToken}
+  alias Ontic.Accounts.{Devices, Scope, UserToken}
   alias OnticWeb.Plugs.LoopbackOnly
 
   @remember_me_cookie "_ontic_web_user_remember_me"
@@ -59,7 +59,10 @@ defmodule OnticWeb.UserAuth do
   (`Ontic.Parts.Snap.page/4`), which made the token and deletes it.
   """
   @spec enter(Plug.Conn.t(), binary()) :: Plug.Conn.t()
-  def enter(conn, token), do: conn |> renew_session() |> put_token_in_session(token)
+  def enter(conn, token) do
+    # It is no device of the owner's, so their list does not show it.
+    conn |> renew_session() |> put_token_in_session(token) |> put_session(:unlisted, true)
+  end
 
   @doc """
   Signs out: deletes the session's token, so its cookies stop authenticating,
@@ -86,10 +89,13 @@ defmodule OnticWeb.UserAuth do
   @spec fetch_current_scope_for_user(Plug.Conn.t(), term()) :: Plug.Conn.t()
   def fetch_current_scope_for_user(conn, _opts) do
     with {token, conn} <- ensure_user_token(conn),
-         {user, inserted_at} <- Accounts.get_user_by_session_token(token) do
+         {user, row} <- Accounts.get_user_by_session_token(token) do
+      agent = conn |> get_req_header("user-agent") |> List.first()
+      device = device(row, get_session(conn), agent)
+
       conn
-      |> assign(:current_scope, Scope.for_user(user))
-      |> maybe_reissue_token(user, inserted_at)
+      |> assign(:current_scope, Scope.for_user(user, device))
+      |> maybe_reissue_token(user, row.inserted_at, device)
     else
       nil -> assign(conn, :current_scope, nil)
     end
@@ -182,12 +188,21 @@ defmodule OnticWeb.UserAuth do
   defp mount_current_scope(socket, session) do
     Phoenix.Component.assign_new(socket, :current_scope, fn ->
       with token when is_binary(token) <- session["user_token"],
-           {user, _inserted_at} <- Accounts.get_user_by_session_token(token) do
-        Scope.for_user(user)
+           {user, row} <- Accounts.get_user_by_session_token(token) do
+        Scope.for_user(user, device(row, session, agent(socket)))
       else
         _ -> nil
       end
     end)
+  end
+
+  defp device(_row, %{"unlisted" => true}, _agent), do: nil
+  defp device(row, _session, agent), do: Devices.meet(row, agent)
+
+  # A page that stayed open through an update comes only here.
+  defp agent(socket) do
+    if Phoenix.LiveView.connected?(socket),
+      do: Phoenix.LiveView.get_connect_info(socket, :user_agent)
   end
 
   defp signed_in?(%Scope{user: %Accounts.User{}}), do: true
@@ -209,9 +224,9 @@ defmodule OnticWeb.UserAuth do
   # the session carries, so sign-out deletes that one and a refused password
   # inserts none. The swap keeps live_socket_id, so sign-out still disconnects
   # pages mounted before it.
-  defp maybe_reissue_token(%Plug.Conn{method: "GET"} = conn, user, inserted_at) do
+  defp maybe_reissue_token(%Plug.Conn{method: "GET"} = conn, user, inserted_at, device) do
     if DateTime.diff(DateTime.utc_now(), inserted_at, :day) >= @reissue_age_in_days do
-      token = Accounts.generate_user_session_token(user)
+      token = Accounts.generate_user_session_token(user, device)
 
       conn
       |> put_session(:user_token, token)
@@ -221,7 +236,7 @@ defmodule OnticWeb.UserAuth do
     end
   end
 
-  defp maybe_reissue_token(conn, _user, _inserted_at), do: conn
+  defp maybe_reissue_token(conn, _user, _inserted_at, _device), do: conn
 
   defp put_token(conn, token) do
     conn

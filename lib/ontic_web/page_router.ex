@@ -42,6 +42,7 @@ defmodule OnticWeb.PageRouter do
       ] do
       live "/settings", SettingsLive, :index
       live "/settings/services", ServicesLive, :index
+      live "/settings/devices", DevicesLive, :index
       live "/domains", DomainsLive, :index
       live "/updates", UpdatesLive, :index
       live "/instances", InstancesLive, :index

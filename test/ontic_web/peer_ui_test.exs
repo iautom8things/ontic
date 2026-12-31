@@ -81,7 +81,7 @@ defmodule OnticWeb.PeerUiTest do
 
   test "a sign-out here closes an open socket of the page, and so does what annex says" do
     id = "users_sessions:" <> Ecto.UUID.generate()
-    {:ok, state} = Socket.init(%{signed_in: id})
+    {:ok, state} = Socket.init(%{signed_in: [id, nil]})
     OnticWeb.Endpoint.broadcast(id, "disconnect", %{})
     assert_receive %Phoenix.Socket.Broadcast{} = signed_out
     assert {:stop, :normal, {1000, _}, _state} = Socket.handle_info(signed_out, state)

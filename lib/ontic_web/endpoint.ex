@@ -18,11 +18,25 @@ defmodule OnticWeb.Endpoint do
   # working until it reloads.
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [
-      connect_info: [:auth_token, :peer_data, :x_headers, :uri, session: @session_options],
+      connect_info: [
+        :auth_token,
+        :peer_data,
+        :x_headers,
+        :uri,
+        :user_agent,
+        session: @session_options
+      ],
       compress: true
     ],
     longpoll: [
-      connect_info: [:auth_token, :peer_data, :x_headers, :uri, session: @session_options]
+      connect_info: [
+        :auth_token,
+        :peer_data,
+        :x_headers,
+        :uri,
+        :user_agent,
+        session: @session_options
+      ]
     ]
 
   # Files cross their own socket (app.js), uncompressed. Bandit closes a

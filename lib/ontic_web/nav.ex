@@ -59,6 +59,7 @@ defmodule OnticWeb.Nav do
     ArchiveLive,
     ArtifactsLive,
     CommandRoutineLive,
+    DevicesLive,
     DomainsLive,
     InstancesLive,
     LinkedSettingsLive,
@@ -323,6 +324,15 @@ defmodule OnticWeb.Nav do
       icon_mini: "hero-command-line-mini"
     },
     %{
+      key: :devices,
+      place: :settings,
+      tab: "devices",
+      label: "Devices",
+      path: "/settings/devices",
+      icon: "hero-device-phone-mobile",
+      icon_mini: "hero-device-phone-mobile-mini"
+    },
+    %{
       key: :services,
       place: :settings,
       tab: "services",
@@ -482,6 +492,7 @@ defmodule OnticWeb.Nav do
     },
     "/settings/services" => %{place: :settings, via: "settings-nav-services"},
     "/settings/shortcuts" => %{place: :settings, via: "settings-nav-shortcuts"},
+    "/settings/devices" => %{place: :settings, via: "settings-nav-devices"},
     "/schedules/commands/:id" => %{place: :schedules, via: "command-open-:id"},
     # A linked machine's command, from its row on /schedules.
     "/instances/:instance/schedules/commands/:id" => %{
@@ -817,6 +828,7 @@ defmodule OnticWeb.Nav do
   def active(SettingsLive, _action, _params), do: :settings
   def active(ServicesLive, _action, _params), do: :settings
   def active(ShortcutsLive, _action, _params), do: :settings
+  def active(DevicesLive, _action, _params), do: :settings
   def active(LinkedSettingsLive, _action, _params), do: :settings
   def active(SetupPageLive, _action, %{"page" => ["evals" | _rest]}), do: :evals
 
@@ -1034,6 +1046,9 @@ defmodule OnticWeb.Nav do
 
   def crumbs(ShortcutsLive, _action, _params),
     do: setting_crumbs(setting(:settings, "shortcuts"))
+
+  def crumbs(DevicesLive, _action, _params),
+    do: setting_crumbs(setting(:settings, "devices"))
 
   def crumbs(view, action, params) do
     case active(view, action, params) do

@@ -6,7 +6,7 @@ defmodule OnticWeb.UserAuthTest do
   import Ontic.AccountsFixtures
 
   alias Ontic.Accounts
-  alias Ontic.Accounts.{Scope, User, UserToken}
+  alias Ontic.Accounts.{User, UserToken}
   alias Ontic.Repo
   alias OnticWeb.{UserAuth, UserSessionController}
 
@@ -58,7 +58,7 @@ defmodule OnticWeb.UserAuthTest do
     assert redirected_to(conn) == "/"
     assert conn.resp_cookies["_ontic_key"]
     assert token = get_session(conn, :user_token)
-    assert %UserToken{context: "session"} = Repo.get_by(UserToken, token: token)
+    assert %UserToken{context: "session"} = Repo.get_by(UserToken, token: UserToken.hash(token))
 
     for {password, line} <- [
           {"wrong-password",
@@ -111,12 +111,12 @@ defmodule OnticWeb.UserAuthTest do
     conn = page_request("/", %{user_token: day_59})
 
     refute conn.halted
-    assert conn.assigns.current_scope == Scope.for_user(owner)
+    assert conn.assigns.current_scope.user == owner
 
     # The GET swapped in a fresh token and a fresh 60-day cookie.
     fresh = get_session(conn, :user_token)
     refute fresh == day_59
-    assert Repo.get_by(UserToken, token: fresh)
+    assert Repo.get_by(UserToken, token: UserToken.hash(fresh))
     assert %{max_age: 5_184_000} = conn.resp_cookies[cookie]
 
     day_61 = Accounts.generate_user_session_token(owner)
@@ -145,7 +145,7 @@ defmodule OnticWeb.UserAuthTest do
     conn = build_conn() |> put_req_cookie(cookie, signed) |> get(~p"/")
 
     assert html_response(conn, 200) =~ ~s(id="home")
-    assert Repo.get_by(UserToken, token: get_session(conn, :user_token))
+    assert Repo.get_by(UserToken, token: UserToken.hash(get_session(conn, :user_token)))
   end
 
   @tag spec: "ontic.access.req.deep_link_returns"
@@ -183,7 +183,7 @@ defmodule OnticWeb.UserAuthTest do
     conn = sign_in(owner_password())
 
     assert redirected_to(conn) == "/"
-    assert Repo.get_by(UserToken, token: get_session(conn, :user_token))
+    assert Repo.get_by(UserToken, token: UserToken.hash(get_session(conn, :user_token)))
   end
 
   @tag spec: "ontic.access.req.sign_out"
@@ -196,7 +196,7 @@ defmodule OnticWeb.UserAuthTest do
     signed_out = signed_in |> recycle() |> delete(~p"/logout")
 
     assert redirected_to(signed_out) == ~p"/login"
-    refute Repo.get_by(UserToken, token: token)
+    refute Repo.get_by(UserToken, token: UserToken.hash(token))
 
     # The same cookies as before sign-out: the form again, and pages redirect.
     assert signed_in |> recycle() |> get(~p"/login") |> html_response(200) =~ ~s(id="login-form")
@@ -235,7 +235,7 @@ defmodule OnticWeb.UserAuthTest do
     signed_out = swapped |> recycle() |> delete(~p"/logout")
 
     assert redirected_to(signed_out) == ~p"/login"
-    refute Repo.get_by(UserToken, token: new)
+    refute Repo.get_by(UserToken, token: UserToken.hash(new))
     assert_receive %Phoenix.Socket.Broadcast{topic: ^live_socket_id, event: "disconnect"}
     assert swapped |> recycle() |> get(~p"/login") |> html_response(200) =~ ~s(id="login-form")
   end

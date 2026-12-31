@@ -21,6 +21,8 @@ env -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_DATA_HOME HOME="$HOME/restored" 
 
 Restore writes a new SQLite file, or on Postgres a managed cluster with fresh
 database passwords. It checks the instance identity. Keep the original stopped while the copy runs.
+Devices you removed after the backup was made are signed in again there, since the backup
+does not know about them. Remove them again in **Settings → Devices**.
 Sign in, open a project and check a saved decision before retiring the original.
 
 ## A SQLite build
@@ -52,7 +54,10 @@ Restore checks the snapshot before it changes anything, and refuses while Ontic
 has the database open. The old database stays beside the new one as
 `ontic.db.replaced-TIME`. In a starter install `ontic.db` is a link to a file in
 `local`, and the old database stays beside that file. Delete it once you no longer need it. Migrate brings
-an older snapshot up to the release you run.
+an older snapshot up to the release you run. A device you removed in **Settings →
+Devices** stays removed, because `removed-sign-ins.json` in the state directory names it.
+Keep that file. A snapshot from before the device list still holds sign-ins that work
+for up to 60 days, so protect it.
 
 ## Start quietly
 

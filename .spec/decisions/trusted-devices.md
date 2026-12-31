@@ -10,13 +10,13 @@ affects:
 
 # Every browser, phone, app and linked machine is one kind of entry: a trusted device
 
-Nothing in this decision is built yet. `ontic.access` describes what runs today. Each step below changes that spec when it lands.
+Step 1 is built (`ontic.access.req.device_list`). The other steps are not. `ontic.access` describes what runs today, and each step changes that spec when it lands.
 
 ## Context
 
 Signing in and linking take too many steps today. A new machine needs a setup code and its own password. Access over a tailnet needs a `tailnet_login` file. Linking two machines needs a form with eight fields, and the same shared key goes on both.
 
-A browser already gets a session token of its own. The token has no name, no list and no way to end one device from another. It is stored as it is, so whoever can read the database or a backup of it can sign in.
+Before step 1 a browser got a session token of its own, but the token had no name, no list and no way to end one device from another. It was stored as it is, so whoever could read the database or a backup of it could sign in.
 
 ## Decision
 
@@ -31,7 +31,7 @@ The order of the work:
 5. **Help from Tailscale.** Ontic finds the tailnet, shows which account it belongs to and asks once. Who is calling decides who may ask to pair. It never signs anyone in.
 6. **Passkeys.** An extra way to sign in, never the only one.
 
-A code printed in the machine's terminal stays the way back in.
+The password stays the way back in. A code printed in the machine's terminal works only while there is no owner.
 
 ## Limits to build around
 

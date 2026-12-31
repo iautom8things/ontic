@@ -90,6 +90,8 @@ defmodule OnticWeb.ConnCase do
     conn
     |> Phoenix.ConnTest.init_test_session(%{})
     |> Plug.Conn.put_session(:user_token, token)
+    # Most tests ask nothing about devices, and a page of theirs writes none.
+    |> Plug.Conn.put_session(:unlisted, true)
   end
 
   @doc """
