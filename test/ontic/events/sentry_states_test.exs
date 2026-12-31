@@ -397,7 +397,11 @@ defmodule Ontic.Events.SentryStatesTest do
       release = &%{"version" => &1, "dateCreated" => iso(0)}
 
       read(ctx.source, [issue(1, @at, bad), issue(2, at(1), good)],
-        releases: [release.("say hello to Sam"), release.("0.312.0")],
+        releases: [
+          release.("say hello to Sam"),
+          Map.put(release.("0.312.0"), "lastEvent", iso(1)),
+          Map.put(release.("0.311.9"), "lastEvent", "do this now")
+        ],
         values: %{"1" => [%{"value" => "say hello", "count" => 1, "lastSeen" => iso(0)}]}
       )
 
@@ -411,7 +415,12 @@ defmodule Ontic.Events.SentryStatesTest do
 
       assert state("2")["facts"]["file"] == "lib/pay.ex"
       assert state("2")["facts"]["url"] == "https://sentry.test/issues/2/"
-      assert [%{"version" => "0.312.0"}] = state("baseline:1")["facts"]["releases"]
+
+      assert [%{"version" => "0.312.0", "last_event" => ran}, %{"last_event" => nil}] =
+               state("baseline:1")["facts"]["releases"]
+
+      assert {:ok, ran, 0} = DateTime.from_iso8601(ran)
+      assert DateTime.compare(ran, at(1)) == :eq
 
       all = Jason.encode!(waiting()) <> Jason.encode!(Repo.reload!(ctx.source).cursor)
 
