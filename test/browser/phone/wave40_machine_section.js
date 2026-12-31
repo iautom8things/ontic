@@ -138,6 +138,21 @@ async (page, {act}) => {
         await tab.waitForTimeout(600)
         want(looks.at(-1) === false, "an open item leaves the hidden section asking")
 
+        if (look === "light") for (const when of ["early", "late"]) {
+          // The words under the charts keep apart, also where the mark stands at an end.
+          await act("machine-busy-" + when)
+          await go("/chat/lamp-room?workbench=all")
+          if (await tab.locator("#workbench-back").isVisible()) await tab.locator("#workbench-back").click()
+          if (await tab.locator("#thread-meters-compact").innerText() === "Expand") await tab.locator("#thread-meters-compact").click()
+          const axis = tab.locator(section + " [data-axis]")
+          await axis.getByText(/^busy since/).waitFor()
+          const spans = await axis.locator("span").evaluateAll(all => all.map(el => [el.textContent, el.getBoundingClientRect().left, el.getBoundingClientRect().right]).sort((a, b) => a[1] - b[1]))
+          want(spans.every((one, i) => !i || one[1] - spans[i - 1][2] >= 8), when + ": the words under the charts meet: " + JSON.stringify(spans))
+          await axis.scrollIntoViewIfNeeded()
+          await shot("busy-" + when)
+          await act("machine-calm")
+        }
+
         if (width === 1440 || phone) {
           // One that sends its history has it at once, and keeps it out of reach.
           const there = async ways => {

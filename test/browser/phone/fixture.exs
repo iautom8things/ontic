@@ -103,6 +103,9 @@ defmodule Ontic.PhoneProbes do
       "machine-trouble" => fn -> seed_meters(:trouble) end,
       "machine-missing" => fn -> seed_meters(:missing) end,
       "machine-first" => fn -> seed_meters(:first) end,
+      # Busy since a column at the left end, and since one at the right end.
+      "machine-busy-early" => fn -> seed_meters({:since, 7}) end,
+      "machine-busy-late" => fn -> seed_meters({:since, 37}) end,
       # Two checks look at this crew, and the second one finds it.
       "seed-lineage" => fn -> Agents.get("harbor-crew") || seed_wave39() end,
       "seed-thread-info" => fn -> seed_wave42(tmp) end,
@@ -1952,25 +1955,55 @@ defmodule Ontic.PhoneProbes do
     session = ToolsHelpers.session!(desk, %{status: :ended, end_reason: :idle})
     row = %{agent_id: desk.id, session_id: session.id, project_id: nil, turn: 1}
 
-    ask = fn topic, question, options ->
-      options = for label <- options, do: %{"label" => label}
-      asked = %{topic: topic, question: question, options: options}
+    ask = fn topic, question, options, more ->
+      options =
+        for option <- options, do: if(is_map(option), do: option, else: %{"label" => option})
+
+      asked = Map.merge(%{topic: topic, question: question, options: options}, more)
       {:ok, hold} = Ontic.Holds.open_decision_ask(row, asked)
       hold
     end
 
-    settle = fn hold, choice ->
-      {:ok, _kept} = Ontic.Holds.answer_decision(hold.id, choice)
+    settle = fn hold, choice, note ->
+      {:ok, _kept} = Ontic.Holds.answer_decision(hold.id, choice, note)
       {:ok, _sent} = Ontic.Holds.send_answer(hold.id, DateTime.add(DateTime.utc_now(), 60))
     end
 
-    older = ask.("Paper size", "A4 or letter?", ["A4", "Letter"])
-    settle.(older, "A4")
+    older = ask.("Paper size", "A4 or letter?", ["A4", "Letter"], %{})
+    settle.(older, "A4", nil)
+
+    {:ok, sample} =
+      Ontic.Attachments.put(
+        Ontic.Attachments.scope(session),
+        IO.iodata_to_binary(photo(320, 200)),
+        "Sample invoice.png"
+      )
+
+    sample =
+      sample
+      |> Map.take([:id, :name, :mime, :width, :height])
+      |> Map.new(fn {key, value} -> {to_string(key), value} end)
+      |> Map.put("kind", "image")
+
+    link = %{"kind" => "link", "name" => "The bank's rule", "url" => "https://example.com/rule"}
 
     rounding =
-      ask.("Rounding", "Round each line or only the total?", ["Only the total", "Each line"])
+      ask.(
+        "Rounding",
+        "The lines and the total differ by a cent on 12 of 40 invoices. Round **each line** or **only the total**?",
+        [
+          %{"label" => "Only the total", "summary" => "One cent off a line now and then"},
+          %{"label" => "Each line", "summary" => "The total can differ from the bank's"},
+          "Ask me each time"
+        ],
+        %{
+          about: [sample, link],
+          impact: "The invoices that went out stay as they are.",
+          recommendation: "Only the total, since the bank compares that one."
+        }
+      )
 
-    settle.(rounding, "Only the total")
+    settle.(rounding, "Only the total", "From January on.\nThe old ones stay.")
 
     call = %Ontic.Runtime.Gate.Call{
       tool: "Bash",
@@ -1980,7 +2013,9 @@ defmodule Ontic.PhoneProbes do
 
     {:ok, push} = Ontic.Holds.open_tool(row, call, :remote_delete, "wave52")
     {:ok, _push} = Ontic.Holds.approve(:owner, push.ref)
-    waits = ask.("Send date", "Send the invoices on Friday or on Monday?", ["Friday", "Monday"])
+
+    waits =
+      ask.("Send date", "Send the invoices on Friday or on Monday?", ["Friday", "Monday"], %{})
 
     at = &DateTime.to_iso8601(DateTime.add(DateTime.utc_now(), &1 - 12, :second))
     out = &Jason.encode!(%{"hold" => &1.ref})
@@ -3246,6 +3281,9 @@ defmodule Ontic.PhoneProbes do
       :first ->
         %{busy | agents: if(i > 34, do: busy.agents)}
 
+      {:since, first} ->
+        %{calm | cpu: if(i < first, do: 0.3, else: 0.8)}
+
       :missing ->
         %{calm | memory: %{}}
 
@@ -3497,6 +3535,17 @@ defmodule Ontic.PhoneProbes do
       # The weather station of this machine, as another machine sends it.
       %{path_info: ~w(peer v1 operator threads weather-far) ++ rest} = conn ->
         far_station(conn, rest)
+
+      # A settled card names the thread as its own machine does.
+      %{path_info: ~w(peer v1 operator threads invoice-desk holds) ++ [ref]} = conn ->
+        far_desk(conn, ["holds", ref])
+
+      %{path_info: ~w(peer v1 operator files) ++ [id]} = conn ->
+        conn = Plug.Conn.fetch_query_params(conn)
+
+        %{conn | params: Map.put(conn.query_params, "id", URI.decode(id))}
+        |> Plug.Conn.assign(:peer_domains, [:work, :personal])
+        |> OnticWeb.Peer.OperatorController.call(:file)
 
       %{path_info: ~w(peer v1 operator threads invoice-far) ++ rest} = conn ->
         far_desk(conn, rest)

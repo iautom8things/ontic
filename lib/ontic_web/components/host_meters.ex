@@ -491,11 +491,16 @@ defmodule OnticWeb.HostMeters do
             if (past) label(this.columns.get(this.at).at, Math.min(COLUMNS * .93, Math.max(COLUMNS * .07, this.at - first + .5)), "at")
             else {
               const begin = since && since.s - first + (off ? 1 : 0)
-              label(from, 0)
+              label(from, 0, "from")
               if (begin > 5) label(since.says, begin, begin > COLUMNS * .55 ? "since-end" : "since")
               if (!off || begin < COLUMNS - 2) label("Now", null, "now")
             }
             box.replaceChildren(...drawn)
+            // Where the words of the mark have no room beside another label, that one goes.
+            const [start, mark, end] = ["from", "since", "now"].map(of => box.querySelector('[data-of^="' + of + '"]'))
+            const meet = (left, right) => left && right && left.getBoundingClientRect().right + 8 > right.getBoundingClientRect().left
+            if (meet(mark, end)) end.remove()
+            if (meet(start, mark)) start.remove()
           },
           // The rows' lines share one scale, so a taller one took more.
           drawLines(by, lead) {

@@ -1021,6 +1021,7 @@ defmodule OnticWeb.ObjectComponents do
       assign(assigns,
         target: receipt_target(assigns.hold),
         rows: receipt_rows(assigns.hold),
+        text: receipt_text(without_note(assigns.hold)),
         sent: edited_text(assigns.hold),
         said: approved_note(assigns.hold)
       )
@@ -1029,7 +1030,7 @@ defmodule OnticWeb.ObjectComponents do
     <p id={@id} class="flex items-start gap-2 px-4 py-3 text-body-sm text-ink-2">
       <.icon name={receipt_icon(@hold)} class="mt-0.5 size-4 shrink-0 text-icon" />
       <span class="min-w-0 flex-1">
-        {receipt_text(@hold)}
+        {@text}
         <span
           :if={@sent}
           id={@id <> "-sent"}
@@ -1061,7 +1062,20 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
+  # The note stands under the receipt with its own line breaks.
+  defp without_note(%Hold{kind: :decision_ask} = hold) do
+    case decided(hold) do
+      %{"choice" => "" <> _ = choice, "note" => "" <> _} -> %{hold | result: "Decided: #{choice}"}
+      _no_note -> hold
+    end
+  end
+
+  defp without_note(hold), do: hold
+
   # A No has the note in its words already.
+  defp approved_note(%Hold{kind: :decision_ask} = hold),
+    do: with("" <> _ = note <- decided(hold)["note"], do: Words.shown(note))
+
   defp approved_note(%Hold{status: :approved, answer: %{"note" => note}}), do: Words.shown(note)
   defp approved_note(_hold), do: nil
 
@@ -1760,6 +1774,7 @@ defmodule OnticWeb.ObjectComponents do
     doc: "the machine that keeps the copies, on a peer's hold"
 
   attr :down, :boolean, default: false, doc: "its buttons are off, as while its machine is away"
+  attr :thread, :map, default: nil, doc: "the thread of a peer's hold"
 
   def about_tiles(assigns) do
     # The tiles first, then the links, then what is missing.
@@ -1788,6 +1803,7 @@ defmodule OnticWeb.ObjectComponents do
           item={item}
           n={n}
           remote={@remote}
+          place={place(assigns)}
           away={@away? && not Remote.small_kept?(item["id"] || "") && @instance}
           file={%{id: item["id"], name: item["name"], mime: item["mime"] || "", instance: @instance}}
         />
@@ -1795,6 +1811,13 @@ defmodule OnticWeb.ObjectComponents do
     </ul>
     """
   end
+
+  # Where a linked machine keeps a settled one, which no list here names any more.
+  defp place(%{instance: "" <> _ = name, thread: %{slug: "" <> _ = slug}, hold: hold})
+       when hold.status != :pending,
+       do: %{instance: name, thread: slug, ref: hold.ref}
+
+  defp place(_waits_or_here), do: nil
 
   defp about_tile(%{item: %{"kind" => "link"}} = assigns) do
     ~H"""
@@ -1843,7 +1866,7 @@ defmodule OnticWeb.ObjectComponents do
       type="button"
       aria-haspopup="dialog"
       aria-label={"Open " <> @item["name"]}
-      phx-click={OnticWeb.AboutSheet.open(@remote || @hold.id, @n, @id)}
+      phx-click={OnticWeb.AboutSheet.open(@remote || @hold.id, @n, @id, @place)}
       data-image={@item["kind"] == "image" && !@away && Attachments.href(@file)}
       data-image-name={@item["name"]}
       class="h-auto! w-36 flex-col items-stretch gap-0 overflow-hidden p-0 px-0!"
@@ -2109,8 +2132,8 @@ defmodule OnticWeb.ObjectComponents do
   @doc """
   Inline thread object for a durable `:decision_ask` hold (`decisions.ask`):
   renders the topic, question, impact, recommendation, option summaries,
-  choice buttons (`answer_decision_ask`), and `Dismiss` (`deny_hold`), or
-  its settled receipt once decided. With `pinned` its choices are drawn by
+  choice buttons (`answer_decision_ask`), and `Dismiss` (`deny_hold`). Once settled it has
+  its receipt, and under it what was asked with all options and the chosen one marked. With `pinned` its choices are drawn by
   `pinned_choices/1` outside the card, and a long impact folds on the phone.
   """
   attr :hold, Hold, required: true
@@ -2190,47 +2213,7 @@ defmodule OnticWeb.ObjectComponents do
         </:lamp>
       </.tray>
       <div :if={@pending?} class="grid grid-cols-1 gap-3 px-4 py-3.5">
-        <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
-          <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
-          Asked {Stamp.at(@hold.inserted_at)}.
-        </p>
-        <.agent_words
-          :if={@question}
-          id={@id <> "-question"}
-          text={About.words(@question, @hold)}
-        />
-        <.about_tiles id={@id} hold={@hold} remote={@remote} instance={@instance} down={@down} />
-        <div :if={@impact}>
-          <.agent_words
-            id={@id <> "-impact"}
-            text={About.words(@impact, @hold)}
-            class={["text-meta text-ink-2", @folds? && "max-desk:line-clamp-3"]}
-          />
-          <.button
-            :if={@folds?}
-            id={@id <> "-impact-more"}
-            type="button"
-            intent={:tertiary}
-            size="xs"
-            aria-expanded="false"
-            aria-controls={@id <> "-impact"}
-            phx-click={
-              JS.toggle_class("max-desk:line-clamp-3", to: "##{@id}-impact")
-              |> JS.toggle_attribute({"aria-expanded", "true", "false"})
-              |> JS.toggle(to: "##{@id}-impact-more [data-word]", display: "inline")
-            }
-            class="-ml-2 desk:hidden"
-          >
-            <span data-word>More</span><span data-word class="hidden">Less</span>
-          </.button>
-        </div>
-        <p
-          :if={@recommendation}
-          id={@id <> "-recommendation"}
-          class="text-meta text-graphite wrap-anywhere"
-        >
-          Recommended choice · {@recommendation}
-        </p>
+        <.decision_prompt {prompt(assigns)} />
         <ul
           :if={Enum.any?(@options, & &1.summary)}
           id={@id <> "-summaries"}
@@ -2277,9 +2260,150 @@ defmodule OnticWeb.ObjectComponents do
         </div>
       </div>
       <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
+      <div
+        :if={!@pending?}
+        id={@id <> "-prompt"}
+        class="grid grid-cols-1 gap-3 border-t border-line px-4 py-3.5"
+      >
+        <.decision_prompt {prompt(assigns)} />
+        <.settled_options id={@id <> "-options"} hold={@hold} options={@options} />
+      </div>
     </section>
     """
   end
+
+  @prompt ~w(id hold question impact folds? recommendation remote instance thread down)a
+
+  defp prompt(assigns), do: Map.take(assigns, @prompt)
+
+  attr :id, :string, required: true
+  attr :hold, Hold, required: true
+  attr :question, :string, required: true
+  attr :impact, :string, required: true
+  attr :folds?, :boolean, required: true
+  attr :recommendation, :string, required: true
+  attr :remote, :string, required: true
+  attr :instance, :string, required: true
+  attr :thread, :map, required: true
+  attr :down, :boolean, required: true
+
+  # What the agent asked, the same while it waits and once it is settled.
+  defp decision_prompt(assigns) do
+    ~H"""
+    <p id={@id <> "-asked"} class="flex items-start gap-1.5 text-meta text-graphite">
+      <.icon name="hero-clock-micro" class="mt-0.5 size-3.5 shrink-0" />
+      Asked {Stamp.at(@hold.inserted_at)}.
+    </p>
+    <.agent_words
+      :if={@question}
+      id={@id <> "-question"}
+      text={About.words(@question, @hold)}
+    />
+    <.about_tiles
+      id={@id}
+      hold={@hold}
+      remote={@remote}
+      instance={@instance}
+      thread={@thread}
+      down={@down}
+    />
+    <div :if={@impact}>
+      <.agent_words
+        id={@id <> "-impact"}
+        text={About.words(@impact, @hold)}
+        class={["text-meta text-ink-2", @folds? && "max-desk:line-clamp-3"]}
+      />
+      <.button
+        :if={@folds?}
+        id={@id <> "-impact-more"}
+        type="button"
+        intent={:tertiary}
+        size="xs"
+        aria-expanded="false"
+        aria-controls={@id <> "-impact"}
+        phx-click={
+          JS.toggle_class("max-desk:line-clamp-3", to: "##{@id}-impact")
+          |> JS.toggle_attribute({"aria-expanded", "true", "false"})
+          |> JS.toggle(to: "##{@id}-impact-more [data-word]", display: "inline")
+        }
+        class="-ml-2 desk:hidden"
+      >
+        <span data-word>More</span><span data-word class="hidden">Less</span>
+      </.button>
+    </div>
+    <p
+      :if={@recommendation}
+      id={@id <> "-recommendation"}
+      class="text-meta text-graphite wrap-anywhere"
+    >
+      Recommended choice · {@recommendation}
+    </p>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :hold, Hold, required: true
+  attr :options, :list, required: true
+
+  # All they could pick, with what they chose marked. An answer in their own words stands last.
+  defp settled_options(assigns) do
+    %{hold: hold, options: options} = assigns
+    choice = decided(hold)["choice"]
+    marked = for opt <- options, do: Map.put(opt, :chosen?, opt.label == choice)
+
+    own =
+      if choice && !Enum.any?(marked, & &1.chosen?),
+        do: [%{label: "Your own answer", summary: choice, chosen?: true}],
+        else: []
+
+    assigns = assign(assigns, options: marked ++ own)
+
+    ~H"""
+    <ul :if={@options != []} id={@id} aria-label="Options" class="grid grid-cols-1 gap-2">
+      <li
+        :for={opt <- @options}
+        data-chosen={opt.chosen?}
+        class={[
+          "flex min-w-0 items-start gap-2 text-meta",
+          if(opt.chosen?, do: "text-ink", else: "text-graphite")
+        ]}
+      >
+        <span aria-hidden="true" class="grid size-4 shrink-0 place-items-center">
+          <.icon :if={opt.chosen?} name="hero-check-circle-mini" class="size-4 text-icon" />
+          <span :if={!opt.chosen?} class="size-3 rounded-round border border-line-strong"></span>
+        </span>
+        <span class="min-w-0 flex-1">
+          <span class="flex flex-wrap items-baseline gap-x-2">
+            <strong class="font-semibold text-ink-2 wrap-anywhere">{opt.label}</strong>
+            <span :if={opt.chosen? and opt.label != "Your own answer"} class="text-caption">
+              Your choice
+            </span>
+          </span>
+          <span :if={opt.summary} class="block whitespace-pre-line wrap-anywhere" phx-no-format>{opt.summary}</span>
+        </span>
+      </li>
+    </ul>
+    """
+  end
+
+  # What they decided, which the hold keeps once the answer went out. A linked machine on an
+  # older Ontic says it in its result alone.
+  defp decided(%Hold{status: :approved, payload: %{"decision" => %{} = decision}}), do: decision
+
+  defp decided(%Hold{status: :approved, result: "Decided: " <> said} = hold) do
+    said = said |> String.replace(~r/ \(\[\[f-\w+\]\]\)\.?\z/, "") |> String.trim_trailing(".")
+
+    # Words of their own can begin as an option does: "Yes, but only on Friday".
+    picked =
+      Enum.find(decision_options(hold), fn %{label: label} ->
+        label = String.trim_trailing(label, ".")
+        said == label or String.starts_with?(said, label <> ". Note: ")
+      end)
+
+    if picked, do: %{"choice" => picked.label}, else: %{"choice" => said, "own" => true}
+  end
+
+  defp decided(_hold), do: %{}
 
   @doc """
   The choices of the pending decision `object/1` (`entry`) or

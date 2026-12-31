@@ -955,17 +955,35 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp settled(%Hold{} = hold, one) do
     # What went wrong can name a path of this machine.
-    names? = one != nil and hold.status == :failed and is_binary(hold.result)
+    names? = one != nil and hold.status == :failed
+    words = &if(names? and is_binary(&1), do: Ontic.Paths.names_only(&1), else: &1)
 
     %{
       "settled" => %{
         "status" => hold.status,
-        "result" => if(names?, do: Ontic.Paths.names_only(hold.result), else: hold.result),
+        "result" => words.(hold.result),
         "at" => hold.updated_at,
         "used_at" => hold.used_at,
-        "said" => Map.take(hold.payload || %{}, ~w(answers edited))
+        "said" => said(hold.payload || %{}, words)
       }
     }
+  end
+
+  # What the owner answered, without what this machine made of it. A decision's result holds the
+  # choice and the note too, so `words` cuts all three alike.
+  defp said(payload, words) do
+    said = Map.take(payload, ~w(answers edited))
+
+    case payload do
+      %{"decision" => %{} = decision} ->
+        decision =
+          decision |> Map.take(~w(choice note own)) |> Map.new(fn {k, v} -> {k, words.(v)} end)
+
+        Map.put(said, "decision", decision)
+
+      _none ->
+        said
+    end
   end
 
   # Each waiting item carries what its object shows and the digest of it,

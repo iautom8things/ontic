@@ -586,7 +586,9 @@ defmodule Ontic.Fleet.Remote do
 
   defp put_settled(%Row{data: data} = row, %{"status" => status} = settled) do
     said =
-      if is_map(settled["said"]), do: Map.take(settled["said"], ~w(answers edited)), else: %{}
+      if is_map(settled["said"]),
+        do: Map.take(settled["said"], ~w(answers edited decision)),
+        else: %{}
 
     hold = %{
       data.hold
