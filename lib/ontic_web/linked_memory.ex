@@ -300,7 +300,7 @@ defmodule OnticWeb.LinkedMemory do
     params = Enum.reject(params, &(elem(&1, 1) in [nil, ""]))
     params = Enum.sort_by(params, &(elem(&1, 0) != :list))
 
-    with %{allowed_domains: domains} <- Shown.get(name),
+    with domains when is_list(domains) <- domains(name, project),
          {:ok, body} <- ask(name, project, params) do
       {:ok, %{rows: rows(body["rows"], domains), next: body["next"], about: word(body["about"])}}
     else
@@ -308,6 +308,9 @@ defmodule OnticWeb.LinkedMemory do
       {_gone, why} -> {:error, why}
     end
   end
+
+  defp domains(name, nil), do: with(%{allowed_domains: domains} <- Shown.get(name), do: domains)
+  defp domains(name, project), do: LinkedProjects.shown(name, project)
 
   defp ask(name, nil, params) do
     with {^name, nil} <- List.keyfind(machines(), name, 0),

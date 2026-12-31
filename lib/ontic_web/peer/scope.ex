@@ -1052,8 +1052,11 @@ defmodule OnticWeb.Peer.Scope do
   @spec session?(Plug.Conn.t() | reach(), String.t()) :: boolean()
   def session?(%Plug.Conn{} = conn, id), do: conn |> reach() |> session?(id)
 
-  def session?({:opened, only}, id),
-    do: session?(only, id) or only |> Shared.with_link() |> Shared.open?(:session, id)
+  def session?({:opened, only}, id) do
+    session?(only, id) or
+      (match?({:ok, _id}, Ecto.UUID.cast(id)) and
+         only |> Shared.with_link() |> Shared.open?(:session, id))
+  end
 
   def session?(only, id), do: only in [nil, id |> session() |> session_domain()]
 

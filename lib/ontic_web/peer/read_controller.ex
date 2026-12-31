@@ -406,7 +406,7 @@ defmodule OnticWeb.Peer.ReadController do
       "agents" => for(a <- agents, a["shared"] == true or keep.(a), do: bare(a)),
       # A machine Ontic cannot place learns of none, whatever it asks for.
       "put_away" => PutAway.counts(effective_domain_filter(focus, key_focus)),
-      "leads" => (key_focus |> leads_json() |> Enum.filter(keep)) ++ opened_leads(opened),
+      "leads" => (key_focus |> leads_json() |> Enum.filter(keep)) ++ opened_leads(opened, full?),
       "workers" => Enum.map(workers, &bare/1),
       # The list can be cut, and a start must not go to a machine that only looks free.
       "active_workers_count" => Enum.count(workers, &(&1["state"] in Machines.busy())),
@@ -722,8 +722,9 @@ defmodule OnticWeb.Peer.ReadController do
 
   ## What the owner opened to a link with one domain
 
-  # Its lead is named also when it has no row, as one that is settled.
-  defp opened_leads(opened) do
+  # Its lead is named also when it has no row, as one that is settled. `whole` tells the other
+  # machine that it gets all of the project.
+  defp opened_leads(opened, whole?) do
     for {_id, project} <- opened.projects, project.archived_at == nil do
       lead = Shared.lead(opened, project)
 
@@ -735,6 +736,7 @@ defmodule OnticWeb.Peer.ReadController do
         "rail_pinned" => project.rail_pinned,
         "lead" => lead && %{"slug" => lead.slug, "name" => lead.name}
       }
+      |> Map.merge(if(whole?, do: %{"whole" => true}, else: %{}))
     end
   end
 

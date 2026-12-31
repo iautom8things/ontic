@@ -8,7 +8,6 @@ defmodule OnticWeb.LinkedTruth do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Shown
   alias Ontic.{Ontology, Paths, Repo}
   alias Ontic.Ontology.{Fact, ImpactScan, Resolver}
   alias OnticWeb.Components.FactAuthorSheet
@@ -179,7 +178,7 @@ defmodule OnticWeb.LinkedTruth do
   def read(name, slug, date, changes?) do
     params = if date, do: [date: date, view: if(changes?, do: "changes", else: "past")], else: []
 
-    with %{allowed_domains: domains} <- Shown.get(name),
+    with domains when is_list(domains) <- LinkedProjects.shown(name, slug),
          {:ok, json} <- LinkedProjects.ask(name, slug, "truth", "map and changes", params) do
       {:ok,
        %{

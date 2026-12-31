@@ -645,6 +645,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     end
 
     test "reads a session of an opened project, which goes on from here alone", c do
+      assert call(:get, "/peer/v1/sessions/h-7").status == 404
       read = &call(:get, "/peer/v1/sessions/#{&1.id}")
       assert %{"way" => nil, "agent" => "larkspur-pm agent"} = json_response(read.(c.asker), 200)
       go_on = "/peer/v1/operator/sessions/#{c.asker.id}/continue"
@@ -1890,6 +1891,9 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       {:ok, _} = Projects.update(:owner, c.opened, %{description: "Beds and borders"})
       page = fn -> call(:get, "/peer/v1/projects/larkspur") |> json_response(200) end
       assert %{"whole" => true, "description" => "Beds and borders"} = page.()
+
+      leads = json_response(call(:get, "/peer/v1/snapshot", %{"shared" => "1"}), 200)["leads"]
+      assert %{"shared" => true, "whole" => true} = Enum.find(leads, &(&1["slug"] == "larkspur"))
 
       mine = fact!(c.opened)
 

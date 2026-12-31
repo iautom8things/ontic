@@ -74,6 +74,8 @@ defmodule OnticWeb.LinkedProjectFactsTest do
               _facts -> [row("The crane is red", "note")]
             end
 
+          rows = for row <- rows, do: %{row | "domain" => entry["domain"]}
+
           Req.Test.json(conn, %{"rows" => rows, "next" => nil})
 
         {"GET", @archived} ->
@@ -188,7 +190,11 @@ defmodule OnticWeb.LinkedProjectFactsTest do
 
   @tag spec: "ontic.access.req.shared_project"
   test "one that its machine shares as a whole has its facts, and no setting of it", c do
-    annex!(entry: %{"shared" => true, "whole" => true, "archived" => true})
+    # The link serves work alone.
+    entry = %{"shared" => true, "whole" => true, "archived" => true, "domain" => "personal"}
+    annex!(entry: entry)
+    decisions = open!(c.conn, @page <> "?tab=truth")
+    assert has_element?(decisions, "#linked-facts", "The gate opens at six")
     view = open!(c.conn, @page)
     assert has_element?(view, "#linked-facts", "The crane is red")
     assert has_element?(view, "#project-threads-archived")

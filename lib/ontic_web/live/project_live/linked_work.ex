@@ -36,7 +36,7 @@ defmodule OnticWeb.ProjectLive.LinkedWork do
     if connected?(socket) and LinkedProjects.whole?(project) do
       start_async(socket, :linked_work, fn ->
         # The Board has no watches or routines.
-        {LinkedProjects.read(name, slug), if(tab == "work", do: LinkedSchedules.read(name))}
+        {LinkedProjects.read(name, slug), if(tab == "work", do: schedules(name, project))}
       end)
     else
       socket
@@ -44,6 +44,12 @@ defmodule OnticWeb.ProjectLive.LinkedWork do
   end
 
   def read(socket), do: socket
+
+  # The list there goes by the link's domains, so it can lack those of a project shared as a whole.
+  defp schedules(name, %{"shared" => true}),
+    do: {:error, "Watches and routines of this project are on #{name}. Open them there."}
+
+  defp schedules(name, _project), do: LinkedSchedules.read(name)
 
   def answered(%{assigns: %{slug: slug, work: work}} = socket, {:ok, {found, schedules}}) do
     {found, why} = kept(found, work.found)

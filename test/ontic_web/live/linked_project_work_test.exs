@@ -281,6 +281,20 @@ defmodule OnticWeb.LinkedProjectWorkTest do
     refute_received {"GET", "/peer/v1/operator/schedules", _none}
   end
 
+  test "one shared as a whole says where its watches and routines are", c do
+    annex!(entry: %{"shared" => true, "whole" => true})
+    view = open!(c.conn, "work")
+
+    assert has_element?(
+             view,
+             "[id^=linked-silent]",
+             "Watches and routines of this project are on annex."
+           )
+
+    refute has_element?(view, "#project-guards")
+    refute_received {"GET", "/peer/v1/operator/schedules", _none}
+  end
+
   @tag spec: "ontic.web.project.req.linked_work"
   test "Undo on the page of a project here holds the ticket", c do
     {:ok, project} = Projects.create(:owner, %{name: "Lighthouse", domain: :work})
