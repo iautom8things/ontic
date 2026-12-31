@@ -272,7 +272,9 @@ defmodule OnticWeb.AboutSheetTest do
   test "a file that stays on its machine leads to the thread there",
        %{conn: conn, ctx: ctx, cwd: cwd} do
     ref = texts!(ctx, cwd)
-    about!(ref, &Ontic.Holds.About.names/1)
+    # As an older Ontic sends it over a link that sees the project only in part.
+    stays = %{"kind" => "gone", "name" => "plan.md", "why" => "it stays on its own machine"}
+    about!(ref, &List.replace_at(&1, 2, stays))
     card = annex!(ref)
     {:ok, view, _html} = live(conn, ~p"/")
 

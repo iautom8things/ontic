@@ -1898,15 +1898,22 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   # A file that one of those cards names and has no copy of. The link names the card and the place
-  # of the file on it, never a path.
+  # of the file on it, never a path, and hears none.
   def thread_hold_about(conn, %{"slug" => slug, "ref" => ref, "n" => n}) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do
+      only = Scope.one(conn)
+
       with true <- key_focus(conn) != :none,
-           %{} <- RemoteHolds.card(thread, ref, Scope.one(conn)),
            %Hold{} = hold <- Thread.hold(thread, ref),
+           true <-
+             if(opened?(conn),
+               do: Scope.opened_hold?(hold, only),
+               else: RemoteHolds.card(thread, ref, only) != nil
+             ),
            {n, ""} <- Integer.parse(n),
-           {:ok, item} <- About.open(hold, n) do
-        json(conn, %{"item" => item})
+           {:ok, item} <- About.open(hold, n, {:link, only}) do
+        if opened?(conn), do: ShownFiles.note_copy(item["id"], only)
+        json(conn, %{"item" => Map.delete(item, "path")})
       else
         {:error, words} -> reply(conn, 422, %{error: words})
         _none -> reply(conn, 410, %{error: "gone"})

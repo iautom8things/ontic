@@ -30,10 +30,18 @@ defmodule OnticWeb.Peer.ShownFiles do
     end
   end
 
+  @doc "Notes the copy `id` that the file of a card became when a link for `only` opened it."
+  @spec note_copy(String.t(), atom()) :: :ok
+  def note_copy(id, only), do: note([%{"type" => "shown", "shown" => [id]}], only)
+
+  @doc "Whether `id` was noted for a link for `only`."
+  @spec noted?(String.t(), atom()) :: boolean()
+  def noted?(id, only), do: :ets.member(@table, {only, id})
+
   @doc "Whether an agent showed the picture `id` in `thread`, in what a link for `only` reads of it."
   @spec shown?(Thread.t(), String.t(), atom()) :: boolean()
   def shown?(thread, id, only),
-    do: :ets.member(@table, {only, id}) or found?(thread, id, only, nil, @pages)
+    do: noted?(id, only) or found?(thread, id, only, nil, @pages)
 
   defp found?(_thread, _id, _only, _before, 0), do: false
 

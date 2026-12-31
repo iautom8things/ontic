@@ -24,11 +24,12 @@ defmodule Ontic.Holds.About do
   (`load/2`).
   """
 
-  alias Ontic.{Artifacts, Attachments, Parts, Repo}
+  alias Ontic.{Artifacts, Attachments, Parts, Paths, Repo}
   alias Ontic.Fleet.{Contents, Remote}
   alias Ontic.Holds.Hold
   alias Ontic.Messages.Files
   alias Ontic.Ops.Disk
+  alias Ontic.Projects.Shared
   alias Ontic.Sessions.Session
   alias Ontic.Tools.{Context, Thread}
 
@@ -64,12 +65,14 @@ defmodule Ontic.Holds.About do
   items and, for each one that could not be copied, its name and why.
   """
   @spec attach(map(), term(), timeout()) :: {[item()], [String.t()]}
-  def attach(session, given, wait_ms \\ @wait_ms) do
+  def attach(session, given, wait_ms \\ @wait_ms), do: attach(session, given, wait_ms, nil)
+
+  defp attach(session, given, wait_ms, only) do
     {names, over} = given |> List.wrap() |> Enum.map(&name/1) |> Enum.uniq() |> Enum.split(@max)
 
     results =
       Ontic.Holds.AboutTasks
-      |> Task.Supervisor.async_stream_nolink(names, &copy(session, &1),
+      |> Task.Supervisor.async_stream_nolink(names, &copy(session, &1, only),
         max_concurrency: @max,
         timeout: wait_ms,
         on_timeout: :kill_task
@@ -142,8 +145,14 @@ defmodule Ontic.Holds.About do
 
   @doc "Whether an item opens large: it has a copy, or its file may be there to copy (`open/3`)."
   @spec opens?(item()) :: boolean()
-  def opens?(%{"kind" => "gone", "path" => path} = item) when is_binary(path),
-    do: item["why"] in @passing and not Thread.secret_name?(path)
+  def opens?(%{"kind" => "gone"} = item) do
+    item["why"] in @passing and
+      case item do
+        %{"path" => path} when is_binary(path) -> not Thread.secret_name?(path)
+        # Its path stayed on the machine that asked (`opened/2`).
+        _none -> item["opens"] == true
+      end
+  end
 
   def opens?(item), do: is_binary(item["id"])
 
@@ -159,17 +168,25 @@ defmodule Ontic.Holds.About do
   @doc """
   Copies the file of the gone item `n` of `hold` now, by the rules of `attach/2`, and answers
   the item it became, or why not, in words. The hold stays as it is. The question of a linked
-  machine names it and the thread there, and that machine makes the copy.
+  machine names it and the thread there, and that machine makes the copy. For a link that serves
+  one domain it does so with `{:link, domain}`, which leaves out what lies in a project or a chat
+  that this link may not see (`Ontic.Projects.Shared.closed_path?/2`).
   """
-  @spec open(Hold.t(), non_neg_integer(), {String.t(), String.t() | nil} | nil) ::
+  @spec open(
+          Hold.t(),
+          non_neg_integer(),
+          {String.t(), String.t() | nil} | {:link, :work | :personal | nil} | nil
+        ) ::
           {:ok, item()} | {:error, String.t()}
   def open(hold, n, place \\ nil)
 
-  def open(hold, n, nil) do
+  def open(hold, n, nil), do: open(hold, n, {:link, nil})
+
+  def open(hold, n, {:link, only}) do
     with %{"kind" => "gone", "path" => path} = item <- Enum.at(items(hold), n),
          true <- opens?(item),
          %Session{} = session <- hold.session_id && Repo.get(Session, hold.session_id) do
-      case attach(session, [path]) do
+      case attach(session, [path], @wait_ms, only) do
         {[%{"kind" => "gone"} = still], _why} -> {:error, missing(still)}
         {[copied], _none} -> {:ok, copied}
       end
@@ -215,9 +232,11 @@ defmodule Ontic.Holds.About do
     for item <- items do
       path = item["path"]
 
-      if is_binary(path) and String.contains?(words, path),
-        do: item,
-        else: Map.delete(item, "path")
+      cond do
+        is_binary(path) and String.contains?(words, path) -> item
+        gone?(item) and opens?(item) -> item |> Map.delete("path") |> Map.put("opens", true)
+        true -> Map.delete(item, "path")
+      end
     end
   end
 
@@ -349,6 +368,7 @@ defmodule Ontic.Holds.About do
       why =~ ~r/\bMB\b|too (?:big|large)|over \d/ -> "it is too big"
       why =~ "could not check" -> @unchecked
       why =~ ~r/secrets|credentials/ -> "it can hold secrets"
+      why =~ "not shared with" -> "it lies in a project or a chat that this link does not share"
       why =~ "is personal" -> "it is personal, and this thread is for work"
       why =~ "showed no such" -> "this thread did not show it"
       why =~ ~r/not a text file|Choose a PNG/ -> "Ontic cannot show this kind of file"
@@ -372,7 +392,7 @@ defmodule Ontic.Holds.About do
     if why, do: Map.put(item, "why", why), else: item
   end
 
-  defp copy(_session, "http" <> _ = url) do
+  defp copy(_session, "http" <> _ = url, _only) do
     case URI.new(url) do
       {:ok, %URI{scheme: scheme, host: "" <> _} = uri} when scheme in ["http", "https"] ->
         {:ok, %{"kind" => "link", "url" => url, "name" => link_name(uri)}}
@@ -382,29 +402,48 @@ defmodule Ontic.Holds.About do
     end
   end
 
-  defp copy(session, name) do
+  defp copy(session, name, only) do
     cond do
       name =~ @part -> shown_part(session, name)
       name =~ @image -> shown_image(session, name)
-      true -> with {:ok, real} <- source(session, name), do: file(session, name, real)
+      true -> with {:ok, real} <- source(session, name, only), do: file(session, name, real)
     end
   end
 
   # Where the file really lies. The copy counts as the thread's own from then on, also for a
   # linked machine, so a work thread copies nothing personal, whatever link leads there.
-  defp source(session, name) do
-    scope = Context.read_scope(session)
-
+  defp source(session, name, only) do
     with path when is_binary(path) <- Thread.resolve(name, Thread.workdir(session)),
          {:ok, real} <- Disk.realpath(path),
-         false <- Files.personal?(path, scope) or Files.personal?(real, scope),
+         false <- only != nil and Enum.any?([path, real], &Shared.closed_path?(only, &1)),
+         :ok <- allowed(session, path, real),
          {:ok, _stat} <- Disk.stat(real) do
       {:ok, real}
     else
       nil -> {:error, "give an absolute path, since this session has no working folder."}
-      true -> {:error, "it is personal, and this session works in work."}
+      true -> {:error, "it is not shared with that machine."}
+      {:error, "" <> _ = why} -> {:error, why}
       {:error, :enoent} -> {:error, "no such file."}
       {:error, why} -> {:error, "it could not be read: #{Disk.format_error(why)}"}
+    end
+  end
+
+  # What came to this very thread is its own, also in a personal project on a work login.
+  defp allowed(session, path, real) do
+    scope = Context.read_scope(session)
+
+    if not own?(session, real) and
+         (Files.personal?(path, scope) or Files.personal?(real, scope)),
+       do: {:error, "it is personal, and this session works in work."},
+       else: :ok
+  end
+
+  defp own?(session, real) do
+    {domain, thread} = Attachments.scope(session)
+
+    case Disk.realpath(Paths.attachments_dir(domain, thread)) do
+      {:ok, dir} -> String.starts_with?(real, dir <> "/")
+      _none -> false
     end
   end
 

@@ -255,4 +255,91 @@ defmodule OnticWeb.Peer.SharedShownFilesTest do
     assert gone == %{"name" => "gone.md", "error" => "This can no longer be shown."}
     refute answer.body =~ c.dir
   end
+
+  # A question as an older Ontic wrote it down, which could not show these files.
+  defp old!(place, paths) do
+    hold!(place, for(path <- paths, do: %{"kind" => "gone", "name" => "old.md", "path" => path}))
+  end
+
+  defp hold!(place, about) do
+    row = %{
+      agent_id: place.session.agent_id,
+      session_id: place.session.id,
+      project_id: place.project.id,
+      turn: 1
+    }
+
+    {:ok, hold} =
+      Holds.open_decision_ask(row, %{
+        topic: "The beds",
+        question: "Right?",
+        options: [%{"label" => "Yes"}, %{"label" => "No"}],
+        about: about
+      })
+
+    hold
+  end
+
+  defp open(place, hold, n),
+    do: call(thread_path(place) <> "/holds/#{hold.ref}/about/#{n}")
+
+  # A folder that an agent of the closed project worked in, with a file.
+  defp private!(c) do
+    dir = Ontic.TestTmp.dir!("quillfeather")
+    file = Path.join(dir, "private.md")
+    File.write!(file, "# Private")
+    agent = Agents.get(c.closed.session.agent_id)
+    session!(agent, %{project_id: c.closed.project.id, domain: :personal, cwd: dir})
+    file
+  end
+
+  test "a file that an older card names opens over the link, without its path", c do
+    hold = old!(c.opened, [Path.join(c.dir, "beds.md")])
+    [item] = card(hold)["detail"]["hold"]["payload"]["about"]
+    assert About.opens?(item)
+    refute is_map_key(item, "path")
+
+    answer = open(c.opened, hold, 0)
+    assert answer.status == 200
+    refute answer.body =~ c.dir
+    assert %{"kind" => "markdown", "id" => id} = Jason.decode!(answer.body)["item"]
+    assert %{status: 200, body: "Roses\nBy the wall\n"} = file(id)
+
+    {:ok, _project} =
+      Projects.update_autonomy(:owner, c.opened.project, %{"linked_messages" => false})
+
+    assert file(id).status == 403
+    assert open(c.opened, hold, 0).status == 403
+  end
+
+  test "what lies in a closed project or a personal chat does not open that way", c do
+    private = private!(c)
+    link = Path.join(c.dir, "link.md")
+    File.ln_s!(private, link)
+    hold = old!(c.opened, [private, link, c.closed.shown.path])
+
+    for n <- 0..2 do
+      answer = open(c.opened, hold, n)
+      assert answer.status == 422
+
+      assert Jason.decode!(answer.body)["error"] =~
+               "cannot be shown here: it lies in a project or a chat that this link does not share."
+
+      refute answer.body =~ Path.dirname(private)
+    end
+
+    hold = old!(c.closed, [Path.join(c.dir, "beds.md")])
+    assert open(c.closed, hold, 0).status == 403
+    assert open(c.opened, hold, 0).status == 410
+  end
+
+  test "a file attached with a new question goes along wherever it lay", c do
+    {about, []} = About.attach(c.opened.session, [private!(c)])
+    hold = hold!(c.opened, about)
+
+    assert [%{"kind" => "markdown", "id" => id}] =
+             card(hold)["detail"]["hold"]["payload"]["about"]
+
+    assert %{status: 200, body: "# Private"} = file(id)
+  end
 end

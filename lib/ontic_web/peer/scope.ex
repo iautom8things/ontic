@@ -297,7 +297,7 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread_call} => :closed,
     {OperatorController, :thread_work} => :closed,
     {OperatorController, :thread_hold} => :closed,
-    {OperatorController, :thread_hold_about} => :closed,
+    {OperatorController, :thread_hold_about} => :messages,
     {OperatorController, :thread_turn} => :closed,
     {OperatorController, :thread_source} => :closed,
     {OperatorController, :thread_permission} => :closed,
@@ -585,7 +585,7 @@ defmodule OnticWeb.Peer.Scope do
     cond do
       file_domain(id) == domain -> :ok
       owners_files([id], domain) != [] -> :opened
-      asked_file?(id, domain) or shown_file?(id, domain) -> :opened
+      asked_file?(id, domain) or copied_file?(id, domain) or shown_file?(id, domain) -> :opened
       true -> false
     end
   end
@@ -1167,14 +1167,29 @@ defmodule OnticWeb.Peer.Scope do
       holds =
         Repo.all(from h in Hold, where: h.session_id in ^sessions and h.kind in ^@asked)
 
-      rows =
-        for %{payload: %{"about" => [_ | _] = about}} = hold <- holds,
-            Enum.any?(about, &(&1["id"] == id)),
-            do: decided_row(hold.ref, %{hold: hold})
-
-      opened_rows(rows, Shared.with_link(only)) != []
+      Enum.any?(holds, fn hold ->
+        Enum.any?(List.wrap(hold.payload["about"]), &(&1["id"] == id)) and
+          opened_hold?(hold, only)
+      end)
     else
       _no_file -> false
+    end
+  end
+
+  @doc "Whether a link for `only` may read `hold`, waiting or settled, by `opened_rows/2`."
+  @spec opened_hold?(Hold.t(), domain()) :: boolean()
+  def opened_hold?(hold, only),
+    do: opened_rows([decided_row(hold.ref, %{hold: hold})], Shared.with_link(only)) != []
+
+  # Whether it is the copy that a card's file became when such a link opened it, while what asked
+  # is still open.
+  defp copied_file?(id, only) do
+    with true <- ShownFiles.noted?(id, only),
+         {login, scope} when scope != nil <- file_scope(id) do
+      shared = Shared.with_link(only)
+      Enum.any?([scope | file_sessions(login, scope)], &Shared.open?(shared, :session, &1))
+    else
+      _no_copy -> false
     end
   end
 

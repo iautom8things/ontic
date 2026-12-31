@@ -234,6 +234,11 @@ defmodule Ontic.Holds.AboutTest do
     for item <- items,
         do: assert(item["why"] == "it is personal, and this thread is for work")
 
+    # What came to this very thread is its own.
+    File.write!(temp, "# Mine")
+    {:ok, mine} = Attachments.put_file(Attachments.scope(session), temp, "mine.md")
+    assert {[%{"kind" => "markdown"}], []} = About.attach(session, [mine.path])
+
     # Nor when an older card's file is opened later, here or for a linked machine.
     old = for path <- given, do: %{"kind" => "gone", "name" => "a.md", "path" => path}
     hold = %Holds.Hold{session_id: session.id, payload: %{"about" => old}}
@@ -280,9 +285,10 @@ defmodule Ontic.Holds.AboutTest do
     assert {:ok, %{text: "# Plan"}} = About.load(item, nil)
     for n <- [1, 2, 3], do: assert({:error, _words} = About.open(hold, n))
 
-    # Over a link that sees the project only in part, it does not open.
-    [kept | _] = About.names([old])
-    assert About.stays?(kept) and not About.opens?(kept)
+    # Over a link that sees the project only in part it opens too, and its path stays here.
+    assert [open, closed] = About.opened([old, known], "")
+    refute is_map_key(open, "path") or is_map_key(closed, "path")
+    assert About.opens?(open) and not About.opens?(closed)
   end
 
   @tag spec: "ontic.attention.question_shows"
