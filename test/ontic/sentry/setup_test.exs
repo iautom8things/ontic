@@ -256,6 +256,15 @@ defmodule Ontic.Sentry.SetupTest do
     end
 
     @tag spec: "ontic.sentry.setup"
+    test "names the machine that keeps the login now", c do
+      Repo.update!(Ecto.Changeset.change(c.source, home: "ridge"))
+      assert {:error, "ridge keeps this login now" <> _} = watch(c)
+      assert Repo.all(Link) == []
+      Repo.update!(Ecto.Changeset.change(Repo.reload!(c.source), home: ""))
+      assert {:ok, _link} = watch(c)
+    end
+
+    @tag spec: "ontic.sentry.setup"
     test "says who watches the place, whatever login and board that machine has", c do
       {:ok, _} = ridge(c)
       assert {:error, "checkout-api is watched on ridge already."} = watch(c)
