@@ -11,6 +11,10 @@ defmodule OnticWeb.BwWorkbench do
   button. Every event targets this component. A closed ticket's body loads
   in `start_async/3`, and a reply for a ticket no longer open is dropped.
 
+  With `there` it asks linked machines too, when it opens and when the scope
+  or the search changes (`OnticWeb.BwWorkbench.There`). Their rows stand
+  among the ones here, and a ticket there is read when it opens.
+
   The parent passes `boards`, `refs` (ids seen on screen) and a new `tick`
   when tickets change. `send_update/2` with `escape: true` closes the
   detail first, then asks the drawer to close.
@@ -21,6 +25,8 @@ defmodule OnticWeb.BwWorkbench do
 
   alias Ontic.Bw
   alias Ontic.Bw.{Store, Workbench}
+  alias Ontic.Fleet.Tickets
+  alias OnticWeb.BwWorkbench.There
   alias OnticWeb.{Glyphs, TicketComponents}
 
   @page 50
@@ -50,7 +56,10 @@ defmodule OnticWeb.BwWorkbench do
        on_screen: [],
        boards: [],
        tick: 0,
-       ctx: nil
+       ctx: nil,
+       there: nil,
+       linked: nil,
+       picked?: false
      )
      |> stream_configure(:rows, dom_id: & &1.dom_id)
      |> stream(:rows, [])}
@@ -69,14 +78,16 @@ defmodule OnticWeb.BwWorkbench do
   def update(assigns, socket) do
     prefix = prefix(assigns[:mode] || socket.assigns[:mode])
     refs = assigns[:refs] || socket.assigns.refs
+    ask? = Map.get(assigns, :there) != socket.assigns.there or refs != socket.assigns.refs
     socket = assign(socket, Map.drop(assigns, [:refs]))
     socket = assign(socket, prefix: prefix, mode: assigns[:mode] || socket.assigns[:mode])
 
     socket =
       if refs != socket.assigns.refs or socket.assigns.view == nil,
-        do: assign(socket, refs: refs, view: nil),
+        do: assign(socket, refs: refs, view: nil, picked?: false),
         else: socket
 
+    socket = if ask?, do: socket |> assign(linked: nil) |> ask_there(), else: socket
     {:ok, recompute(socket)}
   end
 
@@ -94,12 +105,19 @@ defmodule OnticWeb.BwWorkbench do
     view = Enum.find(Workbench.views(), &(Atom.to_string(&1) == view)) || :recent
 
     {:noreply,
-     socket |> assign(view: view, limit: @page) |> put_filter("sort", nil) |> recompute()}
+     socket
+     |> assign(view: view, picked?: true, limit: @page)
+     |> put_filter("sort", nil)
+     |> recompute()}
   end
 
   def handle_event("bww-window", %{"window" => window}, socket) do
     window = if window in Workbench.windows(), do: window, else: "24h"
-    {:noreply, socket |> assign(window: window, view: :recent, limit: @page) |> recompute()}
+
+    {:noreply,
+     socket
+     |> assign(window: window, view: :recent, picked?: true, limit: @page)
+     |> recompute()}
   end
 
   def handle_event("bww-filter", %{"bww" => params}, socket) do
@@ -108,11 +126,13 @@ defmodule OnticWeb.BwWorkbench do
       |> Map.take(@filter_keys)
       |> Map.reject(fn {_key, value} -> value in [nil, ""] end)
 
-    {:noreply, socket |> assign(filters: filters, limit: @page) |> recompute()}
+    searched? = filters["q"] != socket.assigns.filters["q"]
+    socket = assign(socket, filters: filters, limit: @page)
+    {:noreply, if(searched?, do: ask_there(socket), else: socket) |> recompute()}
   end
 
   def handle_event("bww-clear", _params, socket),
-    do: {:noreply, socket |> assign(filters: %{}, limit: @page) |> recompute()}
+    do: {:noreply, socket |> assign(filters: %{}, limit: @page) |> ask_there() |> recompute()}
 
   def handle_event("bww-more", _params, socket),
     do: {:noreply, socket |> update(:limit, &(&1 + @page)) |> recompute()}
@@ -138,7 +158,7 @@ defmodule OnticWeb.BwWorkbench do
           |> Enum.find(&(TicketComponents.ticket_key(board.slug, &1["id"]) == key))
 
         ticket && TicketComponents.ticket_ctx(board, ticket, dom, params)
-      end)
+      end) || linked_ctx(socket.assigns.linked, key, dom, params)
 
     {:noreply, assign(socket, :ctx, ctx)}
   end
@@ -176,11 +196,104 @@ defmodule OnticWeb.BwWorkbench do
 
   def handle_async(:bw_body, _exit, socket), do: {:noreply, socket}
 
+  def handle_async(:there, answer, socket) do
+    linked =
+      case answer do
+        {:ok, found} -> found
+        {:exit, _why} -> %{There.none() | notes: ["Ontic could not read the linked boards."]}
+      end
+
+    # The first answer may hold what the page names, which goes before the other views.
+    view = if socket.assigns.linked || socket.assigns.picked?, do: socket.assigns.view
+    {:noreply, socket |> assign(linked: linked, view: view) |> recompute()}
+  end
+
+  def handle_async(:ticket_there, {:ok, {key, answer}}, socket) do
+    case {socket.assigns.detail, answer} do
+      {%{key: ^key} = detail, {:ok, %{} = found}} ->
+        found = found |> Map.take([:ticket, :blockers, :titles]) |> Map.put(:body, :loaded)
+        {:noreply, assign(socket, detail: Map.merge(detail, found))}
+
+      {%{key: ^key} = detail, {:ok, nil}} ->
+        why = "#{detail.board.machine} has no such ticket any more."
+        {:noreply, assign(socket, detail: %{detail | body: {:unread, why}})}
+
+      {%{key: ^key} = detail, {:error, why}} ->
+        {:noreply, assign(socket, detail: %{detail | body: {:unread, why}})}
+
+      _stale ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_async(:ticket_there, _exit, socket) do
+    case socket.assigns.detail do
+      %{body: :loading, board: %{machine: name}} = detail ->
+        {:noreply,
+         assign(socket, detail: %{detail | body: {:unread, Tickets.words(name, :late)}})}
+
+      _other ->
+        {:noreply, socket}
+    end
+  end
+
   ## State
+
+  # A new question ends the one before.
+  defp ask_there(%{assigns: %{there: nil}} = socket), do: socket
+
+  defp ask_there(%{assigns: %{there: there, refs: refs, filters: filters}} = socket) do
+    if connected?(socket),
+      do:
+        socket
+        |> cancel_async(:there)
+        |> start_async(:there, fn -> There.read(there, refs, filters["q"]) end),
+      else: socket
+  end
 
   defp board_for(socket, slug) do
     Enum.find(socket.assigns.boards, &(&1.slug == slug)) ||
-      Enum.find(Store.boards(), &(&1.slug == slug))
+      Enum.find(Store.boards(), &(&1.slug == slug)) ||
+      Enum.find_value(linked_rows(socket.assigns.linked), &(&1.board.slug == slug && &1.board))
+  end
+
+  defp linked_rows(nil), do: []
+  defp linked_rows(linked), do: linked.rows ++ linked.others
+
+  defp linked_ctx(linked, key, dom, params) do
+    Enum.find_value(linked_rows(linked), fn %{board: board, ticket: ticket} ->
+      if TicketComponents.ticket_key(board.slug, ticket["id"]) == key,
+        do: TicketComponents.ticket_ctx(board, ticket, dom, params)
+    end)
+  end
+
+  defp select(socket, %{machine: name, slug: slug} = board, id) do
+    key = {slug, id}
+
+    row =
+      Enum.find(linked_rows(socket.assigns.linked), &(&1.key == key)) ||
+        %{ticket: %{"id" => id, "labels" => []}, blockers: []}
+
+    socket
+    |> assign(
+      selected: key,
+      detail: %{
+        key: key,
+        board: board,
+        ticket: row.ticket,
+        blockers: row.blockers,
+        titles: %{},
+        body: :loading
+      }
+    )
+    |> start_async(:ticket_there, fn ->
+      {^name, there} = Tickets.split(slug)
+
+      case Enum.find(Tickets.machines(), &(&1.name == name)) do
+        nil -> {key, {:error, Tickets.words(name, :offline)}}
+        machine -> {key, Tickets.get(machine, there, id)}
+      end
+    end)
   end
 
   defp select(socket, board, id) do
@@ -219,9 +332,15 @@ defmodule OnticWeb.BwWorkbench do
   defp put_filter(socket, key, value), do: update(socket, :filters, &Map.put(&1, key, value))
 
   defp recompute(socket) do
-    %{boards: boards, refs: refs, filters: filters} = socket.assigns
-    snapshot = Workbench.snapshot(boards)
-    on_screen = Workbench.resolve_refs(refs, boards)
+    %{boards: here, refs: refs, filters: filters, there: there} = socket.assigns
+    linked = socket.assigns.linked || There.none()
+    boards = here ++ linked.boards
+    snapshot = Workbench.snapshot(here)
+    # A ticket of two machines shows once, as the one here.
+    held = MapSet.new(snapshot.rows, & &1.ticket["id"])
+    far = Enum.reject(linked.rows, &(&1.ticket["id"] in held))
+    snapshot = %{snapshot | rows: snapshot.rows ++ far}
+    on_screen = on_screen(refs, Workbench.resolve_refs(refs, here), linked, there[:machine])
 
     view =
       case socket.assigns.view do
@@ -258,7 +377,7 @@ defmodule OnticWeb.BwWorkbench do
 
     prefix = socket.assigns.prefix
     shown = Enum.take(result.rows, socket.assigns.limit)
-    cards = Enum.map(shown, &card(&1, prefix, socket))
+    cards = Enum.map(shown, &card(&1, prefix, boards, socket))
 
     socket
     |> assign(
@@ -269,7 +388,9 @@ defmodule OnticWeb.BwWorkbench do
       total: result.total,
       empty?: shown == [],
       more?: result.total > length(shown),
-      warming?: snapshot.warming?,
+      warming?: snapshot.warming? or asking?(socket.assigns),
+      notes: linked.notes,
+      all_boards: boards,
       failures: snapshot.failures,
       source?: filter_boards != [],
       board_options: board_options(socket, filter_boards, filters["board"]),
@@ -278,6 +399,17 @@ defmodule OnticWeb.BwWorkbench do
       detail: refresh_detail(socket.assigns.detail)
     )
     |> stream(:rows, cards, reset: true)
+  end
+
+  defp asking?(%{there: there, linked: linked}), do: there != nil and linked == nil
+
+  # On a page of a linked machine its tickets go first, elsewhere the ones here.
+  defp on_screen(refs, here, linked, machine) do
+    far = linked_rows(linked)
+    {own, other} = Enum.split_with(far, &(&1.board.machine == machine))
+    by_id = &Map.new(&1, fn row -> {row.ticket["id"], row} end)
+    rows = by_id.(other) |> Map.merge(by_id.(here)) |> Map.merge(by_id.(own))
+    for ref <- Enum.uniq(refs), row = rows[ref], do: row
   end
 
   defp board_options(socket, boards, selected) do
@@ -313,7 +445,7 @@ defmodule OnticWeb.BwWorkbench do
   defp merge_row(ticket, row),
     do: Map.merge(ticket, Map.drop(row, ~w(description comments body_loaded?)))
 
-  defp card(row, prefix, socket) do
+  defp card(row, prefix, boards, socket) do
     %{board: board, ticket: ticket} = row
     key = TicketComponents.ticket_key(board.slug, ticket["id"])
 
@@ -321,10 +453,10 @@ defmodule OnticWeb.BwWorkbench do
       dom_id: prefix <> "card-" <> key,
       key: key,
       ticket: Map.take(ticket, ~w(id title status type priority labels blocked_by)),
-      board: Map.take(board, [:slug, :name, :domain]),
+      board: Map.take(board, [:slug, :name, :domain, :lead]),
       blockers: row.blockers,
       current?: socket.assigns.selected == row.key,
-      show_board: not match?([%{path: path}] when path == board.path, socket.assigns.boards),
+      show_board: not match?([%{path: path}] when path == board.path, boards),
       click:
         JS.push("bww-select",
           value: %{board: board.slug, id: ticket["id"]},
@@ -358,7 +490,7 @@ defmodule OnticWeb.BwWorkbench do
         mode={@mode}
       />
       <nav
-        :if={@listing? and @boards != []}
+        :if={@listing? and @all_boards != []}
         id={@prefix <> "views"}
         aria-label="Ticket views"
         class={[
@@ -383,7 +515,7 @@ defmodule OnticWeb.BwWorkbench do
         </.button>
       </nav>
       <.segmented
-        :if={@listing? and @boards != [] and @view == :recent}
+        :if={@listing? and @all_boards != [] and @view == :recent}
         id={@prefix <> "window"}
         label="Changed within"
         name="window"
@@ -400,6 +532,7 @@ defmodule OnticWeb.BwWorkbench do
         form={@form}
         source={@source?}
         search="Search tickets"
+        pause={if(@there, do: 400, else: 150)}
         clear={JS.push("bww-clear", target: @myself)}
         phx-change="bww-filter"
         phx-submit="bww-filter"
@@ -461,6 +594,15 @@ defmodule OnticWeb.BwWorkbench do
           <.button size="sm" phx-click="bww-retry" phx-target={@myself}>Retry</.button>
         </:retry>
       </.failure>
+      <p
+        :for={note <- @notes}
+        :if={@listing?}
+        role="status"
+        class="text-body-sm text-graphite wrap-anywhere"
+        data-there-note
+      >
+        {note}
+      </p>
       <div
         :if={@listing?}
         class={["min-w-0", @mode == :project && "panel:flex panel:items-start panel:gap-6"]}
@@ -475,7 +617,7 @@ defmodule OnticWeb.BwWorkbench do
             <.spinner /> Loading tickets
           </p>
           <.empty
-            :if={@empty? and not @warming?}
+            :if={@empty? and not @warming? and (@source? or @notes == [])}
             prefix={@prefix}
             view={@view}
             window={@window}
@@ -655,8 +797,8 @@ defmodule OnticWeb.BwWorkbench do
       assign(assigns,
         board: board,
         ticket: ticket,
-        blockers: Workbench.unresolved_blockers(board.path, ticket),
-        related: related(board, ticket),
+        blockers: assigns.detail[:blockers] || Workbench.unresolved_blockers(board.path, ticket),
+        related: related(assigns.detail),
         comments: Enum.take(ticket["comments"] || [], -20)
       )
 
@@ -685,6 +827,7 @@ defmodule OnticWeb.BwWorkbench do
       />
       <div class="flex flex-wrap items-center gap-2">
         <.button
+          :if={@board[:way] in [nil, :direct]}
           id={@prefix <> "start-worker"}
           size="sm"
           navigate={~p"/workers?#{%{start: "worker", ticket: @ticket["id"], board: @board.slug}}"}
@@ -702,6 +845,9 @@ defmodule OnticWeb.BwWorkbench do
       </div>
       <p :if={@detail.body == :loading} role="status" class="flex items-center gap-2 text-graphite">
         <.spinner /> Loading the description
+      </p>
+      <p :if={match?({:unread, _why}, @detail.body)} role="status" class="text-graphite">
+        {elem(@detail.body, 1)}
       </p>
       <p :if={@detail.body == :failed} class="text-graphite">
         Could not load this closed ticket's description. Open the full ticket to try again.
@@ -724,7 +870,7 @@ defmodule OnticWeb.BwWorkbench do
               <span class="min-w-0 flex-1 wrap-anywhere text-body-sm text-ink">
                 {if(related, do: TicketComponents.ticket_title(related), else: id)}
               </span>
-              <span :if={related} class="shrink-0">
+              <span :if={related["status"]} class="shrink-0">
                 <TicketComponents.status_lamp status={related["status"]} />
               </span>
               <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
@@ -751,14 +897,21 @@ defmodule OnticWeb.BwWorkbench do
     """
   end
 
-  defp related(board, ticket) do
+  # A linked machine sends the titles alone.
+  defp related(%{board: board, ticket: ticket} = detail) do
+    read =
+      case detail do
+        %{titles: titles} -> &(titles[&1] && %{"title" => titles[&1]})
+        _here -> &Store.get_summary(board.path, &1)
+      end
+
     [
       {"Blocked by", Workbench.blocker_ids(ticket)},
       {"Blocks", ticket["blocks"] || []},
       {"Subtasks", ticket["children"] || []}
     ]
     |> Enum.map(fn {title, ids} ->
-      {title, for(id <- Enum.uniq(ids), do: {id, Store.get_summary(board.path, id)})}
+      {title, for(id <- Enum.uniq(ids), do: {id, read.(id)})}
     end)
   end
 
