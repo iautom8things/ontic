@@ -378,14 +378,19 @@ defmodule OnticWeb.Live.Shell do
     do: Enum.flat_map(windows, & &1.profiles)
 
   def remap_usage(socket, pair, domain) do
+    tell_usage(pair, domain)
+    update_usage_domain(socket, pair, domain)
+  end
+
+  @doc "Tells the other open pages that the login `pair` counts for `domain` now."
+  @spec tell_usage({atom(), String.t()}, Ontic.Domains.domain()) :: :ok
+  def tell_usage(pair, domain) do
     Phoenix.PubSub.broadcast_from(
       Ontic.PubSub,
       self(),
       DomainFocus.topic(),
       {:usage_domain, pair, domain}
     )
-
-    update_usage_domain(socket, pair, domain)
   end
 
   defp update_usage_domain(socket, pair, domain) do

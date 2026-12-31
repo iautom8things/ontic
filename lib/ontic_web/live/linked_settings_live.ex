@@ -2,8 +2,7 @@ defmodule OnticWeb.LinkedSettingsLive do
   @moduledoc """
   /instances/:instance/settings: the settings of a linked machine
   (ontic.web.shell.req.linked_settings). It shows what `OnticWeb.LinkedSettings.read/1` answers and
-  sends each change there, once. What belongs to this browser or is told and not changed over a
-  link, such as the domain of a login, has its place on that machine.
+  sends each change there, once. What belongs to this browser has its place on that machine.
   """
   use OnticWeb, :live_view
 
@@ -29,6 +28,7 @@ defmodule OnticWeb.LinkedSettingsLive do
          why: nil,
          busy?: false,
          note: nil,
+         mark: nil,
          model: nil,
          images: nil,
          typed: %{},
@@ -158,6 +158,29 @@ defmodule OnticWeb.LinkedSettingsLive do
       when word in ["on", "off"] do
     login = login(socket, params)
     {:noreply, change(socket, login, login && named(login, %{set: "login", on: word == "on"}))}
+  end
+
+  # It asks once, since it changes what the open sessions on the login may read.
+  def handle_event("ask-mark", %{"domain" => domain} = params, socket)
+      when domain in ["work", "personal"] do
+    login = login(socket, params)
+    domain = String.to_existing_atom(domain)
+
+    {:noreply,
+     assign(socket,
+       mark:
+         if(login && login.domain != domain,
+           do: %{key: key(login), domain: domain, seen: login.seen, running: login.running}
+         )
+     )}
+  end
+
+  def handle_event("cancel-mark", _params, socket), do: {:noreply, assign(socket, mark: nil)}
+
+  def handle_event("save-mark", _params, %{assigns: %{mark: %{} = mark}} = socket) do
+    {harness, profile} = mark.key
+    params = %{set: "mark", harness: harness, profile: profile, domain: mark.domain}
+    {:noreply, socket |> change(mark, params) |> assign(mark: nil)}
   end
 
   def handle_event("edit-note", params, socket) do
@@ -317,8 +340,17 @@ defmodule OnticWeb.LinkedSettingsLive do
                   program={program}
                   logins={Enum.filter(@settings.logins, &(&1.harness == program.harness))}
                   machine={@machine}
+                  marks?={@settings.marks? == true}
                   note={@note}
+                  mark={@mark}
                 />
+                <p
+                  :if={@settings.marks? == nil}
+                  id="linked-marks-older"
+                  class="text-meta text-graphite"
+                >
+                  Update Ontic on {@machine} to change from here whether a login is for work or personal.
+                </p>
               </.settings_section>
               <.settings_section id="model-h" title="Ontic's model">
                 <:help>Names new threads and describes projects.</:help>
@@ -377,7 +409,9 @@ defmodule OnticWeb.LinkedSettingsLive do
   attr :program, :map, required: true
   attr :logins, :list, required: true
   attr :machine, :string, required: true
+  attr :marks?, :boolean, required: true
   attr :note, :any, required: true
+  attr :mark, :any, required: true
 
   defp program(assigns) do
     ~H"""
@@ -403,7 +437,9 @@ defmodule OnticWeb.LinkedSettingsLive do
         <.login_row
           :for={login <- @logins}
           login={login}
+          marks?={@marks?}
           note={if @note[:key] == {login.harness, login.profile}, do: @note}
+          mark={if @mark[:key] == {login.harness, login.profile}, do: @mark}
         />
       </ul>
     </article>
@@ -411,7 +447,9 @@ defmodule OnticWeb.LinkedSettingsLive do
   end
 
   attr :login, :map, required: true
+  attr :marks?, :boolean, required: true, doc: "whether work or personal can be changed from here"
   attr :note, :map, required: true, doc: "what they write as its note, nil while they do not"
+  attr :mark, :map, required: true, doc: "the domain they picked, until they say yes, or nil"
 
   defp login_row(assigns) do
     %{login: login} = assigns
@@ -428,7 +466,7 @@ defmodule OnticWeb.LinkedSettingsLive do
         <div class="grid min-w-0 flex-1 gap-0.5">
           <p class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm">
             <span class="min-w-0 font-semibold wrap-anywhere text-ink">{@name}</span>
-            <.domain_tag domain={@login.domain} />
+            <.domain_tag :if={!@marks?} domain={@login.domain} />
           </p>
           <p
             :if={@login.signed_in? == false or @login.account}
@@ -437,6 +475,18 @@ defmodule OnticWeb.LinkedSettingsLive do
             {if @login.signed_in? == false, do: "Not signed in", else: "Profile #{@login.profile}"}
           </p>
         </div>
+        <.segmented
+          :if={@marks?}
+          id={@id <> "-domain"}
+          label={"Domain for " <> @name}
+          name="domain"
+          value={@login.domain}
+          on_pick="ask-mark"
+          phx-value-harness={@login.harness}
+          phx-value-profile={@login.profile}
+          options={[%{value: :personal, label: "Personal"}, %{value: :work, label: "Work"}]}
+          size="sm"
+        />
         <.segmented
           id={@id <> "-switch"}
           label={"Use " <> @name}
@@ -448,6 +498,21 @@ defmodule OnticWeb.LinkedSettingsLive do
           options={[%{value: "off", label: "Off"}, %{value: "on", label: "On"}]}
           size="sm"
         />
+      </div>
+      <div :if={@mark} id={@id <> "-ask"} role="group" aria-label="Confirm" class="grid gap-2">
+        <p class="text-body-sm text-pretty text-ink-2">{mark_words(@mark, @name)}</p>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <.button intent={:tertiary} size="sm" phx-click="cancel-mark">Cancel</.button>
+          <.button
+            id={@id <> "-mark"}
+            intent={:primary}
+            size="sm"
+            phx-click="save-mark"
+            phx-mounted={JS.focus()}
+          >
+            Use for {@mark.domain}
+          </.button>
+        </div>
       </div>
       <div :if={!@note} class="flex min-w-0 flex-wrap items-center gap-x-2">
         <p :if={@login.note} id={@id <> "-note"} class="min-w-0 text-meta wrap-anywhere text-ink-2">
@@ -504,6 +569,24 @@ defmodule OnticWeb.LinkedSettingsLive do
       </.form>
     </li>
     """
+  end
+
+  # What the change does to the open sessions, and how far it goes.
+  defp mark_words(%{domain: domain, running: running}, name) do
+    sessions =
+      case running do
+        0 -> "No session is open on it."
+        1 -> "1 session is open on it and goes on."
+        n -> "#{n} sessions are open on it and go on."
+      end
+
+    reads =
+      if domain == :work,
+        do:
+          "From then on, sessions on it read work alone, but keep what they have read. An agent with no project still reads both.",
+        else: "From then on, sessions on it read personal things too."
+
+    "#{sessions} #{reads} The mark belongs to the account #{name}, so it changes on every linked machine that is signed in to it."
   end
 
   attr :part, :map, required: true

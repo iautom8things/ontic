@@ -60,6 +60,19 @@ defmodule Ontic.Domains.AccountMarks do
     for {key, %{by_owner: true} = mark} <- stored(keys), into: %{}, do: {key, mark}
   end
 
+  @doc """
+  The owner marks `login` as `domain`: its account takes the mark with all its profiles here, and
+  an agent on a login that is not here moves (`Ontic.Agents.ProfileMoves`).
+  """
+  @spec mark(Domains.profile(), Domains.domain()) :: {:ok, ProfileDomain.t()} | {:error, term()}
+  def mark(login, domain) do
+    with {:ok, _row} = marked <- Domains.set_profile_domain(:owner, login, domain) do
+      sync()
+      Agents.ProfileMoves.run()
+      marked
+    end
+  end
+
   @doc "Gives each account signed in here its best mark, and its profiles that mark."
   @spec sync() :: :ok
   def sync do

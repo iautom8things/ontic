@@ -76,6 +76,8 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
        fn -> profile("home")[:disabled] == true end},
       {Map.merge(login, %{"set" => "note", "note" => "For the weekend"}), of_login,
        fn -> profile("home")[:note] == "For the weekend" end},
+      {Map.merge(login, %{"set" => "mark", "domain" => "work"}), of_login,
+       fn -> profile("home")[:domain] == :work end},
       {%{"set" => "model", "harness" => "claude", "profile" => "acme", "model" => "haiku"},
        settings["model"]["seen"],
        fn -> match?(%{profile: "acme", saved?: true}, House.pick()) end},
@@ -106,7 +108,7 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
   defp snapshot(link), do: ReadController.build_snapshot(DateTime.utc_now(), :all, link)
 
   test "each switch does what it says, and refuses a page that saw another value" do
-    for index <- 0..6 do
+    for index <- 0..7 do
       {params, seen, done?} = settings() |> taps() |> Enum.at(index)
       refute done?.(), params["set"]
 
@@ -147,6 +149,49 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
 
     for link <- [:work, :personal, :none],
         do: assert(%{"capabilities" => %{"settings" => false}} = snapshot(link))
+  end
+
+  test "a login's mark goes with its account, and says how many sessions are open on it" do
+    for status <- [:idle, :running, :ended] do
+      Ontic.ToolsHelpers.session!(Ontic.Agents.get("plain"), %{
+        harness: :claude,
+        profile: "home",
+        domain: :personal,
+        status: status
+      })
+    end
+
+    home = %{"harness" => "claude", "profile" => "home"}
+    assert %{"marks" => true, "logins" => logins} = settings()
+    assert %{"running" => 2, "domain" => "personal", "seen" => seen} = row(logins, home)
+    assert %{"running" => 0} = row(logins, %{"harness" => "codex", "profile" => "home"})
+
+    tap = Map.merge(home, %{"set" => "mark", "domain" => "work", "seen" => seen})
+    assert %{"logins" => logins} = :post |> ask(tap) |> json_response(200)
+    assert %{"running" => 2, "domain" => "work"} = row(logins, home)
+    assert %{"domain" => "personal"} = row(logins, %{"harness" => "codex", "profile" => "home"})
+  end
+
+  test "a link for one domain marks no login, also where it changes the other settings" do
+    config = Ontic.Env.get(Ontic.Instances.Config, [])
+    Ontic.TestEnv.put(Ontic.Instances.Config, Keyword.put(config, :domains, [:work]))
+    login = %{"harness" => "claude", "profile" => "acme"}
+
+    for only <- [:work, nil] do
+      assert %{"marks" => false, "logins" => logins} = OnticWeb.LinkedSettings.answer(only)
+
+      tap =
+        Map.merge(login, %{
+          "set" => "mark",
+          "domain" => "personal",
+          "seen" =>
+            Enum.find(logins, &(&1["harness"] == :claude and &1["profile"] == "acme"))["seen"]
+        })
+
+      assert {:error, "That is changed on " <> _} = OnticWeb.LinkedSettings.run(tap, only)
+    end
+
+    assert profile("acme")[:domain] == :work
   end
 
   test "a change stands in the history as the owner's" do
