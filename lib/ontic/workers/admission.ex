@@ -91,7 +91,7 @@ defmodule Ontic.Workers.Admission do
 
   @doc """
   Why a start with a `:place` would have to wait here, or nil. `queue?` says
-  whether it would queue. `:work` "light" needs a free place and nothing more,
+  whether it would queue. `:work` "light" needs a free place and a disk that is not low,
   since it mostly waits for a model. Call it under the workers lock.
   """
   @spec busy(keyword() | map(), boolean()) :: String.t() | nil
@@ -101,6 +101,7 @@ defmodule Ontic.Workers.Admission do
       queue? -> "#{Instances.name()} has no free place for a worker."
       Ops.Quiet.draining?() -> "#{Instances.name()} waits to restart for an update."
       setups() >= @setups -> "#{Instances.name()} is still setting up #{@setups} workers."
+      low_disks() != [] -> "A disk of #{Instances.name()} is almost full."
       opts[:work] == "light" -> nil
       short = short(capacity()) -> "#{Instances.name()} is short of #{short}."
       true -> nil
@@ -108,6 +109,12 @@ defmodule Ontic.Workers.Admission do
   end
 
   defp setups, do: Repo.one(from w in Worker, where: w.status == :starting, select: count(w.id))
+
+  # The disks of Ontic and its database too, while `short/1` knows that of the worktrees.
+  defp low_disks do
+    read = Ontic.Env.get(__MODULE__, [])[:low_disks] || (&Ops.DiskWatch.low/0)
+    read.()
+  end
 
   defp capacity do
     read = Ontic.Env.get(__MODULE__, [])[:capacity] || (&Ops.Capacity.current/0)

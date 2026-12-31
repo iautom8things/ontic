@@ -26,7 +26,7 @@ The load average alone cannot decide this. Some systems count threads that only 
 
 **The kind of work counts.** A worker that builds or tests is heavy work. It moves by itself only to a machine with clearly more effective capacity, and with enough memory and disk. A question, a review or a judge mostly waits for a model. For such light work a free place and a usable account are enough, so a small machine is fine.
 
-**Effective capacity is free cores times the measured speed of a core.** The owner can set it by hand, and that wins. A machine with no free place has none. A percentage alone never ranks machines. Memory pressure and free disk are hard limits: a machine that is short of either gets no heavy work that moves by itself, however many cores are free. A reading that is missing counts as unknown. Unknown never holds back a start here and never sends one away.
+**Effective capacity is free cores times the measured speed of a core.** The owner can set it by hand, and that wins. A machine with no free place has none. A percentage alone never ranks machines. Memory pressure and free disk are hard limits: a machine that is short of either gets no heavy work that moves by itself or comes to it as the Host, however many cores are free. While a disk of Ontic, its database or its worktrees is almost full, that machine takes no work at all that did not name it. A reading that is missing counts as unknown. Unknown never holds back a start here and never sends one away.
 
 **The machine that gets the work decides.** It checks under its own lock, counts what it has just accepted, and gives one of four answers before it prepares anything:
 

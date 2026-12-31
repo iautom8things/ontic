@@ -20,7 +20,8 @@ defmodule OnticWeb.Peer.AgentController do
       nothing (ontic.workers.start_once), and `start` says whether that run is current.
       `place` ("auto" or "spread") says that nobody named this machine. Then
       `admission` in the answer is accepted, existing, busy or ineligible, with a
-      `message`, and `work` "light" needs only a free place (ontic.workers.admission).
+      `message`, and `work` "light" needs only a free place and a disk that is not
+      low (ontic.workers.admission).
     * `GET /peer/v1/agent/workers/status` - every worker, or `ticket_ref`'s;
       a work key sees work workers only, and with a link for work alone also those of a
       project that the owner opened to it: ticket, title, project and state
