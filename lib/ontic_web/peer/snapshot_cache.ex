@@ -8,6 +8,9 @@ defmodule OnticWeb.Peer.SnapshotCache do
   entry holds the number from before it was built. So the read after an event never gets what
   was built before it. After a second an entry is built again anyway, for what no event tells.
 
+  What a snapshot left out (`Ontic.Fleet.SnapshotRest`) is asked for after it, so its pages are kept
+  for half a minute, also when something changes meanwhile.
+
   The key says whose snapshot it is. Without this process every call builds. Options, for
   tests: `:name`, which `config :ontic, OnticWeb.Peer.SnapshotCache, name: name` calls, and
   `:callers`.
@@ -16,6 +19,7 @@ defmodule OnticWeb.Peer.SnapshotCache do
 
   @keep_ms 1_000
   @wait_ms to_timeout(second: 10)
+  @pages_ms to_timeout(second: 30)
 
   def start_link(opts),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -33,6 +37,19 @@ defmodule OnticWeb.Peer.SnapshotCache do
       :alone ->
         build.()
     end
+  end
+
+  @doc "Keeps `pages`, each a name and its JSON, for who gets the snapshot of `key` that names them."
+  @spec keep_pages(term(), [{String.t(), String.t()}]) :: :ok
+  def keep_pages(_key, []), do: :ok
+  def keep_pages(key, pages), do: GenServer.cast(server(), {:pages, key, pages})
+
+  @doc "The page `name` of a snapshot for `key` from the last half minute, or nil."
+  @spec page(term(), String.t()) :: String.t() | nil
+  def page(key, name) do
+    if Process.whereis(server()), do: GenServer.call(server(), {:page, key, name}, @wait_ms)
+  catch
+    :exit, _slow_or_gone -> nil
   end
 
   # When it fails the next one that waits tries, and this one tells of it as ever.
@@ -65,7 +82,7 @@ defmodule OnticWeb.Peer.SnapshotCache do
       &Phoenix.PubSub.subscribe(Ontic.PubSub, &1)
     )
 
-    {:ok, %{number: 0, kept: %{}, builds: %{}}}
+    {:ok, %{number: 0, kept: %{}, builds: %{}, pages: %{}}}
   end
 
   @impl GenServer
@@ -82,6 +99,15 @@ defmodule OnticWeb.Peer.SnapshotCache do
 
       _none ->
         build(state, claim, from)
+    end
+  end
+
+  def handle_call({:page, key, name}, _from, state) do
+    now = now()
+
+    case state.pages do
+      %{{^key, ^name} => {until, json}} when now < until -> {:reply, json, state}
+      _none -> {:reply, nil, state}
     end
   end
 
@@ -110,6 +136,13 @@ defmodule OnticWeb.Peer.SnapshotCache do
   end
 
   def handle_cast({:failed, claim}, state), do: {:noreply, next(state, claim)}
+
+  def handle_cast({:pages, key, pages}, state) do
+    now = now()
+    kept = Map.filter(state.pages, fn {_page, {until, _json}} -> now < until end)
+    new = Map.new(pages, fn {name, json} -> {{key, name}, {now + @pages_ms, json}} end)
+    {:noreply, %{state | pages: Map.merge(kept, new)}}
+  end
 
   # Its reader went away.
   @impl GenServer

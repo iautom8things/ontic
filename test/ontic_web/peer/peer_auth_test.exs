@@ -7,7 +7,7 @@ defmodule OnticWeb.Peer.PeerAuthTest do
 
   alias Ontic.FleetStub
 
-  @routes ~w(/peer/v1/snapshot /peer/v1/events /peer/v1/projects/triage /peer/v1/sessions/0193b0b6-0000-7000-8000-000000000000 /peer/v1/tickets/bw-1)
+  @routes ~w(/peer/v1/snapshot /peer/v1/snapshot/rest/a-page /peer/v1/events /peer/v1/projects/triage /peer/v1/sessions/0193b0b6-0000-7000-8000-000000000000 /peer/v1/tickets/bw-1)
 
   setup do
     FleetStub.use_stub!()

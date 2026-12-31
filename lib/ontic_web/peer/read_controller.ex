@@ -8,7 +8,8 @@ defmodule OnticWeb.Peer.ReadController do
       states, the workers and what this machine can do, from local rows
       only, at most 256 KiB. Waiting items are never cut; when the rest
       runs over, the pull request watches that ended go first, then the
-      finished workers (`fit/2`), and `truncated` counts what was cut.
+      finished workers (`fit/2`), and `truncated` counts what was cut. `rest`
+      names the pages that hold it.
       Each agent and worker carries a stable `key`
       (`chat:<agent id>`, `thread:<thread id>` or `worker:<ticket ref>`)
       and each row its `domain` (`work`, `personal` or null when it has
@@ -29,6 +30,8 @@ defmodule OnticWeb.Peer.ReadController do
       `partial` when some of it answered. A link for one domain hears of its own boards only.
       `put_away` counts the settled and the snoozed threads, whose rows
       `GET /peer/v1/operator/rows` answers when asked.
+    * `GET /peer/v1/snapshot/rest/:page` - one of those pages (`Ontic.Fleet.SnapshotRest`), with
+      the parameters of the snapshot and for the same key. 404 when something changed since.
     * `GET /peer/v1/events` - server-sent events: `ready` when the stream
       opens, then `invalidate` at most every 200 ms after a local change
       on attention, threads, workers or the host catalog, and for this
@@ -56,7 +59,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers}
   alias Ontic.Agents.{Agent, Icon, Presence}
-  alias Ontic.Fleet.{FactSync, Line, Outbox, Peer, Remote, Store}
+  alias Ontic.Fleet.{FactSync, Line, Outbox, Peer, Remote, SnapshotRest, Store}
   alias Ontic.Flows.{Gist, Run, Step}
   alias Ontic.Harness.Models
   alias Ontic.Mcpd.Poller
@@ -88,19 +91,7 @@ defmodule OnticWeb.Peer.ReadController do
   ## Snapshot
 
   def snapshot(conn, params) do
-    focus = focus(params["domains"])
-    key_focus = key_focus(conn.assigns[:peer_domains])
-    # An older Ontic would draw what is shared with buttons that are refused here.
-    shared? = params["shared"] == "1"
-
-    {etag, now, body} =
-      SnapshotCache.fetch({focus, key_focus, shared?, projects_now(key_focus)}, fn ->
-        DateTime.utc_now()
-        |> build_snapshot(focus, key_focus, shared?)
-        |> fit(Peer.snapshot_max())
-        |> encoded()
-      end)
-
+    {etag, now, body, _pages} = conn |> whose(params) |> shared_build()
     conn = put_resp_header(conn, "etag", etag)
 
     # What moves by the second is no part of the tag, so an answer with no body says it.
@@ -109,12 +100,53 @@ defmodule OnticWeb.Peer.ReadController do
       else: conn |> put_resp_content_type("application/json") |> send_resp(200, body)
   end
 
-  defp encoded(snapshot) do
-    {now, rest} = Map.split(snapshot, Peer.moving())
-    hash = :crypto.hash(:sha256, Jason.encode_to_iodata!(rest))
+  @doc "A page of what a snapshot for this key left out."
+  def rest(conn, %{"page" => name} = params) do
+    whose = whose(conn, params)
+
+    if json = SnapshotCache.page(whose, name) || built_page(whose, name),
+      do: conn |> put_resp_content_type("application/json") |> send_resp(200, json),
+      else: not_found(conn, "That page is not here any more.")
+  end
+
+  defp built_page(whose, name) do
+    {_etag, _now, _body, pages} = shared_build(whose)
+    with {_name, json} <- List.keyfind(pages, name, 0), do: json
+  end
+
+  # What a reader may see. One build, and the pages of it, are for the same of these alone.
+  defp whose(conn, params) do
+    key_focus = key_focus(conn.assigns[:peer_domains])
+    # An older Ontic would draw what is shared with buttons that are refused here.
+    {focus(params["domains"]), key_focus, params["shared"] == "1", projects_now(key_focus)}
+  end
+
+  defp shared_build({focus, key_focus, shared?, _projects} = whose) do
+    SnapshotCache.fetch(whose, fn ->
+      {_etag, _now, _body, pages} =
+        built =
+        DateTime.utc_now()
+        |> build_snapshot(focus, key_focus, shared?)
+        |> split(Peer.snapshot_max())
+        |> encoded()
+
+      SnapshotCache.keep_pages(whose, pages)
+      built
+    end)
+  end
+
+  defp encoded({snapshot, left}) do
+    pages = SnapshotRest.pages(left)
+
+    snapshot =
+      if pages == [], do: snapshot, else: Map.put(snapshot, "rest", Enum.map(pages, &elem(&1, 0)))
+
+    {now, still} = Map.split(snapshot, Peer.moving())
+    hash = :crypto.hash(:sha256, Jason.encode_to_iodata!(still))
 
     # A weak tag, as the web server compresses no answer with a strong one.
-    {~s(W/"#{Base.encode16(hash, case: :lower)}"), Jason.encode!(now), Jason.encode!(snapshot)}
+    {~s(W/"#{Base.encode16(hash, case: :lower)}"), Jason.encode!(now), Jason.encode!(snapshot),
+     pages}
   end
 
   # Which projects are open and what the owner shares, read for each request. So what was
@@ -628,18 +660,24 @@ defmodule OnticWeb.Peer.ReadController do
   grows with its size and not with the number of rows it cuts.
   """
   @spec fit(map(), pos_integer()) :: map()
-  def fit(snapshot, max) do
+  def fit(snapshot, max), do: snapshot |> split(max) |> elem(0)
+
+  @doc "The same with what was cut, by list, for `Ontic.Fleet.SnapshotRest.pages/1`."
+  @spec split(map(), pos_integer()) :: {map(), %{String.t() => [map()]}}
+  def split(snapshot, max) do
     {finished, active} = Enum.split_with(snapshot["workers"], &finished?/1)
     snapshot = Map.put(snapshot, "workers", active ++ finished)
     size = json_size(snapshot)
 
-    if size <= max, do: snapshot, else: cut(snapshot, size + @count_room - max)
+    if size <= max,
+      do: {snapshot, %{}},
+      else: cut(snapshot, size + @count_room + SnapshotRest.names_bytes(size - max) - max)
   end
 
   # `over` is how many bytes still have to go.
   defp cut(snapshot, over) do
-    {snapshot, _over} =
-      {snapshot, over}
+    {{snapshot, left}, _over} =
+      {{snapshot, %{}}, over}
       |> bare_flows()
       |> cut_rows("pr_watches", &oldest_watches(&1, fn watch -> ended_watch?(watch) end))
       |> cut_rows("workers", &last_first(&1, fn worker -> finished?(worker) end))
@@ -651,35 +689,43 @@ defmodule OnticWeb.Peer.ReadController do
       |> drop_details("answered")
       |> drop_details("waiting")
 
-    snapshot
+    {snapshot, left}
   end
 
   defp finished?(worker), do: worker["state"] in @finished
   defp ended_watch?(watch), do: watch["status"] in @ended_watches
 
   # The steps of a flow go before any row does. Its card then shows the counts.
-  defp bare_flows({%{"flows" => [_ | _] = flows} = snapshot, over}) do
+  defp bare_flows({{%{"flows" => [_ | _] = flows} = snapshot, left}, over}) do
     bare = Enum.map(flows, &Map.delete(&1, "steps"))
-    {%{snapshot | "flows" => bare}, over - (json_size(flows) - json_size(bare))}
+    steps = for %{"steps" => _} = flow <- flows, do: Map.take(flow, ~w(id steps))
+
+    {{%{snapshot | "flows" => bare}, Map.put(left, "steps", steps)},
+     over - (json_size(flows) - json_size(bare))}
   end
 
   defp bare_flows(fit), do: fit
 
   # `order` takes the rows with their positions and answers those that may go,
   # the first to go first. The rows that stay keep their order.
-  defp cut_rows({snapshot, over}, field, order) when over > 0 do
+  defp cut_rows({{snapshot, left}, over}, field, order) when over > 0 do
     rows = Enum.with_index(snapshot[field] || [])
+    ordered = order.(rows)
     # Each row takes a comma with it.
-    {gone, over} = take_until_fits(order.(rows), over, &(json_size(&1) + 1))
+    {gone, over} = take_until_fits(ordered, over, &(json_size(&1) + 1))
 
     if gone == %{} do
-      {snapshot, over}
+      {{snapshot, left}, over}
     else
       kept = for {row, at} <- rows, not is_map_key(gone, at), do: row
+      cut = for {row, at} <- ordered, is_map_key(gone, at), do: row
 
-      {snapshot
-       |> Map.put(field, kept)
-       |> update_in(["truncated", Access.key(field, 0)], &(&1 + map_size(gone))), over}
+      snapshot =
+        snapshot
+        |> Map.put(field, kept)
+        |> update_in(["truncated", Access.key(field, 0)], &(&1 + map_size(gone)))
+
+      {{snapshot, Map.update(left, field, cut, &(&1 ++ cut))}, over}
     end
   end
 
@@ -698,7 +744,8 @@ defmodule OnticWeb.Peer.ReadController do
     end)
   end
 
-  defp drop_details({snapshot, over}, field) when over > 0 and is_map_key(snapshot, field) do
+  defp drop_details({{snapshot, left}, over}, field)
+       when over > 0 and is_map_key(snapshot, field) do
     items = Enum.with_index(snapshot[field])
 
     {bare, over} =
@@ -707,10 +754,12 @@ defmodule OnticWeb.Peer.ReadController do
       |> Enum.sort_by(fn {item, _at} -> json_size(item["detail"]) end, :desc)
       |> take_until_fits(over, &(json_size(&1) - json_size(without_detail(&1))))
 
+    cut = for {item, at} <- items, is_map_key(bare, at), do: Map.take(item, ~w(id detail digest))
+
     items =
       for {item, at} <- items, do: if(is_map_key(bare, at), do: without_detail(item), else: item)
 
-    {%{snapshot | field => items}, over}
+    {{%{snapshot | field => items}, Map.put(left, field, cut)}, over}
   end
 
   defp drop_details(fit, _field), do: fit
