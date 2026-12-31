@@ -13,11 +13,14 @@ defmodule OnticWeb.RailProjects do
   attr :projects, :map, required: true, doc: "the dock's Projects place"
   attr :empty?, :boolean, required: true
   slot :inner_block, required: true
+  slot :foot, doc: "a row under the list, also while the pane is folded"
 
   @doc """
   The rail's lower pane: a head that never moves, with the fold, the search and New project,
   over a list that scrolls by itself. The browser owns the split, the fold and the search
   (ontic.web.shell.req.rail_split, ontic.web.shell.req.rail_project_search). app.css sizes it.
+  The `foot` is part of the pane's height, so the head and the list stay where they are when it
+  comes. The list keeps 64 px, close to two rows, and a pane too low for that grows.
   """
   def projects_pane(assigns) do
     ~H"""
@@ -28,7 +31,7 @@ defmodule OnticWeb.RailProjects do
       phx-mounted={JS.ignore_attributes(["data-finding"])}
       phx-window-keydown={JS.dispatch("ontic:projects-escape", to: "#rail-projects")}
       phx-key="Escape"
-      class="group/projects relative flex min-h-0 shrink-0 flex-col border-t border-line bg-shelf"
+      class="group/projects relative flex min-h-min shrink-0 flex-col border-t border-line bg-shelf"
     >
       <.resize_handle
         id="rail-split-handle"
@@ -110,7 +113,7 @@ defmodule OnticWeb.RailProjects do
       <div
         id="rail-projects-list"
         phx-hook="OnticWeb.Rail.KeepScroll"
-        class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pb-2 in-data-[rail-projects=folded]:hidden phone-side:overflow-visible"
+        class="min-h-16 flex-1 basis-0 overflow-y-auto overscroll-contain px-2.5 pb-2 phone-side:flex-none in-data-[rail-projects=folded]:hidden phone-side:overflow-visible"
       >
         {render_slot(@inner_block)}
         <p :if={@empty?} class="px-2.5 py-1 text-meta text-graphite">Pinned projects show here.</p>
@@ -125,6 +128,7 @@ defmodule OnticWeb.RailProjects do
           <.button id="rail-projects-clear" type="button" size="xs" class="shrink-0">Clear</.button>
         </div>
       </div>
+      {render_slot(@foot)}
     </section>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Projects">
       import {holder} from "@/js/search_words.js"

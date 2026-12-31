@@ -81,9 +81,10 @@ defmodule OnticWeb.UpdateButtonTest do
     refute has_element?(view, "#update-now")
   end
 
-  test "it stands in the sidebar over Projects, and on the phone's tab bar", %{conn: conn} do
+  test "it stands in the sidebar under Projects, and on the phone's tab bar", %{conn: conn} do
     view = page(conn, state(:offer, [machine("homebox", :behind)]))
-    assert has_element?(view, "#rail ##{UpdateButton.id(:rail)} + #rail-projects")
+    assert has_element?(view, "#rail-projects-list + ##{UpdateButton.id(:rail)}")
+    refute has_element?(view, "#bench-update-button")
     assert has_element?(view, "#rail #update-button", "Update to 0.2.517")
     assert has_element?(view, "##{UpdateButton.id(:phone)} + #tabbar")
     assert has_element?(view, "#phone-update-button", "Update to 0.2.517")
@@ -92,6 +93,22 @@ defmodule OnticWeb.UpdateButtonTest do
     assert has_element?(view, "#update-row[data-shown] + #page-column #main")
     say(view, state(nil, []))
     assert has_element?(view, "#update-row:not([data-shown]) + #page-column")
+  end
+
+  # app.css shows one of the two (wave21_update_button.js).
+  test "a thread has it at the foot of its workbench too, with ids of its own", %{conn: conn} do
+    Ontic.ToolsHelpers.seed!()
+    view = page(conn, state(:offer, [machine("homebox", :behind)]), "/chat/triage-pm")
+    bench = "##{UpdateButton.id(:bench)}"
+    assert has_element?(view, "#thread-workbench > #workbench-body + #{bench}:last-child")
+    assert has_element?(view, "#{bench} #bench-update-all[data-early-tap]", "Update to 0.2.517")
+    assert has_element?(view, "#rail #update-all[data-early-tap]")
+
+    failed = state(:stopped, [machine("homebox", :done), machine("annex", :failed)])
+    say(view, failed)
+    assert has_element?(view, "#bench-update-says", "annex failed")
+    view |> element("#bench-update-dismiss") |> render_click()
+    refute has_element?(view, "#bench-update-button")
   end
 
   test "All on <version> goes by itself, and a failed machine stays until Dismiss", %{conn: conn} do
