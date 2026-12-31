@@ -8,12 +8,14 @@ defmodule Ontic.Events.Provider do
 
   @typedoc """
   A login of the service on this machine. With `error`, a sentence for a person, nothing can be
-  read with it now, as while it needs a sign-in. Its workspace can be unknown then.
+  read with it now, as while it needs a sign-in. Its workspace can be unknown then. A `note` is a
+  sentence about one that can be read, but not in full.
   """
   @type account :: %{
           required(:workspace) => String.t() | nil,
           required(:login) => String.t(),
-          optional(:error) => String.t()
+          optional(:error) => String.t(),
+          optional(:note) => String.t()
         }
 
   @typedoc "Why there is no login: the machine never had the service, or something does not work."
@@ -25,8 +27,9 @@ defmodule Ontic.Events.Provider do
   belongs together, such as a thread or an issue. `outside?` is false only when the adapter knows
   that the author belongs to the workspace's own organization. Left out, it counts as true.
   `direct?` says that it came as a direct message, for who follows all of them. `echo?` says that
-  the login itself wrote it for an agent, so it wakes nobody and is only counted. With `asked_only?` it is
-  only for a filter that names its kind.
+  the login itself wrote it for an agent, so it wakes nobody and is only counted. With
+  `asked_only?` it is only for a filter that names its kind. `places` names every place it is in,
+  where that can be more than `resource`.
   """
   @type event :: %{
           required(:key) => String.t(),
@@ -39,6 +42,7 @@ defmodule Ontic.Events.Provider do
           optional(:direct?) => boolean(),
           optional(:echo?) => boolean(),
           optional(:asked_only?) => boolean(),
+          optional(:places) => [String.t()],
           optional(:text) => String.t() | nil,
           optional(:url) => String.t() | nil
         }
