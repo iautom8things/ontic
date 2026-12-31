@@ -102,7 +102,7 @@ async page => {
       const b = el.querySelector("button").getBoundingClientRect()
       // The messages end where the opaque dock starts, so inside it the button covers none.
       if (b.top < document.querySelector("#composer-dock").getBoundingClientRect().top) return false
-      return [...document.querySelectorAll("#composer, #ask-pill-button, #last-sent")]
+      return [...document.querySelectorAll("#composer, #ask-pill-button")]
         .every(node => {
           const r = node.getBoundingClientRect()
           return r.left >= b.right || r.right <= b.left || r.top >= b.bottom || r.bottom <= b.top

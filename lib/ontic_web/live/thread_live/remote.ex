@@ -86,7 +86,6 @@ defmodule OnticWeb.ThreadLive.Remote do
       turn_index: 1,
       turn_outcome: 1,
       thread_rail: 1,
-      last_sent: 1,
       archived_line: 1,
       decision_receipt: 1,
       memory_receipt: 1,
@@ -8137,7 +8136,6 @@ defmodule OnticWeb.ThreadLive.Remote do
         target="_blank"
         class="max-desk:hidden @max-sm:hidden"
       />
-      <.last_sent />
       <%!-- On the phone the machine's name needs room too, so while something waits this
       stands in Activity's place, and More has Activity. --%>
       <ThreadPanel.toggle
