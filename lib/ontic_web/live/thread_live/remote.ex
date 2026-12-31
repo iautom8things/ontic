@@ -5733,8 +5733,23 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  def handle_event("panel_tab", _params, socket),
-    do: handle_event("open_workbench", %{"id" => nil}, socket)
+  def handle_event("panel_tab", _params, %{assigns: %{remote: %{closed: true}}} = socket),
+    do: {:noreply, socket}
+
+  def handle_event("panel_tab", %{"tab" => tab}, %{assigns: %{remote: remote}} = socket)
+      when tab in ~w(work decisions) do
+    view = String.to_existing_atom(tab)
+
+    socket =
+      cond do
+        not Panel.back?(socket.assigns, view) -> open_workbench(socket, nil)
+        socket.assigns.both? -> socket
+        true -> clear_side(socket)
+      end
+
+    socket = put(socket, workbench: Map.put(socket.assigns.remote.workbench, :view, view))
+    {:noreply, if(socket.assigns.both?, do: socket, else: leave_activity(socket, remote))}
+  end
 
   # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
@@ -7532,6 +7547,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           turn={@remote.workbench[:turn]}
           full={@remote.workbench[:full?]}
           itself={@remote.workbench[:itself?]}
+          view={@remote.workbench[:view]}
           stands={@stands?}
           agent={@voice.name}
           briefs={@briefs ++ @shows}

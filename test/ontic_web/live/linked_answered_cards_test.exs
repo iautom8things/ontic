@@ -325,6 +325,38 @@ defmodule OnticWeb.LinkedAnsweredCardsTest do
     assert {:error, _gone} = Fleet.get_hold("annex", "triage-pm", theirs.ref)
   end
 
+  @tag spec: "ontic.web.threads.req.panel_decisions"
+  test "the Decisions tab reads what was answered there, a page at a time", %{
+    conn: conn,
+    row: row
+  } do
+    [first | _] = for n <- 1..31, do: row |> decision!("Old #{n}") |> decide!("Each line")
+    waits = decision!(row, "The total")
+
+    {:ok, view, _html} = live(conn, @path)
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    view |> element("#panel-tabs-decisions") |> render_click()
+    rows = "#decision-rows > li"
+    assert eventually(fn -> has_element?(view, "#{rows}:nth-child(30)", "Old 2") end, 5_000)
+    refute has_element?(view, "#decision-rows", waits.ref)
+    view |> element("#decisions-more") |> render_click()
+    assert eventually(fn -> has_element?(view, "#{rows}:nth-child(31)", "Old 1") end, 5_000)
+
+    view |> element("#{rows}:nth-child(31) button") |> render_click()
+    card = ".o-workbench-item:not([hidden]) [id$='decision-ask-#{first.ref}']"
+    assert has_element?(view, card, "Round each line or only the total?")
+    assert has_element?(view, card, "Each line")
+  end
+
+  @tag spec: "ontic.web.threads.req.panel_decisions"
+  test "a machine with an older Ontic is not asked for them", %{conn: conn} do
+    Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["protocol_version"], 4))
+    {:ok, view, _html} = live(conn, @path)
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    view |> element("#panel-tabs-decisions") |> render_click()
+    assert eventually(fn -> has_element?(view, "#decisions-older", "older Ontic") end, 5_000)
+  end
+
   @tag spec: "ontic.web.threads.req.remote_activity"
   test "the evidence says what a held call came to, here and over the link",
        %{conn: conn, row: row} do

@@ -399,7 +399,8 @@ defmodule OnticWeb.Components.Controls do
 
   attr :options, :list,
     required: true,
-    doc: "%{value, label}, with icon, harness, tone, count (how many wait), disabled, reason"
+    doc:
+      "%{value, label}, with icon, harness, tone, count (how many wait), dot (something waits), disabled, reason"
 
   attr :name, :string, default: "value"
   attr :on_pick, :any, default: nil
@@ -471,6 +472,9 @@ defmodule OnticWeb.Components.Controls do
         <OnticWeb.ShellComponents.badge :if={(opt[:count] || 0) > 0} size={:sm}>
           {opt.count}<span class="sr-only"> waiting</span>
         </OnticWeb.ShellComponents.badge>
+        <span :if={opt[:dot]} data-dot class="size-2 shrink-0 rounded-full bg-turn">
+          <span class="sr-only">waiting</span>
+        </span>
       </button>
     </div>
     <p

@@ -21,7 +21,8 @@ defmodule Ontic.Fleet.Protocol do
     {4, :setup_pages, "Its setup pages open in a frame on a machine that manages it."},
     {5, :machine_names, "Its snapshot says which machine each of its names stands for."},
     {6, :card_source, "It gives what an answer about a card is read from to a login elsewhere."},
-    {7, :project_clone, "It clones the repository of a project that is set up there."}
+    {7, :project_clone, "It clones the repository of a project that is set up there."},
+    {8, :answered_cards, "It lists what was answered in a thread, a page at a time."}
   ]
 
   @version @steps |> List.last() |> elem(0)
