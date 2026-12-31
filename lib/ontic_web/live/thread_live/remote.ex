@@ -1379,6 +1379,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def thought(_state), do: nil
 
+  @doc "The cursor that names the history window `window`, as a page of the thread has it."
+  @spec cursor(term()) :: String.t()
+  def cursor(window), do: encode_cursor({window, nil})
+
+  @doc "The history window that `cursor` names, nil for the newest."
+  @spec window(String.t() | nil) :: term()
+  def window(cursor), do: cursor |> decode_cursor() |> elem(0)
+
   defp encode_cursor(cursor),
     do: cursor |> :erlang.term_to_binary() |> Base.url_encode64(padding: false)
 
@@ -3897,12 +3905,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp read_turn(%{assigns: %{remote: %{activity: %{asked: asked}} = remote}} = socket) do
     %{instance: instance, slug: slug, key: key} = remote
+    had = RemoteActivity.had(remote.activity)
 
     if connected?(socket) do
       socket
       |> put(activity: remote.activity |> Map.delete(:news) |> Map.put(:reading, :now))
       |> start_async({:remote, :activity, {key, asked}}, fn ->
-        Fleet.get_activity(instance, slug, if(asked != "latest", do: asked))
+        run = if asked != "latest", do: asked
+        RemoteActivity.read_turn(run, had, &Fleet.get_activity(instance, slug, &1, &2))
       end)
     else
       socket
@@ -3915,14 +3925,20 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp open_call(%{assigns: %{remote: %{activity: activity}}} = socket, id)
        when is_binary(id) and id != "" do
     remote = socket.assigns.remote
-    reader = remote.session_id && Fleet.session_path(remote.instance, remote.session_id)
     words = call_in(activity.run, id)
-    detail = %{id: id, state: :loading, words: words, raw: nil, reader: reader}
+    detail = %{id: id, state: :loading, words: words, raw: nil, reader: reader(remote, words)}
     socket |> put(activity: %{activity | detail: detail}) |> read_call()
   end
 
   defp open_call(%{assigns: %{remote: %{activity: activity}}} = socket, _none),
     do: put(socket, activity: %{activity | detail: nil})
+
+  # Open in the session reader goes to the turn of the call, once that machine said which one it is.
+  defp reader(%{instance: instance, activity: %{run: %{reader: {session, turn}}}}, %{}),
+    do: Fleet.session_path(instance, session) <> "#t-#{turn}"
+
+  defp reader(%{session_id: id, instance: instance}, _words),
+    do: id && Fleet.session_path(instance, id)
 
   # A later read of the same call takes the place of one still on its way.
   defp read_call(%{assigns: %{remote: %{activity: %{detail: %{id: id}}} = remote}} = socket) do
@@ -3943,7 +3959,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     before = call_in(was.run, now.detail.id)
     call = call_in(now.run, now.detail.id)
     # A call that opened before its turn was read has its name from it.
-    detail = %{now.detail | words: now.detail.words || call}
+    words = now.detail.words || call
+    detail = %{now.detail | words: words, reader: reader(socket.assigns.remote, words)}
     goes_on? = detail.state == :running or (before != nil and before.status in @going)
 
     if goes_on? and (before && before.status) != (call && call.status),
@@ -4123,8 +4140,13 @@ defmodule OnticWeb.ThreadLive.Remote do
         helpers: RemoteActivity.asked(json)
     }
 
+    now = Map.put(now, :at, json["at"])
     socket |> put(activity: now) |> work_changed(activity) |> call_changed(activity)
   end
+
+  # The turn it has is over, or was nowhere, so only the helpers are new.
+  defp put_turn(socket, activity, {:ok, {:ok, %{"turn" => :kept} = json}}),
+    do: put(socket, activity: %{activity | helpers: RemoteActivity.asked(json)})
 
   defp put_turn(socket, activity, {:ok, {:ok, none}}) do
     state = if activity.run, do: :ok, else: :none
@@ -7329,10 +7351,18 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{instance: instance, target: target, kind: kind, name: thread.name, mark: thread.mark}
   end
 
-  defp work_view(%{activity: %{work: %{} = work}, thread: thread} = remote),
-    do: Map.merge(work, %{meta: work_meta(remote), parent: voice(thread)})
+  defp work_view(%{activity: %{work: %{} = work}, thread: thread} = remote) do
+    place = if work.state == :error, do: failed_there(remote), else: %{}
+    work |> Map.merge(%{meta: work_meta(remote), parent: voice(thread)}) |> Map.merge(place)
+  end
 
   defp work_view(_remote), do: nil
+
+  # The file is there, so Ask Operator asks the Operator there, where it takes that from here.
+  defp failed_there(%{instance: instance, slug: slug}) do
+    there = if Ontic.Operator.asked_from_here?(instance), do: instance
+    %{linked?: true, there: there, thread: slug}
+  end
 
   attr :entry, :map, required: true
   attr :thread, :map, required: true

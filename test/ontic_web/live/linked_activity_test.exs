@@ -38,6 +38,11 @@ defmodule OnticWeb.LinkedActivityTest do
           send(test, {:read, path})
 
           case Agent.get(there, & &1[path]) do
+            answer when is_function(answer) ->
+              params = Plug.Conn.fetch_query_params(conn).query_params
+              send(test, {:asked, params})
+              Req.Test.json(conn, answer.(params))
+
             {status, body} ->
               conn |> Plug.Conn.put_status(status) |> Req.Test.json(body)
 
@@ -160,6 +165,17 @@ defmodule OnticWeb.LinkedActivityTest do
 
     both.("#call-detail-caption", "Running")
 
+    # The session reader opens at the turn, from here as from there.
+    [here, there] = pages
+    assert has_element?(here, "#call-detail-reader[href='/sessions/#{id}#t-1']")
+
+    assert eventually(fn ->
+             has_element?(
+               there,
+               "#call-detail-reader[href='/instances/annex/sessions/#{id}#t-1']"
+             )
+           end)
+
     over = %{
       event: "tool_updated",
       call_id: first,
@@ -281,6 +297,94 @@ defmodule OnticWeb.LinkedActivityTest do
     render_async(view)
     assert has_element?(view, "#call-detail-raw", "the start and the end")
     refute has_element?(view, "#call-detail-cut")
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "an old turn is looked for once, and later reads ask for the helpers alone", %{
+    conn: conn,
+    there: there
+  } do
+    helper = %{"id" => Ecto.UUID.generate(), "label" => "Codex", "state" => "running"}
+    state = start_supervised!({Agent, fn -> "running" end}, id: :helper)
+
+    says(there, "/activity", fn
+      %{"run" => "old", "before" => "2"} ->
+        %{"turn" => turn("old", true, [call("c-old", "completed")])}
+
+      %{"run" => "old", "before" => "1"} ->
+        %{"turn" => nil, "next" => "2"}
+
+      %{"run" => "old"} ->
+        %{"turn" => nil, "next" => "1", "helpers" => [helper]}
+
+      %{"run" => "gone"} ->
+        %{"turn" => nil, "next" => nil, "helpers" => [helper]}
+
+      _newest ->
+        turn = turn("run-9", true, [call("c-9", "completed")])
+        %{"turn" => turn, "helpers" => [%{helper | "state" => Agent.get(state, & &1)}]}
+    end)
+
+    {view, stream} = open!(conn, there, "idle", "?evidence=old")
+    for _page <- 1..3, do: assert_received({:asked, %{"run" => "old"}})
+    row = "#linked-helper-" <> helper["id"]
+
+    for {run, shown} <- [{"old", "#call-c-old"}, {"gone", "#remote-activity-state"}] do
+      render_patch(view, @path <> "?evidence=" <> run)
+      render_async(view)
+      if run == "gone", do: assert_received({:asked, %{"run" => "gone"}})
+      assert has_element?(view, shown)
+      assert has_element?(view, row, "Working")
+
+      Agent.update(state, fn _ -> "answered" end)
+      emit(stream, "counts", %{"active" => 1})
+      shows(view, row, "Answered")
+      assert has_element?(view, shown)
+      refute has_element?(view, "#call-c-9")
+      assert_received {:asked, params} when params == %{}
+      refute_received {:asked, %{"run" => _}}
+      Agent.update(state, fn _ -> "running" end)
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "a transcript that annex could not read says why", %{conn: conn, there: there} do
+    agent = %{
+      "work_id" => "a-1",
+      "kind" => "subagent",
+      "name" => "Count",
+      "status" => "completed"
+    }
+
+    turn = "run-1" |> turn(true, [call("c1", "completed")]) |> Map.put("subagents", [agent])
+    says(there, "/activity", %{"turn" => turn})
+    says(there, "/work/a-1", %{"state" => "error", "reason" => "denied"})
+    {view, _stream} = open!(conn, there, "idle", "?evidence=run-1&work=a-1")
+    assert render(view) =~ "That machine could not read it: permission denied."
+
+    again = fn answer ->
+      says(there, "/work/a-1", answer)
+      render_patch(view, @path <> "?evidence=run-1")
+      render_patch(view, @path <> "?evidence=run-1&work=a-1")
+      render_async(view)
+    end
+
+    again.(%{"state" => "error", "reason" => "stalled", "ms" => 5000})
+    assert render(view) =~ "no answer within 5"
+
+    # An older Ontic gives no reason, and a reason that this one does not know reads the same.
+    again.(%{"state" => "error", "reason" => "/srv/secret"})
+    assert render(view) =~ "That machine could not read it. Try again."
+    refute render(view) =~ "/srv/secret"
+
+    # The Operator there can look at the file, and the one here cannot.
+    refute has_element?(view, "#subagent-failure-diagnose")
+    said = %{"diagnose" => true, "operator" => "operator"}
+    Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["capabilities"], said))
+    again.(%{"state" => "error", "reason" => "denied"})
+
+    assert {:error, {:live_redirect, %{to: "/instances/annex/chat/operator?diagnose=" <> _}}} =
+             view |> element("#subagent-failure-diagnose") |> render_click()
   end
 
   describe "an open call" do

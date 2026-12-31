@@ -1660,21 +1660,29 @@ defmodule OnticWeb.Peer.OperatorController do
   defp named?(id, domain), do: String.starts_with?(id, "#{domain}-")
 
   def thread_activity(conn, %{"slug" => slug} = params) do
-    with %Thread{} = thread <- allowed_thread(conn, slug),
-         do:
-           json(conn, %{
-             "turn" =>
-               RemoteActivity.turn(
-                 thread,
-                 text(params["run"]),
-                 Scope.one(conn),
-                 key_focus(conn)
-               ),
-             "helpers" =>
-               RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.one(conn)),
-             # An Ontic of before the workbench's Lineage lists them in Activity.
-             "started" => RemoteActivity.started(thread, Scope.one(conn))
-           })
+    with %Thread{} = thread <- allowed_thread(conn, slug) do
+      {turn, next} =
+        RemoteActivity.look(
+          thread,
+          text(params["run"]),
+          text(params["before"]),
+          Scope.one(conn),
+          key_focus(conn)
+        )
+
+      # A read that looks on for a turn has the rest already.
+      if params["before"],
+        do: json(conn, %{"turn" => turn, "next" => next}),
+        else:
+          json(conn, %{
+            "turn" => turn,
+            "next" => next,
+            "helpers" =>
+              RemoteActivity.helpers(thread, &Scope.sessions(conn, &1), Scope.one(conn)),
+            # An Ontic of before the workbench's Lineage lists them in Activity.
+            "started" => RemoteActivity.started(thread, Scope.one(conn))
+          })
+    end
   end
 
   # Who started the thread and what it started that is over. The rows of the snapshot say the rest.
