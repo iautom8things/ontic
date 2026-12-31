@@ -6023,7 +6023,9 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("open_diff_turn", %{"files" => files}, socket) do
     if socket.assigns.diff_available,
-      do: {:noreply, diff_in_place(socket, scope: :turn, turn_files: decode_turn_files(files))},
+      do:
+        {:noreply,
+         diff_in_place(socket, scope: :turn, turn_files: OnticWeb.DiffDrawer.turn_files(files))},
       else: {:noreply, socket}
   end
 
@@ -9446,24 +9448,6 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_info(_message, socket), do: {:noreply, socket}
-
-  defp decode_turn_files(files) when is_list(files),
-    do: Enum.filter(files, &(is_binary(&1) and &1 != ""))
-
-  defp decode_turn_files(files) when is_binary(files) do
-    case Jason.decode(files) do
-      {:ok, list} when is_list(list) ->
-        Enum.filter(list, &(is_binary(&1) and &1 != ""))
-
-      _ ->
-        files
-        |> String.split("\n", trim: true)
-        |> Enum.map(&String.trim/1)
-        |> Enum.reject(&(&1 == ""))
-    end
-  end
-
-  defp decode_turn_files(_), do: []
 
   defp thread_coalesce_ms,
     do: Ontic.Env.get(:thread_pubsub_coalesce_ms, @default_coalesce_ms)

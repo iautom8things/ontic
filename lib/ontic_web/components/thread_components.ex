@@ -3944,41 +3944,13 @@ defmodule OnticWeb.ThreadComponents do
           href={@evidence.(if(@open, do: nil, else: @entry.id))}
           reopen={@open && @evidence.(@entry.id)}
         />
-        <ShellComponents.lamp
-          :if={@tests}
-          id={@entry.id <> "-tests"}
-          kind={tests_kind(@tests)}
-          variant={:text}
-        >
-          {tests_words(@tests)}
-        </ShellComponents.lamp>
-        <ShellComponents.lamp
-          :if={@questions > 0}
-          id={@entry.id <> "-questions"}
-          kind="turn"
-          variant={:text}
-        >
-          {"#{@questions} open #{plural("question", @questions)}"}
-        </ShellComponents.lamp>
-        <button
-          :if={@diff_available && @diff_stats}
-          id={@entry.id <> "-diff"}
-          type="button"
-          phx-click="open_diff_turn"
-          phx-value-files={Jason.encode!(@diff_stats.files)}
-          title={Enum.join(@diff_stats.files, "\n")}
-          class="flex min-h-(--o-control-sm) min-w-0 grow basis-60 cursor-pointer items-center gap-1.5 rounded-md text-meta text-graphite hover:text-ink hover:underline max-desk:min-h-(--o-hit)"
-        >
-          <.turn_files stats={@diff_stats} />
-        </button>
-        <span
-          :if={!@diff_available && @diff_stats}
-          id={@entry.id <> "-files"}
-          title={Enum.join(@diff_stats.files, "\n")}
-          class="flex min-w-0 grow basis-60 items-center gap-1.5 text-meta text-graphite"
-        >
-          <.turn_files stats={@diff_stats} />
-        </span>
+        <.turn_outcome
+          id={@entry.id}
+          tests={@tests}
+          questions={@questions}
+          stats={@diff_stats}
+          diff={@diff_available}
+        />
       </div>
       <p
         :if={@entry[:command] && !(@tally && @evidence)}
@@ -6001,6 +5973,57 @@ defmodule OnticWeb.ThreadComponents do
   defp tests_words({verdict, false}), do: "Last tests #{verdict}"
   defp tests_words({verdict, true}), do: "Last tests #{verdict}, files edited since"
 
+  @doc """
+  What a finished turn came to, on its evidence line, here and on the page of a linked machine's
+  thread: its tests, its open questions and the files it edited. With `diff` the files open the
+  Diff on those alone.
+  """
+  attr :id, :string, required: true
+  attr :tests, :any, required: true
+  attr :questions, :integer, default: 0
+  attr :stats, :map, required: true
+  attr :diff, :boolean, required: true
+
+  def turn_outcome(assigns) do
+    ~H"""
+    <ShellComponents.lamp
+      :if={@tests}
+      id={@id <> "-tests"}
+      kind={tests_kind(@tests)}
+      variant={:text}
+    >
+      {tests_words(@tests)}
+    </ShellComponents.lamp>
+    <ShellComponents.lamp
+      :if={@questions > 0}
+      id={@id <> "-questions"}
+      kind="turn"
+      variant={:text}
+    >
+      {"#{@questions} open #{plural("question", @questions)}"}
+    </ShellComponents.lamp>
+    <button
+      :if={@diff && @stats}
+      id={@id <> "-diff"}
+      type="button"
+      phx-click="open_diff_turn"
+      phx-value-files={Jason.encode!(@stats.files)}
+      title={Enum.join(@stats.files, "\n")}
+      class="flex min-h-(--o-control-sm) min-w-0 grow basis-60 cursor-pointer items-center gap-1.5 rounded-md text-meta text-graphite hover:text-ink hover:underline max-desk:min-h-(--o-hit)"
+    >
+      <.turn_files stats={@stats} />
+    </button>
+    <span
+      :if={!@diff && @stats}
+      id={@id <> "-files"}
+      title={Enum.join(@stats.files, "\n")}
+      class="flex min-w-0 grow basis-60 items-center gap-1.5 text-meta text-graphite"
+    >
+      <.turn_files stats={@stats} />
+    </span>
+    """
+  end
+
   attr :stats, :map, required: true
 
   # "Edited 3 files" with their names, which cut short before anything wraps.
@@ -6171,7 +6194,7 @@ defmodule OnticWeb.ThreadComponents do
             />
             <%!-- What the link does not carry (ontic.web.threads.req.linked_header). --%>
             <p :if={@remote} id="activity-elsewhere" class="order-last text-caption text-graphite">
-              {elsewhere(@subagent_href, @asked)} show on {@remote.instance}.
+              {elsewhere(@remote, @subagent_href, @asked)}
             </p>
             <OnticWeb.Components.ThreadTrustComponents.linked_started
               :if={@remote[:started]}
@@ -7458,16 +7481,23 @@ defmodule OnticWeb.ThreadComponents do
 
   def call_duration(_call), do: nil
 
-  # What a linked machine keeps to itself. An older one names no helpers either.
-  defp elsewhere(work, nil),
-    do:
-      if(work, do: "Councils", else: "Subagent transcripts, councils") <>
-        ", helpers and the turn's diff"
+  # What a linked machine keeps to itself, and what one on an older Ontic does not send yet.
+  defp elsewhere(%{instance: instance} = remote, work, helpers) do
+    missing =
+      [
+        !work && "subagent transcripts",
+        !helpers && "helpers",
+        "turn_diff" not in (remote.thread[:takes] || []) && "the turn's diff"
+      ]
+      |> Enum.filter(& &1)
 
-  defp elsewhere(work, _helpers),
-    do:
-      if(work, do: "Council rooms", else: "Subagent transcripts, council rooms") <>
-        " and the turn's diff"
+    "Council rooms show on #{instance}." <>
+      if(missing != [],
+        do:
+          " To see #{and_list(missing)} here, #{instance} needs a newer Ontic. Update it there.",
+        else: ""
+      )
+  end
 
   @doc """
   While a helper runs, its parent's work row: what the thread waits on, opening the helper's

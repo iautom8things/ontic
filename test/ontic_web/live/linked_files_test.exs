@@ -163,7 +163,8 @@ defmodule OnticWeb.LinkedFilesTest do
     loaded = Thread.load(thread.id)
     json = Remote.thread_json(loaded, Remote.session(loaded, nil))
     json = if opts[:takes], do: %{json | "takes" => opts[:takes]}, else: json
-    page = %{"thread" => json, "entries" => [], "cursor" => nil, "status" => "idle"}
+    entries = opts[:entries] || []
+    page = %{"thread" => json, "entries" => entries, "cursor" => nil, "status" => "idle"}
 
     FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
       path = String.replace_prefix(conn.request_path, base, "")
@@ -187,6 +188,26 @@ defmodule OnticWeb.LinkedFilesTest do
         end
       end
     end)
+  end
+
+  # A finished turn as the machine that ran it sends it.
+  defp turn(id, files) do
+    edits =
+      for file <- files,
+          do: %{call_id: "c-" <> file, family: :edit, status: :completed, target: file, adds: 2}
+
+    tests = %{call_id: "c-t", family: :shell, status: :completed, tests: :passed}
+
+    run = %{
+      id: id,
+      type: :run,
+      at: ~U[2026-08-28 09:00:00Z],
+      head?: false,
+      calls: [tests | edits]
+    }
+
+    [json] = Remote.json(run, nil)
+    json |> Jason.encode!() |> Jason.decode!()
   end
 
   defp ask(conn, path, slug) do
@@ -433,6 +454,98 @@ defmodule OnticWeb.LinkedFilesTest do
     render_hook(view, "toggle_diff", %{})
     assert has_element?(view, "#diff-sheet")
     refute has_element?(view, "#thread-inspector")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_diff"
+  test "a finished turn names its files, and opens the Diff on those alone", c do
+    annex!(c.thread,
+      entries: [turn("run-1", ["lib/z.ex"]), turn("run-2", ["lib/a.ex", "app-feat-x/.env"])]
+    )
+
+    view = open!(c)
+    assert has_element?(view, "#run-2-evidence", "Evidence · 3 commands")
+    refute has_element?(view, "#run-2-evidence", "Edited")
+    assert has_element?(view, "#run-2-tests", "Last tests passed, files edited since")
+    assert has_element?(view, "#run-2-diff", "a.ex")
+    refute_received {:read, "/diff"}
+
+    view |> element("#run-2-diff") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-total", "2 files")
+    assert has_element?(view, "#diff-file-0", "lib/a.ex")
+    # One at the top of the checkout is named with the checkout's own folder.
+    assert has_element?(view, "#diff-file-1", ".env")
+    refute has_element?(view, "#diff-file-2")
+
+    # The Diff of the header offers the newest turn too, which holds here from its own row.
+    render_hook(view, "toggle_diff", %{})
+    view |> element("#header-diff-toggle") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-total", "3 files")
+    view |> element("#diff-scope-turn") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#diff-total", "2 files")
+
+    # On the machine's own page too.
+    {:ok, view, _html} = live(c.conn, "/chat/#{c.thread.id}")
+    render_hook(view, "open_diff_turn", %{"files" => ["app-feat-x/.env"]})
+    render_async(view)
+    assert has_element?(view, "#diff-file-0", ".env")
+    refute has_element?(view, "#diff-file-1")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_diff"
+  test "a turn of an older Ontic keeps its files in its line", c do
+    old = Map.drop(turn("run-1", ["lib/a.ex"]), ~w(evidence tests edited))
+    annex!(c.thread, entries: [old])
+    view = open!(c)
+    assert has_element?(view, "#run-1-evidence", "Edited 1 file")
+    refute has_element?(view, "#run-1-diff, #run-1-files, #run-1-tests")
+    # A hand-made click opens nothing it should not.
+    render_hook(view, "open_diff_turn", %{"files" => "not json"})
+    assert has_element?(view, "#diff-sheet")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_diff"
+  test "a link for one domain gets no Diff of a folder that a project of the other one has", c do
+    thread = Thread.load(c.thread.id)
+    mine = thread.project.domain
+    other = if mine == :work, do: :personal, else: :work
+
+    assert "diff" in Remote.thread_json(thread, nil, mine)["takes"]
+    assert {:ok, %{"files" => [_ | _]}} = RemoteDiff.files_json(thread, %{}, mine)
+
+    # As for a thread of `other` that works in this folder.
+    refute "diff" in Remote.thread_json(thread, nil, other)["takes"]
+    assert {:error, words} = RemoteDiff.files_json(thread, %{}, other)
+    assert {:error, ^words} = RemoteDiff.lines_json(thread, %{"path" => "lib/a.ex"}, other)
+    refute words =~ "a.ex"
+
+    # So for the repository a project names, wherever its checkout is.
+    project = thread.project
+    {:ok, _} = Ontic.Projects.update(:owner, project, %{workdir: nil, repo_key: "acme/app"})
+    repo = project.workdir
+    Ontic.Repos.Catalog.put_for_test(%{repo_key: "acme/app", path: repo})
+    refute "diff" in Remote.thread_json(thread, nil, other)["takes"]
+    assert "diff" in Remote.thread_json(thread, nil, mine)["takes"]
+
+    # The owner opened the project for such links, and closes it again.
+    for {on?, lists?} <- [{true, true}, {false, false}] do
+      {:ok, _} =
+        Ontic.Projects.update_autonomy(:owner, Repo.reload!(project), %{"linked_messages" => on?})
+
+      assert "diff" in Remote.thread_json(thread, nil, other)["takes"] == lists?
+      assert match?({:ok, _}, RemoteDiff.files_json(thread, %{}, other)) == lists?
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_diff"
+  test "a link for one domain gets the Diff of a folder that no project has", c do
+    thread = Thread.load(c.thread.id)
+    loose = repo!("loose")
+    thread = %{thread | record: %{thread.record | worktree: loose}}
+    assert "diff" in Remote.thread_json(thread, nil, :work)["takes"]
+    assert "diff" in Remote.thread_json(thread, nil, :personal)["takes"]
   end
 
   @tag spec: "ontic.web.threads.req.linked_diff"

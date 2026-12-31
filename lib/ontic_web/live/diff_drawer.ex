@@ -36,6 +36,20 @@ defmodule OnticWeb.DiffDrawer do
   @spec available?(map() | nil, map() | nil) :: boolean()
   def available?(thread, session \\ nil), do: root(thread, session) != nil
 
+  @doc "The files that a turn's row sent with its click on Diff."
+  @spec turn_files(term()) :: [String.t()]
+  def turn_files(files) when is_list(files),
+    do: Enum.filter(files, &(is_binary(&1) and &1 != ""))
+
+  def turn_files(files) when is_binary(files) do
+    case Jason.decode(files) do
+      {:ok, list} when is_list(list) -> turn_files(list)
+      _ -> files |> String.split("\n", trim: true) |> Enum.map(&String.trim/1) |> turn_files()
+    end
+  end
+
+  def turn_files(_), do: []
+
   @doc "The worktree a thread is bound to or a worker made, while it is there, or nil."
   @spec worktree(map() | nil) :: Path.t() | nil
   def worktree(%{record: %{worktree: "" <> path, worktree_state: :ready}}), do: path
@@ -301,7 +315,7 @@ defmodule OnticWeb.DiffDrawer do
       ) do
     visible =
       visible_files(
-        listing.files,
+        listing,
         socket.assigns.scope,
         socket.assigns.turn_files,
         socket.assigns.root
@@ -607,9 +621,11 @@ defmodule OnticWeb.DiffDrawer do
     )
   end
 
-  @doc false
-  @spec visible_files([map()], atom(), [String.t()], Path.t() | nil) :: [map()]
-  def visible_files(files, :turn, turn_files, root) when is_list(turn_files) do
+  # The files of the list that a turn edited. A turn names each by its folder and its name alone,
+  # so one at the top of the checkout comes with the checkout's own folder.
+  defp visible_files(%{files: files} = listing, :turn, turn_files, root) do
+    folder = listing[:folder] || (is_binary(root) && Path.basename(root))
+
     wanted =
       turn_files
       |> Enum.map(&normalize_rel(&1, root))
@@ -622,12 +638,13 @@ defmodule OnticWeb.DiffDrawer do
       Enum.filter(files, fn file ->
         MapSet.member?(wanted, file.path) or
           (is_binary(file[:old]) and MapSet.member?(wanted, file.old)) or
+          (folder && MapSet.member?(wanted, "#{folder}/#{file.path}")) or
           Enum.any?(wanted, &String.ends_with?(file.path, "/" <> &1))
       end)
     end
   end
 
-  def visible_files(files, _scope, _turn_files, _root), do: files
+  defp visible_files(listing, _scope, _turn_files, _root), do: listing.files
 
   defp normalize_rel(path, root) when is_binary(path) and is_binary(root) do
     clean = String.trim(path)
@@ -842,7 +859,7 @@ defmodule OnticWeb.DiffDrawer do
         Against {@base} as last fetched.
       </p>
       <p :if={@scope == :turn} id="diff-turn-note" class="text-caption text-graphite">
-        Filtered to files edited in this turn.
+        Filtered to files edited in this turn.{read_so_far(@listing)}
       </p>
     </header>
     <div
@@ -876,13 +893,15 @@ defmodule OnticWeb.DiffDrawer do
             </:retry>
           </.failure>
         </:failed>
-        <% shown_files = visible_files(listing.files, @scope, @turn_files, @root) %>
+        <% shown_files = visible_files(listing, @scope, @turn_files, @root) %>
         <p
           :if={shown_files == []}
           id="diff-empty"
           class="px-4 py-3 text-body-sm text-graphite"
         >
-          {empty_words(@scope, @base)}
+          {if @scope == :turn and listing.more > 0,
+            do: "None of this turn's files is among those read so far.",
+            else: empty_words(@scope, @base)}
         </p>
         <ol :if={shown_files != []} id="diff-files" class="grid min-w-0 grid-cols-1">
           <li
@@ -1031,9 +1050,15 @@ defmodule OnticWeb.DiffDrawer do
     """
   end
 
+  # A turn's file can stand further down than the list was read.
+  defp read_so_far(%{result: %{more: more, files: files}}) when more > 0,
+    do: " Read so far: #{length(files)} of #{length(files) + more} changed files."
+
+  defp read_so_far(_listing), do: nil
+
   # The sum of the rows below it. A held file counts as a file, with no lines.
   defp total(%{listing: %{result: listing}} = assigns) do
-    files = visible_files(listing.files, assigns.scope, assigns.turn_files, assigns.root)
+    files = visible_files(listing, assigns.scope, assigns.turn_files, assigns.root)
     count = length(files)
 
     words =

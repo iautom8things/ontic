@@ -895,15 +895,19 @@ else
   Seed.past!(payments, "Read the harbour logs", 3, logs, root)
   Seed.past!(payments, "Backup policy", 6, List.insert_at(talk.(60), 4, keep), root)
   # The same traps on the other side of the link.
-  # Its folder has a file that is not committed, for the diff seen from the other machine.
+  # Its folder has two files that are not committed, one of them from its last turn, for the
+  # diff seen from the other machine.
   pump = Path.join(root, "pump")
   File.mkdir_p!(pump)
   {_, 0} = System.cmd("git", ["init", "-q", pump])
   sam = ~w(-c user.name=Sam -c user.email=sam@example.com commit -q --allow-empty -m Start)
   {_, 0} = System.cmd("git", ["-C", pump | sam])
-  File.write!(Path.join(pump, "valve.md"), "Open it by hand once a month.\n")
+  valve = Path.join(pump, "valve.md")
+  File.write!(valve, "Open it by hand once a month.\n")
+  File.write!(Path.join(pump, "tide.md"), "High water is at noon.\n")
+  wrote = [{"Write", %{"file_path" => valve, "content" => File.read!(valve)}, "File written."}]
   bind = %{worktree: pump, worktree_state: :ready, worktree_branch: "fix/pump"}
-  Seed.past!(payments, "Pump installed", 1, talk.(2), root, bind: bind)
+  Seed.past!(payments, "Pump installed", 1, talk.(2), root, bind: bind, calls: wrote)
   Seed.old_worker!("Back door of the depot", "depot-1", 20)
 
   Seed.live!(payments, "Restore test of the backup", "Restore the backup and compare the rows.")

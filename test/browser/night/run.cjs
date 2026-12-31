@@ -2869,6 +2869,28 @@ const checks = [
     await page.reload()
     await until(async () => await composer.inputValue() === "Before I choose", "The draft is gone")
   }},
+  ...["desk", "phone"].map(size => ({name: size + " opens the files of a linked turn", ...(size === "phone" && {size}), async run({page, open}) {
+    await open("Pump installed")
+    const files = page.locator("[data-entry=run] [id$=-diff]").last()
+    await files.getByText("valve.md").waitFor()
+    await files.scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, size + "-linked-turn.png")})
+    await files.click()
+    const sheet = page.locator("#diff-sheet")
+    await sheet.locator("#diff-total", {hasText: "1 file"}).waitFor()
+    await sheet.locator("#diff-file-0").click()
+    await sheet.getByText("Open it by hand once a month.").waitFor()
+    must(!await sheet.getByText("tide.md").count(), "Another file of the folder is in the turn's diff")
+    await page.screenshot({path: path.join(proof, size + "-linked-turn-diff.png")})
+    await sheet.locator("#diff-scope-uncommitted").click()
+    await sheet.getByText("tide.md").first().waitFor()
+    await page.locator("#diff-close").click()
+    await sheet.waitFor({state: "detached"})
+    await page.goto(page.url().split("?")[0] + "?evidence=latest")
+    const line = page.locator("#activity-elsewhere")
+    await line.waitFor()
+    must(!/diff/.test(await line.innerText()), "Activity still says that the diff is elsewhere")
+  }})),
   {name: "phone opens the diff of a branch", size: "phone", async run({page, open}) {
     await open("Store money as cents")
     await page.locator("#thread-more-toggle").tap()

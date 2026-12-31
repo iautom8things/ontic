@@ -76,6 +76,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       tuck_words: 1,
       tuck_kind: 1,
       turn_index: 1,
+      turn_outcome: 1,
       thread_rail: 1,
       last_sent: 1,
       archived_line: 1,
@@ -725,8 +726,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       "agent" => with(%{name: name} <- RemoteAgent.agent(thread, only), do: name),
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
-        ["files", "activity", "work", "place", "stop_started" | RemoteTabs.names()] ++
-          files(thread, session),
+        ~w(files activity work place stop_started turn_diff) ++
+          RemoteTabs.names() ++ files(thread, session, only),
       "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
       "watch" => watch_json(ThreadGuard.watch_target(thread)),
@@ -765,10 +766,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp unnamed?(%Thread{agent: %{id: id}}, only), do: id in Shared.unnamed(only, [id])
   defp unnamed?(_thread, _only), do: false
 
-  # An artifact is an agent's, and a diff needs a folder with a git repository.
-  defp files(thread, session) do
+  # An artifact is an agent's, and a diff needs a folder with a git repository the link may read.
+  defp files(thread, session, only) do
+    root = DiffDrawer.root(thread, session)
+
     if(thread.agent, do: ["artifacts"], else: []) ++
-      if(DiffDrawer.available?(thread, session), do: ["diff"], else: [])
+      if(root && Scope.folder?(only, root), do: ["diff"], else: [])
   end
 
   defp watch_json({kind, ref}), do: "#{kind}:#{ref}"
@@ -1012,20 +1015,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: [Map.put(base(entry, "system"), "text", "Messages the model made up")]
 
   def entry_json(%{type: :run} = run) do
-    label =
-      case Entries.tally(run) do
-        nil ->
-          run[:command] && "Ran /#{run.command}"
-
-        tally ->
-          [
-            run[:command] && "Ran /#{run.command}",
-            ThreadComponents.evidence_label(tally),
-            ThreadComponents.outcome_words(run)
-          ]
-          |> Enum.filter(& &1)
-          |> Enum.join(" · ")
-      end
+    tally = Entries.tally(run)
+    command = run[:command] && "Ran /#{run.command}"
+    evidence = joined([command, tally && ThreadComponents.evidence_label(tally)])
+    # An older Ontic reads what the turn came to in the same words, and this one by itself.
+    label = joined([evidence, tally && ThreadComponents.outcome_words(run)])
 
     if label || run[:head?],
       do: [
@@ -1033,7 +1027,10 @@ defmodule OnticWeb.ThreadLive.Remote do
         |> Map.merge(%{
           "head" => run[:head?] == true,
           "answer" => answer_json(run),
-          "label" => label
+          "label" => label,
+          "evidence" => evidence,
+          "tests" => tests_json(ThreadComponents.turn_tests(run)),
+          "edited" => ThreadComponents.turn_diff_stats(run)
         })
         |> Map.merge(turn_json(run))
       ],
@@ -1079,6 +1076,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   def entry_json(%{type: :proposal, card: %{} = card}), do: [card]
 
   def entry_json(_entry), do: []
+
+  defp joined(words) do
+    case Enum.filter(words, & &1) do
+      [] -> nil
+      words -> Enum.join(words, " · ")
+    end
+  end
+
+  defp tests_json({verdict, edited_after?}), do: [verdict, edited_after?]
+  defp tests_json(nil), do: nil
 
   # The turn a run ended, for `with_facts/3`, which takes it out again.
   defp turn_json(%{turn_key: {id, seq}}), do: %{"turn" => [id, seq]}
@@ -1429,6 +1436,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       earlier_revision: 0,
       # When the agent said the newest message this page drew.
       newest: nil,
+      # The files its newest turn edited, for Diff.
+      turn_files: [],
       # Whether the place menu is open.
       place: false,
       ref: nil,
@@ -1742,8 +1751,19 @@ defmodule OnticWeb.ThreadLive.Remote do
       newest: Enum.max(List.wrap(newest) ++ times, DateTime, fn -> nil end),
       cards: RemotePullRequests.keep(socket.assigns.remote.cards, entries)
     )
+    |> put_edited(entries, where)
     |> place_shown(entries)
   end
+
+  # What Diff offers as Last turn: the files of the newest turn, not of one further up.
+  defp put_edited(%{assigns: %{remote: %{newer: nil}}} = socket, entries, :below) do
+    case entries |> Enum.reverse() |> Enum.find(&(&1.type == :remote_run)) do
+      nil -> socket
+      run -> put(socket, turn_files: if(run.edited, do: run.edited.files, else: []))
+    end
+  end
+
+  defp put_edited(socket, _entries, _where), do: socket
 
   # The page draws again whatever reads `remote`, so the text of the reply being written
   # stays out of it.
@@ -3143,7 +3163,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: %{
       id: json["id"],
       type: :remote_run,
-      label: json["label"],
+      label: json["evidence"] || json["label"],
+      tests: tests(json["tests"]),
+      edited: edited(json["edited"]),
       receipt: RemoteActivity.receipt(json["receipt"]),
       head?: json["head"] == true,
       answer: answer(json["answer"]),
@@ -3164,6 +3186,21 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp decode("move", json, instance), do: RemoteMove.decode(json, instance)
   defp decode("shown", json, instance), do: shown(json["kind"], json, instance)
   defp decode(_type, _json, _instance), do: nil
+
+  defp tests([verdict, edited_after?]) when is_boolean(edited_after?) do
+    verdict = Enum.find([:passed, :failed, :unread], &(to_string(&1) == verdict))
+    verdict && {verdict, edited_after?}
+  end
+
+  defp tests(_none), do: nil
+
+  # The files a turn edited, as `Ontic.Activity.edited/1` counts them. None from an older Ontic,
+  # which says their number in the label.
+  defp edited(%{"files" => files, "count" => count, "adds" => adds, "dels" => dels})
+       when is_integer(count) and is_integer(adds) and is_integer(dels),
+       do: %{files: DiffDrawer.turn_files(files), count: count, adds: adds, dels: dels}
+
+  defp edited(_none), do: nil
 
   # What each waits with is all its place needs: a picture's size, a widget's height, the rows
   # of a chart and the lines of a file.
@@ -3687,6 +3724,14 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp tabs(%{thread: thread}),
     do: ["evidence", "usage" | Enum.filter(RemoteTabs.names(), &(&1 in (thread[:takes] || [])))]
 
+  # Opens the Diff. The Inspector stands over it in the same column, so it makes room.
+  defp diff_in_place(%{assigns: %{remote: remote}} = socket, opts) do
+    send_update(DiffDrawer, [id: "diff-drawer", open: true] ++ opts)
+    socket = put(socket, usage: false, tab: nil)
+    to = Fleet.thread_path(remote.instance, remote.slug)
+    if(remote.activity, do: push_patch(socket, to: to), else: socket)
+  end
+
   defp takes?(%{assigns: %{remote: remote}}, what), do: what in (remote.thread[:takes] || [])
 
   # A turn that ended may have made something.
@@ -3800,17 +3845,20 @@ defmodule OnticWeb.ThreadLive.Remote do
       !takes?(socket, "diff") ->
         {:noreply, socket}
 
-      # The Inspector stands over the Diff in the same column, so it makes room.
       remote.usage || remote.activity || remote.tab ->
-        send_update(DiffDrawer, id: "diff-drawer", open: true)
-        socket = put(socket, usage: false, tab: nil)
-        to = Fleet.thread_path(remote.instance, remote.slug)
-        {:noreply, if(remote.activity, do: push_patch(socket, to: to), else: socket)}
+        {:noreply, diff_in_place(socket, [])}
 
       true ->
         send_update(DiffDrawer, id: "diff-drawer", toggle: true)
         {:noreply, socket}
     end
+  end
+
+  def handle_event("open_diff_turn", %{"files" => files}, socket) do
+    if takes?(socket, "diff"),
+      do:
+        {:noreply, diff_in_place(socket, scope: :turn, turn_files: DiffDrawer.turn_files(files))},
+      else: {:noreply, socket}
   end
 
   def handle_event("stop", _params, socket), do: {:noreply, action(socket, :stop, %{})}
@@ -5218,6 +5266,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           id="diff-drawer"
           linked={@remote.instance}
           thread={@remote.thread}
+          turn_files={@remote.turn_files}
         />
         <.sheet
           :if={@remote.usage}
@@ -5509,6 +5558,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                     entry={entry}
                     thread={@voice}
                     href={activity?(@remote) && activity_path(@remote, entry.id)}
+                    diff={@diff?}
                   />
                   <PrComponents.inline_receipt
                     :if={entry.type == :pull_request and entry.group != nil}
@@ -6426,9 +6476,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :entry, :map, required: true
   attr :thread, :map, required: true
   attr :href, :any, default: nil, doc: "opens the turn in Activity"
+  attr :diff, :boolean, required: true
 
   # A finished turn's one line on the other machine: what its evidence
-  # holds.
+  # holds, and what it came to as on that machine's own page.
   defp run_line(assigns) do
     ~H"""
     <div data-entry="run" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
@@ -6449,23 +6500,29 @@ defmodule OnticWeb.ThreadLive.Remote do
           · {@entry.answer.note}
         </span>
       </p>
-      <p
-        :if={@entry.label}
-        id={@entry.id <> "-evidence"}
-        class="flex min-w-0 items-center gap-2 text-body-sm text-graphite"
+      <div
+        :if={@entry.label || @entry.edited || @entry.tests}
+        class="flex min-w-0 max-w-(--o-measure) flex-wrap items-center gap-x-3 gap-y-0.5"
       >
-        <.icon name="hero-list-bullet-micro" class="size-4 shrink-0 text-icon" />
-        <.citation_mark :if={!@href} receipt={@entry.receipt} />
-        <span :if={!@href} class="min-w-0 truncate">{@entry.label}</span>
-        <.link
-          :if={@href}
-          patch={@href}
-          class="flex min-w-0 items-center gap-2 truncate rounded-md underline-offset-4 hover:underline max-desk:min-h-(--o-hit)"
+        <p
+          :if={@entry.label}
+          id={@entry.id <> "-evidence"}
+          class="flex min-w-0 items-center gap-2 text-body-sm text-graphite"
         >
-          <.citation_mark receipt={@entry.receipt} />
-          <span class="min-w-0 truncate">{@entry.label}</span>
-        </.link>
-      </p>
+          <.icon name="hero-list-bullet-micro" class="size-4 shrink-0 text-icon" />
+          <.citation_mark :if={!@href} receipt={@entry.receipt} />
+          <span :if={!@href} class="min-w-0 truncate">{@entry.label}</span>
+          <.link
+            :if={@href}
+            patch={@href}
+            class="flex min-w-0 items-center gap-2 truncate rounded-md underline-offset-4 hover:underline max-desk:min-h-(--o-hit)"
+          >
+            <.citation_mark receipt={@entry.receipt} />
+            <span class="min-w-0 truncate">{@entry.label}</span>
+          </.link>
+        </p>
+        <.turn_outcome id={@entry.id} tests={@entry.tests} stats={@entry.edited} diff={@diff} />
+      </div>
     </div>
     """
   end
