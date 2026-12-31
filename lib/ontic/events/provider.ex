@@ -72,8 +72,8 @@ defmodule Ontic.Events.Provider do
   @doc "Every kind of event it can bring, to choose from."
   @callback kinds() :: [String.t()]
 
-  @doc "The kinds among `kinds/0` that only a filter that names them hears."
-  @callback asked_kinds() :: [String.t()]
+  @doc "The kinds among `kinds/0` that only a filter that names them hears, each with a word for many."
+  @callback asked_kinds() :: %{String.t() => String.t()}
 
   @doc """
   The resources of `account` to choose from, such as channels or projects. The list can be

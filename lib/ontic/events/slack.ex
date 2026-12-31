@@ -58,11 +58,11 @@ defmodule Ontic.Events.Slack do
   def fields, do: ~w(kinds resources subjects actors text_any)
 
   @impl true
-  def kinds, do: ~w(message.created reply.created) ++ asked_kinds()
+  def kinds, do: ~w(message.created reply.created) ++ Map.keys(asked_kinds())
 
   # Many people correct what they just wrote, so that wakes only who asked for it.
   @impl true
-  def asked_kinds, do: [@edited]
+  def asked_kinds, do: %{@edited => "edits"}
 
   @impl true
   def kind_words("message.created"), do: "new message"

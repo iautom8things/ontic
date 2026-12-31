@@ -276,7 +276,7 @@ defmodule Ontic.Events.SlackTest do
 
     again = Map.merge(first, change.("fixed twice", 500))
     assert heard(edits, [new, again]) == [{"message.edited", 500}]
-    assert Events.choices(ctx.source).asked_kinds == ["message.edited"]
+    assert Events.choices(ctx.source).asked_kinds == %{"message.edited" => "edits"}
   end
 
   @tag spec: "ontic.events.slack"
