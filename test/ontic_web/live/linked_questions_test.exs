@@ -20,7 +20,8 @@ defmodule OnticWeb.LinkedQuestionsTest do
   setup :register_and_log_in_owner
 
   setup do
-    FleetStub.use_stub!(thread_backoff: [20])
+    # annex answers no page here. A quick retry redraws faster than the test can read.
+    FleetStub.use_stub!(thread_backoff: [5_000])
     ToolsHelpers.seed!()
     :ok
   end

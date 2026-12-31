@@ -217,6 +217,8 @@ defmodule OnticWeb.LinkedStatesTest do
   end
 
   test "a thread that fails to load there offers Retry after a few tries", %{conn: conn} do
+    # Quick for the tries it counts, then slow, or it redraws faster than the test can read.
+    FleetStub.use_stub!(thread_backoff: [10, 10, 10, 5_000])
     annex!(500)
     {view, _emit} = open!(conn, "crane-8")
     for _try <- 1..3, do: assert_receive({:stream, _owner, _ref})
