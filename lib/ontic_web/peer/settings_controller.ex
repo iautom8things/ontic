@@ -7,10 +7,12 @@ defmodule OnticWeb.Peer.SettingsController do
     * `GET /peer/v1/operator/settings` - what `OnticWeb.LinkedSettings.answer/2` tells.
     * `POST /peer/v1/operator/settings` - one change of the owner: what to `set`, its new value,
       and what the page had `seen`. Answers the settings after it.
+    * `POST /peer/v1/operator/settings/servers` - one change of its MCP servers
+      (`OnticWeb.LinkedServers.run/2`). What is wrong comes back as `errors` by field.
   """
   use OnticWeb, :controller
 
-  alias OnticWeb.LinkedSettings
+  alias OnticWeb.{LinkedServers, LinkedSettings}
   alias OnticWeb.Peer.Scope
 
   plug OnticWeb.Peer.WholeMachine
@@ -21,6 +23,13 @@ defmodule OnticWeb.Peer.SettingsController do
     case LinkedSettings.run(params, Scope.one(conn)) do
       :ok -> answer(conn)
       {:error, why} -> conn |> put_status(422) |> json(%{error: why})
+    end
+  end
+
+  def servers(conn, params) do
+    case LinkedServers.run(params, Scope.one(conn)) do
+      {:ok, answer} -> json(conn, answer)
+      {:error, errors} -> json(conn, %{errors: errors})
     end
   end
 

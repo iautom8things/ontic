@@ -118,6 +118,7 @@ defmodule Ontic.Application do
         {Registry, keys: :duplicate, name: Ontic.Ops.Quiet},
         {Registry, keys: :unique, name: Ontic.Runtime.Registry},
         {Task.Supervisor, name: Ontic.Mcpd.SessionTasks},
+        {Task.Supervisor, name: Ontic.Mcp.Tasks},
         {Task.Supervisor, name: Ontic.Holds.AboutTasks},
         # Answers to the owner's questions about a card (Ontic.Cards.Asks).
         {Task.Supervisor, name: Ontic.Cards.Tasks, max_children: 4},

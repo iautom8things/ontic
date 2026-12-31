@@ -18,6 +18,9 @@ defmodule Ontic.Mcp.Servers do
 
   @domains %{"work" => :work, "personal" => :personal}
 
+  # Undo shows for a few seconds. The copy of a removed server goes soon after it.
+  @undo_ms to_timeout(minute: 1)
+
   @type server :: %{
           name: String.t(),
           domains: [:work | :personal],
@@ -130,11 +133,11 @@ defmodule Ontic.Mcp.Servers do
 
   @doc """
   Adds a server, or changes the one with that name when `new?` is false. Its
-  other keys stay.
+  other keys stay, and with no `run` so does what starts it.
   """
   @spec save(boolean(), %{
           name: String.t(),
-          run: String.t(),
+          run: String.t() | nil,
           domains: [String.t()],
           reads: %{String.t() => map()}
         }) :: :ok | {:error, %{atom() => String.t()}}
@@ -142,16 +145,20 @@ defmodule Ontic.Mcp.Servers do
     with :ok <- check(server),
          {:ok, transport} <- parsed(server.run) do
       HostFiles.update_json(path(), %{}, fn servers ->
-        if new? and Map.has_key?(servers, server.name) do
-          {:error, %{name: "A server with that name is here already."}}
-        else
-          entry =
-            (servers[server.name] || %{})
-            |> Map.drop(["command", "url"])
-            |> Map.merge(transport_entry(transport))
-            |> Map.merge(%{"domains" => server.domains, "reads" => server.reads})
+        cond do
+          new? and Map.has_key?(servers, server.name) ->
+            {:error, %{name: "A server with that name is here already."}}
 
-          {:ok, Map.put(servers, server.name, entry)}
+          transport == nil and not Map.has_key?(servers, server.name) ->
+            {:error, %{base: "That server is not there any more."}}
+
+          true ->
+            entry =
+              (servers[server.name] || %{})
+              |> started_by(transport)
+              |> Map.merge(%{"domains" => server.domains, "reads" => server.reads})
+
+            {:ok, Map.put(servers, server.name, entry)}
         end
       end)
     end
@@ -176,7 +183,45 @@ defmodule Ontic.Mcp.Servers do
     end
   end
 
-  defp check(server) do
+  @doc """
+  Removes a server for the owner on another machine. The command can hold a key, so the copy for
+  Undo goes a minute later.
+  """
+  @spec remove_for_now(String.t()) :: :ok | {:error, String.t()}
+  def remove_for_now(name) do
+    with :ok <- remove(name) do
+      {:ok, _pid} =
+        Task.Supervisor.start_child(Ontic.Mcp.Tasks, fn ->
+          Process.sleep(@undo_ms)
+          forget(name)
+        end)
+
+      :ok
+    end
+  end
+
+  @doc "Deletes the copy that `remove/1` kept of `name`, unless the server is back."
+  @spec forget(String.t()) :: :ok
+  def forget(name) do
+    if removed(name), do: File.rm(HostFiles.backup(path()))
+    :ok
+  end
+
+  @doc "The server `name` that `restore/1` would bring back, or nil."
+  @spec removed(String.t()) :: server() | nil
+  def removed(name) do
+    with {:ok, now} when not is_map_key(now, name) <- HostFiles.read_json(path(), %{}),
+         {:ok, %{^name => %{} = entry}} <- HostFiles.read_json(HostFiles.backup(path()), %{}) do
+      server(name, entry)
+    else
+      _none -> nil
+    end
+  end
+
+  @doc "What is wrong with the name and the domains of a server, by field."
+  @spec check(%{:name => String.t(), :domains => [String.t()], optional(any()) => any()}) ::
+          :ok | {:error, %{atom() => String.t()}}
+  def check(server) do
     errors =
       [
         name:
@@ -188,9 +233,16 @@ defmodule Ontic.Mcp.Servers do
     if errors == [], do: :ok, else: {:error, Map.new(errors)}
   end
 
+  defp parsed(nil), do: {:ok, nil}
+
   defp parsed(run) do
     with {:error, text} <- parse(run), do: {:error, %{run: text}}
   end
+
+  defp started_by(entry, nil), do: entry
+
+  defp started_by(entry, transport),
+    do: entry |> Map.drop(["command", "url"]) |> Map.merge(transport_entry(transport))
 
   defp transport_entry({:http, url}), do: %{"url" => url}
   defp transport_entry({:stdio, program, args}), do: %{"command" => [program | args]}

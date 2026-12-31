@@ -206,42 +206,8 @@ defmodule OnticWeb.InstancesLive.McpServerSheet do
             </p>
           </div>
 
-          <div class="grid grid-cols-1">
-            <.radio_list id="mcp-server-domains" legend="Agents that may use it">
-              <.radio_card
-                :for={domain <- @domains}
-                id={"mcp-server-domain-#{domain}"}
-                name="server[domains][]"
-                value={to_string(domain)}
-                label={if domain == :work, do: "Work", else: "Personal"}
-                checked={to_string(domain) in @form.domains}
-                multiple
-                in_list
-              />
-            </.radio_list>
-            <.field_error :if={@errors[:domains]}>{@errors[:domains]}</.field_error>
-          </div>
-
-          <div :if={@tools} id="mcp-server-tools" class="grid grid-cols-1 gap-2">
-            <p :if={@tools == []} class="text-body-sm text-graphite">This server lists no tools.</p>
-            <.radio_list :if={@tools != []} id="mcp-server-reads" legend="Tools that only read">
-              <.radio_card
-                :for={{tool, i} <- Enum.with_index(@tools)}
-                id={"mcp-server-read-#{i}"}
-                name="server[reads][]"
-                value={tool.name}
-                label={tool.name}
-                description={describe(@form.name, tool)}
-                checked={tool.name in @form.reads}
-                disabled={not Servers.readable?(@form.name, tool.name)}
-                multiple
-                in_list
-              />
-            </.radio_list>
-            <p class="text-meta text-graphite">
-              Tick only tools that change nothing, because agents call them without asking. Then turn them on for an agent on its own page.
-            </p>
-          </div>
+          <.domains_field domains={@domains} form={@form} errors={@errors} />
+          <.tools_field :if={@tools} tools={@tools} form={@form} />
 
           <div class="flex flex-wrap items-center gap-2">
             <.button
@@ -282,6 +248,60 @@ defmodule OnticWeb.InstancesLive.McpServerSheet do
           </div>
         </.form>
       </.sheet>
+    </div>
+    """
+  end
+
+  @doc "The domains whose agents may use the server."
+  attr :domains, :list, required: true
+  attr :form, :map, required: true
+  attr :errors, :map, required: true
+
+  def domains_field(assigns) do
+    ~H"""
+    <div class="grid grid-cols-1">
+      <.radio_list id="mcp-server-domains" legend="Agents that may use it">
+        <.radio_card
+          :for={domain <- @domains}
+          id={"mcp-server-domain-#{domain}"}
+          name="server[domains][]"
+          value={to_string(domain)}
+          label={if domain == :work, do: "Work", else: "Personal"}
+          checked={to_string(domain) in @form.domains}
+          multiple
+          in_list
+        />
+      </.radio_list>
+      <.field_error :if={@errors[:domains]}>{@errors[:domains]}</.field_error>
+    </div>
+    """
+  end
+
+  @doc "The server's tools, with a tick at each that agents may read with."
+  attr :tools, :list, required: true
+  attr :form, :map, required: true
+
+  def tools_field(assigns) do
+    ~H"""
+    <div id="mcp-server-tools" class="grid grid-cols-1 gap-2">
+      <p :if={@tools == []} class="text-body-sm text-graphite">This server lists no tools.</p>
+      <.radio_list :if={@tools != []} id="mcp-server-reads" legend="Tools that only read">
+        <.radio_card
+          :for={{tool, i} <- Enum.with_index(@tools)}
+          id={"mcp-server-read-#{i}"}
+          name="server[reads][]"
+          value={tool.name}
+          label={tool.name}
+          description={describe(@form.name, tool)}
+          checked={tool.name in @form.reads}
+          disabled={not Servers.readable?(@form.name, tool.name)}
+          multiple
+          in_list
+        />
+      </.radio_list>
+      <p class="text-meta text-graphite">
+        Tick only tools that change nothing, because agents call them without asking. Then turn them on for an agent on its own page.
+      </p>
     </div>
     """
   end
