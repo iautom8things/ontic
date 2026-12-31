@@ -5326,7 +5326,7 @@ defmodule OnticWeb.ObjectComponents do
 
     if up >= to_timeout(minute: 10),
       do: "Ontic runs well now. Its last start was #{Stamp.at(at)}.",
-      else: "Ontic runs now. It started #{Stamp.at(at)}, so watch it for a while."
+      else: "Ontic runs now. It started #{Stamp.at(at)}."
   end
 
   defp runs_now(_about), do: nil
