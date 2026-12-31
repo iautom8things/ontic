@@ -16,6 +16,8 @@ defmodule Ontic.FleetStub do
   """
   @behaviour Ontic.Fleet.Transport
 
+  alias Ontic.Ops.HostTelemetry
+
   # The Triage PM's session on the peer, which raised its waiting items.
   @triage_session "0193a0a0-0000-7000-8000-0000000000a1"
 
@@ -38,13 +40,47 @@ defmodule Ontic.FleetStub do
   def handle_message(_handle, {:stub_stderr, text}), do: {:stderr, text}
   def handle_message(_handle, _message), do: :unknown
 
+  # A Mac at work, with every figure one can have.
+  @reading %{
+    cpu: 0.3172413793103448,
+    cores: 14,
+    fast_cores: 10,
+    slow_cores: 4,
+    memory_total: 51_539_607_552,
+    memory_free: 14_201_389_056,
+    memory_app: 24_326_963_200,
+    memory_wired: 4_026_531_840,
+    memory_compressed: 8_984_723_456,
+    memory_cached: 9_663_676_416,
+    memory_stall: 0.42,
+    memory_level: :normal,
+    swap_total: 4_294_967_296,
+    swap_used: 2_899_116_032,
+    disk_total: 994_662_584_320,
+    disk_free: 241_172_480_000,
+    working: nil,
+    more: 0
+  }
+  @meters :fleet_stub_meters
+
+  @doc "The telemetry of a machine at work, as its snapshot sends it."
+  def telemetry, do: @reading |> HostTelemetry.to_json() |> Jason.encode!() |> Jason.decode!()
+
+  @doc "Called once by test_helper.exs, whose process keeps the reading for all tests."
+  def keep_meters! do
+    :ets.new(@meters, [:named_table, :protected, read_concurrency: true])
+    :ets.insert(@meters, {:current, @reading})
+  end
+
   @doc """
   Routes this test's fleet to the stub, with fast backoff unless `opts`
   say otherwise, and gives the test a config directory of its own for
-  peers.json and the peers' keys.
+  peers.json and the peers' keys. This machine has the telemetry of one at work, so what it
+  sends holds all that a real one does.
   """
   def use_stub!(opts \\ []) do
     Ontic.TestEnv.mark_async()
+    if Ontic.Env.get(HostTelemetry, []) == [], do: Ontic.TestEnv.put(HostTelemetry, name: @meters)
     config = Ontic.TestTmp.dir!("fleet-config")
     Ontic.TestEnv.put(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), :config, config))
     Ontic.TestEnv.put(Ontic.Fleet, Keyword.merge([transport: __MODULE__, backoff: [10]], opts))
@@ -373,7 +409,13 @@ defmodule Ontic.FleetStub do
     Req.Test.json(
       conn,
       Map.merge(
-        %{"instance" => "peer", "waiting" => [], "agents" => [], "workers" => []},
+        %{
+          "instance" => "peer",
+          "waiting" => [],
+          "agents" => [],
+          "workers" => [],
+          "telemetry" => telemetry()
+        },
         numbered(fields)
       )
     )

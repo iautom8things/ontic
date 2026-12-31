@@ -6,7 +6,7 @@ defmodule Ontic.Fleet.SnapshotRestTest do
   @moduletag :web_platform
   @moduletag spec: "ontic.access.req.peer_snapshot_rest"
 
-  import Ontic.ToolsHelpers, only: [seed!: 0, session!: 1]
+  import Ontic.ToolsHelpers, only: [seed!: 0, session!: 1, session!: 2]
 
   alias Ontic.{Attention, FleetStreamAdapter, FleetStub, Instances, Ledger}
   alias Ontic.Fleet.{Peer, Remote, SnapshotRest, Store}
@@ -223,6 +223,90 @@ defmodule Ontic.Fleet.SnapshotRestTest do
     assert length(peer.snapshot["pr_watches"]) == 30
     there = waiting_there(peer)
     for hold <- holds, do: assert("allow_once" in Remote.offered(there["ask-" <> hold.ref]))
+  end
+
+  defp worker!(session, n, at) do
+    ref = "shop-#{n}"
+    done = %{kind: :worker, ticket_ref: ref, status: :ended, started_at: at, ended_at: at}
+    id = session!(Ontic.Agents.get(session.agent_id), done).id
+
+    {:ok, _} =
+      Ledger.transact({:system, :test}, "A worker", fn _change ->
+        {:ok,
+         Repo.insert!(%Ontic.Workers.Worker{
+           ticket_ref: ref,
+           title: "Worker #{n}",
+           domain: :work,
+           repo: "acme/shop",
+           status: :started,
+           session_id: id,
+           session_ids: [id],
+           started_at: at,
+           stopped_at: at
+         })}
+      end)
+
+    ref
+  end
+
+  defp ago(hours), do: DateTime.add(DateTime.utc_now(), -hours, :hour)
+
+  # What one read brings, before its pages are in it.
+  defp sent(params) do
+    {:ok, req} = Peer.rpc("annex")
+    {:ok, %{status: 200, body: body}} = Req.get(req, url: "/peer/v1/snapshot", params: params)
+    if is_binary(body), do: Jason.decode!(body), else: body
+  end
+
+  test "what ended over a day ago, or before the last 20, crosses once in pages", c do
+    # 22 of the last day and 3 older ones, and the same with pull requests.
+    hours = Enum.to_list(1..22) ++ [30, 40, 50]
+    for h <- hours, do: worker!(c.session, h, ago(h))
+
+    for h <- hours do
+      watch = watch!(h)
+      Repo.update!(Ecto.Changeset.change(watch, status: :merged, state_changed_at: ago(h)))
+    end
+
+    watch!(100)
+    peer = connect!()
+    refs = for h <- hours, do: "shop-#{h}"
+    assert Enum.sort(for w <- Remote.workers([peer]), do: w.ref) == Enum.sort(refs)
+    assert length(peer.snapshot["pr_watches"]) == 26
+    assert Remote.left_out([peer]) == []
+    assert [_workers, _watches] = pages_asked()
+
+    snapshot = sent(%{"older" => "1"})
+    assert for(w <- snapshot["workers"], do: w["ref"]) == Enum.take(refs, 20)
+    assert length(snapshot["pr_watches"]) == 21
+    assert %{"workers" => 5, "pr_watches" => 5} = snapshot["truncated"]
+
+    # An older Ontic does not ask for that and still gets all of them.
+    assert %{"workers" => all, "truncated" => %{"workers" => 0}} = whole = sent(%{})
+    assert length(all) == 25
+    refute Map.has_key?(whole, "rest")
+
+    watch!(101)
+    Attention.broadcast()
+    assert_receive {:fleet_changed, "annex", :snapshot}, 10_000
+    assert length(Store.get("annex").snapshot["pr_watches"]) == 27
+    assert pages_asked() == []
+  end
+
+  test "few that ended long ago are all older ones", c do
+    for h <- [2, 30], do: worker!(c.session, h, ago(h))
+    connect!()
+    assert %{"workers" => [%{"ref" => "shop-2"}]} = sent(%{"older" => "1"})
+  end
+
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "a worker that finished while its starter's machine was away for days is still told", c do
+    ref = worker!(c.session, 72, ago(72))
+    for h <- 1..21, do: worker!(c.session, h, ago(h))
+    {:ok, watch} = Ontic.Fleet.RemoteNotify.register("annex", ref, c.session, "running")
+    connect!()
+    refute ref in for(w <- sent(%{"older" => "1"})["workers"], do: w["ref"])
+    assert %{status: :notified} = Repo.reload!(watch)
   end
 
   test "a link for one domain gets no page of the other one", c do

@@ -34,6 +34,10 @@ defmodule Ontic.Fleet.SnapshotRest do
   @spec names_bytes(pos_integer()) :: pos_integer()
   def names_bytes(over), do: 50 * min(div(over, @page_bytes) + length(@lists), @most)
 
+  @doc "The room that the names of all the pages take that there can be."
+  @spec names_max() :: pos_integer()
+  def names_max, do: 50 * @most
+
   @doc """
   The pages of `left`, a list of rows for each list that lost some, as digest and JSON. The list
   `waiting`, `answered` or `snoozed` holds the details of items, and `steps` those of flows.
