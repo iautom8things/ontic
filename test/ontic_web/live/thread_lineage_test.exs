@@ -11,7 +11,9 @@ defmodule OnticWeb.ThreadLineageTest do
   alias Ontic.Flows.{Run, Step}
   alias Ontic.{Agents, FleetStub, Projects, Repo, Threads, ToolsHelpers}
   alias Ontic.Threads.Starter
+  alias Ontic.Workers.Worker
   alias OnticWeb.DomainFocus
+  alias OnticWeb.ThreadLive.Lineage
 
   @section "#thread-workbench[data-state=open] #workbench-lineage"
 
@@ -75,6 +77,65 @@ defmodule OnticWeb.ThreadLineageTest do
     view |> element("#lineage-flow-#{flow.id}") |> render_click()
     view |> element(member) |> render_click()
     assert_patch(view, "/chat/#{step.id}?workbench=all")
+  end
+
+  test "Stop ends a worker and a flow it started, and only those rows have it",
+       %{conn: conn} = c do
+    child = thread!(c.work, "Crane slots", c.top)
+    ToolsHelpers.session!(c.pm, %{thread_id: child.id, status: :running})
+    asker = ToolsHelpers.session!(c.pm, %{thread_id: c.top.id})
+    base = %{parent_session_id: asker.id, status: :running}
+    flow = Repo.insert!(struct!(Run, Map.merge(base, %{title: "Weigh it", mode: :parallel})))
+    Repo.insert!(%Step{flow_run_id: flow.id, prompt: "Do it.", name: "Reads", status: :running})
+    ref = "quay-#{System.unique_integer([:positive])}"
+
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "Insert queued worker", fn _ ->
+        {:ok,
+         Repo.insert!(%Worker{
+           ticket_ref: ref,
+           title: "Paint the crane",
+           repo: "/tmp/quay",
+           domain: :work,
+           mode: :prompt,
+           harness: :claude,
+           status: :queued,
+           stage: :working,
+           project_id: c.work.id,
+           started_by_agent_id: c.pm.id,
+           started_by_session_id: asker.id
+         })}
+      end)
+
+    view = open!(conn, "/chat/#{c.top.id}")
+    wait_for(view, "#lineage-running [data-lineage='worker:#{ref}']", "Queued")
+    wait_for(view, "#lineage-running #{row(child)}")
+    refute has_element?(view, "#lineage-thread-#{child.id}-stop")
+
+    view
+    |> element("#lineage-worker-#{ref}-stop[aria-label='Stop Paint the crane']")
+    |> render_click()
+
+    assert render(view) =~ "#{ref} left the queue."
+    assert Repo.get_by!(Worker, ticket_ref: ref).stopped_at
+
+    view |> element("#lineage-flow-#{flow.id}-stop[title=Cancel]") |> render_click()
+    assert render(view) =~ "Flow cancelled."
+    assert Repo.get!(Run, flow.id).status == :cancelled
+  end
+
+  test "a flow has Stop only on the page of the machine it runs on" do
+    flow = fn host, key ->
+      %{key: key, kind: :flow, host: host, outcome: nil, presence: :working}
+    end
+
+    here = flow.(nil, "flow:f-1")
+    there = flow.("annex", "annex:flow:f-1")
+    assert Lineage.stop(here, "thread:t-1") == {:flow, "f-1"}
+    assert Lineage.stop(there, {"annex", "t-1"}) == {:flow, "f-1"}
+    refute Lineage.stop(there, "thread:t-1")
+    refute Lineage.stop(there, {"cedar", "t-1"})
+    refute Lineage.stop(here, {"annex", "t-1"})
   end
 
   test "it leads up and down with one tap each, and reserves no room", %{conn: conn} = c do
@@ -205,6 +266,57 @@ defmodule OnticWeb.ThreadLineageTest do
 
       view |> element(child) |> render_click()
       assert_patch(view, "/instances/annex/chat/#{id}3?workbench=all")
+    end
+
+    test "has Stop for its workers and flows, which goes to its machine",
+         %{conn: conn, id: id} = c do
+      test = self()
+      worker = %{"key" => "worker:app-1", "slug" => "app-1", "name" => "New copy"}
+      worker = Map.merge(worker, %{"kind" => "worker", "presence" => "queued"})
+      stage = %{"name" => "Stage 1", "state" => "running", "members" => []}
+
+      flows =
+        for {key, name} <- [{"f-1", "Read the gauges"}, {"f-2", "Not in its list"}] do
+          %{"key" => "flow:" <> key, "name" => name, "kind" => "flow", "phases" => [stage]}
+          |> Map.merge(%{"presence" => "working", "mode" => "parallel"})
+        end
+
+      json = %{"waiting" => [worker | flows], "completed" => [], "total" => 0}
+
+      snapshot =
+        c.snapshot
+        |> put_in(["capabilities", "owner_edits"], true)
+        |> Map.put("flows", [%{"id" => "f-1", "title" => "Read", "status" => "running"}])
+
+      FleetStub.online!("annex", snapshot, fn call ->
+        cond do
+          call.request_path =~ ~r{/lineage\z} ->
+            Req.Test.json(call, json)
+
+          call.method == "POST" ->
+            {:ok, body, call} = Plug.Conn.read_body(call)
+            send(test, {:posted, call.request_path, Jason.decode!(body)})
+            Req.Test.json(call, %{"status" => "stopped"})
+
+          true ->
+            Plug.Conn.send_resp(call, 503, "")
+        end
+      end)
+
+      view = open!(conn, "/instances/annex/chat/#{id}1")
+      wait_for(view, "#lineage-annex-flow-f-1-stop")
+      refute has_element?(view, "#lineage-annex-flow-f-2-stop")
+      view |> element("#lineage-annex-flow-f-1-stop") |> render_click()
+      assert_receive {:posted, "/peer/v1/operator/flows/cancel", %{"flow_id" => "f-1"}}
+      view |> element("#lineage-annex-worker-app-1-stop") |> render_click()
+      assert_receive {:posted, "/peer/v1/operator/workers/stop", %{"ticket_ref" => "app-1"}}
+
+      # A row it does not offer sends nothing.
+      view
+      |> element("#lineage-annex-flow-f-1-stop")
+      |> render_click(%{"id" => "annex:flow:f-2"})
+
+      refute_receive {:posted, _path, _body}, 100
     end
 
     test "on an older Ontic still has what runs", %{conn: conn, id: id} = c do

@@ -71,6 +71,10 @@ async (page, {act}) => {
       want(await tab.locator("#lineage-completed > a").count() === 3, "not three completed")
       for (const id of ["#lineage-parent a", "#lineage-running a >> nth=0"])
         want((await tab.locator(id).boundingBox()).height >= 44, id + " is too low for a finger")
+      const stop = tab.locator("#lineage-running [data-lineage^='flow:'] + button[title=Cancel]")
+      const box = await stop.boundingBox(), least = phone ? 44 : 24
+      want(box.height >= least && box.width >= least, "Cancel is too small to press")
+      want(!await tab.locator("#lineage-completed button, #lineage-running li button").count(), "Stop stands where nothing can be stopped")
       want(await tab.locator("#workbench-list").evaluate(el => el.scrollWidth <= el.clientWidth), "the list scrolls sideways")
       await shot("3-thread")
 

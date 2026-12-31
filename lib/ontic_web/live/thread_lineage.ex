@@ -129,6 +129,17 @@ defmodule OnticWeb.ThreadLineage do
   def handle_event("flow", %{"id" => id}, socket),
     do: {:noreply, update(socket, :turned, &turn(&1, id))}
 
+  # Only what a row here offers, so the page stops nothing that this thread does not show.
+  def handle_event("stop_member", %{"id" => key}, socket) do
+    %{running: running, idle: idle} = shown(socket.assigns)
+    member = Enum.find(running ++ idle, &(&1.key == key))
+
+    if stop = member && Lineage.stop(member, socket.assigns.place),
+      do: send(self(), {:stop_one, stop})
+
+    {:noreply, socket}
+  end
+
   defp turn(ids, id), do: if(id in ids, do: MapSet.delete(ids, id), else: MapSet.put(ids, id))
 
   @impl Phoenix.LiveComponent
@@ -154,11 +165,17 @@ defmodule OnticWeb.ThreadLineage do
         </div>
         <div :if={@running != []} id="lineage-running">
           <.part_head label="Running" count={length(@running)} />
-          <.entry :for={member <- @running} member={member} turned={@turned} target={@myself} />
+          <.entry
+            :for={member <- @running}
+            member={member}
+            turned={@turned}
+            target={@myself}
+            place={@place}
+          />
         </div>
         <div :if={@idle != []} id="lineage-idle">
           <.part_head label={Presence.word(:idle)} count={length(@idle)} />
-          <.member :for={member <- @idle} member={member} />
+          <.member :for={member <- @idle} member={member} target={@myself} place={@place} />
         </div>
         <div :if={@natives != []} id="lineage-native">
           <.part_head label="Native subagents" count={length(@natives)} />
@@ -185,7 +202,13 @@ defmodule OnticWeb.ThreadLineage do
             {if @completed?, do: "Hide", else: "Show"} {@total} completed
           </.button>
           <div :if={@completed?} id="lineage-completed">
-            <.entry :for={member <- @completed} member={member} turned={@turned} target={@myself} />
+            <.entry
+              :for={member <- @completed}
+              member={member}
+              turned={@turned}
+              target={@myself}
+              place={@place}
+            />
             <.button
               :if={@total > length(@completed)}
               id="lineage-more"
@@ -283,6 +306,7 @@ defmodule OnticWeb.ThreadLineage do
   attr :member, :map, required: true
   attr :turned, :any, required: true
   attr :target, :any, required: true
+  attr :place, :any, required: true
 
   # A flow has no thread of its own, so its row opens where it stands. One that runs starts open.
   defp entry(%{member: %{phases: [_ | _]}} = assigns) do
@@ -293,25 +317,27 @@ defmodule OnticWeb.ThreadLineage do
 
     ~H"""
     <div>
-      <button
-        id={dom(@member)}
-        type="button"
-        data-control
-        data-item
-        data-lineage={@member.key}
-        aria-expanded={to_string(@open?)}
-        aria-controls={dom(@member) <> "-phases"}
-        phx-click="flow"
-        phx-value-id={@member.key}
-        phx-target={@target}
-        class={[row(), "cursor-pointer rounded-md text-left hover:bg-hover"]}
-      >
-        <.member_words member={@member} parent={false} />
-        <.icon
-          name="hero-chevron-down-micro"
-          class={["size-4 shrink-0 text-icon", @open? && "rotate-180"]}
-        />
-      </button>
+      <.stoppable member={@member} target={@target} place={@place}>
+        <button
+          id={dom(@member)}
+          type="button"
+          data-control
+          data-item
+          data-lineage={@member.key}
+          aria-expanded={to_string(@open?)}
+          aria-controls={dom(@member) <> "-phases"}
+          phx-click="flow"
+          phx-value-id={@member.key}
+          phx-target={@target}
+          class={[row(), "cursor-pointer rounded-md text-left hover:bg-hover"]}
+        >
+          <.member_words member={@member} parent={false} />
+          <.icon
+            name="hero-chevron-down-micro"
+            class={["size-4 shrink-0 text-icon", @open? && "rotate-180"]}
+          />
+        </button>
+      </.stoppable>
       <ol :if={@open?} id={dom(@member) <> "-phases"} class="mb-2 ml-2 border-l border-line pl-4">
         <li :for={phase <- @member.phases}>
           <h5 class="flex min-h-7 items-center justify-between text-caption text-graphite">
@@ -324,7 +350,36 @@ defmodule OnticWeb.ThreadLineage do
     """
   end
 
-  defp entry(assigns), do: ~H"<.member member={@member} />"
+  defp entry(assigns), do: ~H"<.member member={@member} target={@target} place={@place} />"
+
+  attr :member, :map, required: true
+  attr :target, :any, required: true
+  attr :place, :any, required: true
+  slot :inner_block, required: true
+
+  # A worker or a flow that is not over has Stop beside its row, where it works at once.
+  defp stoppable(assigns) do
+    assigns = assign(assigns, stop: assigns.target && Lineage.stop(assigns.member, assigns.place))
+
+    ~H"""
+    {if !@stop, do: render_slot(@inner_block)}
+    <div :if={@stop} class="flex min-w-0 items-center gap-1">
+      {render_slot(@inner_block)}
+      <.icon_button
+        id={dom(@member) <> "-stop"}
+        icon="hero-stop-micro"
+        label={
+          if elem(@stop, 0) == :flow, do: "Cancel " <> @member.name, else: "Stop " <> @member.name
+        }
+        title={if elem(@stop, 0) == :flow, do: "Cancel", else: "Stop"}
+        size="sm"
+        phx-click="stop_member"
+        phx-value-id={@member.key}
+        phx-target={@target}
+      />
+    </div>
+    """
+  end
 
   defp phase_word(:running), do: Presence.word(:working)
   defp phase_word(:pending), do: "Queued"
@@ -332,6 +387,8 @@ defmodule OnticWeb.ThreadLineage do
 
   attr :member, :map, required: true
   attr :parent, :boolean, default: false
+  attr :target, :any, default: nil, doc: "with it the row has its Stop"
+  attr :place, :any, default: nil
 
   defp member(%{member: %{path: nil}} = assigns) do
     ~H"""
@@ -345,17 +402,19 @@ defmodule OnticWeb.ThreadLineage do
   # the phone the sheet would cover what they came for.
   defp member(assigns) do
     ~H"""
-    <.link
-      id={dom(@member)}
-      data-control
-      data-item
-      data-lineage={@member.key}
-      data-phone-href={@member.path}
-      patch={@member.path <> "?workbench=all"}
-      class={[row(), "rounded-md hover:bg-hover"]}
-    >
-      <.member_words member={@member} parent={@parent} />
-    </.link>
+    <.stoppable member={@member} target={@target} place={@place}>
+      <.link
+        id={dom(@member)}
+        data-control
+        data-item
+        data-lineage={@member.key}
+        data-phone-href={@member.path}
+        patch={@member.path <> "?workbench=all"}
+        class={[row(), "rounded-md hover:bg-hover"]}
+      >
+        <.member_words member={@member} parent={@parent} />
+      </.link>
+    </.stoppable>
     """
   end
 

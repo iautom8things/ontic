@@ -9095,6 +9095,16 @@ defmodule OnticWeb.ThreadLive do
     {:noreply, take_linked_snap(socket)}
   end
 
+  # Stop on a row of Lineage, which offers only what this thread started.
+  def handle_info({:stop_one, {:flow, id}}, socket),
+    do: handle_event("cancel_flow", %{"id" => id}, socket)
+
+  def handle_info({:stop_one, {:worker, nil, ref}}, socket),
+    do: handle_event("stop_delegated_worker", %{"ticket" => ref}, socket)
+
+  def handle_info({:stop_one, {:worker, machine, ref}}, socket),
+    do: {:noreply, WorkerCards.operate(socket, machine, "stop", ref)}
+
   def handle_info({:inspect_artifacts, open?}, socket),
     do: {:noreply, inspect_tab(socket, if(open?, do: "artifacts"))}
 
