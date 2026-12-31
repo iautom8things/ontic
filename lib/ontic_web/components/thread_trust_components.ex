@@ -2655,6 +2655,9 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   ## 9. Project Work Tab (/projects/:slug?tab=work)
 
+  defp counted(1, what), do: "1 #{what}"
+  defp counted(n, what), do: "#{n} #{what}s"
+
   attr :project, :map, required: true
   attr :work, :map, required: true
 
@@ -2676,12 +2679,22 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         )
 
     pr_groups = PrWatchView.in_order(pr_groups ++ assigns.linked.pr_groups)
+    active_n = length(w.active_workers) + length(assigns.linked.workers)
     {prs_lead, prs_more} = Enum.split(pr_groups, 3)
 
     assigns =
       assign(assigns,
         active: w.active_workers,
-        active_n: length(w.active_workers) + length(assigns.linked.workers),
+        active_n: active_n,
+        counts:
+          Enum.join(
+            [
+              counted(active_n, "active worker"),
+              counted(length(pr_groups), "pull request"),
+              counted(length(w.commitments), "open commitment")
+            ],
+            " · "
+          ),
         recent: w.recent_workers,
         watches: w.watches,
         pr_groups: pr_groups,
@@ -2696,16 +2709,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     <div id="project-work" class="grid min-w-0 grid-cols-1 gap-6">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <p class="text-meta text-graphite tabular-nums">
-          {@active_n} active {if @active_n == 1, do: "worker", else: "workers"} · {length(@pr_groups)} {if length(
-                                                                                                             @pr_groups
-                                                                                                           ) ==
-                                                                                                             1,
-                                                                                                           do:
-                                                                                                             "pull request",
-                                                                                                           else:
-                                                                                                             "pull requests"} · {length(
-            @commitments
-          )} open {if length(@commitments) == 1, do: "commitment", else: "commitments"}
+          {@counts}
         </p>
         <.button
           id="project-work-all-workers"
