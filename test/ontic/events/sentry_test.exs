@@ -186,13 +186,13 @@ defmodule Ontic.Events.SentryTest do
     subscription = active!(ctx.session, %{"text_any" => ["timeout"]})
     heard(subscription, [issue(1, @at)])
     record = Repo.get_by!(Record, key: "issue:1:created")
-    assert record.text == "Timeout for card 4242"
+    assert record.text == "Timeout for card plumtree"
     text = Message.text("sub-1", :wake, [record])
 
     assert text =~
              "> 2026-12-29 09:00 UTC, issue.created, about CHECKOUT-1, in checkout-api\n> https://sentry.test/issues/1/"
 
-    refute text =~ "4242"
+    refute text =~ "plumtree"
     refute text =~ "Timeout"
     refute text =~ "someone outside"
   end

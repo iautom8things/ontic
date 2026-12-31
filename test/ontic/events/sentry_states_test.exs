@@ -424,7 +424,7 @@ defmodule Ontic.Events.SentryStatesTest do
 
       all = Jason.encode!(waiting()) <> Jason.encode!(Repo.reload!(ctx.source).cursor)
 
-      for word <- ["4242", "Timeout", "Sam", "Ignore", "hello", "do this", "elsewhere"],
+      for word <- ["plumtree", "Timeout", "Sam", "Ignore", "hello", "do this", "elsewhere"],
           do: refute(all =~ word)
 
       assert Repo.all(Record) |> Enum.reject(&(&1.text == nil)) == []

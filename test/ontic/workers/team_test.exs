@@ -19,6 +19,8 @@ defmodule Ontic.Workers.TeamTest do
   alias Ontic.Workers.{Mail, Team}
 
   setup %{seeded: s} do
+    # No list of linked machines, so annex may send work.
+    Ontic.TestTmp.own_root!(:config)
     t = boards!(%{"triage" => [project: "triage", tickets: ~w(bw-9k1 bw-7q2 bw-3m8)]})
     %{bearer: bearer, session: pm} = caller!(s.pm)
     {:ok, t: t, bearer: bearer, pm: pm}

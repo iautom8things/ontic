@@ -19,9 +19,8 @@ defmodule OnticWeb.OpsLookTest do
   end
 
   setup do
-    File.mkdir_p!(Ontic.Paths.config_dir())
+    Ontic.TestTmp.own_root!(:config)
     File.write!(Ontic.Ops.Key.path(), "ops-key-for-tests")
-    on_exit(fn -> File.rm(Ontic.Ops.Key.path()) end)
     :ok
   end
 

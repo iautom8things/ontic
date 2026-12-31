@@ -1,6 +1,6 @@
 defmodule OnticWeb.Agent.OpsControllerTest do
-  # /ops on the agent endpoint and its bearer. The key lives in this run's tmp
-  # config root, so the module runs alone.
+  # /ops on the agent endpoint and its bearer. The key lives in a config
+  # root of the test's own.
   use OnticWeb.ConnCase, async: true
 
   @moduletag :web_platform
@@ -8,8 +8,7 @@ defmodule OnticWeb.Agent.OpsControllerTest do
   @endpoint OnticWeb.AgentEndpoint
 
   setup do
-    File.mkdir_p!(Ontic.Paths.config_dir())
-    on_exit(fn -> File.rm(Ontic.Ops.Key.path()) end)
+    Ontic.TestTmp.own_root!(:config)
     :ok
   end
 

@@ -27,7 +27,7 @@ defmodule Ontic.SentryStub do
       %{
         "id" => to_string(id),
         "shortId" => "CHECKOUT-#{id}",
-        "title" => "Timeout for card 4242",
+        "title" => "Timeout for card plumtree",
         "permalink" => "https://sentry.test/issues/#{id}/",
         "status" => "unresolved",
         "substatus" => "new",

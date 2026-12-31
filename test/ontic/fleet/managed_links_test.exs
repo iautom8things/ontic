@@ -14,6 +14,7 @@ defmodule Ontic.Fleet.ManagedLinksTest do
 
   setup do
     Ontic.DataCase.truncate_seeds!()
+    Ontic.TestTmp.own_root!(:config)
     put_env(Ontic.Bw, Keyword.put(Ontic.Env.get(Ontic.Bw, []), :boards, []))
     put_env(Ontic.Runtime.Profiles, root: Ontic.TestTmp.dir!("profiles"), check_installed: true)
     put_env(Instances.Config, domains: [:work], enabled_harnesses: [:claude])

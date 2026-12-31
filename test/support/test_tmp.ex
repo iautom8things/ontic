@@ -65,6 +65,17 @@ defmodule Ontic.TestTmp do
     dir
   end
 
+  @doc """
+  Gives the test a folder of its own for the root `name` of Ontic.Paths (`:config`, `:logs`),
+  empty, so nothing it writes there reaches a test beside or after it.
+  """
+  @spec own_root!(atom()) :: Path.t()
+  def own_root!(name) do
+    dir = dir!(to_string(name))
+    Ontic.TestEnv.put(Ontic.Paths, Keyword.put(Ontic.Env.fetch!(Ontic.Paths), name, dir))
+    dir
+  end
+
   @doc "Removes the directories `dir!/1` gave the test `owner`. What stays goes with the run."
   @spec remove_dirs(pid()) :: :ok
   def remove_dirs(owner), do: owner |> Ontic.TestEnv.take_dirs() |> Enum.each(&delete/1)

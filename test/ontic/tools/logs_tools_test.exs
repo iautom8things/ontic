@@ -4,15 +4,12 @@ defmodule Ontic.Tools.LogsToolsTest do
 
   @moduletag :tools
 
-  alias Ontic.{Agents, Paths, Tools}
+  alias Ontic.{Agents, Tools}
   alias Ontic.Tools.Logs
 
   setup do
     Ontic.Ontology.Seeds.run!()
-    dir = Paths.logs_dir()
-    File.rm_rf!(dir)
-    File.mkdir_p!(dir)
-    on_exit(fn -> File.rm_rf(dir) end)
+    dir = Ontic.TestTmp.own_root!(:logs)
 
     outside = Path.join(Ontic.TestTmp.dir!("logs-outside"), "secret.txt")
     File.write!(outside, "outside the log dir\n")

@@ -627,12 +627,13 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
 
   test "a log there comes without its secrets, and only to who reads both domains", c do
     Ontic.ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
-    dir = Ontic.Paths.logs_dir()
-    File.mkdir_p!(dir)
-    name = "there-#{System.unique_integer([:positive])}.log"
-    path = Path.join(dir, name)
-    on_exit(fn -> File.rm(path) end)
-    File.write!(path, "09:10:00.000 [error] boom\n09:11:00.000 [info] sent ghp_ away\n")
+    dir = Ontic.TestTmp.own_root!(:logs)
+    name = "there.log"
+
+    File.write!(
+      Path.join(dir, name),
+      "09:10:00.000 [error] boom\n09:11:00.000 [info] sent ghp_ away\n"
+    )
 
     asks = [{"logs.files", %{}}, {"logs.read", %{"file" => name, "limit" => 5}}]
     link!([:work, :personal])
@@ -653,7 +654,12 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
 
     # A secret that runs over more than one entry is taken out of each.
     Ontic.ToolsHelpers.use_secrets(impl: KeyFinder)
-    File.write!(path, "09:12:00.000 café\n09:13:00.000 a BEGIN k\n09:14:00.000 k END b\n")
+
+    File.write!(
+      Path.join(dir, name),
+      "09:12:00.000 café\n09:13:00.000 a BEGIN k\n09:14:00.000 k END b\n"
+    )
+
     assert {:ok, %{"entries" => entries}} = there(ctx, "logs.read", %{"file" => name})
 
     assert Enum.map(entries, & &1["text"]) ==
