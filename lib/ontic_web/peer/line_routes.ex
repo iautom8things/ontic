@@ -21,6 +21,21 @@ defmodule OnticWeb.Peer.LineRoutes do
     /peer/v1/operator/threads/:slug/preview
   )
 
+  # These stay open and say what changes.
+  @streams ~w(
+    /peer/v1/events
+    /peer/v1/operator/threads/:slug/stream
+  )
+
+  @doc "Whether `path` is a stream that stays open, so that it takes no place of a read."
+  @spec stream?(String.t()) :: boolean()
+  def stream?(path),
+    do:
+      match?(
+        %{route: route} when route in @streams,
+        Phoenix.Router.route_info(AgentRouter, "GET", path, "127.0.0.1")
+      )
+
   @doc "The groups this machine answers, as it names them when it opens a stream."
   @spec groups() :: [String.t()]
   def groups, do: ["reads"]

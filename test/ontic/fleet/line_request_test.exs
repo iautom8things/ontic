@@ -8,12 +8,13 @@ defmodule Ontic.Fleet.LineRequestTest do
   @moduletag :projects
   @moduletag spec: "ontic.platform.line_requests"
 
+  import ExUnit.CaptureLog
   import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
   alias Ontic.{FleetStreamAdapter, FleetStub, Instances, TestEnv, ToolsHelpers}
   alias Ontic.Fleet.FactSync.Exchange
-  alias Ontic.Fleet.{Line, Manager, Peer, Remote, Store}
+  alias Ontic.Fleet.{Line, LineRequest, Manager, Peer, Remote, Store}
   alias OnticWeb.{AgentEndpoint, AgentRouter}
   alias OnticWeb.Peer.LineRoutes
 
@@ -55,7 +56,10 @@ defmodule Ontic.Fleet.LineRequestTest do
       case conn.request_path do
         "/peer/v1/events" ->
           {owner, gen} = conn.private.req_private.ontic_fleet
-          endpoint(FleetStreamAdapter.wrap(conn, owner, gen))
+          conn = endpoint(FleetStreamAdapter.wrap(conn, owner, gen))
+          # Req reads the end of the stream from its own adapter.
+          {FleetStreamAdapter, %{mod: mod, state: state}} = conn.adapter
+          %{conn | adapter: {mod, state}}
 
         "/peer/v1/snapshot" ->
           Plug.Conn.send_resp(conn, 503, "")
@@ -67,6 +71,22 @@ defmodule Ontic.Fleet.LineRequestTest do
 
     start_supervised!({Peer, name: "desk", callers: [self()]})
     assert eventually(fn -> Line.open?("laptop") end)
+  end
+
+  # Laptop's connection ends. Each of its processes ends by itself first, since a kill in the middle
+  # of a query ends the database of the whole test on Postgres.
+  defp hang_up! do
+    desk = Peer.whereis("desk")
+    :ok = :sys.suspend(desk)
+    %{requests: requests, listener: listener} = :sys.get_state(desk)
+
+    for {pid, kind} <- Map.to_list(requests) ++ [{listener, :stream}] do
+      ref = Process.monitor(pid)
+      if kind == :stream, do: send(pid, {:EXIT, self(), :shutdown})
+      assert_receive {:DOWN, ^ref, :process, ^pid, _why}, 5_000
+    end
+
+    :ok = stop_supervised({Peer, "desk"})
   end
 
   defp follow! do
@@ -156,6 +176,8 @@ defmodule Ontic.Fleet.LineRequestTest do
   end
 
   test "a live thread comes piece by piece, and ends there once nobody reads it here" do
+    # The next heartbeat is what finds that nobody reads any more.
+    TestEnv.put(Ontic.Fleet, Keyword.put(Ontic.Env.fetch!(Ontic.Fleet), :heartbeat_ms, 50))
     connect!()
     follow!()
     {:ok, _ref, reader} = Remote.stream_thread("laptop", "triage-pm")
@@ -171,6 +193,121 @@ defmodule Ontic.Fleet.LineRequestTest do
   end
 
   defp requests, do: :sys.get_state(Peer.whereis("desk")).requests
+
+  test "a read that hangs ends in words, for good, when the other machine stops waiting" do
+    # The handler runs in the process that serves the read, and only that one hangs.
+    hang = fn _event, _times, _meta, _config ->
+      if Process.get(:hangs), do: receive(do: (:go_on -> :ok))
+    end
+
+    :ok = :telemetry.attach(self(), [:phoenix, :router_dispatch, :start], hang, nil)
+    test = self()
+    on_exit(fn -> :telemetry.detach(test) end)
+    asked = asked("/peer/v1/operator/sessions", %{"wait_ms" => 200})
+    req = held_req()
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Process.put(:"$callers", [test])
+        Process.put(:hangs, true)
+        LineRequest.run(req, "desk", asked)
+      end)
+
+    assert_receive {:piece, _sender, %{"n" => "0", "end" => "done"}, 504, body}, 5_000
+    assert body =~ "here could not read that in time."
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+  end
+
+  test "a file is read a piece at a time, each once the one before it arrived" do
+    stored = Ontic.TestTmp.dir!("line-pieces") |> Path.join("shop.png")
+    bytes = <<137, 80, 78, 71, 13, 10, 26, 10>> <> :crypto.strong_rand_bytes(600_000)
+    File.write!(stored, bytes)
+    {:ok, ref} = Ontic.Attachments.receive_file({:work, Ecto.UUID.generate()}, stored, "shop.png")
+    asked = asked("/peer/v1/operator/files/#{ref.id}")
+    req = held_req()
+    task = Task.async(fn -> LineRequest.run(req, "desk", asked) end)
+
+    assert pieces([]) == bytes
+    assert Task.await(task) == :ok
+  end
+
+  defp pieces(got) do
+    assert_receive {:piece, sender, asked, _status, piece}, 5_000
+    assert byte_size(piece) <= 256 * 1024
+    refute_receive {:piece, _sender, _asked, _status, _piece}, 50
+    send(sender, :go_on)
+    got = [got, piece]
+    if asked["end"] == "done", do: IO.iodata_to_binary(got), else: pieces(got)
+  end
+
+  test "of a flood only so many run, and only so many are refused in words" do
+    connect!()
+    desk = Peer.whereis("desk")
+    # Each answer hangs on its way, so none of them is over.
+    test = self()
+    Req.Test.stub(Ontic.Req, &hold(test, &1))
+
+    events =
+      for n <- 1..100, into: "" do
+        asked = asked("/peer/v1/operator/events", %{"id" => "many-#{n}"})
+        "event: request\ndata: #{Jason.encode!(asked)}\n\n"
+      end
+
+    send(desk, {:fleet_stream, :sys.get_state(desk).gen, events})
+    state = :sys.get_state(desk)
+    assert length(for {_pid, :read} <- state.requests, do: :read) == 16
+    assert length(state.refusals) == 8
+  end
+
+  test "only what stays open counts as a stream" do
+    for path <- ["/peer/v1/events", "/peer/v1/operator/threads/events/stream"],
+        do: assert(LineRoutes.stream?(path), path)
+
+    for path <- ["/peer/v1/operator/events", "/peer/v1/operator/threads/stream", "/no/stream"],
+        do: refute(LineRoutes.stream?(path), path)
+  end
+
+  test "what breaks on the way is named in the log, and nothing of what it held" do
+    # Any text will do, so it is a new id each time.
+    held = Ecto.UUID.generate()
+    asked = asked("/peer/v1/operator/sessions", %{"query" => "q=#{held}%ff"})
+    log = capture_log(fn -> LineRequest.run(held_req(), "desk", asked) end)
+    assert log =~ "Could not answer /peer/v1/operator/sessions over the line: Plug.Conn."
+    refute log =~ held
+
+    lost = {%KeyError{key: :name, term: held}, [{Peer, :serve, [%{}, held], []}]}
+    state = %{name: "desk", gen: 1, online?: true, attempt: 0, buffer: held}
+    shown = Peer.format_status(%{state: state, message: held, log: [held], reason: lost})
+    refute inspect(shown) =~ held
+    assert %{reason: {KeyError, [{Peer, :serve, 2, []}]}} = shown
+  end
+
+  # A request as it stands in the event.
+  defp asked(path, fields \\ %{}) do
+    asked = %{"id" => Ecto.UUID.generate(), "method" => "GET", "path" => path}
+    Map.merge(Map.put(asked, "key", "one-key"), fields)
+  end
+
+  # Says each piece to this test, and lets it arrive when told to.
+  defp held_req do
+    test = self()
+    Req.new(retry: false, base_url: "http://laptop", plug: &hold(test, &1))
+  end
+
+  defp hold(test, conn) do
+    conn = Plug.Conn.fetch_query_params(conn)
+    {:ok, body, conn} = Plug.Conn.read_body(conn)
+    packed? = Plug.Conn.get_req_header(conn, "x-ontic-packed") == ["gzip"]
+
+    status =
+      with [head] <- Plug.Conn.get_req_header(conn, "x-ontic-head"),
+           do: head |> Base.decode64!() |> Jason.decode!() |> Map.fetch!("status")
+
+    piece = if packed?, do: :zlib.gunzip(body), else: body
+    send(test, {:piece, self(), conn.query_params, status, piece})
+    receive do: (:go_on -> :ok), after: (2_000 -> :ok)
+    Plug.Conn.send_resp(conn, 200, "")
+  end
 
   describe "the page of a thread there" do
     setup :register_and_log_in_owner
@@ -263,7 +400,7 @@ defmodule Ontic.Fleet.LineRequestTest do
     follow!()
 
     for gen <- 2..3 do
-      :ok = stop_supervised({Peer, "desk"})
+      hang_up!()
       assert eventually(fn -> not Line.open?("laptop") end)
       assert %{status: :online, snapshot: %{}} = Store.get("laptop")
       connect!()
@@ -273,7 +410,7 @@ defmodule Ontic.Fleet.LineRequestTest do
 
     # The time in which a line may come back is over.
     laptop = Peer.whereis("laptop")
-    :ok = stop_supervised({Peer, "desk"})
+    hang_up!()
     assert eventually(fn -> :sys.get_state(laptop).grace != nil end)
     send(laptop, :grace_over)
     assert eventually(fn -> Store.get("laptop").status == :offline end)
