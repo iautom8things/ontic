@@ -13,7 +13,7 @@ defmodule Ontic.Threads.Away do
     4. `gone/3` links the old thread to it, or `failed/3` says why it stays.
 
   Nothing is deleted. The old thread keeps its history, its files and its watches. The owner
-  can go on in it. A message of an agent, a timer or a notice for it goes on to the new one
+  can go on in it. Its subscriptions to events go along (`Ontic.Events.Along`). A message of an agent, a timer or a notice for it goes on to the new one
   (`Ontic.Threads.Onward`). `settle/2` ends a move whose job was lost on the way.
 
   Claude and Codex each resumed a conversation from its file alone, under an id their store
@@ -26,6 +26,7 @@ defmodule Ontic.Threads.Away do
   alias Ontic.{Agents, Harness, Logins, Paths, Projects, Repo, Runtime, Swarms, Threads, Watches}
   alias Ontic.Backfill.Tail
   alias Ontic.Context.{Checkpoint, Handoff}
+  alias Ontic.Events.Along
   alias Ontic.Fleet.Remote
   alias Ontic.Harness.History
   alias Ontic.Projects.{Lead, Project}
@@ -152,6 +153,7 @@ defmodule Ontic.Threads.Away do
       "starter_name" => if(from_seen?(thread), do: thread.starter_name),
       "opener" => if(from_seen?(thread), do: Starter.opened_from(thread)),
       "owner_last_wrote_at" => thread.owner_last_wrote_at,
+      "events" => Along.pack(thread, thread.away["instance"]),
       "session" =>
         session &&
           %{
@@ -202,7 +204,12 @@ defmodule Ontic.Threads.Away do
 
     Repo.transact(fn ->
       Swarms.went_on(thread.id, thread.away["instance"], slug)
-      put(thread, Map.merge(thread.away, %{"state" => "gone", "slug" => slug}))
+
+      with {:ok, thread} <-
+             put(thread, Map.merge(thread.away, %{"state" => "gone", "slug" => slug})) do
+        Along.left!(thread, thread.away["instance"])
+        {:ok, thread}
+      end
     end)
   end
 
@@ -354,6 +361,7 @@ defmodule Ontic.Threads.Away do
            {:ok, carried} <- carry(thread, pack["session"], file, from) do
         File.mkdir_p!(folder)
         came_from_elsewhere(thread)
+        Along.arrive!(thread, pack["events"])
         if pack["leads"] == true and project != nil, do: lead(thread, project)
 
         thread

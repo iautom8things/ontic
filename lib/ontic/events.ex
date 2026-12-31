@@ -585,21 +585,38 @@ defmodule Ontic.Events do
          {:ok, filter} <- Filter.new(args["filter"] || %{}, login.filters),
          {:ok, filter} <- tidy(login.provider, filter),
          {:ok, filter} <- Linked.check(login, domain, filter, by) do
-      # Under a login's name of its own, since the same login can be here too.
-      kept = %{login | login: Linked.kept_login(login.login, machine)}
-      key = [{:machine, machine} | key(login.provider, kept, domain)]
-
       Repo.transaction(fn ->
         Repo.advisory_lock!(@lock)
-        source = Repo.get_by(Source, key) || struct!(Source, key)
-        source = Repo.insert_or_update!(Ecto.Changeset.change(source, connected: true))
-        Repo.after_commit(&used!/0)
+        source = source_there!(login.provider, login, machine, domain)
 
         same(source, target, filter) ||
           start!(source, target, filter, by, args["crossing"] == true)
       end)
     end
   end
+
+  @doc "The source here for `login` of the linked `machine`, made if it is new. It needs a transaction."
+  @spec source_there!(String.t(), map(), String.t(), :work | :personal) :: Source.t()
+  def source_there!(name, login, machine, domain) do
+    # Under a login's name of its own, since the same login can be here too.
+    kept = %{login | login: Linked.kept_login(login.login, machine)}
+    key = [{:machine, machine} | key(name, kept, domain)]
+    source = Repo.get_by(Source, key) || struct!(Source, key)
+    source = Repo.insert_or_update!(Ecto.Changeset.change(source, connected: true))
+    Repo.after_commit(&used!/0)
+    source
+  end
+
+  @doc "The source of `login` of this machine. One that is new here is off."
+  @spec source_here!(String.t(), map(), :work | :personal) :: Source.t()
+  def source_here!(name, login, domain) do
+    key = [{:machine, ""} | key(name, login, domain)]
+    Repo.get_by(Source, key) || Repo.insert!(struct!(Source, key))
+  end
+
+  @doc "Whether this Ontic knows the service `name`."
+  @spec service?(term()) :: boolean()
+  def service?(name), do: is_map_key(providers(), name)
 
   defp one_of(logins, machine, args) do
     named = Map.take(args, ~w(provider workspace login))
@@ -645,11 +662,19 @@ defmodule Ontic.Events do
 
     with {:ok, filter} <- Filter.new(given, fields),
          {:ok, filter} <- check(provider, Map.take(source, [:workspace, :login]), filter, by) do
-      if (owner? and source.include_direct) or not has_direct?(provider) or
-           not provider.direct?(filter),
-         do: {:ok, filter},
-         else: {:error, not_over_a_link(source, owner?)}
+      if over_a_link?(source, filter, owner?),
+        do: {:ok, filter},
+        else: {:error, not_over_a_link(source, owner?)}
     end
+  end
+
+  @doc "Whether `source` may tell a linked machine what `filter` asks for, for its owner or not."
+  @spec over_a_link?(Source.t(), Filter.t(), boolean()) :: boolean()
+  def over_a_link?(source, filter, owner?) do
+    provider = Map.fetch!(providers(), source.provider)
+
+    (owner? and source.include_direct) or not has_direct?(provider) or
+      not provider.direct?(filter)
   end
 
   # copy: agent
@@ -1010,10 +1035,11 @@ defmodule Ontic.Events do
           set: [status: :ended, end_reason: to_string(reason), ended_at: now, updated_at: now]
         )
 
-        Deliveries.drop(ids, to_string(reason))
+        # What it heard goes on to where its thread is now.
+        if reason != :moved_away, do: Deliveries.drop(ids, to_string(reason))
 
         for id <- subscriptions |> Enum.map(& &1.source_id) |> Enum.uniq() do
-          if not wanted?(id), do: forget(id)
+          if not wanted?(id), do: forget(id, reason)
           changed(id)
         end
 
@@ -1044,13 +1070,21 @@ defmodule Ontic.Events do
   end
 
   # Nobody hears source `id` any more, so nothing of it stays. Another machine that reads it is
-  # told by the job that runs once more.
-  defp forget(id) do
+  # told by the job that runs once more. For a thread that moved away that is the next one in line,
+  # so the new subscription has a minute to go on from the old one's wish there.
+  defp forget(id, reason \\ nil) do
     there? = Repo.exists?(from s in Source, where: s.id == ^id and s.machine != "")
-    :ok = if there?, do: EventPoll.now(id), else: EventPoll.stop(id)
+
+    cond do
+      not there? -> EventPoll.stop(id)
+      reason != :moved_away -> EventPoll.now(id)
+      true -> :ok
+    end
+
     Linked.forget(id)
     turn(id, cursor: %{}, error: nil)
-    Repo.delete_all(from r in Record, where: r.source_id == ^id)
+    untold = Deliveries.untold()
+    Repo.delete_all(from r in Record, where: r.source_id == ^id and r.id not in subquery(untold))
   end
 
   # A read that still runs from the version before saves nothing more.
@@ -1118,12 +1152,13 @@ defmodule Ontic.Events do
   # Another machine reads this one. It says who is past the silent start.
   defp pages(%Source{machine: machine} = source, starting) when machine != "" do
     with [_ | _] = subscriptions <- fit(source),
+         left = Enum.filter(subscriptions, &(gone({&1.target_type, &1.target_id}) == :moved_away)),
          {:ok, page} <- Linked.page(source, subscriptions),
          {ready, not_ready} = Enum.split_with(subscriptions, &(&1.wish_id in page.ready)),
          started = for(s <- ready, s.status == :starting, do: s.id),
          lapsed = for(s <- not_ready, s.status == :active, do: s.wish_id),
          {:ok, source} <- save(source, page, %{@nobody | subscriptions: started}, lapsed) do
-      if page.more?, do: pages(source, starting), else: :ok
+      if page.more?, do: pages(source, starting), else: finish(left, :moved_away)
     else
       [] -> :ok
       {:error, :moved} -> :busy
@@ -1168,20 +1203,29 @@ defmodule Ontic.Events do
     {over, open} = source.id |> heard() |> Repo.all() |> Enum.split_with(&expired?/1)
     waiting = Deliveries.waiting(Enum.map(over, & &1.id))
     finish(Enum.reject(over, &(&1.id in waiting)), :expired)
-    for s <- open, included?(source, s.filter), !unfit(%{s | source: source}), do: s
+
+    for s <- open,
+        included?(source, s.filter),
+        reason = unfit(%{s | source: source}) || :fits,
+        reason == :fits or (reason == :moved_away and source.machine != ""),
+        do: s
   end
 
   @doc """
   Why the place of `subscription` may not hear its source now, or nil. One in the other domain is
-  paused, since a thread can move back. For any other reason the subscription ends.
+  paused, since a thread can move back. For any other reason the subscription ends. One whose thread
+  moved away and that a linked machine reads for ends with the next answer of that machine, since
+  something can still wait there for it.
   """
   @spec unfit(Subscription.t()) :: atom() | nil
   def unfit(%Subscription{} = subscription) do
     reason = misfit(subscription, subscription.source)
+    there? = subscription.source.machine != ""
 
     case reason do
       nil -> :ok
       :domain_changed -> stand_still(subscription, reason)
+      :moved_away when there? and subscription.status in @heard -> :ok
       _for_good -> finish([subscription], reason)
     end
 
