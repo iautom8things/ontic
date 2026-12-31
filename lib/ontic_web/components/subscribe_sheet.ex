@@ -583,7 +583,9 @@ defmodule OnticWeb.SubscribeSheet do
           in_list
         />
       </.choice_list>
-      <p class="text-meta text-graphite">With none picked, all of them count.</p>
+      <p id="subscribe-kinds-help" class="text-meta text-graphite">
+        With none picked, all of them count<span :if={@choices.asked_kinds != %{}}>, except {Enum.join(Map.values(@choices.asked_kinds), " and ")}</span>.
+      </p>
     </fieldset>
     <fieldset :if={"resources" in @choices.fields} class="grid min-w-0 gap-1.5">
       <legend class="mb-1.5 text-meta font-semibold text-ink-2">Where</legend>

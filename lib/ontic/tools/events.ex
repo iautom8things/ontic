@@ -74,7 +74,10 @@ defmodule Ontic.Tools.Events do
   # copy: agent
   defp filters do
     %{
-      "kinds" => strs("Only these kinds of event."),
+      "kinds" =>
+        strs(
+          "Only these kinds of event, such as message.created and reply.created of Slack. Without it you hear all but message.edited, which you get only by naming it."
+        ),
       "resources" => strs("Only in these places, such as a channel or a project."),
       "subjects" => strs("Only about these, such as one thread or one issue."),
       "actors" => strs("Only by these people."),

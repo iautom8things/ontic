@@ -25,7 +25,8 @@ defmodule Ontic.Events.Provider do
   belongs together, such as a thread or an issue. `outside?` is false only when the adapter knows
   that the author belongs to the workspace's own organization. Left out, it counts as true.
   `direct?` says that it came as a direct message, for who follows all of them. `echo?` says that
-  the login itself wrote it for an agent, so it wakes nobody and is only counted.
+  the login itself wrote it for an agent, so it wakes nobody and is only counted. With `asked_only?` it is
+  only for a filter that names its kind.
   """
   @type event :: %{
           required(:key) => String.t(),
@@ -37,6 +38,7 @@ defmodule Ontic.Events.Provider do
           optional(:outside?) => boolean(),
           optional(:direct?) => boolean(),
           optional(:echo?) => boolean(),
+          optional(:asked_only?) => boolean(),
           optional(:text) => String.t() | nil,
           optional(:url) => String.t() | nil
         }
@@ -69,6 +71,9 @@ defmodule Ontic.Events.Provider do
 
   @doc "Every kind of event it can bring, to choose from."
   @callback kinds() :: [String.t()]
+
+  @doc "The kinds among `kinds/0` that only a filter that names them hears, each with a word for many."
+  @callback asked_kinds() :: %{String.t() => String.t()}
 
   @doc """
   The resources of `account` to choose from, such as channels or projects. The list can be
@@ -121,6 +126,7 @@ defmodule Ontic.Events.Provider do
                       direct?: 1,
                       forget_direct: 1,
                       kinds: 0,
+                      asked_kinds: 0,
                       resources: 1,
                       here?: 0,
                       missing: 0,
