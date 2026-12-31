@@ -5,7 +5,7 @@ defmodule OnticWeb.Peer.TicketsController do
     * `GET /peer/v1/operator/tickets` - a page of the tickets of one `domain`, with counts.
     * `GET /peer/v1/operator/tickets/one` - one ticket with its body.
     * `GET /peer/v1/operator/tickets/history` - its last changes.
-    * `POST /peer/v1/operator/tickets/change` - one change, made as the owner.
+    * `POST /peer/v1/operator/tickets/change` - one change of a ticket or a board, made as the owner.
 
   Each takes the `domain` it reads, which the link must serve. `Ontic.Bw.Linked` names the
   other parameters and answers.
@@ -19,6 +19,14 @@ defmodule OnticWeb.Peer.TicketsController do
   def show(conn, params), do: read(conn, "ticket", params)
   def history(conn, params), do: read(conn, "ticket_history", params)
 
+  # A board moves only to a domain that the link serves, so its owner can move it back from there.
+  def change(conn, %{"act" => "board_domain", "params" => %{"to" => to}} = params) do
+    case domain(conn, to) do
+      {:ok, _served} -> answer(conn, params, &Linked.change/2)
+      {:error, why} -> refuse(conn, why)
+    end
+  end
+
   def change(conn, params), do: answer(conn, params, &Linked.change/2)
 
   defp read(conn, kind, params), do: answer(conn, params, &Linked.answer(kind, &1, &2))
@@ -28,9 +36,11 @@ defmodule OnticWeb.Peer.TicketsController do
          {:ok, answer} <- run.(domain, params) do
       json(conn, answer)
     else
-      {:error, why} -> conn |> put_status(422) |> json(%{error: why})
+      {:error, why} -> refuse(conn, why)
     end
   end
+
+  defp refuse(conn, why), do: conn |> put_status(422) |> json(%{error: why})
 
   defp domain(conn, asked) do
     case Enum.find(conn.assigns.peer_domains, &(Atom.to_string(&1) == asked)) do

@@ -436,7 +436,7 @@ defmodule OnticWeb.TicketComponents do
         <.spinner /> Changing board domain
       </p>
       <.menu
-        :if={match?(%{configured?: false}, @board) && !@write}
+        :if={match?(%{configured?: false}, @board) && !@write && movable?(@board)}
         id="ticket-board-domain"
         label="Board domain"
         class="*:last:left-0 *:last:right-auto"
@@ -455,6 +455,9 @@ defmodule OnticWeb.TicketComponents do
     </div>
     """
   end
+
+  # A linked machine takes only the domains its link serves.
+  defp movable?(board), do: length(Enum.uniq(board[:domains] || [:work, :personal])) == 2
 
   attr :form, :map, required: true
   attr :boards, :list, required: true

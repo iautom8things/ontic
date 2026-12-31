@@ -68,6 +68,7 @@ defmodule OnticWeb.BwQuickDrawer do
          project: nil,
          machine: nil,
          all?: false,
+         ticket?: false,
          refs: [],
          boards: [],
          there: nil,
@@ -87,9 +88,13 @@ defmodule OnticWeb.BwQuickDrawer do
     {:ok,
      socket
      |> assign(open?: true, project: project, machine: machine, all?: is_nil(project))
+     |> assign(ticket?: false)
      |> assign(refs: open[:refs] || [])
      |> reload()}
   end
+
+  # The workbench says whether a ticket is open, which Escape leaves first.
+  def update(%{ticket?: ticket?}, socket), do: {:ok, assign(socket, ticket?: ticket?)}
 
   def update(%{close: true}, socket), do: {:ok, close(socket)}
 
@@ -149,6 +154,7 @@ defmodule OnticWeb.BwQuickDrawer do
         detents={[:medium, :large]}
         data-keys-dialog
         close={JS.push("bwq-escape", target: @myself)}
+        back={@ticket?}
         focus="#bwq-filters-q"
         pad={false}
         role="dialog"

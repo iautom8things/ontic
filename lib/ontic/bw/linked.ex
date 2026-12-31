@@ -102,8 +102,18 @@ defmodule Ontic.Bw.Linked do
   `Ontic.Bw.Changes.kind/1` names it, on `board` and, but for a new ticket, `id`, with the
   `params` of its form. Answers the ticket's `id`, and after a close or a reopen what Undo
   needs. An error is one sentence, and what bw printed stays in the log here.
+
+  `sync_board` and `board_domain`, whose `params` say the domain `to` have, are of the board.
   """
   @spec change(domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  def change(domain, %{"act" => act, "board" => slug} = request)
+      when act in ["sync_board", "board_domain"] do
+    case Enum.find(boards(domain), &(&1.slug == slug)) do
+      nil -> {:error, "That board is not known on #{Instances.name()}."}
+      board -> board |> change_board(act, request["params"]) |> board_changed(act)
+    end
+  end
+
   def change(domain, %{"act" => act, "board" => slug, "params" => %{} = params} = request) do
     with kind when kind != nil <- Changes.kind(act),
          %{path: path} <- Enum.find(boards(domain), &(&1.slug == slug)),
@@ -115,6 +125,24 @@ defmodule Ontic.Bw.Linked do
   end
 
   def change(_domain, _request), do: {:error, "Name a board and a change."}
+
+  defp change_board(%{path: path}, "sync_board", _params), do: Bw.sync(:owner, path, links: false)
+
+  # The domain of a board in the configuration of this machine stands there.
+  defp change_board(%{configured?: false, path: path}, "board_domain", %{"to" => to})
+       when to in ["work", "personal"],
+       do: Bw.set_board_domain(:owner, path, String.to_existing_atom(to))
+
+  defp change_board(_board, _act, _params), do: {:error, "not a board the owner added"}
+
+  defp board_changed({:ok, _done}, _act), do: {:ok, %{}}
+
+  # What bw printed can name a folder here, so it stays in the log.
+  defp board_changed({:error, why}, act) do
+    Logger.warning("A linked machine's #{act} failed: #{inspect(why)}")
+    what = if act == "sync_board", do: "sync that board", else: "change the domain of that board"
+    {:error, "#{Instances.name()} could not #{what}. Its log says why."}
+  end
 
   defp changed(:create, _id, {:ok, %{"id" => id}}), do: {:ok, %{"id" => id}}
 
@@ -234,7 +262,8 @@ defmodule Ontic.Bw.Linked do
       "slug" => board.slug,
       "name" => board.name,
       "domain" => board.domain,
-      "state" => state(board.state)
+      "state" => state(board.state),
+      "configured" => board[:configured?] != false
     }
   end
 

@@ -312,7 +312,7 @@ defmodule OnticWeb.TicketsLive do
         {:noreply, write(socket, :sync, slug, path, fn -> Bw.sync(:owner, path, @links) end)}
 
       nil ->
-        {:noreply, socket}
+        {:noreply, change_board(socket, slug, :sync, :sync_board, %{})}
     end
   end
 
@@ -325,8 +325,11 @@ defmodule OnticWeb.TicketsLive do
         {:noreply,
          write(socket, :domain, slug, path, fn -> Bw.set_board_domain(:owner, path, domain) end)}
 
-      _ ->
+      %{} ->
         {:noreply, socket}
+
+      nil ->
+        {:noreply, change_board(socket, slug, :domain, :board_domain, %{"to" => domain})}
     end
   end
 
@@ -536,6 +539,22 @@ defmodule OnticWeb.TicketsLive do
            do: {:ok, %{done | checkpoint: {board, id, before}}}
     end)
   end
+
+  # A board of a linked machine, which does it there.
+  defp change_board(socket, slug, kind, act, params) do
+    case Enum.find(syncing(socket.assigns.linked_boards), &(&1.slug == slug)) do
+      nil ->
+        socket
+
+      board ->
+        write(socket, kind, slug, board.name, fn -> Tickets.change(board, act, nil, params) end)
+    end
+  end
+
+  defp syncing(boards), do: Enum.filter(boards, & &1.syncs?)
+
+  # The linked board that is picked, once its machine named it.
+  defp picked_there(boards, slug), do: Enum.find(boards, &(&1.slug == slug))
 
   defp make_change(%{path: path}, kind, id, params), do: Changes.run(kind, path, id, params)
   defp make_change(board, kind, id, params), do: Tickets.change(board, kind, id, params)
@@ -1184,12 +1203,25 @@ defmodule OnticWeb.TicketsLive do
         </.page_head>
         <.board_bar boards={@boards ++ @linked_boards} filters={@filters} />
         <.board_actions
-          :if={!linked_board(@filters["board"], @boards)}
-          boards={@boards}
+          :if={
+            !linked_board(@filters["board"], @boards) ||
+              match?(%{syncs?: true}, picked_there(@linked_boards, @filters["board"]))
+          }
+          boards={@boards ++ syncing(@linked_boards)}
           selected={@filters["board"]}
           write={@write}
           class="max-desk:order-last max-desk:mt-4 max-desk:mb-0"
         />
+        <p
+          :if={
+            why =
+              (there = picked_there(@linked_boards, @filters["board"])) && Tickets.no_sync(there)
+          }
+          id="ticket-board-no-sync"
+          class="mb-4 text-body-sm text-graphite max-desk:order-last max-desk:mt-4 max-desk:mb-0"
+        >
+          {why}
+        </p>
         <.ticket_write_failure
           :if={@write_failure && @write_failure.kind in [:sync, :domain]}
           failure={@write_failure}

@@ -205,6 +205,40 @@ defmodule OnticWeb.Peer.TicketsControllerTest do
     refute_received {:bw, ["label" | _]}
   end
 
+  @tag spec: "ontic.web.shell.req.linked_ticket_writes"
+  test "a board syncs, and one the owner added moves to a domain that the link serves" do
+    dir = Ontic.TestTmp.dir!("linked-boards")
+    [fixed, added] = for slug <- ~w(fixed added), do: Ontic.TestTmp.board!(Path.join(dir, slug))
+    put_env(Ontic.Bw, impl: Writes, boards: [{fixed, :work}], test_owner: self())
+    {:ok, _board} = Ontic.Bw.add_board_path(:owner, added, :work, watch_on_home: false)
+
+    for {path, slug, configured?} <- [{fixed, "fixed", true}, {added, "added", false}] do
+      board = %{path: path, slug: slug, name: slug, domain: :work, configured?: configured?}
+      Store.put_for_test(board, [])
+    end
+
+    board = &Map.merge(%{"domain" => "work", "board" => &1}, &2)
+    sync = %{"act" => "sync_board", "params" => %{}}
+    assert %{} = change(board.("fixed", sync), 200)
+    assert_received {:bw, ["sync"]}
+
+    for fields <- [%{"board" => "home"}, %{"domain" => "personal"}],
+        do: assert(change(Map.merge(board.("fixed", sync), fields), 422))
+
+    move = %{"act" => "board_domain", "params" => %{"to" => "personal"}}
+    # The link is for work, so nothing goes where it could not come back from.
+    assert %{"error" => why} = change(board.("added", move), 422)
+    assert why =~ "does not let annex"
+
+    link!(["work", "personal"])
+    assert %{"error" => why} = change(board.("fixed", move), 422)
+    refute why =~ dir
+    assert %{} = change(board.("added", move), 200)
+    assert Ontic.Repo.get_by!(Ontic.Bw.Board, path: added).domain == :personal
+    change(board.("added", move) |> Map.put("key", "agent_work"), 403)
+    refute_received {:bw, ["sync"]}
+  end
+
   defp change(params, status) do
     {key, params} = Map.pop(params, "key", "operator")
 
