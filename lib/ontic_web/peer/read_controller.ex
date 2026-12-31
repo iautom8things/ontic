@@ -1231,15 +1231,31 @@ defmodule OnticWeb.Peer.ReadController do
     starters = for %{worker: %{started_by_agent_id: "" <> _ = id}} <- views, do: id
     closed = Shared.unnamed(one, starters)
     diffs = with_diff(views, one)
+    marks = marks(views)
 
     for view <- views do
       view
       |> worker_json(keys, crashes, working)
-      |> Map.merge(card_json(view, one, closed))
+      |> Map.merge(card_json(view, one, closed, marks))
       |> then(&if(view.id in diffs, do: Map.put(&1, "diff", true), else: &1))
       |> put_plan(view.session && plans[view.session.id])
-      |> unnamed(view.session || view.worker, one)
+      |> unnamed(view.session || view.worker, one, marks)
     end
+  end
+
+  # The domain of each login the workers run on, looked up once for all its workers.
+  defp marks(views) do
+    logins =
+      for view <- views,
+          %{harness: harness, profile: profile} <- [
+            WorkerComponents.worker_runs(view),
+            view.session || view.worker
+          ],
+          harness && profile,
+          uniq: true,
+          do: {harness, profile}
+
+    Map.new(logins, &{&1, Ontic.Domains.domain_of(&1)})
   end
 
   # The workers whose Diff the link may open, as their thread's page says it: their worktree is
@@ -1261,16 +1277,16 @@ defmodule OnticWeb.Peer.ReadController do
 
   # What the card of a worker says under its title, and its ticket. A login, a starter and a
   # board of the other domain stay out.
-  defp card_json(%{worker: worker} = view, one, closed) do
+  defp card_json(%{worker: worker} = view, one, closed, marks) do
     runs = WorkerComponents.worker_runs(view)
     login = {runs.harness, runs.profile}
 
     where =
-      if runs.harness && runs.profile && Ontic.Domains.shown?(one, login),
+      if runs.harness && runs.profile && shown?(one, login, marks),
         do: %{
           "profile" => runs.profile,
           "account" => Ontic.Logins.name(login),
-          "domain" => Ontic.Domains.domain_of(login)
+          "domain" => marks[login]
         },
         else: %{}
 
@@ -1357,15 +1373,18 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   # What a program wrote as it crashed can name its login, and so can a failed start.
-  defp unnamed(json, %{harness: harness, profile: profile}, one)
+  defp unnamed(json, %{harness: harness, profile: profile}, one, marks)
        when is_map_key(json, "last_error") or is_map_key(json, "start_error") do
-    if Ontic.Domains.shown?(one, {harness, profile}),
+    if shown?(one, {harness, profile}, marks),
       do: json,
       else:
         json |> Map.delete("last_error") |> Map.replace("start_error", "It did not start there.")
   end
 
-  defp unnamed(json, _login, _one), do: json
+  defp unnamed(json, _login, _one, _marks), do: json
+
+  # As `Ontic.Domains.shown?/2`, from what `marks/1` read.
+  defp shown?(one, login, marks), do: one == nil or Map.get(marks, login, :work) == one
 
   # Why it stopped, beside what `crashed` says. Older releases read past it.
   # That `start_error` is there at all says that Dismiss works on a failed start.
