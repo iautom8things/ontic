@@ -29,11 +29,22 @@ defmodule OnticWeb.LinkedLogins do
           direct: boolean() | nil
         }
 
+  @typedoc "One of `Ontic.Events.told_here/0` there. `on` says whether its agents get text from outside."
+  @type told :: %{
+          id: String.t(),
+          provider: String.t(),
+          workspace: String.t(),
+          login: String.t(),
+          domain: :work | :personal,
+          on: boolean()
+        }
+
   ## The machine that answers
 
   @doc """
   The logins here of the `domains` a link serves, by service. A service without one of them is
-  told only over a link for both domains, or when it cannot be asked at all.
+  told only over a link for both domains, or when it cannot be asked at all. `told` are the logins
+  whose agents here may get text from outside authors.
   """
   @spec answer([:work | :personal]) :: map()
   def answer(domains) do
@@ -51,6 +62,12 @@ defmodule OnticWeb.LinkedLogins do
             "missing" => missing_json(missing),
             "logins" => Enum.map(logins, &login_json(&1, direct))
           }
+        end,
+      "told" =>
+        for source <- Events.told_here(), source.domain in domains do
+          source
+          |> Map.take([:id, :provider, :workspace, :login, :domain])
+          |> Map.put(:on, source.outside_text)
         end
     }
   end
@@ -66,9 +83,15 @@ defmodule OnticWeb.LinkedLogins do
 
   @doc """
   Turns the login that `params` name `on` or off, or its `direct` messages, for a link that serves
-  `domains`.
+  `domains`. With `outside_text` they name one of `told` by its `id`.
   """
   @spec turn(map(), [:work | :personal]) :: :ok | {:error, String.t()}
+  def turn(%{"outside_text" => tell?, "id" => id}, domains) when is_boolean(tell?) do
+    if Enum.any?(Events.told_here(), &(&1.id == id and &1.domain in domains)),
+      do: Events.tell_outside_text(id, tell?),
+      else: gone()
+  end
+
   def turn(%{"direct" => include?} = params, domains) when is_boolean(include?) do
     source = connected(params, domains)
 
@@ -137,24 +160,48 @@ defmodule OnticWeb.LinkedLogins do
   @spec turns_direct?(String.t()) :: boolean()
   def turns_direct?(name), do: Remote.can?(Store.get(name), "event_direct")
 
-  @doc "The services of the machine `name` with their logins, or why there are none."
-  @spec read(String.t()) :: {:ok, [map()]} | {:error, String.t()}
+  @doc """
+  The services of the machine `name` with their logins, and its `told`, nil from an older Ontic. Or
+  why there are none.
+  """
+  @spec read(String.t()) ::
+          {:ok, %{services: [map()], told: [told()] | nil}} | {:error, String.t()}
   def read(name) do
     with %{allowed_domains: domains} <- Store.get(name),
          {:ok, body} <- LinkedAsk.get(name, @path, [], wait: :long) do
-      {:ok,
-       for %{"provider" => "" <> _ = provider} = json <- List.wrap(body["services"]) do
-         %{
-           provider: provider,
-           missing: missing(json["missing"]),
-           logins: Enum.flat_map(List.wrap(json["logins"]), &login(&1, domains))
-         }
-       end}
+      services =
+        for %{"provider" => "" <> _ = provider} = json <- List.wrap(body["services"]) do
+          %{
+            provider: provider,
+            missing: missing(json["missing"]),
+            logins: Enum.flat_map(List.wrap(json["logins"]), &login(&1, domains))
+          }
+        end
+
+      {:ok, %{services: services, told: told(body["told"], domains)}}
     else
       nil -> {:error, LinkedAsk.away(name, @what)}
       {:error, why} -> {:error, LinkedAsk.unread(name, why, @what)}
     end
   end
+
+  defp told(rows, domains) when is_list(rows) do
+    for %{"id" => "" <> _ = id, "domain" => domain, "on" => on?} = json <- rows,
+        is_boolean(on?) and @domains[domain] in domains,
+        ["" <> _ = provider, "" <> _ = workspace, "" <> _ = login] <-
+          [Enum.map(~w(provider workspace login), &json[&1])] do
+      %{
+        id: id,
+        provider: provider,
+        workspace: workspace,
+        login: login,
+        domain: @domains[domain],
+        on: on?
+      }
+    end
+  end
+
+  defp told(_older, _domains), do: nil
 
   defp missing(%{"kind" => "failing", "words" => "" <> _ = words}), do: {:failing, words}
   defp missing(%{"words" => "" <> _ = words}), do: {:absent, words}
@@ -187,9 +234,14 @@ defmodule OnticWeb.LinkedLogins do
   """
   @spec turn(String.t(), String.t(), login(), :on | :direct, boolean()) ::
           :ok | {:error, String.t()}
-  def turn(name, provider, login, what, on?) do
-    body = provider |> named(login) |> Map.put(what, on?)
+  def turn(name, provider, login, what, on?),
+    do: send_tap(name, provider |> named(login) |> Map.put(what, on?))
 
+  @doc "Sends the owner's tap on text from outside authors of the `told` login `id` of `name` there."
+  @spec tell_outside_text(String.t(), String.t(), boolean()) :: :ok | {:error, String.t()}
+  def tell_outside_text(name, id, tell?), do: send_tap(name, %{id: id, outside_text: tell?})
+
+  defp send_tap(name, body) do
     case LinkedAsk.post(name, @path, body, wait: :long) do
       {:ok, _done} -> :ok
       {:error, why} -> {:error, LinkedAsk.undone(name, why)}
