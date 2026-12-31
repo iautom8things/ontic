@@ -1785,6 +1785,9 @@ defmodule Ontic.PhoneProbes do
     now = DateTime.utc_now()
     owner = Agents.get(Ontic.Threads.plain_slug())
 
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{name: "Quay", slug: "quay", domain: :personal})
+
     rows = [
       {"Tide table", [1, 0, 0, 2, 0, 0, 1, 0], %{}},
       {"Crane slots for January", [0, 0, 3, 1, 0, 2, 3, 4], %{usage: %{"input" => 130_300_000}}},
@@ -1801,6 +1804,9 @@ defmodule Ontic.PhoneProbes do
       {"Sort the mooring lines", [0, 1, 0, 0, 2, 0, 1, 3],
        %{under: "Harbor rebuild", status: :running, usage: %{"input" => 98_700_000}, below: 1}},
       {"Winter rota", [0, 0, 0, 0, 0, 0, 0, 0], %{}},
+      # Its size follows the project's name.
+      {"Mooring fees", [0, 1, 0, 2, 0, 0, 3, 4],
+       %{project: true, status: :running, usage: %{"input" => 168_900_000}}},
       {"Pilot rota", [0, 0, 0, 0, 0, 0, 0, 0], %{watched: true, usage: %{"input" => 38_200_000}}},
       # A pin and a clock behind a name of two lines, and behind one that takes more.
       {"Harbor state assessment and repair plans", [0, 0, 0, 0, 0, 0, 1, 2],
@@ -1812,7 +1818,11 @@ defmodule Ontic.PhoneProbes do
     ]
 
     for {title, parts, more} <- rows do
-      {:ok, thread} = Ontic.Threads.create_standalone(%{title: title}, by: :owner)
+      {:ok, thread} =
+        if more[:project],
+          do: Ontic.Threads.create(project, %{title: title}, by: :owner),
+          else: Ontic.Threads.create_standalone(%{title: title}, by: :owner)
+
       if more[:pinned], do: {:ok, _} = Ontic.Threads.pin(thread)
 
       if more[:under] do
