@@ -245,7 +245,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   most `:limit` entries (50 unless given, never over 200) before the
   `:before` cursor, newest last. Its first page leads on to the conversation before, as Show
   earlier on this machine does. `:only` is the one domain the asking link serves: nothing
-  of the other domain is named to it. `:turn` asks for the page around that turn of the owner,
+  of the other domain is named to it, but what `:reach` adds (`Scope.reach/1`). `:turn` asks for the page around that turn of the owner,
   by its number in `OnticWeb.ThreadLive.Marks`, `:at` for the one around `{seq, session}`, a turn as
   its session counts, and `:after` for the one that a `newer`
   cursor names. Both answer `newer`, the cursor of the page after it or nil at the end of what
@@ -290,7 +290,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "turn_at" => if(window == nil, do: read.turn_at),
       "live" =>
         if(window == nil and id != nil,
-          do: live(read.state, RemoteActivity.waits(id, only), only)
+          do: live(read.state, RemoteActivity.waits(id, opts[:reach] || only), only)
         ),
       "thought" => if(window == nil and id != nil, do: thought(read.state)),
       "plan" => if(window == nil, do: read.state.plan),

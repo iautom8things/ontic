@@ -201,7 +201,8 @@ defmodule OnticWeb.Peer.SharedProjectTest do
              Enum.sort(messages ++ files)
 
     steps =
-      for action <- ~w(thread_activity thread_call thread_work)a, do: {OperatorController, action}
+      for action <- ~w(thread_activity thread_call thread_work thread_lineage thread_info)a,
+          do: {OperatorController, action}
 
     assert passed([thread.id, c.pm.slug], [other.id, c.clerk.slug], :full) ==
              Enum.sort(messages ++ files ++ steps)
@@ -415,6 +416,97 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
       assert [run] = Remote.opened_json("entries", page)["entries"]
       refute is_map_key(run, "edited")
+    end
+  end
+
+  describe "a link with the whole page of a thread" do
+    setup c do
+      allow!(["work"], %{shared_projects: "full"})
+      thread = thread!(c.opened, c.pm, "A plan")
+      asker = session!(c.pm, %{thread_id: thread.id, project_id: c.opened.id})
+      {:ok, thread: thread, asker: asker}
+    end
+
+    defp worker!(c, ref, project, title) do
+      Ontic.WorkersHelpers.insert_worker!(%{
+        ticket_ref: ref,
+        title: title,
+        repo: "/tmp/x",
+        project_id: project.id,
+        domain: :personal,
+        status: :started,
+        started_by_session_id: c.asker.id,
+        stopped_at: DateTime.utc_now()
+      })
+    end
+
+    defp helper!(c, title, project) do
+      session!(Agents.get("helper"), %{
+        kind: :helper,
+        parent_session_id: c.asker.id,
+        project_id: project.id,
+        title: title,
+        domain: :personal,
+        status: :ended,
+        ended_at: DateTime.utc_now()
+      })
+    end
+
+    test "Lineage lists and counts what is of opened projects alone", c do
+      worker!(c, "beds-1", c.opened, "Digs the beds")
+      worker!(c, "quill-1", c.closed, "Quillfeather job")
+      helper!(c, "Measures the wall", c.opened)
+      helper!(c, "Quillfeather helper", c.closed)
+
+      for {project, agent, title} <- [
+            {c.opened, c.pm, "Paint"},
+            {c.closed, c.clerk, "Quillfeather child"}
+          ] do
+        project
+        |> thread!(agent, title)
+        |> Ecto.Changeset.change(parent_thread_id: c.thread.id, settled_at: DateTime.utc_now())
+        |> Repo.update!()
+      end
+
+      answer = call(:get, thread_path(c.thread.id, "/lineage"))
+      assert %{"completed" => over, "total" => 3} = json_response(answer, 200)
+
+      assert over |> Enum.map(& &1["name"]) |> Enum.sort() ==
+               ["Digs the beds", "Measures the wall", "Paint"]
+
+      refute answer.resp_body =~ "uill"
+    end
+
+    test "Lineage names the thread that opened this one, never one of a closed project", c do
+      parent = fn thread ->
+        call(:get, thread_path(thread.id, "/lineage")) |> json_response(200) |> Map.get("parent")
+      end
+
+      child = fn from ->
+        c.opened
+        |> thread!(c.pm, "Child")
+        |> Ecto.Changeset.change(parent_thread_id: from.id, opener: "thread:" <> from.id)
+        |> Repo.update!()
+      end
+
+      assert %{"name" => "A plan"} = parent.(child.(c.thread))
+      assert parent.(child.(thread!(c.closed, c.clerk, "Quillfeather plan"))) == nil
+    end
+
+    test "Session info says what the thread runs on, and no ticket yet", c do
+      info = call(:get, thread_path(c.thread.id, "/info")) |> json_response(200)
+      assert %{"tickets" => [], "pulls" => [], "about" => %{"harness" => "claude"}} = info
+    end
+
+    test "opens the thread of a helper, and none that works for a closed project", c do
+      open = helper!(c, "Measures the wall", c.opened)
+      closed = helper!(c, "Quillfeather helper", c.closed)
+      read = &call(:get, thread_path(&1.id)).status
+      assert read.(open) == 200
+      assert read.(closed) == 403
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert read.(open) == 403
     end
   end
 

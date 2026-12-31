@@ -294,8 +294,8 @@ defmodule OnticWeb.Peer.Scope do
     {ThreadTabsController, :council} => :files,
     {ThreadTabsController, :council_answer} => :files,
     {OperatorController, :thread_activity} => :full,
-    {OperatorController, :thread_lineage} => :closed,
-    {OperatorController, :thread_info} => :closed,
+    {OperatorController, :thread_lineage} => :full,
+    {OperatorController, :thread_info} => :full,
     {OperatorController, :thread_call} => :full,
     {OperatorController, :thread_work} => :full,
     # A decision card alone, by the rule of the ones that wait (`opened_rows/2`).
@@ -387,6 +387,16 @@ defmodule OnticWeb.Peer.Scope do
   @spec reach(Plug.Conn.t()) :: reach()
   def reach(%{assigns: %{opened: true}} = conn), do: {:opened, one(conn)}
   def reach(conn), do: one(conn)
+
+  @doc """
+  What a request that names no single thread may read: for a link with one domain that gets
+  `:full`, what the owner opened as well.
+  """
+  @spec wide_reach(Plug.Conn.t()) :: reach()
+  def wide_reach(%{assigns: assigns} = conn) do
+    only = one(conn)
+    if only && assigns[:peer_shares] == :full, do: {:opened, only}, else: only
+  end
 
   @doc """
   Whether a login's `domain` lets a controller go on. For a link with one domain this plug has
@@ -604,6 +614,7 @@ defmodule OnticWeb.Peer.Scope do
     cond do
       thread_domain(thread) == domain -> :ok
       not opened?(thread, domain) -> false
+      match?(%{kind: :helper}, thread) and not reaches?(conn, :full) -> false
       passes?(conn, params) -> :opened
       true -> {403, "Do that on #{Instances.name()}."}
     end
@@ -738,7 +749,8 @@ defmodule OnticWeb.Peer.Scope do
 
   @doc """
   Whether a link for `only` may see `thread`, which is of the other domain: a chat, a thread or a
-  worker of a project the owner opened (`Ontic.Projects.Shared`). A helper's stays here.
+  worker of a project the owner opened (`Ontic.Projects.Shared`), or a helper that one of them asked,
+  which only a link with `:full` reads.
   """
   @spec opened?(Thread.t() | nil, domain()) :: boolean()
   def opened?(thread, only) do
@@ -747,7 +759,8 @@ defmodule OnticWeb.Peer.Scope do
         %Thread{record: %Threads.Thread{id: id}} -> {:thread, id}
         %Thread{kind: :worker, ref: ref} -> {:worker, ref}
         %Thread{kind: :chat, agent: %{id: id}} -> {:agent, id}
-        _helper_or_none -> {:thread, nil}
+        %Thread{kind: :helper, slug: id} -> {:session, id}
+        _none -> {:thread, nil}
       end
 
     only |> Shared.with_link() |> Shared.open?(kind, id)
@@ -892,9 +905,13 @@ defmodule OnticWeb.Peer.Scope do
     Map.new(Repo.all(from p in Project, where: p.id in ^ids, select: {p.id, p.domain}))
   end
 
-  @doc "Whether the link of `conn`, or one that serves `only`, may know of the session `id`."
-  @spec session?(Plug.Conn.t() | domain() | nil, String.t()) :: boolean()
-  def session?(%Plug.Conn{} = conn, id), do: conn |> one() |> session?(id)
+  @doc "Whether the link of `conn`, or one that reads by `reach`, may know of the session `id`."
+  @spec session?(Plug.Conn.t() | reach(), String.t()) :: boolean()
+  def session?(%Plug.Conn{} = conn, id), do: conn |> reach() |> session?(id)
+
+  def session?({:opened, only}, id),
+    do: session?(only, id) or only |> Shared.with_link() |> Shared.open?(:session, id)
+
   def session?(only, id), do: only in [nil, id |> session() |> session_domain()]
 
   @doc """
@@ -902,8 +919,18 @@ defmodule OnticWeb.Peer.Scope do
   domain, is that one, and so are the session and the thread that started it. Ontic's own agents
   have none, so what they start stays here. A link with both domains passes nil.
   """
-  @spec flow?(domain() | nil, Run.t()) :: boolean()
+  @spec flow?(reach(), Run.t()) :: boolean()
   def flow?(nil, _run), do: true
+
+  # A flow of an opened project, which a session of one asked for.
+  def flow?({:opened, only}, %Run{} = run) do
+    shared = Shared.with_link(only)
+
+    flow?(only, run) or
+      (Shared.open?(shared, :project, run.project_id) and
+         (is_nil(run.parent_session_id) or Shared.open?(shared, :session, run.parent_session_id)) and
+         (is_nil(run.parent_thread_id) or Shared.open?(shared, :thread, run.parent_thread_id)))
+  end
 
   def flow?(only, %Run{} = run) do
     own = if run.project_id, do: project_domain(run.project_id), else: run.domain
@@ -914,7 +941,7 @@ defmodule OnticWeb.Peer.Scope do
   end
 
   @doc "Whether a link for `only` one domain may know of `member`, a row of `Ontic.Family.below/2`."
-  @spec member?(domain() | nil, Ontic.Family.member()) :: boolean()
+  @spec member?(reach(), Ontic.Family.member()) :: boolean()
   def member?(nil, _member), do: true
   def member?(only, %{kind: :helper, id: id}), do: session?(only, id)
   def member?(only, %{kind: :away, domain: domain}), do: domain == only
@@ -936,14 +963,51 @@ defmodule OnticWeb.Peer.Scope do
   """
   @spec sessions(Plug.Conn.t(), [Session.t()]) :: [Session.t()]
   def sessions(conn, sessions) do
-    case one(conn) do
-      nil ->
-        sessions
-
-      only ->
-        domains = session_domains(sessions)
-        Enum.filter(sessions, &(domains[&1.id] == only))
+    case reach(conn) do
+      nil -> sessions
+      reach -> known(:session, sessions, reach)
     end
+  end
+
+  @doc """
+  Those of `things`, all of one `kind`, that a link which reads by `reach` may know of: what is of
+  its domain, and for `{:opened, domain}` what belongs to opened projects alone.
+  """
+  @spec known(:session | :thread | :worker | :flow, [struct()], reach()) :: [struct()]
+  def known(_kind, things, nil), do: things
+  def known(:flow, flows, reach), do: Enum.filter(flows, &flow?(reach, &1))
+
+  def known(kind, things, {:opened, only}) do
+    own = kind |> known(things, only) |> MapSet.new(& &1.id)
+    name = &if(kind == :worker, do: &1.ticket_ref, else: &1.id)
+    rest = for thing <- things, thing.id not in own, do: name.(thing)
+    open = only |> Shared.with_link() |> Shared.open(kind, rest)
+    Enum.filter(things, &(&1.id in own or name.(&1) in open))
+  end
+
+  def known(kind, things, only) do
+    domains = domains(kind, things)
+    Enum.filter(things, &(domains[&1.id] == only))
+  end
+
+  defp domains(:session, sessions), do: session_domains(sessions)
+
+  defp domains(:worker, workers) do
+    projects = project_domains(for %{project_id: "" <> _ = id} <- workers, do: id)
+    Map.new(workers, &{&1.id, if(&1.project_id, do: projects[&1.project_id], else: &1.domain)})
+  end
+
+  defp domains(:thread, threads) do
+    projects = project_domains(for %{project_id: "" <> _ = id} <- threads, do: id)
+    logins = logins(threads)
+
+    Map.new(threads, fn
+      %{project_id: nil} = thread ->
+        {thread.id, Threads.domain(thread, nil, logins[{thread.harness, thread.profile}])}
+
+      thread ->
+        {thread.id, projects[thread.project_id]}
+    end)
   end
 
   @doc """
