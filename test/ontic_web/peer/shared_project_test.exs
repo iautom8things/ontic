@@ -1963,6 +1963,14 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       for {board, id} <- [{"nibs", "nib-1"}, {"shed", "shd-1"}, {"desk", "dsk-1"}],
           do: assert(one.(board, id) == none, board)
 
+      search = fn params ->
+        found = call(:get, "/peer/v1/operator/search", Map.put(params, "q", "A ticket of"))
+        for %{"id" => id, "shared" => true} <- json_response(found, 200)["tickets"], do: id
+      end
+
+      assert search.(%{}) == ["bed-1"]
+      assert search.(%{"focus" => "work"}) == []
+
       change = fn act, board, params ->
         body = %{"act" => act, "board" => board, "domain" => "personal", "params" => params}
         call(:post, tickets <> "/change", body)
@@ -1984,6 +1992,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
       allow!(["work"], %{shared_projects: "files"})
       assert page.()["boards"] == []
+      assert search.(%{}) == []
       assert read.("", %{}).status == 422
       assert change.("create", "beds", new).status == 422
     end

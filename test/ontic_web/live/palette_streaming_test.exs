@@ -126,8 +126,15 @@ defmodule OnticWeb.PaletteStreamingTest do
           "name" => "Burrow",
           "domain" => "work"
         },
-        # What the link does not serve is dropped here too.
-        %{"id" => "p-1", "title" => "Wombat bath", "board" => "home", "domain" => "personal"}
+        # What the link does not serve is dropped here too, unless that machine shares its project.
+        %{"id" => "p-1", "title" => "Wombat bath", "board" => "home", "domain" => "personal"},
+        %{
+          "id" => "p-2",
+          "title" => "Wombat swing",
+          "board" => "yard",
+          "domain" => "personal",
+          "shared" => true
+        }
       ],
       "facts" => [
         Map.merge(fact, %{"id" => Ecto.UUID.generate(), "statement" => "Wombat sleeps at one"}),
@@ -189,6 +196,7 @@ defmodule OnticWeb.PaletteStreamingTest do
 
     refute has_element?(view, group, "Wombat Keeper")
     refute has_element?(view, group, "Wombat bath")
+    assert has_element?(view, "#{group} a[href*='annex--yard']", "Wombat swing")
     assert has_element?(view, "#palette-group-facts", "Wombat Keeper")
 
     heads = view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query("#palette-options h3")

@@ -204,7 +204,7 @@ defmodule Ontic.Bw.Linked do
     do: domain |> boards() |> Enum.map(&repository/1) |> Enum.reject(&is_nil/1) |> Enum.join(",")
 
   @doc "The boards here in `domains` but for those of the repositories that `held` names."
-  @spec boards([domain()], String.t() | nil) :: [map()]
+  @spec boards([reach()], String.t() | nil) :: [map()]
   def boards(domains, held), do: domains |> Enum.flat_map(&boards/1) |> not_held(held)
 
   defp boards({:opened, only}) do
