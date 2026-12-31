@@ -95,16 +95,20 @@ defmodule OnticWeb.Components.FlowComponents do
             stroke-width="1"
           />
           <.mini_step_glyph kind={lane.kind} gx={col.x_pill_l + 9} gy={lane.y} />
-          <text
+          <foreignObject
             x={col.x_pill_l + 17}
-            y={lane.y + 3.4}
+            y={lane.pill_y}
+            width={col.pill_w - 22}
+            height={col.pill_h}
             font-size="10"
             font-weight="600"
-            fill={lane.text_color}
-            class="font-sans"
+            color={lane.text_color}
           >
-            {lane.label}
-          </text>
+            <div class="grid h-full items-center font-sans">
+              <span class="min-w-0 truncate leading-caption">{lane.label}</span>
+            </div>
+          </foreignObject>
+          <title>{lane.label}</title>
         </g>
 
         <circle

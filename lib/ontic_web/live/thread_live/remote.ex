@@ -67,6 +67,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       council_room: 1,
       thought_line: 1,
       ledger_attention: 1,
+      head_state: 1,
       linked_helpers: 1,
       remote_switch: 1,
       work_row: 1,
@@ -6677,13 +6678,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           "flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite max-desk:overflow-hidden max-desk:text-caption",
           @helper_model? && "max-desk:max-w-1/2"
         ]}>
-          <span
-            id="thread-state"
-            data-presence={@presence}
-            class={["shrink-0 font-semibold", presence_ink(if !@remote.offline, do: @presence)]}
-          >
-            {Presence.word(@presence)}
-          </span>
+          <.head_state presence={@presence} offline={@remote.offline} />
           <span
             :if={@remote.thread[:agent_name] && @remote.thread.record}
             class="flex min-w-0 items-center gap-0.5 max-desk:hidden"
@@ -6739,7 +6734,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             :if={!note?(@remote)}
             id="thread-instance"
             name={@remote.instance}
-            class="min-w-0 max-desk:shrink"
+            class="min-w-0 max-desk:shrink desk:@max-[7.5rem]:hidden"
           />
           <span :if={note?(@remote)} aria-hidden="true">·</span>
           <span :if={note?(@remote)} id="remote-note" class="flex min-w-0 items-center gap-1.5">
@@ -6761,7 +6756,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             profile={@remote.thread.runs[:profile]}
             domain={@remote.thread.runs[:domain]}
             class={[
-              "relative whitespace-nowrap max-desk:hidden",
+              "relative whitespace-nowrap max-desk:hidden @max-[7.5rem]:hidden",
               if(@remote.thread.runs[:profile] && @remote.thread.runs[:domain],
                 do: "o-keep-domain",
                 else: "o-drop-tags shrink-9999"
@@ -7072,11 +7067,6 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp live?(%{status: status}), do: status in [:starting, :idle, :running, :waiting]
 
   defp ends?(remote), do: live?(remote) and not (remote.thread[:shared?] == true)
-
-  defp presence_ink(:working), do: "text-live-ink"
-  defp presence_ink(:waiting), do: "text-turn-ink"
-  defp presence_ink(:stuck), do: "text-stuck-ink"
-  defp presence_ink(_quiet), do: "text-graphite"
 
   # Whether its Ledger holds something that waits or failed.
   defp ledger?(%{thread: thread, counts: counts}),

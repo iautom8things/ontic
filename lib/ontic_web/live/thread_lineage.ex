@@ -157,6 +157,7 @@ defmodule OnticWeb.ThreadLineage do
   @impl Phoenix.LiveComponent
   def render(assigns) do
     assigns = assign(assigns, shown(assigns))
+    assigns = assign(assigns, room: room(assigns.running, assigns.place))
 
     ~H"""
     <div id={@id} class="peer" data-any={@any?}>
@@ -183,6 +184,7 @@ defmodule OnticWeb.ThreadLineage do
             turned={@turned}
             target={@myself}
             place={@place}
+            room={@room}
           />
         </div>
         <div :if={@idle != []} id="lineage-idle">
@@ -245,6 +247,15 @@ defmodule OnticWeb.ThreadLineage do
       </.empty_state>
     </div>
     """
+  end
+
+  # What stands behind the clock of a row here. A row without it leaves its room, so that all
+  # clocks end in one place.
+  defp room(members, place) do
+    %{
+      arrow?: Enum.any?(members, &match?(%{phases: [_ | _]}, &1)),
+      stop?: Enum.any?(members, &Lineage.stop(&1, place))
+    }
   end
 
   # The rows and the record can name one twice for a moment, as when it ends. What runs counts.
@@ -319,6 +330,7 @@ defmodule OnticWeb.ThreadLineage do
   attr :turned, :any, required: true
   attr :target, :any, required: true
   attr :place, :any, required: true
+  attr :room, :map, default: %{}
 
   # A flow has no thread of its own, so its row opens where it stands. One that runs starts open.
   defp entry(%{member: %{phases: [_ | _]}} = assigns) do
@@ -329,7 +341,7 @@ defmodule OnticWeb.ThreadLineage do
 
     ~H"""
     <div>
-      <.stoppable member={@member} target={@target} place={@place}>
+      <.stoppable member={@member} target={@target} place={@place} room={@room}>
         <button
           id={dom(@member)}
           type="button"
@@ -355,7 +367,7 @@ defmodule OnticWeb.ThreadLineage do
           <h5 class="flex min-h-7 items-center justify-between text-caption text-graphite">
             {phase.name}<span>{phase_word(phase.state)}</span>
           </h5>
-          <.member :for={member <- phase.members} member={member} />
+          <.member :for={member <- phase.members} member={member} room={@room} />
         </li>
         <li :if={path = Lineage.card(@member)}>
           <.button
@@ -373,11 +385,13 @@ defmodule OnticWeb.ThreadLineage do
     """
   end
 
-  defp entry(assigns), do: ~H"<.member member={@member} target={@target} place={@place} />"
+  defp entry(assigns),
+    do: ~H"<.member member={@member} target={@target} place={@place} room={@room} />"
 
   attr :member, :map, required: true
   attr :target, :any, required: true
   attr :place, :any, required: true
+  attr :room, :map, required: true
   slot :inner_block, required: true
 
   # A worker or a flow that is not over has Stop beside its row, where it works at once.
@@ -386,10 +400,12 @@ defmodule OnticWeb.ThreadLineage do
     assigns = assign(assigns, stop: stop, word: stop && word(elem(stop, 0)))
 
     ~H"""
-    {if !@stop, do: render_slot(@inner_block)}
-    <div :if={@stop} class="flex min-w-0 items-center gap-1">
+    {if !@stop and !@room[:stop?], do: render_slot(@inner_block)}
+    <div :if={@stop || @room[:stop?]} class="flex min-w-0 items-center gap-1">
       {render_slot(@inner_block)}
+      <span :if={!@stop} class="w-(--o-control-sm) shrink-0 max-desk:w-(--o-hit)"></span>
       <.icon_button
+        :if={@stop}
         id={dom(@member) <> "-stop"}
         icon={if @word == "Dismiss", do: "hero-x-mark-micro", else: "hero-stop-micro"}
         label={@word <> " " <> @member.name}
@@ -414,12 +430,15 @@ defmodule OnticWeb.ThreadLineage do
   attr :parent, :boolean, default: false
   attr :target, :any, default: nil, doc: "with it the row has its Stop"
   attr :place, :any, default: nil
+  attr :room, :map, default: %{}
 
   defp member(%{member: %{path: nil}} = assigns) do
     ~H"""
-    <div id={dom(@member)} data-lineage={@member.key} class={row()}>
-      <.member_words member={@member} parent={@parent} />
-    </div>
+    <.stoppable member={@member} target={nil} place={@place} room={@room}>
+      <div id={dom(@member)} data-lineage={@member.key} class={row()}>
+        <.member_words member={@member} parent={@parent} arrow={@room[:arrow?]} />
+      </div>
+    </.stoppable>
     """
   end
 
@@ -427,7 +446,7 @@ defmodule OnticWeb.ThreadLineage do
   # the phone the sheet would cover what they came for.
   defp member(assigns) do
     ~H"""
-    <.stoppable member={@member} target={@target} place={@place}>
+    <.stoppable member={@member} target={@target} place={@place} room={@room}>
       <.link
         id={dom(@member)}
         data-control
@@ -437,7 +456,7 @@ defmodule OnticWeb.ThreadLineage do
         patch={@member.path <> "?workbench=all"}
         class={[row(), "rounded-md hover:bg-hover"]}
       >
-        <.member_words member={@member} parent={@parent} />
+        <.member_words member={@member} parent={@parent} arrow={@room[:arrow?]} />
       </.link>
     </.stoppable>
     """
@@ -449,6 +468,7 @@ defmodule OnticWeb.ThreadLineage do
 
   attr :member, :map, required: true
   attr :parent, :boolean, required: true
+  attr :arrow, :boolean, default: false, doc: "keeps the room of the arrow that other rows have"
 
   defp member_words(assigns) do
     ~H"""
@@ -465,9 +485,9 @@ defmodule OnticWeb.ThreadLineage do
       </span>
       <span
         :if={@member.harness || @member.model || says(@member)}
-        class="flex min-w-0 items-center gap-1.5 text-caption text-graphite"
+        class="flex min-w-0 items-center gap-1 text-caption text-graphite"
       >
-        <Marks.harness_mark :if={@member.harness} harness={@member.harness} class="size-3" />
+        <Marks.harness_mark :if={@member.harness} harness={@member.harness} class="mr-0.5 size-3" />
         <span :if={model(@member)} class="min-w-0 truncate">{model(@member)}</span>
         <span :if={says(@member)} class="shrink-0 whitespace-nowrap">
           <span :if={model(@member)} aria-hidden="true">·</span> {says(@member)}
@@ -486,6 +506,7 @@ defmodule OnticWeb.ThreadLineage do
       long
       class="shrink-0 text-caption text-graphite"
     />
+    <span :if={@arrow} class="size-4 shrink-0"></span>
     """
   end
 

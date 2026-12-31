@@ -50,6 +50,19 @@ async (page, {act}) => {
       await says(failed, "outcome", "Rebuild the index: The copy ran out of disk space")
       await tick(runs)
       want(await wide() <= 0, "folded cards reach past the page")
+      const pictures = await tab.locator("[data-flow-mini-svg]:visible").evaluateAll(all => all.flatMap(svg => {
+        const scale = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width
+        const out = scale < 0.95 ? ["a flow picture shrinks to " + scale.toFixed(2)] : []
+        const dots = [...svg.querySelectorAll("circle")].map(dot => dot.getBoundingClientRect())
+        for (const lane of svg.querySelectorAll("[data-flow-lane]")) {
+          const pill = lane.querySelector("rect").getBoundingClientRect(), label = lane.querySelector("span").getBoundingClientRect()
+          const name = lane.querySelector("title").textContent
+          if (label.right > pill.right || label.top < pill.top - 1 || label.bottom > pill.bottom + 1) out.push(name + " leaves its pill")
+          if (dots.some(dot => dot.left > pill.left + 20 * scale && dot.left < pill.right)) out.push(name + " touches the next dot")
+        }
+        return out
+      }))
+      want(!pictures.length, pictures.join(", "))
       await shot("folded")
 
       for (const one of [runs, done, failed]) {

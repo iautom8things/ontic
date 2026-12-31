@@ -1613,6 +1613,8 @@ const checks = [
       await page.screenshot({path: path.join(proof, "half-screen-" + title.split(" ")[0] + ".png")})
       const words = (await page.locator("#thread-title").boundingBox())?.width || 0
       must(words >= 90, "The title of " + title + " has " + words + " px")
+      const cut = await page.locator("#thread-state").evaluate(el => el.getBoundingClientRect().right - el.parentElement.getBoundingClientRect().right)
+      must(cut <= 1, "The state of " + title + " is cut by " + Math.round(cut) + " px")
       if (title === "Restore test of the backup") {
         must(await waits.isVisible(), "The count of what waits is not in the header")
         // The Ledger's count has Activity's place, and More has Activity.

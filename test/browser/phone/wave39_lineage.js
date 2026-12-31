@@ -59,6 +59,8 @@ async (page, {act}) => {
       await step.locator("text=wind.report").waitFor()
       want(await tab.locator("#lineage-running li h5").count() === 3, "the flow does not show three stages")
       await shot("2-flow")
+      const ends = await tab.locator("#lineage-running time").evaluateAll(all => all.map(el => Math.round(el.getBoundingClientRect().right)))
+      want(ends.length > 2 && Math.max(...ends) - Math.min(...ends) <= 1, "the clocks end at " + ends.join(", ") + " px")
       const flow = tab.locator("#lineage-running button[data-lineage^='flow:']")
       const place = (await flow.boundingBox()).y
       const card = new URL(await tab.locator("#lineage-running li a", {hasText: "Open the full card"}).getAttribute("href"), chat).href
