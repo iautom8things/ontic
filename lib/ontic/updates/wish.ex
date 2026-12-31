@@ -11,12 +11,15 @@ defmodule Ontic.Updates.Wish do
   The owner approved the release files of `changes` and nothing else. A build whose files they
   did not see is never approved, and the approval names the build they did see: the updater
   compares the contents and lets a newer build in only when its files are the same.
+
+  History keeps each tap, who made it and when, and not the row: the machines write their steps
+  into it every few seconds, and nobody reads an old one.
   """
   use Ontic, :schema
 
   use Ontic.Ledger.Schema,
-    system_only: [:version, :changes, :machines, :asked_by],
-    topics: []
+    audited: false,
+    system_only: [:version, :changes, :machines, :asked_by]
 
   import Ecto.Query
 
@@ -71,20 +74,19 @@ defmodule Ontic.Updates.Wish do
   @doc "Writes `fields` of the wish under way."
   @spec update(Ledger.actor(), t(), map()) :: {:ok, t()} | {:error, term()}
   def update(actor, wish, fields) do
-    kept(actor, "The update to #{wish.version} goes on", fn ->
+    kept(actor, "Go on with the update to #{wish.version}", fn ->
       wish |> Ecto.Changeset.change(fields) |> Repo.update()
     end)
   end
 
   @doc "Ends the wish: every machine took it."
   @spec finish(t()) :: {:ok, t()} | {:error, term()}
-  def finish(wish) do
-    kept({:system, :updates}, "Every machine took #{wish.version}", fn ->
-      Repo.update(ended(wish))
-    end)
-  end
+  def finish(wish), do: Repo.update(ended(wish))
 
   defp ended(wish), do: Ecto.Changeset.change(wish, ended_at: DateTime.utc_now())
+
+  # What Ontic does on its own is no tap.
+  defp kept({:system, _name}, _reason, fun), do: Repo.transact(fun)
 
   defp kept(actor, reason, fun) do
     with {:ok, {_change, wish}} <- Ledger.transact(actor, reason, fn _change -> fun.() end),
