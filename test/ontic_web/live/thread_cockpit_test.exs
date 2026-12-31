@@ -193,6 +193,8 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     refute has_element?(view, "#thread-inspector")
 
     view |> element("#lineage-flow-#{run.id}-stop") |> render_click()
+    # The row hands it to the page, which has done it once it answers again.
+    assert render(view) =~ "Flow cancelled."
     assert Flows.get_run(run.id).status == :cancelled
     refute has_element?(view, "#delegations-bar")
   end
