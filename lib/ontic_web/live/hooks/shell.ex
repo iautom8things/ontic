@@ -1104,16 +1104,18 @@ defmodule OnticWeb.Live.Shell do
   end
 
   defp handle_event(@new_thread, %{"machine" => name, "there" => slug}, socket) do
-    with %{} = project <- Enum.find(Remote.projects(), &(&1.instance == name and &1.slug == slug)) do
+    if project = Remote.project(name, slug) do
       send_update(OnticWeb.NewThread,
         id: "shell-new-thread",
         machines: [name],
         machine: name,
         project: %{name: project.name, domain: project.domain, there: %{name => slug}}
       )
-    end
 
-    {:halt, socket}
+      {:halt, socket}
+    else
+      {:halt, put_flash(socket, :error, "Ontic could not find that project on #{name}.")}
+    end
   end
 
   defp handle_event(@new_thread, %{"project_id" => id, "pick" => "machine"} = params, socket) do

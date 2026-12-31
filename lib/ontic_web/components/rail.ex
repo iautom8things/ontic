@@ -281,13 +281,17 @@ defmodule OnticWeb.Rail do
   @impl Phoenix.LiveComponent
   def mount(socket), do: {:ok, attach_hook(socket, :open_pin, :after_render, &tell_palette/1)}
 
-  # The palette offers Pin or Unpin for the open thread, which these rows know.
+  # The palette offers Pin or Unpin for the open thread, which these rows know, and New thread
+  # here for one of a linked machine.
   defp tell_palette(socket) do
-    pin = RailMenu.open_pin(socket.assigns)
+    acts = %{
+      pin: RailMenu.open_pin(socket.assigns),
+      new_there: RailMenu.new_there(socket.assigns)
+    }
 
-    if connected?(socket) and pin != socket.private[:open_pin] do
-      send_update(OnticWeb.PaletteComponents, id: "palette-content", pin: pin)
-      put_private(socket, :open_pin, pin)
+    if connected?(socket) and acts != socket.private[:open_acts] do
+      send_update(OnticWeb.PaletteComponents, Map.put(acts, :id, "palette-content"))
+      put_private(socket, :open_acts, acts)
     else
       socket
     end

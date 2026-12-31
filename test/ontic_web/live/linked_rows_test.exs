@@ -491,6 +491,32 @@ defmodule OnticWeb.LinkedRowsTest do
     refute has_element?(view, "#palette button", "Unpin")
   end
 
+  @tag spec: "ontic.web.shell.req.palette"
+  test "the palette has the commands of a thread here for one there", %{conn: conn} do
+    annex!(@done, agent: %{"project_slug" => "garden"})
+
+    Store.update(
+      "annex",
+      # Nothing runs or waits in it, so only the list of leads has it.
+      &put_in(&1.snapshot["leads"], [
+        %{"slug" => "garden", "name" => "Garden", "domain" => "work"}
+      ])
+    )
+
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/" <> @id)
+
+    for label <- ["Find in this thread", "Jump to a message", "Last turn"],
+        do: assert(has_element?(view, "#palette button", label), label)
+
+    assert soon(fn -> has_element?(view, "#palette button", "New thread here") end)
+    # Its machine did not say that it sends artifacts.
+    refute has_element?(view, "#palette button", "Open Artifacts")
+
+    view |> element("#palette button", "New thread here") |> render_click()
+    assert_receive {:asked, "/peer/v1/operator/threads", body}, 2_000
+    assert %{"project" => "garden"} = Jason.decode!(body)
+  end
+
   @tag spec: "ontic.web.shell.req.linked_rows"
   test "an agent's own chat has no Rename or Archive, and settles under its own name", %{
     conn: conn

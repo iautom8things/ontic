@@ -193,6 +193,18 @@ defmodule OnticWeb.UsageLive do
     {:noreply, put_linked(socket, name, %{summary: nil, asked: false, note: why})}
   end
 
+  # A row of a linked machine has the menu of the same row here.
+  defp usage_context("usage-on-" <> rest, params, %{linked: linked}) do
+    Enum.find_value(linked, fn {name, %{summary: summary}} ->
+      key = machine_key(name) <> "-"
+
+      if String.starts_with?(rest, key) do
+        row = "usage-" <> String.replace_prefix(rest, key, "")
+        usage_context(row, params, %{summary: %{result: summary}, machine: name})
+      end
+    end)
+  end
+
   defp usage_context("usage-by-project-" <> slug, params, %{summary: %{result: summary}}) do
     with %{name: name} = row <-
            Enum.find((summary && summary.by_project) || [], &((&1.slug || "none") == slug)) do
@@ -201,7 +213,7 @@ defmodule OnticWeb.UsageLive do
           %{
             label: "Open project",
             icon: "hero-arrow-right-mini",
-            navigate: "/projects/" <> row.slug
+            navigate: row[:path] || "/projects/" <> row.slug
           },
           %{label: "Copy project name", icon: "hero-document-duplicate-mini", copy: name}
         ])
@@ -214,8 +226,9 @@ defmodule OnticWeb.UsageLive do
   end
 
   defp usage_context("usage-pause-" <> id, params, %{summary: %{result: summary}}) do
-    with %{agent: agent} <- Enum.find((summary && summary.pauses) || [], &(&1.id == id)) do
-      path = "/sessions/" <> id
+    with %{agent: agent} = pause <-
+           Enum.find((summary && summary.pauses) || [], &(&1.id == id)) do
+      path = pause[:path] || "/sessions/" <> id
 
       row_context(params, agent || "Quota pause", [
         %{label: "Open session", icon: "hero-arrow-right-mini", navigate: path},
@@ -229,13 +242,13 @@ defmodule OnticWeb.UsageLive do
     end
   end
 
-  defp usage_context("usage-by-profile-" <> _ = id, params, %{summary: %{result: summary}}) do
+  defp usage_context("usage-by-profile-" <> _ = id, params, %{summary: %{result: summary}} = of) do
     with %{} = row <-
            Enum.find(
              (summary && summary.by_profile) || [],
              &("usage-" <> profile_row_id(&1) == id)
            ),
-         do: profile_context(params, row)
+         do: profile_context(params, row, of[:machine])
   end
 
   defp usage_context("usage-" <> _ = id, params, %{windows: %{result: harnesses}}) do
@@ -254,7 +267,7 @@ defmodule OnticWeb.UsageLive do
 
   defp usage_context(_row, _params, _assigns), do: nil
 
-  defp profile_context(params, row) do
+  defp profile_context(params, row, machine \\ nil) do
     name = row.profile || (row.harness && harness_text(row.harness)) || "Usage"
 
     row_context(
@@ -262,9 +275,13 @@ defmodule OnticWeb.UsageLive do
       name,
       [
         %{
-          label: "Open profiles",
+          label: if(machine, do: "Open " <> machine, else: "Open profiles"),
           icon: "hero-arrow-right-mini",
-          navigate: "/instances?tab=profiles"
+          navigate:
+            if(machine,
+              do: ~p"/instances?#{[tab: "machines", item: machine]}",
+              else: "/instances?tab=profiles"
+            )
         },
         row.profile &&
           %{label: "Copy profile name", icon: "hero-document-duplicate-mini", copy: row.profile}
@@ -338,7 +355,7 @@ defmodule OnticWeb.UsageLive do
 
         <.row_menus
           id="usage-menus"
-          rows="#usage-limits > li[data-profile-row], #usage-closest li, #usage-by-profile > li, #usage-by-project > li, #usage-pauses a, #usage-signed-out a"
+          rows="#usage-limits > li[data-profile-row], #usage-closest li, #usage-by-profile > li, #usage-by-project > li, #usage-pauses a, #usage-signed-out a, [id^=usage-on-][id$=-by-profile] > li, [id^=usage-on-][id$=-by-project] > li, [id^=usage-on-][id$=-pauses] a"
         >
           <div class="mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
             <.segmented
@@ -918,7 +935,6 @@ defmodule OnticWeb.UsageLive do
               </span>
               <.spend row={row} />
               <.row_menu_button
-                :if={!@machine}
                 id={@pre <> profile_row_id(row) <> "-more"}
                 class="absolute! top-1/2 right-2 -translate-y-1/2 desk:hidden"
               />

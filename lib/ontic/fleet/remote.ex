@@ -2038,6 +2038,23 @@ defmodule Ontic.Fleet.Remote do
     |> named(peers)
   end
 
+  @doc """
+  The project `slug` of the machine `instance`, or nil. `projects/1` holds only those with a
+  worker, a waiting item or an agent that names it, and the list of leads has them all.
+  """
+  @spec project(String.t(), String.t()) ::
+          %{name: String.t(), domain: :work | :personal | nil} | nil
+  def project(instance, slug) do
+    peers = List.wrap(Store.get(instance))
+
+    listed =
+      for {peer, %{"leads" => entries}} when is_list(entries) <- with_snapshot(peers),
+          %{"slug" => ^slug} = entry <- entries,
+          do: %{name: present(entry["name"]) || slug, domain: domain(peer, entry)}
+
+    List.first(listed) || Enum.find(projects(peers), &(&1.slug == slug))
+  end
+
   # The list of leads has each project's name and its PM. An older Ontic sends none, so there a
   # project goes by its slug.
   defp named(projects, peers) do
