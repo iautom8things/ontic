@@ -142,13 +142,16 @@ defmodule OnticWeb.ThreadPanel do
   end
 
   @impl Phoenix.LiveComponent
-  # Closed, it keeps all it shows.
-  def update(%{open: false} = assigns, socket),
-    do:
-      {:ok,
-       socket
-       |> assign(Map.take(assigns, [:id, :open, :under, :thread, :owner, :agent]))
-       |> assign(full?: false)}
+  # Closed, it keeps all it shows, but nothing that an agent showed in a thread this machine may
+  # no longer see.
+  def update(%{open: false} = assigns, socket) do
+    socket = if assigns[:hidden?], do: without_shown(socket), else: socket
+
+    {:ok,
+     socket
+     |> assign(Map.take(assigns, [:id, :open, :under, :thread, :owner, :agent]))
+     |> assign(full?: false)}
+  end
 
   def update(%{briefs: briefs} = assigns, socket) do
     socket = if socket.assigns.open, do: socket, else: reopen(socket, briefs)
@@ -173,11 +176,25 @@ defmodule OnticWeb.ThreadPanel do
 
     {:ok,
      cond do
+       # The file that is open came again from its machine.
+       not turned? and read_again?(socket) -> assign(socket, file: now[socket.assigns.at].block)
        turned? -> socket |> assign(full?: assigns[:full] == true) |> show(first(asked, socket))
        wanted && is_map_key(socket.assigns.known, wanted) -> show(socket, wanted)
        true -> socket
      end}
   end
+
+  defp without_shown(%{assigns: %{known: known}} = socket) do
+    kept = for {key, brief} <- known, not is_map_key(brief, :part), into: %{}, do: {key, brief}
+    at = if is_map_key(kept, socket.assigns.at), do: socket.assigns.at
+    assign(socket, known: kept, shows: [], file: nil, wanted: nil, at: at)
+  end
+
+  defp read_again?(%{assigns: %{known: known, at: at, file: file}}),
+    do: linked_file?(known[at]) and known[at].block != file
+
+  defp linked_file?(%{part: :file, entry: %{linked?: true}}), do: true
+  defp linked_file?(_brief), do: false
 
   # A new look at the thread: a new order, and of the cards only those that can hold their words.
   defp reopen(socket, briefs) do
@@ -238,8 +255,12 @@ defmodule OnticWeb.ThreadPanel do
 
   defp keep_card(socket, key), do: update(socket, :opened, &Enum.uniq(&1 ++ [key]))
 
-  # A linked machine's file came whole. One of this machine is read where it lies.
-  defp read_file(socket, %{block: %{lines: _} = block}), do: assign(socket, file: block)
+  # A linked machine's file came whole, and the page asks for it again, as it can have changed
+  # since. One of this machine is read where it lies.
+  defp read_file(socket, %{entry: %{linked?: true} = entry, block: block}) do
+    send(self(), {:read_shown_again, entry.id})
+    assign(socket, file: block)
+  end
 
   defp read_file(socket, %{key: key, entry: entry}) do
     socket
@@ -653,6 +674,14 @@ defmodule OnticWeb.ThreadPanel do
             id="workbench-file"
             class="o-workbench-file md-prose flex min-h-0 flex-1 flex-col text-body text-ink"
           >
+            <p
+              :if={note = @brief.entry[:kept_note]}
+              id="workbench-file-kept"
+              role="status"
+              class="px-4 pt-2 text-meta text-graphite"
+            >
+              {note} This is the file as read at {Ontic.Stamp.stamp(@brief.entry.read_at)}.
+            </p>
             <ThreadComponents.panel_file :if={@file} block={@file} />
             <p
               :if={!@file}

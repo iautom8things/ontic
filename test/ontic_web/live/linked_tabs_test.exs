@@ -202,6 +202,26 @@ defmodule OnticWeb.LinkedTabsTest do
     refute has_element?(view, "#thread-inspector")
   end
 
+  @tag spec: "ontic.web.threads.req.linked_panels"
+  test "each panel closes when annex no longer shows the thread", c do
+    annex!()
+
+    for query <- ["", "?evidence=latest"], status <- [403, 404] do
+      {:ok, view, _html} = live(c.conn, "/instances/annex/chat/triage-pm" <> query)
+      render_async(view)
+      if query == "", do: render_hook(view, "inspect_tab", %{"tab" => "ledger"})
+      render_async(view)
+      panel = if query == "", do: "#thread-inspector", else: "#evidence-drawer"
+      assert has_element?(view, panel)
+
+      %{ref: ref} = :sys.get_state(view.pid).socket.assigns.remote
+      send(view.pid, {:remote_thread, ref, {:closed, {:status, status}}})
+      if query != "", do: assert_patch(view, "/instances/annex/chat/triage-pm")
+      refute has_element?(view, panel)
+      refute has_element?(view, "#thread-inspector")
+    end
+  end
+
   test "Context shows what carries over on annex, and no way into this machine's settings", c do
     annex!()
     {:ok, view, _html} = live(c.conn, @path)

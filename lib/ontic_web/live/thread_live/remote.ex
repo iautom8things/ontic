@@ -1822,6 +1822,54 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
+  # A file that is opened again is read again, since it can have changed there.
+  defp read_again(%{assigns: %{remote: %{shown: shown} = remote}} = socket, id) do
+    case shown do
+      %{^id => {:ready, %{type: :files} = entry}} ->
+        of = Map.take(remote, [:instance, :slug])
+
+        start_async(socket, {:remote, :shown_again, {remote.key, id}}, fn ->
+          RemoteArtifacts.shown(of, entry)
+        end)
+
+      _not_here ->
+        socket
+    end
+  end
+
+  # What was read before stays when the read fails, with why and when it was read. Of a file that
+  # is gone there, only that is left.
+  defp put_again(socket, id, {:ready, entry}, {:ok, {:ok, %{file_blocks: blocks} = read}}) do
+    was = Map.new(entry.file_blocks, &{&1.id, &1})
+
+    blocks =
+      for block <- blocks do
+        with %{error: _} <- block,
+             %{range: _} = old <- was[block.id],
+             do: old |> Map.take([:range, :lang]) |> Map.merge(block),
+             else: (_read -> block)
+      end
+
+    fresh =
+      ready(
+        Map.delete(entry, :kept_note),
+        %{read | file_blocks: blocks},
+        socket.assigns.remote.key
+      )
+
+    put_shown(socket, id, :ready, fresh)
+  end
+
+  defp put_again(socket, id, {:ready, entry}, failed) do
+    words =
+      case failed do
+        {:ok, {:error, words}} when is_binary(words) -> words
+        _exit -> refused(failed, socket.assigns.remote.instance)
+      end
+
+    put_shown(socket, id, :ready, Map.put(entry, :kept_note, words))
+  end
+
   # Two at a time, what came near last first, so the link stays free for what the agent says.
   defp read_shown(%{assigns: %{remote: remote}} = socket) do
     free = @shown_reads - Enum.count(remote.shown, &match?({_id, {:reading, _entry}}, &1))
@@ -1866,6 +1914,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> Map.merge(fields)
     |> Map.merge(%{
       ready?: true,
+      linked?: true,
+      read_at: DateTime.utc_now(),
       widget_context: %{scope: :thread_parts, owner: key, domain: domain}
     })
   end
@@ -2194,10 +2244,17 @@ defmodule OnticWeb.ThreadLive.Remote do
       )
       when status in [403, 404] do
     Store.drop_page(remote.instance, remote.slug)
+    opened? = remote.activity != nil or remote.council != nil
 
     {:noreply,
      socket
+     |> close_council()
+     |> clear_side()
      |> put(ref: nil, pid: nil, closed: true, gone: status == 404, loaded: true)
+     # A read on its way finds none of these and is dropped.
+     |> put(shown: %{}, workbench: nil, said: %{}, cards: %{}, councils: %{}, rows: [])
+     |> put(named: nil, started: nil, plan: [], thought: nil, offer: [], find: nil)
+     |> put(counts: %{active: 0, waiting: 0, failed: 0}, watching: false, editing: false)
      |> put(cursor: nil, search: nil, side: nil)
      |> put(newer: nil, newer_loading: false)
      |> put(status: nil, presence: :off, live: nil, work: [], waits: [], ended: nil, info: false)
@@ -2205,7 +2262,8 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> LiveReply.forget()
      |> stream(:entries, [], reset: true)
      # What the owner wrote here and that machine did not take is still theirs.
-     |> put_kept()}
+     |> put_kept()
+     |> then(&if(opened?, do: push_patch(&1, to: home(remote)), else: &1))}
   end
 
   # The stream ended: back on a fresh page after the backoff.
@@ -2253,6 +2311,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       {:noreply, if(takes?(socket, "artifacts"), do: open_tab(socket, "artifacts"), else: socket)}
 
   def handle_info({:inspect_artifacts, false}, socket), do: {:noreply, put(socket, tab: nil)}
+
+  def handle_info({:read_shown_again, id}, socket), do: {:noreply, read_again(socket, id)}
 
   def handle_info(:watch_pr_closed, socket), do: {:noreply, put(socket, watching: false)}
   def handle_info(:edit_agent_closed, socket), do: {:noreply, put(socket, editing: false)}
@@ -4644,6 +4704,13 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_async({:remote, :shown, _gone}, _result, socket), do: {:noreply, socket}
 
+  def handle_async({:remote, :shown_again, {_key, id}}, result, socket) do
+    case socket.assigns.remote.shown do
+      %{^id => {:ready, _entry} = kept} -> {:noreply, put_again(socket, id, kept, result)}
+      _gone -> {:noreply, socket}
+    end
+  end
+
   def handle_async({:remote, :activity, {key, asked}}, result, socket) do
     case socket.assigns.remote do
       %{key: ^key, activity: %{asked: ^asked} = activity} ->
@@ -5438,8 +5505,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       running: remote.status in [:running, :waiting],
       permission?: remote.thread.permission != nil,
       files?: "files" in (remote.thread[:takes] || []),
-      artifacts?: "artifacts" in (remote.thread[:takes] || []),
-      diff?: "diff" in (remote.thread[:takes] || [])
+      artifacts?: not remote.closed and "artifacts" in (remote.thread[:takes] || []),
+      diff?: not remote.closed and "diff" in (remote.thread[:takes] || [])
     }
   end
 
@@ -5467,6 +5534,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           id="workbench-linked"
           owner={@remote.instance <> "/" <> @remote.slug}
           open={@remote.workbench != nil}
+          hidden?={@remote.closed}
           under={
             ThreadPanel.under?(
               @remote.workbench,

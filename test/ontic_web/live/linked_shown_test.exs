@@ -280,7 +280,8 @@ defmodule OnticWeb.LinkedShownTest do
     settle(view)
     assert shown(view) == @all
     assert has_element?(view, "#part-c-chart [data-chart-view=table]", "Tue")
-    assert reads() == []
+    # The one read is of the file, when the workbench opened it.
+    assert reads() == ["files-c-file"]
 
     # Nor does a page that opens anew, but for the file, which may have changed.
     {again, _stream} = open!(c)
@@ -355,6 +356,79 @@ defmodule OnticWeb.LinkedShownTest do
     view |> element("#part-c-chart-retry") |> render_click()
     settle(view)
     assert has_element?(view, "#part-c-chart [data-chart-view=chart]", "Tue")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_panels"
+  test "a file that is opened again shows what it holds now, here and over the link", c do
+    path = Path.join(c.session.pointer["dir"], "plan.md")
+    down = :counters.new(1, [])
+    annex!(c.thread, %{}, fn _id -> if :counters.get(down, 1) == 1, do: 503 end)
+    {there, _stream} = open!(c)
+    near(there, ["entry-files-c-file"])
+    {:ok, here, _html} = live(c.conn, "/chat/#{c.thread.id}")
+    settle(here)
+
+    open = fn view ->
+      [_, file] = Regex.run(~r/data-marker="(files-c-file[^"]*)"/, render(view))
+      render_hook(view, "open_workbench", %{"id" => file})
+      settle(view)
+    end
+
+    for view <- [here, there] do
+      open.(view)
+      assert has_element?(view, "#workbench-file code", "Ship on Friday")
+      render_hook(view, "close_workbench", %{})
+    end
+
+    File.write!(path, "# Plan\nShip on Monday\n")
+
+    for view <- [here, there] do
+      open.(view)
+      assert has_element?(view, "#workbench-file code", "Ship on Monday")
+      refute has_element?(view, "#workbench-file code", "Ship on Friday")
+      refute has_element?(view, "#workbench-file-kept")
+      render_hook(view, "close_workbench", %{})
+    end
+
+    # Out of reach, the text that was read stays and says when it was.
+    :counters.add(down, 1, 1)
+    open.(there)
+    assert has_element?(there, "#workbench-file code", "Ship on Monday")
+    assert has_element?(there, "#workbench-file-kept", "This is the file as read at")
+    render_hook(there, "close_workbench", %{})
+
+    # A file that is gone says so on both, and comes back when it does.
+    :counters.sub(down, 1, 1)
+    File.rm!(path)
+
+    for view <- [here, there] do
+      open.(view)
+      assert has_element?(view, "#workbench-file", "no such file")
+      refute has_element?(view, "#workbench-file code", "Ship on Monday")
+      render_hook(view, "close_workbench", %{})
+    end
+
+    File.write!(path, "# Plan\nShip on Tuesday\n")
+    open.(there)
+    assert has_element?(there, "#workbench-file code", "Ship on Tuesday")
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_panels"
+  test "a thread that annex no longer shows leaves nothing of itself on the page", c do
+    annex!(c.thread)
+    {view, stream} = open!(c)
+    near(view, ["entry-files-c-file"])
+    [_, file] = Regex.run(~r/data-marker="(files-c-file[^"]*)"/, render(view))
+    render_hook(view, "open_workbench", %{"id" => file})
+    settle(view)
+    assert render(view) =~ "Ship on Friday"
+
+    send(stream.owner, {:remote_thread, stream.ref, {:closed, {:status, 403}}})
+    settle(view)
+    assert has_element?(view, "#remote-closed")
+    refute has_element?(view, "#workbench-file")
+    refute render(view) =~ "Ship on Friday"
+    refute render(view) =~ "plan.md"
   end
 
   test "an older Ontic only names what it showed, and one line says so", c do

@@ -22,7 +22,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     ]
 
   import Ontic.ToolsHelpers, only: [session!: 2]
-  import Phoenix.LiveViewTest, only: [has_element?: 2, has_element?: 3, live: 2]
+  import Phoenix.LiveViewTest, only: [has_element?: 2, has_element?: 3, live: 2, render_hook: 3]
 
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
   alias Ontic.Ledger.Change
@@ -1803,6 +1803,26 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     # Only a tier the model offers.
     assert call("operator-key", :post, url <> "/switch", %{"tier" => "warp"}).status == 422
     assert call("operator-key", :post, url <> "/switch", %{"tier" => ""}).status == 200
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_panels"
+  test "a session that does not end for a fresh one is an error, here and over the link" do
+    grant!([:personal, :work])
+    %{agent: agent} = env_pm!()
+    id = start!(agent)
+    await_event(id, {:session_started, _})
+    conn = OnticWeb.ConnCase.log_in_user(build_conn(), Ontic.AccountsFixtures.owner_fixture())
+    {:ok, view, _html} = live(conn, "/chat/#{env_slug()}")
+
+    runtime = Ontic.Env.get(Runtime, [])
+    FakeHarness.put_env(Runtime, Keyword.put(runtime, :call_timeout, 100))
+    :sys.suspend(Runtime.whereis(id))
+    fresh = "/peer/v1/operator/threads/#{env_slug()}/act/fresh"
+    assert %{"error" => words} = call("operator-key", :post, fresh) |> json_response(422)
+    assert words =~ "The session did not end"
+    assert render_hook(view, "rotate_session", %{}) =~ words
+    FakeHarness.put_env(Runtime, runtime)
+    :sys.resume(Runtime.whereis(id))
   end
 
   @tag spec: "ontic.web.threads.req.place_button"
