@@ -32,7 +32,8 @@ defmodule OnticWeb.AgentLive.Sent do
   @doc """
   The same for a link that serves `only` one domain: of the sessions of that domain, on a version
   from `first` on (`OnticWeb.LinkedAgents.first_version/2`). Such a session was sent these texts
-  itself. What it read through a login of the other domain is left out.
+  itself. What it read through a login of the other domain is left out, and Ontic's own lines
+  keep their size alone, since they quote a project of the machine's settings as an example.
   """
   @spec load(Agent.t(), :work | :personal | nil, pos_integer()) :: map() | nil
   def load(agent, nil, _first), do: load(agent.id)
@@ -42,6 +43,17 @@ defmodule OnticWeb.AgentLive.Sent do
     |> Sent.starts(2, &(&1 |> Scope.of_domain(only) |> since(first)))
     |> Enum.map(&shown(&1, only))
     |> parts()
+    |> without_house_lines()
+  end
+
+  defp without_house_lines(nil), do: nil
+
+  defp without_house_lines(%{parts: parts} = sent) do
+    parts =
+      for part <- parts,
+          do: if(part.name == :house_lines, do: %{part | lines: [], diff: nil}, else: part)
+
+    %{sent | parts: parts}
   end
 
   defp since(sessions, first) do
@@ -195,6 +207,21 @@ defmodule OnticWeb.AgentLive.Sent do
       <span class="min-w-0 flex-1">
         Context
         <span class="text-meta text-graphite max-desk:block">Its words stay in the session</span>
+      </span>
+      <.size tokens={@part.tokens} />
+    </div>
+    """
+  end
+
+  defp part(%{part: %{name: :house_lines, lines: []}} = assigns) do
+    ~H"""
+    <div
+      id="sent-house_lines"
+      class="flex min-h-(--o-hit) items-center gap-2 py-2 pl-5.5 text-body-sm"
+    >
+      <span class="min-w-0 flex-1">
+        Ontic's own lines
+        <span class="text-meta text-graphite max-desk:block">Their words stay on that machine</span>
       </span>
       <.size tokens={@part.tokens} />
     </div>

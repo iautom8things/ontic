@@ -449,6 +449,7 @@ defmodule OnticWeb.LinkedAgentsTest do
       assert has_element?(page, "#sent-agent", "Second text.")
       assert has_element?(page, "#sent-agent-diff [data-diff=removed]", "First text.")
       assert has_element?(page, "#sent-tools", "recall: Ask the memory.")
+      assert has_element?(page, "#sent-house_lines", "One line.")
       assert has_element?(page, "#sent-context")
       refute render(page) =~ "Said in private."
       refute has_element?(page, "#linked-agent-rest")
@@ -469,6 +470,13 @@ defmodule OnticWeb.LinkedAgentsTest do
         assert said =~ "Of its domain."
         assert said =~ "local_shed_find"
         refute said =~ "Of the other."
+
+        # Ontic's own lines quote a project of that machine's settings.
+        assert %{lines: [], diff: nil, tokens: 3} =
+                 Enum.find(sent.parts, &(&1.name == :house_lines))
+
+        page = open(c.conn, "/instances/annex/agents/" <> agent.slug)
+        assert has_element?(page, "#sent-house_lines", "Their words stay on that machine")
 
         # What only a login of the other domain reaches is not named.
         sent!(agent, 0, "On another login.", Map.put(mine, :profile, unquote(login)))
