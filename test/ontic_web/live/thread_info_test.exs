@@ -115,6 +115,41 @@ defmodule OnticWeb.ThreadInfoTest do
     wait_for(view, "#diff-drawer")
   end
 
+  @tag spec: "ontic.web.shell.req.pr_state_age"
+  test "open pull requests come first, then the ended ones by their time, each with its age", c do
+    ended = fn number, status, minutes ->
+      at = DateTime.add(DateTime.utc_now(), -minutes, :minute)
+
+      c.thread
+      |> watch!(number, :success, "Work #{number}")
+      |> Ecto.Changeset.change(status: status, state_changed_at: at)
+      |> Repo.update!()
+    end
+
+    # The one that ended first was read last, as after a check of its own.
+    ended.(25, :merged, 200)
+    ended.(29, :merged, 6)
+    ended.(30, :closed, 60)
+    watch!(c.thread, 41, :failure, "Slots follow the tide")
+
+    view = open!(c.conn, "/chat/" <> c.thread.id)
+    wait_for(view, "#workbench-pulls button:first-of-type", "Checks failing")
+    refute has_element?(view, "#workbench-pulls button:first-of-type time")
+    view |> element("#workbench-pulls-all") |> render_click()
+
+    said =
+      for button <-
+            view
+            |> render()
+            |> LazyHTML.from_fragment()
+            |> LazyHTML.query("#workbench-pulls button time") do
+        [title] = LazyHTML.attribute(button, "title")
+        button |> LazyHTML.query("[aria-hidden]") |> LazyHTML.text() |> then(&{&1, title})
+      end
+
+    assert [{"6m", "Merged 6 minutes" <> _}, {"1h", "Closed 1 hour" <> _}, {"3h", _}] = said
+  end
+
   test "at rest a thread still opens the diff of its last session, and a watch names it", c do
     {:ok, thread} = Threads.create_standalone(%{title: "Tide table"}, by: :owner)
     folder = TestTmp.dir!("rest")

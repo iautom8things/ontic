@@ -29,7 +29,7 @@ defmodule OnticWeb.PrWatchView do
   alias Ontic.Projects.Project
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
-  alias OnticWeb.{AskPage, DomainFocus}
+  alias OnticWeb.{AskPage, DomainFocus, PrAge}
 
   @default_filters %{
     "q" => "",
@@ -2666,6 +2666,7 @@ defmodule OnticWeb.PrWatchView do
         band: band,
         severity: group_severity(band, lamp.code),
         state_changed_at: changed_at,
+        since: PrAge.of(lamp, watches),
         lamp: lamp,
         checks: checks,
         review: build_review(snapshot, d),
@@ -3147,14 +3148,8 @@ defmodule OnticWeb.PrWatchView do
   defp group_severity(_, _), do: 50
 
   defp sort_key(group) do
-    ts =
-      if group.band == :ended do
-        group.primary_watch.updated_at || group.state_changed_at
-      else
-        group.state_changed_at
-      end
-
-    unix = DateTime.to_unix(ts || ~U[1970-01-01 00:00:00Z], :microsecond)
+    at = if group.since, do: group.since.at, else: group.state_changed_at
+    unix = DateTime.to_unix(at || ~U[1970-01-01 00:00:00Z], :microsecond)
     {group.severity, -unix, String.downcase(group.repo_slug), group.pr_number}
   end
 

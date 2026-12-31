@@ -10,7 +10,7 @@ defmodule OnticWeb.PullLinks do
 
   alias Ontic.PrWatcher.Watch
   alias Ontic.{Repo, Search}
-  alias OnticWeb.PrWatchView
+  alias OnticWeb.{PrAge, PrWatchView}
 
   @part "[\\w.-]{1,100}+"
   @number "[1-9]\\d{0,6}"
@@ -32,7 +32,8 @@ defmodule OnticWeb.PullLinks do
           repo: String.t(),
           href: String.t(),
           scope: atom(),
-          state: String.t() | nil
+          state: String.t() | nil,
+          since: PrAge.t() | nil
         }
 
   @doc "The key of the pull request whose page on GitHub `url` is, or nil."
@@ -123,8 +124,18 @@ defmodule OnticWeb.PullLinks do
       repo: group.repo_slug,
       href: Search.PullRequests.path(group.snapshot.status, group.ref, group.id),
       scope: group.domain,
-      state: state(group.lamp)
+      state: state(group.lamp),
+      since: group.since
     }
+  end
+
+  @doc "What the link shows on hover: the whole title, and when it reached its state."
+  @spec hover(pull()) :: String.t() | nil
+  def hover(pull) do
+    case Enum.reject([pull.title, pull[:since] && PrAge.still(pull.since)], &is_nil/1) do
+      [] -> nil
+      lines -> Enum.join(lines, "\n")
+    end
   end
 
   @doc "A title short enough that the rest of its sentence stays near. The link's own title has it all."

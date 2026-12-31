@@ -725,6 +725,9 @@ decisions:
 - id: ontic.web.shell.req.memory_merge
   priority: must
   statement: "The owner makes two things one on /memory. Merge with another stands beside About (#memory-merge) and in the menu of a fact's and a person's row, and `?subject=ID&merge=1` opens it. `OnticWeb.Components.MergeSheet` finds the other one, lets the owner pick which of the two stays, and says before Merge what moves, what both have and where a conflict can wait (ontic.ontology.req.merge_by_hand). A toast then offers Undo, and the sheet lists what was merged into a thing before, each with Take back. When some of these facts changed since, both say so in words and change nothing."
+- id: ontic.web.shell.req.pr_state_age
+  priority: must
+  statement: "A row of a pull request says how long ago it reached the state that it names, in the workbench at the right end of the second line and on /prs, a project's page and the Inspector beside the state (`OnticWeb.PrAge`, `PrComponents.state_age/1`). It is short: minutes under an hour, hours under a day, days under a week, then the date. Its title and a screen reader have the full words and the exact time, such as \"Merged 6 minutes ago, 1:36 PM\". The browser counts on while the page is open and asks nothing for it. The title of a link to a pull request in prose has the word and the exact time. Merged and Closed have the time that the first watch saw it. A state whose time Ontic does not know shows none, and so does a row of a linked machine that sends none. Lists have the open ones first, those with a problem on top, then merged and closed ones, the newest first by that time."
 - id: ontic.web.shell.req.prs_federation
   priority: must
   statement: "Peer snapshots (`GET /peer/v1/snapshot`) include domain-filtered `pr_watches` containing only safe enums, counts, timestamps, and Ontic watcher metadata (never untrusted GitHub PR titles, branch names, check names, or raw error strings) and `capabilities.pr_watches: true`. `Ontic.Fleet.Remote.pr_watches/1` normalizes and groups peer PR watches with `instance`, `down`, and `domain`, and `Ontic.Fleet.Remote.operate_pr_watch/3` calls operator-only, domain-checked `POST /peer/v1/operator/pr_watches/{check_now,stop,watch}` endpoints. `/prs` (`OnticWeb.PrsLive` and `OnticWeb.PrWatchView`) federates peer PR watches with `<.instance_tag>`, an `Offline` lamp with disabled remote actions when a peer is down, the owner's name, mark and link to its live thread there (`target_slug`; from an older peer the owner's own row in the snapshot, else its machine's page), plain words such as `This agent is gone` for an owner that no longer exists (`target_gone`; over a link for one domain such a watch goes by the domain of its repository), never an unknown mark, a Machine `<.segmented>` filter (`All`, `Local`, and enabled peers), and live refresh on `:fleet_refreshed` from `OnticWeb.Live.Shell`. Check now in the page head asks this machine and every linked one with an active watch under the focus, once for each domain, and says where a check is queued and which machine did not answer. `OnticWeb.Components.WatchPrSheet` provides one reusable in-place Watch PR sheet shared across `/prs`, Thread Inspector Ledger, and Project Work without navigating away."
@@ -1409,6 +1412,7 @@ decisions:
     - ontic.web.shell.req.memory_place
     - ontic.web.shell.req.memory_merge
     - ontic.web.shell.req.prs_page
+    - ontic.web.shell.req.pr_state_age
     - ontic.web.shell.req.prs_federation
     - ontic.web.shell.req.linked_pull_requests
     - ontic.web.shell.req.ask_about
