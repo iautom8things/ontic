@@ -3150,6 +3150,41 @@ const checks = [
     await page.locator("#swarm-close").click()
     await board.waitFor({state: "detached"})
   }})),
+  // Last of the swarm's checks: its board is gone after it.
+  {name: "phone writes on the board of a linked swarm, stops it and deletes it", size: "phone", async run({page, open}) {
+    await open("Compare the price lists")
+    await page.locator("#entries [data-entry=swarm]").getByRole("link", {name: "Swarm on one price list for all shops"}).click()
+    const board = page.locator("#swarm-room")
+    const field = board.locator("#swarm-input")
+    await field.fill("Round every price to ten cents.")
+    await board.locator("#swarm-send").click()
+    // What they write while buildbox takes the post stays in the field. In one step, for
+    // fill() selects first and inserts later, and the answer may come between the two.
+    await field.evaluate(el => {
+      el.value = "And the next one"
+      el.dispatchEvent(new Event("input", {bubbles: true}))
+    })
+    await board.locator("[data-post]", {hasText: "Round every price to ten cents."}).waitFor()
+    await wait(500)
+    must(await field.inputValue() === "And the next one", "The field reads " + await field.inputValue())
+    await page.screenshot({path: path.join(proof, "phone-linked-swarm-write.png")})
+    await board.locator("#swarm-send").click()
+    await board.locator("[data-post]", {hasText: "And the next one"}).waitFor()
+    await until(async () => await field.inputValue() === "", "The field keeps a post that arrived")
+    must(await board.locator("[data-post]").count() === 6, "A post stands there twice")
+    await board.locator("#swarm-stop").click()
+    await board.locator("#swarm-asks").waitFor()
+    await wait(300)
+    await page.screenshot({path: path.join(proof, "phone-linked-swarm-stop.png")})
+    await board.locator("#swarm-stop-now").click()
+    await board.locator("#swarm-delete").click()
+    await board.locator("#swarm-asks", {hasText: "Its 6 posts"}).waitFor()
+    await wait(300)
+    await page.screenshot({path: path.join(proof, "phone-linked-swarm-delete.png")})
+    await board.locator("#swarm-delete-now").click()
+    await board.waitFor({state: "detached"})
+    must(!page.url().includes("swarm="), "The address still names the board")
+  }},
   ...["desk", "phone"].map(size => ({name: size + " opens the files of a linked turn", ...(size === "phone" && {size}), async run({page, open}) {
     await open("Pump installed")
     const files = page.locator("[data-entry=run] [id$=-diff]").last()
