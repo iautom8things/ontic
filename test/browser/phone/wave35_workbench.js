@@ -134,7 +134,6 @@ async (page, {act}) => {
 
       // Keys, while the agent works.
       const work = act("long-code")
-      const running = () => tab.locator("#composer[data-running=true]").count()
       await tab.waitForSelector("#composer[data-running=true]", {state: "attached"})
       const start = await place()
       const focus = () => tab.evaluate(() => document.activeElement.id)
@@ -189,11 +188,12 @@ async (page, {act}) => {
       const back = await focus()
       want(stands ? back === "" : /-marker$|workbench-toggle/.test(back), "focus went to " + back)
       if (/-marker$/.test(back)) await press("Escape")
-      want(await running() === 1, "a key stopped the agent")
       want(await tab.inputValue("#composer-input") === "", "a key reached the message field")
       if (!phone) await still("closing", start)
       await work
       await tab.waitForTimeout(1200)
+      // On a busy machine the reply ends before the last key, so only its end says that none stopped it.
+      want(await tab.evaluate(() => [...document.querySelectorAll("#entries article")].at(-1)?.innerText.includes("That is all.")), "a key stopped the agent")
       const locks = await tab.evaluate(() => window.locks)
       want(locks.length > 0 && locks.at(-1) === false, "the thread is still held: " + locks)
       await shot("7-thread")

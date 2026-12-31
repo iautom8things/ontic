@@ -51,6 +51,13 @@ async (page, {act}) => {
         await tab.locator("#about-name", {hasText: "Sample invoice.png"}).waitFor()
         await shot(name + "-picture")
         await tab.locator("#about-close").click()
+        await tab.locator("#about-name").waitFor({state: "hidden"})
+        // On the phone Close goes back in the history, once for each sheet that left. That would
+        // stop the page that opens next, so the history stands still for a moment first.
+        await tab.evaluate(() => new Promise(done => {
+          let timer = setTimeout(done, 700)
+          addEventListener("popstate", () => { clearTimeout(timer); timer = setTimeout(done, 700) })
+        }))
       }
       await asked("the linked card", "2-workbench")
       await open("?item=h-" + (Number(marker.split("-h-")[1]) - 1))
