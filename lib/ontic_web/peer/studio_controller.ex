@@ -5,7 +5,9 @@ defmodule OnticWeb.Peer.StudioController do
     * `GET /peer/v1/operator/experiments` - one `page`: index, show with an `id`, or pair with
       an `id`, a `task` and `n`.
     * `POST /peer/v1/operator/experiments` - one tap on an experiment `id`: `ask` step or place
-      (ontic.studio.linked_runs), over a link that sees all of this machine.
+      (ontic.studio.linked_runs), over a link that sees all of this machine. Such a link also reads
+      the page new, with an `agent`, and sends plan, add_folder and remove_folder for that agent
+      (ontic.studio.linked_change).
 
   `OnticWeb.LinkedEvals` reads and acts. Trials that a linked machine runs here are
   `OnticWeb.Peer.EvalsController`.

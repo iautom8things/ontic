@@ -344,6 +344,8 @@ defmodule OnticWeb.Peer.ReadController do
         # Whether it finds agents, tickets, facts and sessions for the reading machine.
         "search" => true,
         "experiments" => true,
+        # Whether the owner tries a change on its agents from the reading machine.
+        "eval_changes" => whole?,
         "schedule_details" => true,
         "schedule_edits" => true,
         "pull_requests" => true,

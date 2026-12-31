@@ -19,7 +19,7 @@ defmodule OnticWeb.LinkedAgentLive do
   alias Ontic.Harness.Models
   alias OnticWeb.AgentLive.{Diff, Loops, Sent}
   alias OnticWeb.Components.LinkedAgentSheet
-  alias OnticWeb.{LinkedAgents, LinkedScheduleEdits, LinkedSchedules}
+  alias OnticWeb.{LinkedAgents, LinkedEvals, LinkedScheduleEdits, LinkedSchedules}
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadLive.RemoteAgent
 
@@ -413,6 +413,15 @@ defmodule OnticWeb.LinkedAgentLive do
           <p :if={@agent.instructions == ""} class="text-body-sm text-graphite">
             No instructions.
           </p>
+          <div :if={LinkedEvals.changes?(@instance)} class="mt-3">
+            <.button
+              id="linked-agent-try"
+              intent={:secondary}
+              navigate={LinkedEvals.new_path(@instance, @agent.slug)}
+            >
+              Try a change
+            </.button>
+          </div>
         </.card>
         <Sent.sent_card :if={@agent.sent} sent={@agent.sent} />
         <.card id="linked-agent-threads" title="Threads">

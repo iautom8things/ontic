@@ -132,6 +132,7 @@ defmodule OnticWeb.NavTest do
     pages = %{
       "/evals/:id" => "/evals/#{id}",
       "/instances/:instance/settings" => "/instances/annex/settings",
+      "/instances/:instance/agents/:slug" => "/instances/annex/agents/triage-pm",
       "/instances/:instance/projects/:slug" => "/instances/annex/projects/harbour",
       "/instances/:instance/evals" => "/instances/annex/evals",
       "/instances/:instance/evals/:id" => "/instances/annex/evals/#{id}"
@@ -145,6 +146,7 @@ defmodule OnticWeb.NavTest do
     snapshot =
       Map.put(Ontic.FleetStub.snapshot(), "capabilities", %{
         "experiments" => true,
+        "eval_changes" => true,
         "project_sources" => true,
         "settings" => true
       })
@@ -162,6 +164,9 @@ defmodule OnticWeb.NavTest do
       %{request_path: "/peer/v1/operator/projects/harbour/sources"} = conn ->
         row = %{"id" => Ecto.UUID.generate(), "label" => "Archive", "open" => ["archive", ""]}
         Req.Test.json(conn, %{"rows" => [row], "total" => 1})
+
+      %{request_path: "/peer/v1/operator/agents/triage-pm"} = conn ->
+        Req.Test.json(conn, OnticWeb.LinkedAgents.page("triage-pm", nil))
 
       %{request_path: "/peer/v1/operator/agents"} = conn ->
         row = %{"slug" => "triage-pm", "name" => "Triage PM", "kind" => "chat"}
@@ -208,6 +213,7 @@ defmodule OnticWeb.NavTest do
                "/instances/:instance/evals",
                "/instances/:instance/evals/:id",
                "/instances/:instance/evals/:id/:task/:n",
+               "/instances/:instance/evals/new",
                "/instances/:instance/projects/:slug",
                "/instances/:instance/projects/:slug/archive",
                "/instances/:instance/schedules/commands/:id",

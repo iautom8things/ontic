@@ -156,4 +156,30 @@ defmodule OnticWeb.Peer.StudioControllerTest do
     assert said.(%{step | id: "none-such"}) == "That is not there any more."
     assert said.(%{}) =~ "Name an experiment"
   end
+
+  @tag spec: "ontic.studio.linked_change"
+  test "a change to an agent's text is for the owner's key alone, over such a link", c do
+    slug = Repo.get!(Agents.Agent, c.ours.agent_id).slug
+    new = %{page: "new", agent: slug}
+    folder = Ontic.TestTmp.dir!("studio-link")
+    plan = %{agent: slug, ask: "plan", today: "a", text: "b", task: Ecto.UUID.generate()}
+    asks = [plan, %{agent: slug, ask: "add_folder", path: folder}]
+
+    link!(["work", "personal"])
+    assert ask(new, "agent_work").status in [401, 403]
+    for tap <- asks, do: assert(ask(tap, "agent_work", :post).status in [401, 403])
+
+    for domains <- [["work"], ["personal"], nil] do
+      link!(domains)
+      assert ask(new).status in [403, 404]
+      for tap <- asks, do: assert(ask(tap, "operator", :post).status in [403, 404])
+    end
+
+    link!(["work", "personal"])
+    assert %{"page" => _from} = new |> ask() |> json_response(200)
+    said = &(&1 |> ask("operator", :post) |> json_response(422) |> Map.fetch!("error"))
+    assert said.(plan) =~ "not on the list any more"
+    assert said.(%{plan | agent: "none-such"}) == "That is not there any more."
+    assert said.(%{agent: slug, ask: "drop"}) =~ "Name a change"
+  end
 end
