@@ -201,6 +201,14 @@ defmodule Ontic.Tools.ThreadOpenTest do
     assert {:ok, _} = open(work, args(extra))
     assert_received {:peer_request, %{body: %{"idempotency_key" => ^idem}}}
 
+    # Another program or model for the same brief is another request.
+    for {pick, value} <- [{"harness", "claude"}, {"model", "gpt-5"}, {"profile", "second"}] do
+      assert {:ok, _} = open(work, args(Map.put(extra, pick, value)))
+      assert_received {:peer_request, %{body: %{"idempotency_key" => other} = body}}
+      assert body[pick] == value
+      refute other == idem
+    end
+
     # A project of the other domain on the peer is a caution, either way.
     serve(conflict("personal"))
     assert {:error, refusal} = open(work, args(%{"instance" => "annex", "project" => "garden"}))

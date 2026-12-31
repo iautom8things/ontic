@@ -944,10 +944,12 @@ defmodule Ontic.Tools.Thread do
     end
   end
 
-  # One key per caller and request, so a retry of the same call opens one thread.
+  # One key per caller and request, so a retry of the same call opens one thread, and the same
+  # brief for another model opens its own.
   defp idempotency_key(ctx, args) do
-    text = Enum.map_join(~w(title brief project instance), "\n", &(args[&1] || ""))
-    hash = :crypto.hash(:sha256, ctx.session.id <> "\n" <> text)
+    names = ~w(title brief project instance harness model profile)
+    asked = Jason.encode!(for name <- names, do: Schema.optional(args, name))
+    hash = :crypto.hash(:sha256, ctx.session.id <> "\n" <> asked)
     Base.url_encode64(hash, padding: false)
   end
 

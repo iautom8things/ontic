@@ -931,7 +931,9 @@ decisions:
     answers 409 with that domain and opens nothing. The answer is kept in
     :ontic_fleet_idem under {:thread_open, machine, idempotency_key}, so
     the same key from the same machine within 10 minutes answers the
-    first thread again and opens no second one. GET answers what
+    first thread again and opens no second one. Retries that overlap take
+    turns: the later one waits for the first and gets its answer, so the
+    brief is sent once. GET answers what
     conversations.read answers here, and a work key reads no personal
     session (ontic.tools.remote_conversations).
   priority: must

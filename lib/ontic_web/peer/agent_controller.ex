@@ -58,7 +58,8 @@ defmodule OnticWeb.Peer.AgentController do
       `idempotency_key`. A project in the other domain answers 409 with
       that domain, so the caller's machine picks the other key or refuses.
       The same `idempotency_key` from the same machine within 10 minutes
-      answers what the first request did and opens nothing more.
+      answers what the first request did and opens nothing more, also when it
+      comes before the first one is answered.
     * `GET /peer/v1/agent/threads` - the threads here as `status.threads`
       lists them (ontic.tools.status_threads), filtered by `q`, `status`,
       `project`, `agent` and `limit`, as of now. A work key lists work
@@ -375,7 +376,15 @@ defmodule OnticWeb.Peer.AgentController do
   defp open_thread(conn, params, id) do
     idem = text(params["idempotency_key"])
     key = idem && {:thread_open, conn.assigns.peer_name, idem}
+    open = fn -> open_once(conn, key, params, id) end
 
+    # A retry can come while the first request still opens the thread. It waits and answers the same.
+    if key,
+      do: :global.trans({{__MODULE__, key}, self()}, open, [node()], :infinity),
+      else: open.()
+  end
+
+  defp open_once(conn, key, params, id) do
     case key && Ontic.Fleet.Store.idem_get(key) do
       nil ->
         opened(conn, key, conn |> caller(id, params) |> Open.open(params) |> known(conn, params))
