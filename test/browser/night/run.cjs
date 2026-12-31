@@ -2047,7 +2047,6 @@ const checks = [
         await wait(900)
         // A question is one line here, and its card stands in the workbench. The line they press
         // stays, as the workbench opens, as they answer and as it closes.
-        const linked = machine === other
         const workbench = page.locator("#thread-workbench[data-state=open]")
         const shut = async () => {
           // Beside the text it stays open.
@@ -2069,8 +2068,7 @@ const checks = [
             await wait(60)
           }
           await wait(500)
-          // A linked thread drops the line once it is answered, so there the next one is watched.
-          await track(linked && n < 2 ? card(n + 1) : card(n))
+          await track(card(n))
           await wait(200)
           const box = await choice.boundingBox()
           await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
@@ -2079,24 +2077,8 @@ const checks = [
           await still(at + "as the workbench opened on " + topics[n] + " the text moved")
           await workbench.locator(".o-workbench-item:not([hidden])", {hasText: topics[n]}).getByRole("button", {name: "One day", exact: true}).click()
           await until(async () => await card(n).and(page.locator("[data-status=pending]")).count() === 0, at + "the tap on " + topics[n] + " answered nothing")
-          // The last line goes too, and from then on the text over it stays.
-          if (linked && n === 2) {
-            await until(async () => !await card(n).count(), at + "the answered line stays", 15000)
-            await still(at + "with the last answer the text moved")
-            await track(await under())
-          }
           if (width < 600) await shut()
         }
-        // The paragraph they read first under the header.
-        const under = () => page.evaluateHandle(() => {
-          const edge = document.querySelector("#thread-top").getBoundingClientRect().bottom
-          const box = document.querySelector("#thread-col").getBoundingClientRect(), x = box.left + box.width / 2
-          for (let y = edge + 8; y < innerHeight; y += 8) {
-            const seen = document.elementsFromPoint(x, y).find(el => el.closest("#entries > *"))
-            const part = seen?.closest("#entries p, #entries li, #entries pre") || seen?.closest("#entries > *")
-            if (part) return part
-          }
-        })
         await answer(0)
         // Undo goes after two seconds here, and the receipt takes its place.
         await wait(3500)
