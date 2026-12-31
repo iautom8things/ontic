@@ -30,8 +30,8 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
 
   @doc """
   The health of `thread` with its newest `session`, for a link that serves `only` one domain or
-  both for nil. The words of a server's error can name anything here, so they go to a link with
-  both domains alone.
+  both for nil. The words of a server's error can name anything here, and a server that is off for
+  this agent can be of the other domain, so they go to a link with both domains alone.
   """
   @spec json(Thread.t(), Session.t() | nil, atom()) :: map()
   def json(_thread, nil, _only), do: %{}
@@ -72,7 +72,8 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
 
   defp mcp_json(mcp, only) do
     servers =
-      for server <- Enum.take(mcp[:servers] || [], @servers_max) do
+      for server <- Enum.take(mcp[:servers] || [], @servers_max),
+          only == nil or server[:foreign?] != true do
         %{
           "name" => server.name,
           "status" => server[:status],

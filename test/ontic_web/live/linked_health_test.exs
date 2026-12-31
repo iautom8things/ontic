@@ -27,7 +27,8 @@ defmodule OnticWeb.LinkedHealthTest do
       Rows.put_mcp_status(session.id, %{
         servers: [
           %{name: "ontic", status: :connected, tools: 14, error: nil, foreign?: false},
-          %{name: "jira", status: :failed, tools: nil, error: "HTTP 502 at 10.0.0.1"}
+          %{name: "jira", status: :failed, tools: nil, error: "HTTP 502 at 10.0.0.1"},
+          %{name: "garden", status: :connected, tools: 3, error: nil, foreign?: true}
         ],
         updated_at: DateTime.utc_now()
       })
@@ -122,10 +123,11 @@ defmodule OnticWeb.LinkedHealthTest do
     assert_push_event(view, "slash:catalog", %{options: [%{value: "deploy"} | _]})
   end
 
-  test "a link for work alone gets no words of an error", c do
+  test "a link for work alone gets no words of an error and no server that is off", c do
     json = Thread.load("triage-pm") |> RemoteHealth.json(c.session, :work) |> Jason.encode!()
     assert json =~ "jira"
     refute json =~ "10.0.0.1"
+    refute json =~ "garden"
   end
 
   test "an older Ontic there shows none of it, and Session info says that it needs a newer one",
