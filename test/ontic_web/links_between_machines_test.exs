@@ -9,7 +9,7 @@ defmodule OnticWeb.LinksBetweenMachinesTest do
   alias Ontic.Fleet.MachineNames
   alias Ontic.{FleetStub, Instances}
   alias OnticWeb.Components.{HoldWords, SideChatComponents}
-  alias OnticWeb.{Entities, Markdown, PageLinks}
+  alias OnticWeb.{Entities, Markdown, ObjectComponents, PageLinks}
 
   @moduletag :web_threads
   @moduletag spec: "ontic.web.threads.req.links_between_machines"
@@ -48,7 +48,10 @@ defmodule OnticWeb.LinksBetweenMachinesTest do
           {"/instances/laptop/chat/t-1", "/chat/t-1"},
           {"/instances/laptop/projects/harbor", "/projects/harbor"},
           {"/instances/roof/sessions/s-1", "/instances/attic/sessions/s-1"},
-          {"/instances/devbox/chat/t-1", "/instances/attic/chat/t-1"}
+          {"/instances/devbox/chat/t-1", "/instances/attic/chat/t-1"},
+          {"/settings", "/instances/devbox/settings"},
+          {"/instances/laptop/settings", "/settings"},
+          {"/instances/roof/settings", "/instances/attic/settings"}
         ],
         do: assert(PageLinks.place(path, "devbox") == {:ok, opens}, path)
 
@@ -122,6 +125,42 @@ defmodule OnticWeb.LinksBetweenMachinesTest do
     html = render_component(&HoldWords.agent_words/1, id: "q", text: text, from: "devbox")
     assert html |> LazyHTML.from_fragment() |> LazyHTML.text() =~ "the long thread this thread,"
     refute html =~ ~s(href="/instances/devbox/chat/t-1")
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "a page that a card names is a button that opens on its machine" do
+    page = &%{"kind" => "page", "page" => &1, "name" => &2}
+
+    hold = %Ontic.Holds.Hold{
+      id: Ecto.UUID.generate(),
+      ref: "h-7",
+      status: :pending,
+      payload: %{
+        "about" => [
+          page.("/chat/t-1", "Open the import"),
+          page.("/instances/laptop/settings", "Open your settings"),
+          page.("/instances/cellar/chat/t-3", "Open the cellar"),
+          page.("https://evil.test", "Open that")
+        ]
+      }
+    }
+
+    doc =
+      (&ObjectComponents.about_tiles/1)
+      |> render_component(id: "card", hold: hold, instance: "devbox")
+      |> LazyHTML.from_fragment()
+
+    assert for(
+             a <- LazyHTML.query(doc, "a"),
+             do: {a |> LazyHTML.text() |> String.trim(), LazyHTML.attribute(a, "href")}
+           ) ==
+             [
+               {"Open the import", ["/instances/devbox/chat/t-1"]},
+               {"Open your settings", ["/settings"]}
+             ]
+
+    assert LazyHTML.text(doc) =~ "Open the cellar: not reachable from here."
+    refute LazyHTML.text(doc) =~ "evil"
   end
 
   test "a reply draws the same links" do

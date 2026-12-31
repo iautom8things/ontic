@@ -43,6 +43,7 @@ defmodule OnticWeb.ObjectComponents do
     FactComponents,
     Glyphs,
     HandoverComponents,
+    PageLinks,
     ProjectComponents,
     ThreadComponents
   }
@@ -1849,6 +1850,27 @@ defmodule OnticWeb.ObjectComponents do
       <.icon name="hero-arrow-top-right-on-square-mini" class="size-4 shrink-0" />
       <span class="truncate">{@item["name"]}</span>
     </.button>
+    """
+  end
+
+  # A page of Ontic opens in this window, on the machine it is on.
+  defp about_tile(%{item: %{"kind" => "page"}} = assigns) do
+    assigns = assign(assigns, place: PageLinks.place(assigns.item["page"], assigns.instance))
+
+    ~H"""
+    <.button
+      :if={match?({:ok, _href}, @place)}
+      id={@id}
+      navigate={elem(@place, 1)}
+      size="sm"
+      class="min-w-0 max-w-full"
+    >
+      <.icon name="hero-arrow-right-mini" class="size-4 shrink-0" />
+      <span class="truncate">{@item["name"]}</span>
+    </.button>
+    <p :if={!match?({:ok, _href}, @place)} id={@id} class="py-1 text-meta text-graphite wrap-anywhere">
+      {@item["name"]}: not reachable from here.
+    </p>
     """
   end
 
