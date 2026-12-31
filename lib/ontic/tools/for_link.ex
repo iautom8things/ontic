@@ -56,19 +56,27 @@ defmodule Ontic.Tools.ForLink do
   @doc "What `tool` answers here at `now`. The values of `args` can be the strings of a query."
   @spec read(String.t(), map(), DateTime.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def read(tool, args, %DateTime{} = now, opts) when tool in @tools do
-    seen = %{
-      now: now,
-      scope: {:agent, if(opts[:work_only], do: :work, else: :personal)},
-      link: opts[:link],
-      opened: Shared.with_link(opts[:link]),
-      marks: opts[:link] && Domains.snapshot(nil)
-    }
+    seen =
+      opts[:link]
+      |> view()
+      |> Map.merge(%{now: now, scope: {:agent, if(opts[:work_only], do: :work, else: :personal)}})
 
     answer(tool, Map.new(args, &flag/1), seen)
   end
 
   defp flag({key, "true"}) when key in @flags, do: {key, true}
   defp flag(pair), do: pair
+
+  @doc "What the owner sees of the agents here over a link that serves `link` alone, or both domains."
+  @spec view(:work | :personal | nil) :: map()
+  def view(link) do
+    %{
+      scope: {:agent, :personal},
+      link: link,
+      opened: Shared.with_link(link),
+      marks: link && Domains.snapshot(nil)
+    }
+  end
 
   defp answer("projects.list", args, seen) do
     projects = projects(seen)
@@ -117,7 +125,10 @@ defmodule Ontic.Tools.ForLink do
           {:error, "Unknown agent #{key}."}
 
         {agent, version, _p} ->
-          {:ok, agent |> Tools.Agents.whole(version) |> fenced(version, seen)}
+          fenced = fenced(version, seen)
+          whole = Tools.Agents.whole(agent, fenced)
+          drop = if fenced.profile == nil, do: [:profile], else: []
+          {:ok, %{whole | definition: Map.drop(whole.definition, drop)}}
       end
     end
   end
@@ -435,8 +446,9 @@ defmodule Ontic.Tools.ForLink do
 
   ## Agents
 
-  # Those the caller sees, each with its version and project, and those of an opened project.
-  defp agents(%{link: nil, scope: scope}) do
+  @doc "Those that `seen` reads whole, each with its version and project, and those of an opened project."
+  @spec agents(map()) :: {[{Agent.t(), Version.t(), Project.t() | nil}], [tuple()]}
+  def agents(%{link: nil, scope: scope}) do
     own =
       for {_a, _v, p} = row <- all_agents(),
           scope == {:agent, :personal} or p == nil or p.domain == :work,
@@ -446,7 +458,7 @@ defmodule Ontic.Tools.ForLink do
   end
 
   # Its projects say whose an agent is, and only without one its login. Ontic's own have neither.
-  defp agents(%{link: link, marks: marks} = seen) do
+  def agents(%{link: link, marks: marks} = seen) do
     led =
       from(p in Project, where: not is_nil(p.lead_agent_id), select: {p.lead_agent_id, p.domain})
       |> Repo.all()
@@ -483,21 +495,26 @@ defmodule Ontic.Tools.ForLink do
   defp opened_agent({a, _v, p}),
     do: %{slug: a.slug, name: a.name, kind: a.kind, project: p.slug, shared: true}
 
-  # A link for one domain names no login of the other, nor what only that login reaches.
-  defp fenced(whole, _version, %{link: nil}), do: whole
+  @doc """
+  `version` as `seen` may read it. A link for one domain names no login of the other, nor what
+  only that login reaches: the profile is nil then. It names no machine either.
+  """
+  @spec fenced(Version.t(), map()) :: Version.t()
+  def fenced(version, %{link: nil}), do: version
 
-  defp fenced(whole, version, %{link: link, marks: marks} = seen) do
+  def fenced(version, %{link: link, marks: marks} = seen) do
     served =
       for m <- HostCatalog.snapshot().mounts, Mcp.serves?(m.profiles, link, marks), do: m.name
 
-    mounts = fn names -> Enum.filter(names || [], &(&1 in served)) end
-    whole = update_in(whole.definition.mcpd_mounts, mounts)
+    mounts = Enum.filter(version.mcpd_mounts || [], &(&1 in served))
+    version = %{version | mcpd_mounts: mounts, default_instance: nil}
 
     if login?(version, seen) do
-      whole
+      version
     else
-      own = fn names -> Enum.reject(names || [], &String.starts_with?(&1, "local.")) end
-      %{whole | definition: whole.definition |> Map.delete(:profile) |> Map.update!(:tools, own)}
+      own = fn names -> Enum.reject(names, &String.starts_with?(&1, "local.")) end
+      off = version.tools_off && own.(version.tools_off)
+      %{version | profile: nil, tools: own.(version.tools || []), tools_off: off}
     end
   end
 

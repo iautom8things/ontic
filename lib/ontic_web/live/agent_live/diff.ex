@@ -69,12 +69,15 @@ defmodule OnticWeb.AgentLive.Diff do
       lists ++
       [
         "Built-in tools: " <> if(v.builtin_tools, do: "on", else: "off"),
-        "Runs on: #{OnticWeb.Components.Marks.harness_text(v.harness)}, #{v.model} on #{v.profile}",
+        "Runs on: #{OnticWeb.Components.Marks.harness_text(v.harness)}, #{v.model}" <>
+          if(v.profile, do: " on #{v.profile}", else: ""),
         "Permission: " <> permission(v.permission)
       ] ++ extras ++ autonomy_lines
   end
 
-  defp autonomy_lines(autonomy) when is_map(autonomy) and map_size(autonomy) > 0 do
+  @doc "What an agent may send without asking, one line for each setting of its own."
+  @spec autonomy_lines(map() | nil) :: [String.t()]
+  def autonomy_lines(autonomy) when is_map(autonomy) and map_size(autonomy) > 0 do
     normalized = Autonomy.normalize(autonomy)
 
     for key <- Autonomy.keys(), Map.has_key?(normalized, key) do
@@ -92,7 +95,7 @@ defmodule OnticWeb.AgentLive.Diff do
     end
   end
 
-  defp autonomy_lines(_other), do: []
+  def autonomy_lines(_other), do: []
 
   @doc "How a permission reads: Run free or Ask me."
   @spec permission(atom()) :: String.t()
@@ -103,6 +106,10 @@ defmodule OnticWeb.AgentLive.Diff do
   attr :current, :integer, required: true
   attr :open, :map, required: true
 
+  attr :restore?, :boolean,
+    default: true,
+    doc: "whether an earlier version can come back from here"
+
   def version_list(assigns) do
     ~H"""
     <ol id="versions">
@@ -111,6 +118,7 @@ defmodule OnticWeb.AgentLive.Diff do
         v={v}
         current?={v.n == @current}
         diff={@open[v.n]}
+        restore?={@restore?}
       />
     </ol>
     """
@@ -120,6 +128,7 @@ defmodule OnticWeb.AgentLive.Diff do
 
   attr :current?, :boolean, required: true
   attr :diff, :list, default: nil
+  attr :restore?, :boolean, required: true
 
   defp version_item(assigns) do
     {shown, folded} = Enum.split(assigns.diff || [], @diff_shown)
@@ -148,7 +157,7 @@ defmodule OnticWeb.AgentLive.Diff do
           </span>
         </p>
         <.button
-          :if={@v.n > 1}
+          :if={Map.get(@v, :diff?, @v.n > 1)}
           id={"version-#{@v.n}-toggle"}
           intent={:tertiary}
           size="xs"
@@ -181,7 +190,7 @@ defmodule OnticWeb.AgentLive.Diff do
           No changes to instructions or settings.
         </p>
         <.button
-          :if={not @current?}
+          :if={@restore? and not @current?}
           id={"restore-#{@v.n}"}
           intent={:recovery}
           size="xs"

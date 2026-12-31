@@ -2080,6 +2080,11 @@ defmodule Ontic.Fleet.Remote do
     if run, do: path <> "?run=" <> URI.encode_www_form(run), else: path
   end
 
+  @doc "The page of a peer's agent (ontic.agents.linked_pages)."
+  @spec agent_path(String.t(), String.t()) :: String.t()
+  def agent_path(instance, slug),
+    do: "/instances/#{URI.encode(instance)}/agents/#{URI.encode(slug)}"
+
   @doc "A peer's machine on /instances, where an agent with no thread of its own opens."
   @spec thread_path(String.t()) :: String.t()
   def thread_path(instance),
@@ -2249,6 +2254,29 @@ defmodule Ontic.Fleet.Remote do
   @doc "Reads a peer's project: `GET /peer/v1/projects/:slug`."
   @spec get_project(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_project(instance, slug), do: get(instance, "/peer/v1/projects/" <> URI.encode(slug))
+
+  @agents "/peer/v1/operator/agents"
+
+  @doc "Reads a peer's agents. An older Ontic answers `{:error, :updating}`."
+  @spec get_agents(String.t()) :: {:ok, map()} | {:error, term()}
+  def get_agents(instance), do: get(instance, @agents)
+
+  @doc "Reads an agent of a peer with its definition, threads and newest versions."
+  @spec get_agent(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_agent(instance, slug), do: get(instance, agent_url(slug))
+
+  @doc "Reads the versions of a peer's agent before `before`."
+  @spec get_agent_versions(String.t(), String.t(), pos_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def get_agent_versions(instance, slug, before),
+    do: get(instance, agent_url(slug) <> "/versions", params: [before: before])
+
+  @doc "Reads what version `n` of a peer's agent changed."
+  @spec get_agent_changes(String.t(), String.t(), pos_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def get_agent_changes(instance, slug, n), do: get(instance, "#{agent_url(slug)}/versions/#{n}")
+
+  defp agent_url(slug), do: @agents <> "/" <> URI.encode(slug, &URI.char_unreserved?/1)
 
   # It may read the disk there, make a lead and wait for a lock.
   @set_up_ms to_timeout(second: 30)

@@ -137,7 +137,7 @@ defmodule OnticWeb.NavTest do
 
     # A peer's snapshot gives the rail its #peer-project- link, /threads its
     # live agent's #peer-thread- link and /workers its worker's
-    # #peer-session-row- link.
+    # #peer-session-row- link. Its agents give /agents its #linked-agent- link.
     Ontic.FleetStub.use_stub!()
     snapshot = Map.put(Ontic.FleetStub.snapshot(), "capabilities", %{"experiments" => true})
 
@@ -146,6 +146,10 @@ defmodule OnticWeb.NavTest do
         params = Plug.Conn.fetch_query_params(conn).query_params
         {:ok, page} = OnticWeb.LinkedEvals.answer(params, [:work, :personal])
         Req.Test.json(conn, page)
+
+      %{request_path: "/peer/v1/operator/agents"} = conn ->
+        row = %{"slug" => "triage-pm", "name" => "Triage PM", "kind" => "chat"}
+        Req.Test.json(conn, %{"agents" => [row]})
 
       conn ->
         Plug.Conn.send_resp(conn, 404, "")
@@ -183,6 +187,7 @@ defmodule OnticWeb.NavTest do
                "/evals/new",
                "/evals/sweeps/:agent",
                "/instances",
+               "/instances/:instance/agents/:slug",
                "/instances/:instance/chat/:slug",
                "/instances/:instance/evals",
                "/instances/:instance/evals/:id",

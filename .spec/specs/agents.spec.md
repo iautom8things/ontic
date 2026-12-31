@@ -27,6 +27,11 @@ surface:
   - lib/ontic_web/live/agent_live/grid.ex
   - lib/ontic_web/live/agent_live/diff.ex
   - lib/ontic_web/live/agent_live/sent.ex
+  - lib/ontic_web/live/agent_live/history.ex
+  - lib/ontic_web/live/agent_live/linked.ex
+  - lib/ontic_web/live/linked_agent_live.ex
+  - lib/ontic_web/linked_agents.ex
+  - lib/ontic_web/peer/agents_controller.ex
   - lib/ontic/agents.ex
   - lib/ontic/projects/lead.ex
   - lib/ontic/projects/lead_pin.ex
@@ -81,6 +86,9 @@ decisions:
 - id: ontic.agents.version_diffs
   priority: must
   statement: "Version history names the agent whether the change recorded a slug or a UUID in either letter case. /agents/:slug lists versions newest first in pages of 20, with each version's number, time and author from its change record. Show 20 more reveals older versions. Show changes computes and opens the diff against the version before it, with removed lines first and added lines after, and unchanged lines in neither; the first version is a plain Created entry with no diff, since a diff against nothing would repeat the whole definition. The instructions field reads in the page's sans, not monospace, because they are prose. Every version except the current one carries Restore."
+- id: ontic.agents.linked_pages
+  priority: must
+  statement: "/agents also lists the agents of each linked machine that is switched on (`OnticWeb.AgentLive.Linked`, #linked-agents-<machine>), chat agents first, archived ones with Show archived, under the same domain focus. The page asks each machine as it opens (`GET /peer/v1/operator/agents`). One that does not answer says so in its own list with Try again, and one on an older Ontic says to update it. A row opens /instances/:instance/agents/:slug (`OnticWeb.LinkedAgentLive`): instructions, tools, skills and MCP servers, what it runs on, its permission and autonomy, its open threads, the newest 20 with a count of the rest, and its versions, 10 at a time, each with Show changes. `OnticWeb.LinkedAgents` holds both ends. Which agents a link for one domain reads is the rule of `Ontic.Tools.ForLink.agents/1`, for the owner's pages as for agents' tools: one of the other domain and Ontic's own read as ones that are not here, and one of an opened project is a name that opens its thread. Such a link hears of no login of the other domain, nor of a mount or local read that only it reaches, of no name of another domain's agent in the history, of no thread of the other domain and of no preferred host. Its history begins after the last time that the agent moved to another project, that its project moved to another domain or, for an agent without a project, that it ran on a login of the other domain."
 - id: ontic.agents.list_groups
   priority: must
   statement: "/agents lists chat agents first, then a Templates group holding every worker_template and system agent, each group in the order `Ontic.Agents.list/0` gives (creation order). Each row is `#agent-row-<slug>` and links to /agents/<slug>; a Templates row never links to a thread at /chat/<slug>. A chat row carries the agent's icon from `OnticWeb.AgentComponents.picks/1`, which reads each chat agent's stored pick (`agents.icon_shape` and `agents.icon_hue`, set as the row is inserted, ontic.web.shell.req.pick_stored) and walks the chat agents in creation order only for a row stored without one, so the chief of staff draws the same icon as the rail's pinned row; a Templates row takes no icon and sits on a neutral tile. The page carries `#new-agent`, and with no agents it reads \"No agents yet.\""
@@ -411,6 +419,7 @@ decisions:
     - ontic.agents.restore_copies_old_version
     - ontic.agents.sent_layers
     - ontic.agents.version_diffs
+    - ontic.agents.linked_pages
     - ontic.agents.list_groups
     - ontic.agents.new_agent_page
     - ontic.agents.new_agent_inline_project

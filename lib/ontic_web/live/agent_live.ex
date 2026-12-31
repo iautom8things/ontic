@@ -48,8 +48,6 @@ defmodule OnticWeb.AgentLive do
       badge: 1,
       focus_note: 1,
       lamp: 1,
-      linked_machines: 0,
-      not_listed: 1,
       page: 1,
       page_head: 1
     ]
@@ -60,7 +58,6 @@ defmodule OnticWeb.AgentLive do
     Domains,
     HostCatalog,
     Instances,
-    Pending,
     Projects,
     Repo,
     Runtime,
@@ -79,7 +76,7 @@ defmodule OnticWeb.AgentLive do
   alias Ontic.Watches.Watch
   alias OnticWeb.{AgentComponents, ChiefRest, DomainFocus}
   alias OnticWeb.Live.Shell
-  alias OnticWeb.AgentLive.{Diff, Grid, Sent}
+  alias OnticWeb.AgentLive.{Diff, Grid, History, Linked, Sent}
 
   @actor :owner
   @toast_ms 30_000
@@ -170,6 +167,7 @@ defmodule OnticWeb.AgentLive do
       projects: Map.new(projects, &{&1.id, &1}),
       picks: picks(agents)
     )
+    |> Linked.read()
   end
 
   defp apply_action(socket, :new, _params) do
@@ -248,6 +246,9 @@ defmodule OnticWeb.AgentLive do
   end
 
   @impl Phoenix.LiveView
+  def handle_async({:linked_agents, machine}, answer, socket),
+    do: {:noreply, Linked.answered(socket, machine, answer)}
+
   def handle_async(:load_agent, {:ok, {agent_id, data}}, socket) do
     if socket.assigns[:agent] && socket.assigns.agent.id == agent_id do
       {:noreply,
@@ -288,8 +289,8 @@ defmodule OnticWeb.AgentLive do
         fn -> Agents.current_version(agent) end,
         fn -> agent.project_id && Projects.get(agent.project_id, as: :owner) end,
         &Agents.active_profiles/0,
-        fn -> history_page(agent, nil, @history_page_size) end,
-        fn -> history_count(agent) end,
+        fn -> History.page(agent, nil, @history_page_size) end,
+        fn -> History.count(agent) end,
         fn ->
           if(agent.kind == :chat, do: OnticWeb.PrWatchView.count_for_agent(agent.id), else: 0)
         end,
@@ -373,73 +374,6 @@ defmodule OnticWeb.AgentLive do
       if name == local, do: {"#{name} (this machine)", name}, else: {name, name}
     end)
   end
-
-  defp history_count(agent) do
-    Repo.aggregate(from(v in Version, where: v.agent_id == ^agent.id), :count)
-  end
-
-  defp history_page(agent, before_n, page_size) do
-    query =
-      from v in Version,
-        where: v.agent_id == ^agent.id,
-        order_by: [desc: v.n],
-        limit: ^(page_size + 1),
-        select: struct(v, [:n, :change_id, :inserted_at])
-
-    query =
-      if is_integer(before_n),
-        do: from(v in query, where: v.n < ^before_n),
-        else: query
-
-    fetched = Repo.all(query)
-    more? = length(fetched) > page_size
-    versions = Enum.take(fetched, page_size)
-
-    ids = versions |> Enum.map(& &1.change_id) |> Enum.reject(&is_nil/1)
-
-    changes =
-      if ids == [],
-        do: %{},
-        else: Map.new(Repo.all(from c in Change, where: c.id in ^ids), &{&1.id, &1})
-
-    names = Agents.actor_names(Map.values(changes))
-    rows = for version <- versions, do: history_row(version, changes[version.change_id], names)
-
-    next_before_n =
-      case List.last(versions) do
-        nil -> before_n
-        last -> last.n
-      end
-
-    {rows, more?, next_before_n}
-  end
-
-  defp history_row(version, change, names) do
-    %{
-      n: version.n,
-      at: if(change, do: change.at, else: version.inserted_at),
-      who: if(change, do: who(change, names), else: "Unknown"),
-      what: what(change, version.n == 1)
-    }
-  end
-
-  # A version's title from its change record: Created, "Restored v3", or
-  # the fields it changed, read from rows stored with the agent's name too
-  # ("Changed Triage PM: tools" reads "Changed tools"). With no record, no
-  # title: the version number beside it says enough.
-  defp what(_change, true), do: "Created"
-  defp what(nil, _before), do: nil
-
-  defp what(%Change{restores_ref: "agent_versions:" <> ref}, _before),
-    do: "Restored v" <> (ref |> String.split(":") |> List.last())
-
-  defp what(%Change{reason: reason}, _before),
-    do: Regex.replace(~r/\AChanged .+?: /, reason, "Changed ")
-
-  defp who(%Change{actor_kind: :agent, actor_id: id}, names),
-    do: Map.get(names, id, "An agent")
-
-  defp who(%Change{actor_kind: kind, actor_id: id}, _names), do: Pending.who({kind, id})
 
   defp grid_rows(%{assigns: assigns}),
     do: Grid.rows(assigns.project, assigns.in_use, assigns.host)
@@ -621,7 +555,7 @@ defmodule OnticWeb.AgentLive do
 
   defp saved({:ok, %{agent: agent, version: version}}, socket, "tools", receipt) do
     change = Repo.get(Change, version.change_id)
-    history = [history_row(version, change, %{}) | socket.assigns.history]
+    history = [History.row(version, change, %{}) | socket.assigns.history]
 
     socket
     |> assign(
@@ -1023,6 +957,13 @@ defmodule OnticWeb.AgentLive do
   def handle_event("ctx_open", _params, socket), do: {:noreply, socket}
   def handle_event("ctx_close", _params, socket), do: {:noreply, assign(socket, :ctx, nil)}
 
+  def handle_event(
+        "retry_linked_agents",
+        %{"machine" => machine},
+        %{assigns: %{live_action: :index}} = socket
+      ),
+      do: {:noreply, Linked.retry(socket, machine)}
+
   def handle_event("toggle_archived", _params, %{assigns: %{live_action: :index}} = socket),
     do: {:noreply, update(socket, :show_archived?, &(!&1))}
 
@@ -1183,7 +1124,7 @@ defmodule OnticWeb.AgentLive do
   def handle_event("show_versions", _params, %{assigns: %{agent: agent}} = socket)
       when not is_nil(agent) do
     {more, has_more?, before_n} =
-      history_page(agent, socket.assigns.history_before_n, @history_page_size)
+      History.page(agent, socket.assigns.history_before_n, @history_page_size)
 
     {:noreply,
      assign(socket,
@@ -1621,7 +1562,9 @@ defmodule OnticWeb.AgentLive do
         shown_chat: chat,
         shown_templates: templates,
         shown_archived: archived,
-        hidden: hidden_chat + hidden_templates
+        hidden:
+          hidden_chat + hidden_templates + Linked.hidden(assigns.linked, assigns.domain_focus),
+        archived_count: length(assigns.archived) + Linked.archived(assigns.linked)
       )
 
     ~H"""
@@ -1645,7 +1588,7 @@ defmodule OnticWeb.AgentLive do
               phx-click="toggle_archived"
             >
               Show archived
-              <.badge :if={@archived != []} tone={:quiet}>{length(@archived)}</.badge>
+              <.badge :if={@archived_count > 0} tone={:quiet}>{@archived_count}</.badge>
             </.button>
             <.button id="new-agent" intent={:primary} navigate={~p"/agents/new"}>
               <.icon name="hero-plus-mini" class="size-4" /> New agent
@@ -1653,12 +1596,6 @@ defmodule OnticWeb.AgentLive do
           </:actions>
         </.page_head>
 
-        <.not_listed
-          id="agents-not-listed"
-          what="Agents"
-          machines={linked_machines()}
-          class="mb-4"
-        />
         <.focus_note
           id="agents-focus"
           focus={@domain_focus}
@@ -1744,6 +1681,7 @@ defmodule OnticWeb.AgentLive do
             </div>
           </section>
         </.row_menus>
+        <Linked.lists linked={@linked} focus={@domain_focus} archived?={@show_archived?} />
         <.agent_menu :if={@ctx} ctx={@ctx} />
       </.page>
       <:toast>

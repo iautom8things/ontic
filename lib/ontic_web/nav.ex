@@ -72,7 +72,16 @@ defmodule OnticWeb.Nav do
     UsageLive
   }
 
-  alias OnticWeb.{PrsLive, SchedulesLive, SessionsLive, StudioLive, SweepLive, WatchesLive}
+  alias OnticWeb.{
+    LinkedAgentLive,
+    PrsLive,
+    SchedulesLive,
+    SessionsLive,
+    StudioLive,
+    SweepLive,
+    WatchesLive
+  }
+
   alias OnticWeb.{ThreadLive, ThreadsLive, TicketsLive, WorkersLive}
   alias OnticWeb.Live.Shell
 
@@ -413,6 +422,7 @@ defmodule OnticWeb.Nav do
     # Read-only pages of the owner's other machines (ontic.web.shell.req.federated_views):
     # a peer's project from the rail and /projects, a peer's session from its
     # worker's card on /workers. The nav test seeds a peer's snapshot.
+    "/instances/:instance/agents/:slug" => %{place: :agents, via: "linked-agent-:key"},
     "/instances/:instance/projects/:slug" => %{place: :projects, via: "peer-project-:key"},
     # A peer's live thread (ontic.web.threads.req.remote_thread), from its
     # agent's row on /threads and in the rail.
@@ -770,6 +780,7 @@ defmodule OnticWeb.Nav do
   def active(ServicesLive, _action, _params), do: :settings
   def active(DomainsLive, _action, _params), do: :domains
   def active(AgentLive, _action, _params), do: :agents
+  def active(LinkedAgentLive, _action, _params), do: :agents
   def active(StudioLive, _action, _params), do: :evals
   def active(SweepLive, _action, _params), do: :evals
   def active(MemoryLive, _action, _params), do: :memory
@@ -838,6 +849,12 @@ defmodule OnticWeb.Nav do
 
     [place_crumb(:sessions), %{label: label, path: "/sessions/" <> id}]
   end
+
+  def crumbs(LinkedAgentLive, :show, %{"instance" => instance, "slug" => slug}),
+    do: [
+      place_crumb(:agents),
+      %{label: slug, path: Ontic.Fleet.Remote.agent_path(instance, slug)}
+    ]
 
   def crumbs(SessionLive, :remote, %{"instance" => instance, "id" => id}),
     do: [

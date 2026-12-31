@@ -119,6 +119,19 @@ defmodule OnticWeb.AgentComponents do
 
   def known_tool?(grant), do: Map.has_key?(@held, grant) or List.keymember?(@tools, grant, 0)
 
+  @doc "The labels of the grants that are on, for a page that switches none."
+  @spec held_tools([String.t()], [String.t()]) :: [String.t()]
+  def held_tools(tools, off) do
+    known = for {grant, label, _about} <- @tools, tool_on?(grant, tools, off), do: label
+
+    held =
+      for grant <- tools, not List.keymember?(@tools, grant, 0) do
+        with {label, _about} <- Map.get(@held, grant, grant), do: label
+      end
+
+    known ++ held
+  end
+
   @doc "Plain human label for an autonomy setting key."
   @spec autonomy_label(String.t()) :: String.t()
   def autonomy_label(key), do: Map.get(@autonomy_labels, key, String.replace(key, "_", " "))
