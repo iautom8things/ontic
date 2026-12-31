@@ -5109,7 +5109,9 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* A height that is capped takes the width along, whatever width the tag names. */
 .o-viewer-image {
+  width: auto;
   max-block-size: calc(100dvh - var(--o-hit) * 3);
 }
 

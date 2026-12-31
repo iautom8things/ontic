@@ -127,6 +127,7 @@ defmodule Ontic.PhoneProbes do
       "lineage-turn" => &turn_wave39/0,
       "seed-side-by-side" => fn -> seed_wave21("print-room", %{pace: true}) end,
       "ask-workbench" => &ask_wave35/0,
+      "seed-pictures" => &seed_wave58/0,
       "seed-skyline" => &seed_wave57/0,
       "seed-skyline-project" => &seed_wave57_project/0,
       "look-tokyo-night" => fn ->
@@ -1308,18 +1309,7 @@ defmodule Ontic.PhoneProbes do
     session = Ontic.Repo.get!(Ontic.Sessions.Session, id)
     row = %{agent_id: session.agent_id, session_id: id, project_id: nil, turn: 1}
 
-    {:ok, sign} =
-      Ontic.Attachments.put(
-        Ontic.Attachments.scope(session),
-        IO.iodata_to_binary(photo(320, 200)),
-        "Sign.png"
-      )
-
-    picture =
-      sign
-      |> Map.take([:id, :name, :mime, :width, :height])
-      |> Map.new(fn {key, value} -> {to_string(key), value} end)
-      |> Map.put("kind", "image")
+    picture = picture(session, "Sign.png", 320, 200)
 
     for {topic, question} <- [
           {"Color of the harbor sign", "Blue as before, or **green** like the boats?"},
@@ -1349,6 +1339,42 @@ defmodule Ontic.PhoneProbes do
     }
 
     {:ok, _hold} = Ontic.Holds.open_tool(row, call, :delete, "wave35-#{System.unique_integer()}")
+  end
+
+  # A decision about a tall and a wide picture.
+  defp seed_wave58 do
+    seed_wave21("map-room")
+    id = :persistent_term.get(:live_replies)
+    session = Ontic.Repo.get!(Ontic.Sessions.Session, id)
+
+    {:ok, _hold} =
+      Ontic.Holds.open_decision_ask(
+        %{agent_id: session.agent_id, session_id: id, project_id: nil, turn: 1},
+        %{
+          topic: "Map for the harbor wall",
+          question: "Which of the two maps goes on the wall?",
+          about: [
+            picture(session, "Tall.png", 536, 1500),
+            picture(session, "Wide.png", 1800, 600)
+          ],
+          options: [%{"label" => "The tall one"}, %{"label" => "The wide one"}]
+        }
+      )
+  end
+
+  # A picture as a decision's payload names it.
+  defp picture(session, name, width, height) do
+    {:ok, kept} =
+      Ontic.Attachments.put(
+        Ontic.Attachments.scope(session),
+        IO.iodata_to_binary(photo(width, height)),
+        name
+      )
+
+    kept
+    |> Map.take([:id, :name, :mime, :width, :height])
+    |> Map.new(fn {key, value} -> {to_string(key), value} end)
+    |> Map.put("kind", "image")
   end
 
   defp shown(id, tool, input, output) do
