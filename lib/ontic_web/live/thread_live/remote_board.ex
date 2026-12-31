@@ -191,12 +191,16 @@ defmodule OnticWeb.ThreadLive.RemoteBoard do
   # They closed the board and opened it again before the answer came.
   defp done(socket, :post, _json), do: read(socket)
 
-  defp done(socket, :stop, _json),
-    do: socket |> put(asks: nil) |> put_flash(:info, "Stopped the swarm.") |> read()
+  defp done(%{assigns: %{remote: %{instance: instance}}} = socket, :stop, _json) do
+    socket
+    |> put(asks: nil)
+    |> put_flash(:info, "Stopped the swarm on #{instance}.")
+    |> read()
+  end
 
   defp done(%{assigns: %{remote: remote}} = socket, :delete, _json) do
     socket
-    |> put_flash(:info, "Deleted the board.")
+    |> put_flash(:info, "Deleted the board on #{remote.instance}.")
     |> push_patch(to: Fleet.thread_path(remote.instance, remote.slug), replace: true)
   end
 

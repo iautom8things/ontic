@@ -369,6 +369,7 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
     view |> element("#swarm-stop") |> render_click()
     view |> element("#swarm-stop-now") |> render_click()
     shown?(view, "#swarm-delete")
+    assert render(view) =~ "Stopped the swarm on annex."
     assert Repo.get(Swarm, c.swarm.id).status == :stopped
     refute has_element?(view, "#swarm-input")
 
@@ -376,6 +377,7 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
     assert has_element?(view, "#swarm-asks", "Its 3 posts and its list of members go.")
     view |> element("#swarm-delete-now") |> render_click()
     assert_patch(view, @path, 5_000)
+    assert render(view) =~ "Deleted the board on annex."
     refute has_element?(view, "#swarm-room")
     refute Repo.get(Swarm, c.swarm.id)
   end
