@@ -240,10 +240,13 @@ defmodule Ontic.Tools.UnnamedStartTest do
       refute_received {:asked, _name, _body}
       assert Repo.all(RemoteNotify) == []
 
-      # Its branch is here now.
+      # The ticket has its worker here now, so that one answers and nobody is asked.
       serve(%{"annex" => accepted()})
-      assert {:ok, here} = Tool.call("workers.start", @ticket, ctx)
+      ids = worker!("bw-9k1").start_ids
+      assert {:ok, %{ticket: "bw-9k1"} = here} = Tool.call("workers.start", @ticket, ctx)
       assert here.message =~ "did not start there. Its branch is on this machine."
+      assert worker!("bw-9k1").start_ids == ids
+      assert Repo.aggregate(Workers.Worker, :count) == 1
       refute_received {:asked, _name, _body}
     end
 
