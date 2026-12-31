@@ -8,12 +8,66 @@ defmodule Ontic.TestTmp do
   @doc "This run's tmp root."
   def run_root, do: Path.dirname(Ontic.Paths.state_dir())
 
-  @doc "A fresh, empty directory under the run root."
+  @doc """
+  Removes the roots of runs that ended without doing so. A run that was killed never
+  reaches the end of test/test_helper.exs. The folders are read before the processes, so
+  a run that starts meanwhile keeps its own.
+  """
+  @spec sweep(Path.t()) :: :ok
+  def sweep(tmp \\ Path.dirname(run_root())) do
+    roots =
+      for name <- File.ls!(tmp),
+          [_, pid] <- [Regex.run(~r/\Atest-ontic-(\d+)\z/, name)],
+          do: {pid, Path.join(tmp, name)}
+
+    with [_ | _] <- roots, {pids, 0} <- System.cmd("ps", ["-A", "-o", "pid="]) do
+      alive = String.split(pids)
+      for {pid, root} <- roots, pid not in alive, do: remove(root)
+    end
+
+    :ok
+  end
+
+  @doc """
+  Removes the folder `root` and all in it, also from folders a test made read-only, and
+  prints one line when something stays. A link goes by itself, never what it points to.
+  """
+  @spec remove(Path.t()) :: :ok
+  def remove(root) do
+    with {:error, reason, path} <- delete(root),
+         do: IO.puts("#{root} stays: #{path}: #{:file.format_error(reason)}")
+
+    :ok
+  end
+
+  defp delete(root) do
+    open(root)
+    File.rm_rf(root)
+  end
+
+  # Only folders: a file may be a hard link to one outside, and needs no mode to be removed.
+  defp open(path) do
+    with {:ok, %{type: :directory}} <- File.lstat(path) do
+      _ = File.chmod(path, 0o700)
+      with {:ok, names} <- File.ls(path), do: Enum.each(names, &open(Path.join(path, &1)))
+    end
+  end
+
+  @doc """
+  A fresh, empty directory under the run root. It goes when the test that asked for it ends,
+  if that test uses `Ontic.DataCase`, `OnticWeb.ConnCase` or `Ontic.SqliteRepo`, and otherwise
+  with the run.
+  """
   def dir!(label) do
     dir = Path.join([run_root(), "scratch", "#{label}-#{System.unique_integer([:positive])}"])
     File.mkdir_p!(dir)
+    Ontic.TestEnv.own_dir(dir)
     dir
   end
+
+  @doc "Removes the directories `dir!/1` gave the test `owner`. What stays goes with the run."
+  @spec remove_dirs(pid()) :: :ok
+  def remove_dirs(owner), do: owner |> Ontic.TestEnv.take_dirs() |> Enum.each(&delete/1)
 
   @doc "A scratch file holding `bytes`, as an upload's temp file does."
   def file!(bytes) do
