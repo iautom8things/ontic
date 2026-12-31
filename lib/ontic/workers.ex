@@ -390,7 +390,7 @@ defmodule Ontic.Workers do
     scope = worker_scope(caller)
     session = work_scope?(scope) && caller[:session_id] && Repo.get(Session, caller.session_id)
 
-    with {:error, _} = missing <- find.(scope) do
+    with {no, _why} = missing when no in [:error, :missing] <- find.(scope) do
       wide = session && find.({:agent, :personal})
 
       if match?({:ok, _}, wide) do
@@ -1852,6 +1852,12 @@ defmodule Ontic.Workers do
   """
   @spec brief_target(caller(), keyword()) :: {:ok, map()} | {:error, String.t()}
   def brief_target(caller, opts) do
+    with {:missing, why} <- find_brief(caller, opts), do: {:error, why}
+  end
+
+  @doc "As `brief_target/2`, with `{:missing, message}` for a repo or project this machine does not have."
+  @spec find_brief(caller(), keyword()) :: {:ok, map()} | {:missing | :error, String.t()}
+  def find_brief(caller, opts) do
     named = blank(opts[:project]) || blank(opts[:repo]) || "This"
     in_reach(caller, "#{named} is personal", &brief_target(caller, opts, &1))
   end
@@ -1878,7 +1884,7 @@ defmodule Ontic.Workers do
 
   defp brief_project(slug, scope, _fallback) do
     case Projects.get_by_slug(slug, as: scope) do
-      nil -> {:error, "Ontic has no project #{slug}."}
+      nil -> {:missing, "Ontic has no project #{slug}."}
       project -> {:ok, project}
     end
   end
@@ -1891,7 +1897,7 @@ defmodule Ontic.Workers do
     cond do
       entry -> {:ok, entry.path, entry}
       checkout?(project.workdir) -> {:ok, Path.expand(project.workdir), nil}
-      true -> {:error, "#{project.name} has no repo. Name a repo for the brief."}
+      true -> {:missing, "#{project.name} has no repo. Name a repo for the brief."}
     end
   end
 
@@ -1907,7 +1913,7 @@ defmodule Ontic.Workers do
 
   defp brief_repo(repo, nil, scope) do
     case listed_repo(repo, scope) do
-      nil -> {:error, "Ontic found no repo #{repo}. Name one from your repo list."}
+      nil -> {:missing, "Ontic found no repo #{repo}. Name one from your repo list."}
       entry -> {:ok, entry.path, entry}
     end
   end
@@ -4137,6 +4143,10 @@ defmodule Ontic.Workers do
 
     busy_sessions + starting_workers
   end
+
+  @doc "Whether the ticket's worker waits, starts or has a live session here."
+  @spec active?(String.t()) :: boolean()
+  def active?(ref), do: active(ref) != nil
 
   # The ticket's worker when it is queued, starting or has a live session.
   defp active(ref) do

@@ -92,8 +92,11 @@ defmodule Ontic.Fleet.Scheduler do
     * `:named?` - this machine was asked for by its name
     * `:sent_here?` - another machine sent it, or the work it comes from
     * `:approved?` - it carries the number of an approval given here
-    * `:branch_here?` - its branch is in this machine's checkout. It may hold
-      commits that were never pushed, so a pushed one stays too.
+    * `:refused?` - this machine refuses it, and its start here says why
+    * `:board_here?` - only this machine can say which ticket is meant
+    * `:worker_here?` - its worker waits or runs here
+    * `:branch_here?` - its branch is in this machine's checkout with commits that
+      were never pushed
     * `:base_unknown?` - it begins at a branch that is not known to be on origin
     * `:crosses?` - it crosses from one domain to the other
   """
@@ -103,7 +106,10 @@ defmodule Ontic.Fleet.Scheduler do
       start[:named?] -> "This machine was named."
       start[:sent_here?] -> "It came from another machine."
       start[:approved?] -> "It was approved on this machine."
-      start[:branch_here?] -> "Its branch is on this machine."
+      start[:refused?] -> "This machine refuses it."
+      start[:board_here?] -> "Its board is on this machine."
+      start[:worker_here?] -> "Its worker is on this machine."
+      start[:branch_here?] -> "Its branch here has commits that were never pushed."
       start[:base_unknown?] -> "Its base branch is not known to be on origin."
       start[:crosses?] -> "It crosses between work and personal."
       true -> nil

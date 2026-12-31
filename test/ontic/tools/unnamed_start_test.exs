@@ -78,6 +78,14 @@ defmodule Ontic.Tools.UnnamedStartTest do
   end
 
   defp accepted, do: %{"admission" => "accepted", "ticket" => "work-7", "status" => "starting"}
+
+  defp branch!(repo, name, where \\ "heads") do
+    refs = Path.join([repo, ".git/refs", where])
+    File.mkdir_p!(refs)
+    File.write!(Path.join(refs, name), sha())
+  end
+
+  defp sha, do: String.duplicate("a", 40)
   defp busy, do: %{"admission" => "busy", "message" => "It is full."}
 
   test "a start leaves only while this machine is full, and says where and why", %{ctx: ctx} do
@@ -177,7 +185,7 @@ defmodule Ontic.Tools.UnnamedStartTest do
 
     refs = Path.join(board, ".git/refs/remotes/origin/feat")
     File.mkdir_p!(refs)
-    File.write!(Path.join(refs, "base"), String.duplicate("a", 40))
+    File.write!(Path.join(refs, "base"), sha())
     assert {:ok, %{"handle" => "annex/work-7"}} = start.("bw-5t1")
     assert_received {:asked, "annex", %{"from" => "feat/base", "place" => "auto"}}
   end
@@ -244,9 +252,59 @@ defmodule Ontic.Tools.UnnamedStartTest do
       serve(%{"annex" => accepted()})
       ids = worker!("bw-9k1").start_ids
       assert {:ok, %{ticket: "bw-9k1"} = here} = Tool.call("workers.start", @ticket, ctx)
-      assert here.message =~ "did not start there. Its branch is on this machine."
+      assert here.message =~ "did not start there. Its worker is on this machine."
       assert worker!("bw-9k1").start_ids == ids
       assert Repo.aggregate(Workers.Worker, :count) == 1
+      refute_received {:asked, _name, _body}
+    end
+
+    test "is asked for a ticket and a repo that this machine does not have", %{ctx: ctx} do
+      link!([annex: 400], @host)
+      serve(%{"annex" => accepted()})
+      elsewhere = [%{"ticket_ref" => "far-3x9"}, %{@brief | "repo" => "octocat/elsewhere"}]
+
+      for args <- elsewhere do
+        assert {:ok, %{"handle" => "annex/work-7"}} = Tool.call("workers.start", args, ctx)
+        assert_received {:asked, "annex", %{"place" => "host"}}
+      end
+
+      # Nobody has it: the start here says so, and what the Host said.
+      Repo.delete_all(RemoteNotify)
+      serve(%{"annex" => %{"admission" => "ineligible", "message" => "It has no such repo."}})
+
+      for args <- elsewhere do
+        assert {:error, why} = Tool.call("workers.start", args, ctx)
+        assert why =~ ~r/Ontic found no (repo|bw board)/
+        assert why =~ "annex was asked first and did not take it: It has no such repo."
+      end
+
+      assert Repo.aggregate(Workers.Worker, :count) == 0
+    end
+
+    test "gets a ticket that ran here, unless its worker or commits are only here", %{
+      ctx: ctx,
+      board: board
+    } do
+      link!([annex: 400], @host)
+      serve(%{"annex" => accepted()})
+
+      for {ref, status} <- [{"bw-9k1", :failed}, {"bw-7q2", :queued}, {"bw-5t1", :failed}],
+          do: insert_worker!(%{ticket_ref: ref, repo: board, status: status})
+
+      for ref <- ~w(bw-9k1 bw-5t1), do: branch!(board, ref)
+      branch!(board, "bw-9k1", "remotes/origin")
+
+      assert {:ok, %{"handle" => "annex/work-7"}} = Tool.call("workers.start", @ticket, ctx)
+      assert_received {:asked, "annex", %{"ticket_ref" => "bw-9k1", "place" => "host"}}
+
+      for {ref, why} <- [
+            {"bw-7q2", "Its worker is on this machine."},
+            {"bw-5t1", "Its branch here has commits that were never pushed."}
+          ] do
+        {:ok, here} = Tool.call("workers.start", %{"ticket_ref" => ref}, ctx)
+        assert here.message =~ why
+      end
+
       refute_received {:asked, _name, _body}
     end
 
@@ -284,13 +342,17 @@ defmodule Ontic.Tools.UnnamedStartTest do
     end
   end
 
-  test "what may not leave, and a machine that cannot answer a place, ask nobody", %{ctx: ctx} do
+  test "what may not leave, and a machine that cannot answer a place, ask nobody", %{
+    ctx: ctx,
+    board: board
+  } do
     link!(annex: 400)
     full!()
     serve(%{"annex" => accepted()})
 
-    # Its worker ran here, so its branch is here.
+    # Its worker ran here and left a branch that is only here.
     insert_worker!(%{ticket_ref: "bw-9k1", repo: "/tmp/x", status: :failed})
+    branch!(board, "bw-9k1")
     args = %{"ticket_ref" => "bw-9k1"}
     assert {:ok, %{status: "queued"}} = Tool.call("workers.start", args, ctx)
 

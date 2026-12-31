@@ -187,11 +187,18 @@ defmodule Ontic.Worktrees.StartBranchTest do
     {:ok, path, _} = Worktrees.ensure_detailed(here, "feat/x")
 
     assert %{branch: "feat/x", pushed: true, behind: 0, files: []} = Status.work_in(path)
+    refute Worktrees.unpushed?(here, "feat/x")
+    refute Worktrees.unpushed?(here, "feat/none")
 
     commit!(there, "two")
     git!(there, ~w(push -q origin feat/x))
     git!(here, ~w(fetch -q))
     assert %{behind: 1, pushed: true} = Status.work_in(path)
+    refute Worktrees.unpushed?(here, "feat/x")
+
+    # Never pushed, but with no commit of its own.
+    git!(here, ~w(branch wk-new origin/main))
+    refute Worktrees.unpushed?(here, "wk-new")
 
     sha = commit!(path, "mine")
     File.write!(Path.join(path, "a b.txt"), "x")
@@ -199,6 +206,7 @@ defmodule Ontic.Worktrees.StartBranchTest do
     File.write!(Path.join(path, "new.txt"), "x")
 
     assert %{commit: ^sha, pushed: false, files: ["a b.txt", "new.txt"]} = Status.work_in(path)
+    assert Worktrees.unpushed?(here, "feat/x")
     for n <- 1..250, do: File.write!(Path.join(path, "many-#{n}"), "x")
     assert %{commit: ^sha, files: files} = Status.work_in(path)
     assert length(files) == 252

@@ -227,6 +227,7 @@ defmodule Ontic.Tools.Workers do
     do: {:ok, Map.update(body, "message", line, &"#{&1} #{line}")}
 
   defp told({:ok, body}, line), do: {:ok, Map.update(body, :message, line, &"#{&1} #{line}")}
+  defp told({:error, "" <> why}, line), do: {:error, "#{why} #{line}"}
   defp told(answer, _line), do: answer
 
   # `refused` holds {machine, why} for each one that was asked and did not take it.
@@ -277,7 +278,8 @@ defmodule Ontic.Tools.Workers do
     facts =
       if ref = optional(args, "ticket_ref") do
         facts = ctx |> caller() |> Machines.ticket(ref, optional(args, "board"), begins)
-        Map.put(facts, :crosses?, facts[:domain] != domain(ctx))
+        # A ticket that is not found here has no domain. The machine that has it checks that.
+        Map.put(facts, :crosses?, facts[:domain] not in [nil, domain(ctx)])
       else
         target = [repo: optional(args, "repo"), project: optional(args, "project")]
         ctx |> caller() |> Machines.brief(target, begins)
@@ -311,16 +313,20 @@ defmodule Ontic.Tools.Workers do
   end
 
   # Who starts it can then name a machine that takes no work by itself.
-  defp refused_by({:ok, %{} = answer}, [_ | _] = refused) do
+  defp refused_by(answer, []), do: answer
+
+  defp refused_by(answer, refused) do
     said =
       Enum.map_join(refused, " ", fn {name, why} ->
         "#{name} was asked first and did not take it: #{why || "it gave no reason."}"
       end)
 
-    {:ok, Map.update(answer, :message, said, &"#{&1} #{said}")}
+    case answer do
+      {:ok, body} -> {:ok, Map.update(body, :message, said, &"#{&1} #{said}")}
+      {:error, "" <> why} -> {:error, "#{why} #{said}"}
+      other -> other
+    end
   end
-
-  defp refused_by(answer, _refused), do: answer
 
   defp said(body, why), do: Map.update(body, "message", why, &"#{why} #{&1}")
 

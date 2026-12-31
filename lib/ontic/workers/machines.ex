@@ -82,22 +82,38 @@ defmodule Ontic.Workers.Machines do
 
   @doc """
   What keeps the ticket `ref` here, for `Scheduler.stays/1`, and its `:domain`. A
-  ticket this machine does not find stays too, and its start here says why.
-  `begins` is the branch it begins at, or nil.
+  ticket that this machine cannot find has no domain, and nothing keeps it here: another
+  machine may have the board. Two boards here that hold it keep it, since the start here
+  asks which one is meant. `begins` is the branch it begins at, or nil.
   """
   @spec ticket(Workers.caller(), String.t(), String.t() | nil, String.t() | nil) :: map()
   def ticket(caller, ref, board, begins \\ nil) do
-    case Tickets.resolve(caller.actor, ref, caller.project, board: board) do
+    worker = Workers.get(ref)
+
+    case Tickets.lookup_result(caller.actor, ref, caller.project, board: board) do
       {:ok, ticket} ->
         %{
-          branch_here?: Workers.get(ref) != nil or Worktrees.branch_exists?(ticket.repo, ref),
+          worker_here?: Workers.active?(ref),
+          branch_here?: Worktrees.unpushed?(ticket.repo, ref),
           approved?: ticket.project != nil and Commitment.current(ticket.project.id, ref) != nil,
           base_unknown?: base_unknown?(ticket.repo, begins),
           domain: Workers.ticket_domain(ticket)
         }
 
-      {:error, _why} ->
-        %{named?: true}
+      # The board was named by its path on this machine, or its worker ran here.
+      _none when board != nil or worker != nil ->
+        %{board_here?: true}
+
+      {:error, :ambiguous, _why} ->
+        %{board_here?: true}
+
+      # A work session gets no word of a personal ticket to another machine. Its start here
+      # says that the owner has to agree.
+      _none ->
+        case Tickets.lookup_result(caller.actor, ref, nil, scope: {:agent, :personal}) do
+          {:ok, _personal} -> %{refused?: true}
+          _nowhere_here -> %{}
+        end
     end
   end
 
@@ -106,9 +122,11 @@ defmodule Ontic.Workers.Machines do
   def brief(_caller, _target, nil), do: %{}
 
   def brief(caller, target, begins) do
-    case Workers.brief_target(caller, target) do
+    case Workers.find_brief(caller, target) do
       {:ok, %{repo: repo}} -> %{base_unknown?: base_unknown?(repo, begins)}
-      {:error, _why} -> %{named?: true}
+      # Another machine may have that repo or project.
+      {:missing, _why} -> %{}
+      {:error, _why} -> %{refused?: true}
     end
   end
 

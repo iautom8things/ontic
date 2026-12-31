@@ -868,6 +868,18 @@ defmodule Ontic.Worktrees do
     end
   end
 
+  @doc """
+  Whether the local `branch` of `repo` has commits that origin did not have at the last
+  fetch or push from here. No branch has none. One that git cannot compare counts as if it had.
+  """
+  @spec unpushed?(Path.t(), String.t()) :: boolean()
+  def unpushed?(repo, branch) do
+    args = ["rev-list", "--max-count=1", "refs/heads/" <> branch, "--not", "--remotes=origin"]
+
+    branch_exists?(repo, branch) and
+      run("git rev-list", "git", args, repo, @fetch_timeout) != {:ok, ""}
+  end
+
   # The remote's default branch, or nil without a remote.
   defp base(repo), do: if(remote?(repo), do: Ontic.Worktrees.Diff.base(repo))
 
