@@ -1005,7 +1005,7 @@ defmodule Ontic.Fleet.Remote do
   machine takes the sidebar's actions (`row_act/4`), `pins?` that it takes a pin for this row
   (`pinned_at` is nil from an older Ontic, also on a pinned one), `shared?` that its project is of a domain
   the link does not serve and the owner opened it to this machine
-  (ontic.access.req.shared_project), `of_project` is its project's domain and slug
+  (ontic.access.req.shared_project), `whole?` that the link gets all of that project, `of_project` is its project's domain and slug
   (`Ontic.Agents.Presence.project/0`), a worker's too, `peer_key` is
   the stable key the machine gave it (`chat:<agent id>`, `thread:<thread id>`
   or `worker:<ticket ref>`), which a thread group holds it by. `open` says it belongs in the lists: a machine
@@ -1063,6 +1063,7 @@ defmodule Ontic.Fleet.Remote do
         pins?: pins?(peer, agent),
         acts?: acts?(peer),
         shared?: agent["shared"] == true,
+        whole?: agent["whole"] == true,
         opened?: false,
         project: present(agent["project_name"]),
         project_slug: present(agent["project_slug"]),

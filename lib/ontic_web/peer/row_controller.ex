@@ -24,7 +24,10 @@ defmodule OnticWeb.Peer.RowController do
   @most 500
 
   def index(conn, params) do
-    focus = ReadController.key_focus(conn.assigns[:peer_domains])
+    focus =
+      with only when not is_tuple(only) <- Scope.wide_reach(conn),
+           do: ReadController.key_focus(conn.assigns[:peer_domains])
+
     most = count(params["count"])
 
     case params["project"] do

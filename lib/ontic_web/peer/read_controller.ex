@@ -374,7 +374,8 @@ defmodule OnticWeb.Peer.ReadController do
     agents = attention.agents |> calm(unseen) |> unnamed(one)
     shared = if one, do: agent_domains(agents, lookup, by_ref)
     theirs = opened_agents(opened, agents, by_ref)
-    agents = agents_json(agents, lookup, by_ref, key_focus, shared, theirs, now)
+    whole = if full?, do: opened
+    agents = agents_json(agents, lookup, by_ref, key_focus, shared, theirs, whole, now)
 
     # A repository of one domain can stand under a project of the other.
     domains_of = if one, do: Map.new(Repo.all(from p in Project, select: {p.slug, p.domain}))
@@ -405,7 +406,7 @@ defmodule OnticWeb.Peer.ReadController do
       "silent" => silent_json(attention, key_focus),
       "agents" => for(a <- agents, a["shared"] == true or keep.(a), do: bare(a)),
       # A machine Ontic cannot place learns of none, whatever it asks for.
-      "put_away" => PutAway.counts(effective_domain_filter(focus, key_focus)),
+      "put_away" => PutAway.counts(if(full? and focus == :all, do: reach, else: pr_filter)),
       "leads" => (key_focus |> leads_json() |> Enum.filter(keep)) ++ opened_leads(opened, full?),
       "workers" => Enum.map(workers, &bare/1),
       # The list can be cut, and a start must not go to a machine that only looks free.
@@ -775,6 +776,23 @@ defmodule OnticWeb.Peer.ReadController do
     |> Map.put("lead", json["lead"] == true)
   end
 
+  # The helpers of opened threads that work for opened projects too.
+  defp opened_helpers(agents, theirs, whole) do
+    ids = for a <- agents, is_map_key(theirs, a.key), %{id: id} <- a[:helpers] || [], do: id
+    Shared.open(whole, :session, ids)
+  end
+
+  # A link that gets all of the project has the row with its acts and the helpers under it.
+  defp whole_agent(row, _json, _agent, nil), do: row
+
+  defp whole_agent(row, json, agent, helpers) do
+    json
+    |> Map.take(~w(runs session_id own_presence end_reason))
+    |> Map.put("helpers", helpers_json(agent, &(&1.id in helpers)))
+    |> Map.merge(row)
+    |> Map.put("whole", true)
+  end
+
   # Neither field when another project here stands for the same repository.
   defp repository_json({:ok, key}), do: %{"repo" => key}
   defp repository_json(:none), do: %{"no_repo" => true}
@@ -1136,9 +1154,10 @@ defmodule OnticWeb.Peer.ReadController do
 
   # Each row with what `Ontic.Threads.Tree` says of it. The counts come from every row
   # and every archived child, so they hold when the list is cut.
-  defp agents_json(agents, lookup, by_ref, key_focus, shared, theirs, now) do
+  defp agents_json(agents, lookup, by_ref, key_focus, shared, theirs, whole, now) do
     tree = Tree.read(agents, now)
     guards = guards(agents, key_focus)
+    helpers = whole && opened_helpers(agents, theirs, whole)
 
     listed =
       for agent <- agents |> parents_first(tree) |> off_last(shared, key_focus, theirs),
@@ -1156,7 +1175,8 @@ defmodule OnticWeb.Peer.ReadController do
       info = tree[agent.key]
 
       if project = theirs[agent.key],
-        do: opened_agent(json, agent, info, project, opened),
+        do:
+          json |> opened_agent(agent, info, project, opened) |> whole_agent(json, agent, helpers),
         else:
           json
           |> Map.merge(tree_json(agent, info, seen, key_focus))
@@ -1251,7 +1271,7 @@ defmodule OnticWeb.Peer.ReadController do
       "finished_at" => if(Tree.theirs?(info), do: agent[:finished_at]),
       # An older Ontic draws this number. A newer one counts the helpers and threads it is sent.
       "active_descendants" => counts.active,
-      "helpers" => helpers_json(agent, key_focus),
+      "helpers" => helpers_json(agent, &login_visible?(&1.domain, key_focus)),
       "completed_24h" => Enum.sum(counts.day),
       # The same in eight parts of three hours, the oldest first.
       "completed_3h" => if(Enum.sum(counts.day) > 0, do: counts.day),
@@ -1261,10 +1281,10 @@ defmodule OnticWeb.Peer.ReadController do
   end
 
   # Those that work or wait, by what they run and their title, never their brief or login.
-  defp helpers_json(agent, key_focus) do
+  defp helpers_json(agent, seen?) do
     for %{presence: presence} = helper <- agent[:helpers] || [],
         presence in [:working, :waiting],
-        login_visible?(helper.domain, key_focus) do
+        seen?.(helper) do
       %{
         "id" => helper.id,
         "title" => helper.title,

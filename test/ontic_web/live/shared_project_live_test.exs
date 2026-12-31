@@ -204,6 +204,9 @@ defmodule OnticWeb.SharedProjectLiveTest do
     [row] = Remote.agents()
     assert row.shared? and row.domain == :personal
     assert LinkedRows.menu(row, false) == %{}
+    # Shared as a whole it has the acts of a row, but for the ones that move it or edit its agent.
+    menu = LinkedRows.menu(%{row | whole?: true}, false)
+    assert %{tuck: %{}, pin: %{}, record: %{title: "A plan"}, moves?: false, edit: nil} = menu
 
     # A worker's row has Stop only when the project is shared as a whole.
     stop = fn ->

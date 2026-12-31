@@ -822,7 +822,7 @@ defmodule OnticWeb.RailMenu do
         Suggest a name
       </:item>
       <:item
-        :if={@named?}
+        :if={@named? && @ctx[:moves?] != false}
         id="rail-ctx-move"
         stay
         icon="hero-folder-mini"

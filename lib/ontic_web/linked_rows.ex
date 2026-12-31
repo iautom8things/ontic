@@ -28,9 +28,10 @@ defmodule OnticWeb.LinkedRows do
 
   def menu(%{ref: ref}, _open?) when is_binary(ref), do: %{}
 
-  # The owner opened its project to this machine. A new thread starts in it when the link has all.
-  def menu(%{shared?: true} = agent, _open?),
-    do: if(new = new_here(agent), do: %{new_here: new}, else: %{})
+  # The owner opened its project to this machine, and the link gets a part of it alone.
+  def menu(%{shared?: true} = agent, _open?)
+      when not is_map_key(agent, :whole?) or agent.whole? != true,
+      do: if(new = new_here(agent), do: %{new_here: new}, else: %{})
 
   def menu(%{down: true, instance: instance}, _open?),
     do: %{why: "#{Reach.away(instance)} You can change this thread once it is back."}
@@ -48,8 +49,10 @@ defmodule OnticWeb.LinkedRows do
       finished_at: agent.finished_at,
       live: if(agent.presence != :off, do: agent.session_id),
       named?: thread?(agent),
+      # A thread of a project shared as a whole stays in it, and its agent is edited there.
+      moves?: not agent.shared?,
       edit:
-        if(not thread?(agent),
+        if(not thread?(agent) and not agent.shared?,
           do: Remote.thread_path(agent.instance, agent.slug) <> "?edit=agent"
         ),
       new_here: new_here(agent)
@@ -197,7 +200,9 @@ defmodule OnticWeb.LinkedRows do
 
   @doc "Reads the reply of a linked thread that opened here."
   @spec opened(Remote.item() | nil) :: :ok
-  def opened(%{shared?: true}), do: :ok
+  def opened(%{shared?: true} = agent)
+      when not is_map_key(agent, :whole?) or agent.whole? != true,
+      do: :ok
 
   def opened(%{unread_reply?: true, acts?: true, down: false, finished_at: %DateTime{}} = agent) do
     {:ok, body} = body("read", %{}, agent)

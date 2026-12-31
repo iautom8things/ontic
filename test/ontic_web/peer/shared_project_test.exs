@@ -1963,6 +1963,44 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert count.() == 1
     end
 
+    @tag spec: ["ontic.web.shell.req.linked_rows", "ontic.web.shell.req.linked_put_away"]
+    test "a link with all of it has whole rows, their helpers and what was put away", c do
+      plan = thread!(c.opened, c.pm, "A plan")
+      asker = session!(c.pm, %{thread_id: plan.id, project_id: c.opened.id, status: :running})
+
+      for {title, project} <- [{"Measures the wall", c.opened}, {"Quill helper", c.closed}] do
+        session!(Agents.get("helper"), %{
+          kind: :helper,
+          parent_session_id: asker.id,
+          project_id: project.id,
+          title: title,
+          domain: :personal,
+          status: :running
+        })
+      end
+
+      for {project, agent, title} <- [{c.opened, c.pm, "Old"}, {c.closed, c.clerk, "Quill old"}] do
+        project
+        |> thread!(agent, title)
+        |> Ecto.Changeset.change(settled_at: DateTime.utc_now())
+        |> Repo.update!()
+      end
+
+      row = fn snapshot -> Enum.find(snapshot["agents"], &(&1["slug"] == plan.id)) end
+      away = fn -> call(:get, "/peer/v1/operator/rows") |> json_response(200) end
+      part = row.(snapshot())
+      refute part["whole"] || part["helpers"]
+      assert snapshot()["put_away"] == %{"settled" => 0, "snoozed" => 0}
+      assert away.()["rows"] == []
+
+      allow!(["work"], %{shared_projects: "full"})
+      all = snapshot()
+      assert %{"whole" => true, "helpers" => [%{"title" => "Measures the wall"}]} = row.(all)
+      assert all["put_away"] == %{"settled" => 1, "snoozed" => 0}
+      assert [%{"name" => "Old", "whole" => true, "domain" => "personal"}] = away.()["rows"]
+      refute Jason.encode!(all) =~ "Quill"
+    end
+
     test "a settled lead is still named, though it has no row", c do
       {:ok, _} = Agents.settle(c.pm)
       snapshot = snapshot()
