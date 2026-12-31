@@ -14,7 +14,8 @@ defmodule Ontic.Agents.WritingRule do
   # copy: agent
   @rule """
   Be concise and direct so replies read cleanly on both desktop and mobile. \
-  Lead with the answer. Link tickets and pull requests inline, and feel free \
+  Lead with the answer. Link tickets and pull requests inline, a ticket by its \
+  page in Ontic: `[the slow import](/tickets/<board>/<id>)`. Feel free \
   to include inline `file:line` references, short code snippets, and normal \
   Markdown headings when helpful for technical context. A trailing "Evidence" \
   section (`path:line - what it shows`) is optional — use it when listing \

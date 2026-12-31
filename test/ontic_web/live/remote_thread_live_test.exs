@@ -915,8 +915,13 @@ defmodule OnticWeb.RemoteThreadLiveTest do
         %{
           "id" => "msg-a-1",
           "type" => "agent",
-          "text" => "See ab-12x, ab-77y and ab-5q.",
-          "tickets" => [ticket.("ab-12x"), ticket.("ab-77y")],
+          "text" => "See ab-12x, ab-77y, ab-5q, ab-xyz and [the pier](/tickets/harbour/ab-pqr).",
+          "tickets" => [
+            ticket.("ab-12x"),
+            ticket.("ab-77y"),
+            ticket.("ab-xyz"),
+            Map.put(ticket.("ab-pqr"), "repo", "/tickets/harbour")
+          ],
           "head" => true,
           "done" => true,
           "at" => "2026-12-09T09:00:05Z"
@@ -926,6 +931,10 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
     # annex did not send ab-5q, which the link may not read, so it stays a word.
     refute has_element?(view, "#msg-a-1-text [data-ticket='ab-5q']")
+    # No board here has the prefix. annex named the tickets, on its own board.
+    there = "[phx-value-board='annex--harbour']"
+    assert has_element?(view, "#msg-a-1-text button[data-ticket='ab-xyz']#{there}")
+    assert has_element?(view, "#msg-a-1-text button[data-ticket='ab-pqr']#{there}", "the pier")
     view |> element("#msg-a-1-text button[data-ticket='ab-12x']") |> render_click()
     render_async(view)
     assert has_element?(view, "#ticket-drawer-title", "Paint the pier")

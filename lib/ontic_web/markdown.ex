@@ -79,6 +79,7 @@ defmodule OnticWeb.Markdown do
   import OnticWeb.Components.Surfaces, only: [sheet: 1]
   import OnticWeb.CoreComponents, only: [button: 1, icon: 1]
 
+  alias Ontic.Bw.Store
   alias Ontic.MarkdownBlocks
   alias OnticWeb.PageLinks
 
@@ -140,6 +141,13 @@ defmodule OnticWeb.Markdown do
   @ticket ~r/(?<![\w.\/@:#-])(#{@ticket_id})(?![\w\/-]|\.\w)/
   @ticket_code ~r/\A#{@ticket_id}\z/
 
+  # An id without a digit, such as app-kbb, reads as one only after the prefix of a known
+  # board (`Ontic.Bw.Store.prefixes/0`), so other words with a dash stay words.
+  @worded ~r/(?<![\w.\/@:#-])([a-z][a-z0-9]{0,15})-[a-z]{2,12}(?![\w\/-]|\.\w)/
+  @any_ticket ~r/#{Regex.source(@ticket)}|#{Regex.source(@worded)}/
+  # The page of a ticket in Ontic, as `OnticWeb.PageLinks.ticket/1` takes it apart.
+  @page_scan ~r"(?<![\w.\/:-])(/tickets/[^\s/?#()<>\"']{1,80}+/[a-z0-9.-]{3,60}+)(?=[?#\s)>\"']|\z)"
+
   # bw-url writes GitHub blob links. The explicit path also identifies
   # tickets whose short id has no digit, unlike a word in prose.
   @issue_url ~r"(?i:https://github\.com)/([\w.-]++/[\w.-]++)/blob/[\w.-]++(?:/[\w.-]++)*?/issues/([a-z][a-z0-9]{0,15}-[a-z0-9]{2,12}(?:\.\d{1,6}){0,4})\.json"
@@ -160,7 +168,7 @@ defmodule OnticWeb.Markdown do
   def issue_key(url) do
     case Regex.run(~r/\A#{Regex.source(@issue_url)}(?:[?#].*)?\z/, url) do
       [_, repo, id] -> {String.downcase(repo), id}
-      _ -> nil
+      _ -> PageLinks.ticket(url)
     end
   end
 
@@ -195,13 +203,20 @@ defmodule OnticWeb.Markdown do
   def ticket_keys(nil), do: []
 
   def ticket_keys(text) do
-    @ticket_scan
-    |> Regex.scan(Regex.replace(@marker, text, ""), capture: :all_but_first)
-    |> Enum.map(fn
-      [id] -> id
-      ["", repo, id] -> {String.downcase(repo), id}
-    end)
-    |> Enum.uniq()
+    text = Regex.replace(@marker, text, "")
+
+    ids =
+      @ticket_scan
+      |> Regex.scan(text, capture: :all_but_first)
+      |> Enum.map(fn
+        [id] -> id
+        ["", repo, id] -> {String.downcase(repo), id}
+      end)
+
+    pages = for [_, url] <- Regex.scan(@page_scan, text), key = PageLinks.ticket(url), do: key
+    prefixes = Store.prefixes()
+    worded = for [id, prefix] <- Regex.scan(@worded, text), prefix in prefixes, do: id
+    Enum.uniq(ids ++ pages ++ worded)
   end
 
   @doc false
@@ -278,6 +293,9 @@ defmodule OnticWeb.Markdown do
   or of inline code. Nothing links inside a fence, a link or a heading. A
   UUID becomes `{:uuid_ref, id, html, i}`, `html` being the shortened
   reference it reads as when the page knows no thread or session by it.
+
+  `tickets: [prefix]` are prefixes of ticket ids that this machine has no board for, such as
+  those of a linked machine.
   """
   @spec parts(String.t() | nil, keyword()) :: [part()]
   def parts(text, opts \\ [])
@@ -392,7 +410,7 @@ defmodule OnticWeb.Markdown do
     do: reply_blocks(text, id, open?, previous, ref_sheet: opts)
 
   def reply_blocks(text, id, open?, previous, opts) do
-    opts = Keyword.take(opts, [:ref_sheet, :entities])
+    opts = Keyword.take(opts, [:ref_sheet, :entities, :tickets])
     # Keep only the finished prefix in the cache. An idle release can show
     # part of the next block, whose id will stay the same when it settles.
     # The cache keeps the entities the finished blocks linked, so only a
@@ -490,6 +508,7 @@ defmodule OnticWeb.Markdown do
     seen = Keyword.get(opts, :seen) || MapSet.new()
     {doc, refs, entities, seen} = walk(doc, markers, Keyword.get(opts, :entities), seen)
     sheet = Keyword.get(opts, :ref_sheet)
+    prefixes = Store.prefixes() ++ Keyword.get(opts, :tickets, [])
 
     {html, uuids} =
       doc
@@ -502,7 +521,7 @@ defmodule OnticWeb.Markdown do
       |> code_blocks(open_fence?)
       |> tables()
       |> links_out()
-      |> references(sheet_prefix(Keyword.fetch!(opts, :id), ""), sheet, links?)
+      |> references(sheet_prefix(Keyword.fetch!(opts, :id), ""), sheet, links?, prefixes)
 
     {fold, refs} = evidence_html(items, refs)
 
@@ -612,8 +631,9 @@ defmodule OnticWeb.Markdown do
 
   # A chip is a link, so a marker in a link's text stays text: no nested <a>.
   # A link to one of Ontic's own pages becomes an entity slot instead.
+  # One to a ticket's page becomes its ticket part, as a labeled GitHub link of it does.
   defp inline(%MDEx.Link{url: url} = link, ctx, acc) do
-    case page_part(url) || (ctx.scan? && internal(url)) do
+    case page_part(url) || page_ticket(url) || (ctx.scan? && internal(url)) do
       {:part, name} ->
         text = link.nodes |> text_of_nodes() |> literal(ctx.markers) |> escape()
         {[%MDEx.Raw{literal: ~s(<span class="ontic-ink-#{name}">#{text}</span>)}], acc}
@@ -653,6 +673,8 @@ defmodule OnticWeb.Markdown do
 
   defp page_part("#" <> name), do: if(name =~ ~r/\Aa\d{1,6}\z/, do: {:part, name})
   defp page_part(_url), do: nil
+
+  defp page_ticket(url), do: if(key = PageLinks.ticket(url), do: {:ticket, key})
 
   defp default_inline(other, ctx, acc) do
     {other, acc} = node(other, ctx, acc)
@@ -1128,7 +1150,7 @@ defmodule OnticWeb.Markdown do
   # Answers the HTML and, when `links?`, each UUID's shortened reference by
   # its slot: a UUID reads as a slot the page draws as a chip for a thread
   # or session it knows, and as that reference for one it does not.
-  defp references(html, id, sheet, links?) do
+  defp references(html, id, sheet, links?, prefixes) do
     pieces = String.split(html, ~r/(<[^>]+>)/, include_captures: true)
 
     paths =
@@ -1146,6 +1168,7 @@ defmodule OnticWeb.Markdown do
       a: 0,
       table: false,
       pending: [],
+      prefixes: prefixes,
       uuids: if(links?, do: [])
     }
 
@@ -1169,6 +1192,7 @@ defmodule OnticWeb.Markdown do
         html =
           cond do
             Regex.match?(@ticket_code, text) -> ticket_slot(text, true)
+            worded?(text, st.prefixes) -> ticket_slot(text, true)
             String.length(text) > @whole -> [~s(<code class="md-wrap">), wbr(code), "</code>"]
             true -> ["<code>", code, "</code>"]
           end
@@ -1190,7 +1214,7 @@ defmodule OnticWeb.Markdown do
       |> Enum.map_reduce(st, fn {word, i}, st ->
         if rem(i, 2) == 1 and id?(word),
           do: id_reference(word, st),
-          else: {tickets(word), st}
+          else: {tickets(word, st.prefixes), st}
       end)
 
     walk(rest, st, [html | acc])
@@ -1215,7 +1239,19 @@ defmodule OnticWeb.Markdown do
   # A ticket id becomes a slot, a span only this module writes, which
   # split/2 answers as a :ticket_ref part. Text never holds a raw <, so
   # agent text cannot forge one.
-  defp tickets(text), do: Regex.replace(@ticket, text, fn _all, id -> ticket_slot(id, false) end)
+  defp tickets(text, prefixes) do
+    Regex.replace(@any_ticket, text, fn
+      id, _ticket, "" -> ticket_slot(id, false)
+      id, "", prefix -> if prefix in prefixes, do: ticket_slot(id, false), else: id
+    end)
+  end
+
+  defp worded?(text, prefixes) do
+    case Regex.run(@worded, text) do
+      [^text, prefix] -> prefix in prefixes
+      _other -> false
+    end
+  end
 
   defp ticket_slot(id, true), do: ~s(<span class="ontic-ticket-code" data-ticket="#{id}"></span>)
   defp ticket_slot(id, false), do: ~s(<span class="ontic-ticket" data-ticket="#{id}"></span>)
@@ -1587,8 +1623,15 @@ defmodule OnticWeb.Markdown do
 
           [^piece, "", i] ->
             i = String.to_integer(i)
-            {kind, key, label} = elem(entities, i)
-            {{:entity, kind, key, label, i}, n}
+
+            case elem(entities, i) do
+              {:ticket, {_page, id} = key, label} ->
+                label = if label == key, do: id, else: label
+                {{:ticket_ref, key, {:link, label, escape(label)}, n}, n + 1}
+
+              {kind, key, label} ->
+                {{:entity, kind, key, label, i}, n}
+            end
 
           [^piece, "", "", i] ->
             i = String.to_integer(i)
