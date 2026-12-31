@@ -7,12 +7,16 @@ defmodule OnticWeb.Peer.ProjectController do
       boards with what can be linked or added.
     * `POST /peer/v1/operator/projects/:slug/work` - one tap of the owner: `act` and `id`.
 
+    * `GET /peer/v1/operator/projects/:slug/worktrees` - the worktrees of its repo, each with what
+      runs in it (ontic.web.project.req.linked_worktrees).
+    * `POST /peer/v1/operator/projects/:slug/worktrees` - one tap of the owner there.
+
   A project that the link may not see reads as one that is not here.
-  `OnticWeb.LinkedProjects` answers.
+  `OnticWeb.LinkedProjects` and `OnticWeb.LinkedWorktrees` answer.
   """
   use OnticWeb, :controller
 
-  alias OnticWeb.LinkedProjects
+  alias OnticWeb.{LinkedProjects, LinkedWorktrees}
 
   def work(conn, %{"slug" => slug}),
     do: answer(conn, slug, LinkedProjects.answer(slug, conn.assigns.peer_domains))
@@ -24,6 +28,12 @@ defmodule OnticWeb.Peer.ProjectController do
 
     answer(conn, slug, result)
   end
+
+  def worktrees(conn, %{"slug" => slug}),
+    do: answer(conn, slug, LinkedWorktrees.answer(slug, conn.assigns.peer_domains))
+
+  def worktree_act(conn, %{"slug" => slug} = params),
+    do: answer(conn, slug, LinkedWorktrees.run(slug, params, conn.assigns.peer_domains))
 
   defp answer(conn, _slug, {:ok, json}), do: json(conn, json)
 

@@ -42,14 +42,14 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
     File.chmod!(path, 0o600)
   end
 
-  defp call(method, slug, params \\ %{}, status \\ 200) do
+  defp call(method, slug, params \\ %{}, status \\ 200, part \\ "work") do
     build_conn()
     |> put_req_header("x-ontic-peer", "annex")
     |> put_req_header("authorization", "Bearer operator")
     |> dispatch(
       OnticWeb.AgentEndpoint,
       method,
-      "/peer/v1/operator/projects/#{slug}/work",
+      "/peer/v1/operator/projects/#{slug}/#{part}",
       params
     )
     |> json_response(status)
@@ -121,6 +121,17 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
 
     link!(["work", "personal"])
     assert %{"boards" => [%{"name" => "quay", "linked" => true}]} = call(:get, c.own.slug)
+  end
+
+  @tag spec: "ontic.web.project.req.linked_worktrees"
+  test "a project without a repo has no worktrees, and one of the other domain is not here", c do
+    assert %{"repo" => false, "worktrees" => []} = call(:get, c.work.slug, %{}, 200, "worktrees")
+    call(:get, c.own.slug, %{}, 404, "worktrees")
+    new = %{"act" => "new", "id" => "feat/x"}
+    call(:post, c.own.slug, new, 404, "worktrees")
+
+    assert %{"error" => "This project has no git repo in its domain."} =
+             call(:post, c.work.slug, new, 422, "worktrees")
   end
 
   test "the owner links and unlinks a board, and settles a commitment", c do

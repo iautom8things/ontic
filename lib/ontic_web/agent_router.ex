@@ -342,6 +342,14 @@ defmodule OnticWeb.AgentRouter do
     post "/", ProjectController, :act, log: false
   end
 
+  # The worktrees of a project here, for the same page.
+  scope "/peer/v1/operator/projects/:slug/worktrees", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", ProjectController, :worktrees, log: false
+    post "/", ProjectController, :worktree_act, log: false
+  end
+
   # The owner's handover steps of a project here from another machine. The questions stay
   # out of the request log.
   scope "/peer/v1/operator/projects/:slug/handover", OnticWeb.Peer do

@@ -180,6 +180,8 @@ defmodule OnticWeb.Peer.Scope do
     {TicketsController, :change} => :narrowed,
     {ProjectController, :work} => :narrowed,
     {ProjectController, :act} => :narrowed,
+    {ProjectController, :worktrees} => :narrowed,
+    {ProjectController, :worktree_act} => :narrowed,
     {HandoverController, :show} => :narrowed,
     {HandoverController, :create} => :narrowed,
     {BackfillController, :sessions} => :narrowed,

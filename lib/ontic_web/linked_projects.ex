@@ -56,7 +56,9 @@ defmodule OnticWeb.LinkedProjects do
     end
   end
 
-  defp shared(slug, domains) do
+  @doc "The project `slug` here when a link that serves `domains` may see it."
+  @spec shared(String.t(), domains()) :: {:ok, Project.t()} | :none
+  def shared(slug, domains) do
     case Projects.get_by_slug(slug, as: :owner) do
       %Project{domain: domain} = project ->
         if domain in domains, do: {:ok, project}, else: :none
@@ -195,19 +197,32 @@ defmodule OnticWeb.LinkedProjects do
   @spec read(String.t(), String.t()) ::
           {:ok, found()} | {:gone, String.t()} | {:error, String.t()}
   def read(name, slug) do
-    with nil <- silent(name),
-         {:ok, json} <- LinkedAsk.get(name, path(slug)) do
-      {:ok, found(json, name)}
+    with {:ok, json} <- ask(name, slug, "work", @what), do: {:ok, found(json, name)}
+  end
+
+  @doc """
+  Asks the machine `name` for one `part` of project `slug`, when it says that it can answer
+  (`project_<part>`). `what` is missing without the answer. `opts` are those of
+  `OnticWeb.LinkedAsk.get/4`.
+  """
+  @spec ask(String.t(), String.t(), String.t(), String.t(), keyword()) ::
+          {:ok, map()} | {:gone, String.t()} | {:error, String.t()}
+  def ask(name, slug, part, what, opts \\ []) do
+    with nil <- silent(name, "project_" <> part, what),
+         {:ok, json} <- LinkedAsk.get(name, path(slug, part), [], opts) do
+      {:ok, json}
     else
       {:error, {:refused, why}} -> {:gone, why}
-      {:error, why} -> {:error, LinkedAsk.unread(name, why, @what)}
+      {:error, why} -> {:error, LinkedAsk.unread(name, why, what)}
       why -> {:error, why}
     end
   end
 
-  defp silent(name) do
-    machines = LinkedAsk.machines("project_work", @what, @what)
-    with {^name, why} <- List.keyfind(machines, name, 0, LinkedAsk.away(name, @what)), do: why
+  # A machine that is not in the list is as good as away.
+  defp silent(name, capability, what) do
+    machines = LinkedAsk.machines(capability, what, what)
+    {_name, why} = List.keyfind(machines, name, 0, {name, LinkedAsk.away(name, what)})
+    why
   end
 
   @doc "Sends the owner's tap to the machine `name`, once. Answers what to say."
@@ -215,15 +230,17 @@ defmodule OnticWeb.LinkedProjects do
           {:ok, String.t()} | {:error, String.t()}
   def act(name, slug, act, id) do
     # A sync talks to the board's remote.
-    case LinkedAsk.post(name, path(slug), %{"act" => act, "id" => id}, wait: :long) do
+    case LinkedAsk.post(name, path(slug, "work"), %{"act" => act, "id" => id}, wait: :long) do
       {:ok, %{"said" => said}} when is_binary(said) -> {:ok, said}
       {:ok, _unreadable} -> {:error, LinkedAsk.undone(name, :late)}
       {:error, why} -> {:error, LinkedAsk.undone(name, why)}
     end
   end
 
-  defp path(slug),
-    do: "/peer/v1/operator/projects/#{URI.encode(slug, &URI.char_unreserved?/1)}/work"
+  @doc "Where a machine answers for one `part` of project `slug`."
+  @spec path(String.t(), String.t()) :: String.t()
+  def path(slug, part),
+    do: "/peer/v1/operator/projects/#{URI.encode(slug, &URI.char_unreserved?/1)}/#{part}"
 
   defp found(json, name) do
     %{

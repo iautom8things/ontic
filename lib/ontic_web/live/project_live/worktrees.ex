@@ -244,8 +244,16 @@ defmodule OnticWeb.ProjectLive.Worktrees do
   attr :project, :map, required: true
   attr :lead, :map, default: nil
 
+  attr :instance, :string,
+    default: nil,
+    doc: "the linked machine that has them (OnticWeb.ProjectLive.LinkedWorktrees)"
+
   def tab(assigns) do
-    assigns = assign(assigns, :mark, assigns.lead && Ontic.Agents.Icon.mark_for(assigns.lead))
+    assigns =
+      assign(assigns,
+        mark: assigns.lead && lead_mark(assigns.lead, assigns.instance),
+        busy: assigns.wt[:doing] != nil
+      )
 
     ~H"""
     <section
@@ -275,7 +283,9 @@ defmodule OnticWeb.ProjectLive.Worktrees do
           >
             <.worktree_row
               row={row}
-              repo={@wt.repo}
+              repo={@wt[:repo]}
+              instance={@instance}
+              busy={@busy}
               status={@wt.status && Map.get(@wt.status, row.entry.path, :unknown)}
               refused={@wt.refused[row.entry.path]}
               lead={@lead}
@@ -296,7 +306,8 @@ defmodule OnticWeb.ProjectLive.Worktrees do
             <.failure
               :if={thread.worktree_state == :failed}
               id={"worktree-failed-" <> thread.id}
-              failure={failure(thread, @project)}
+              failure={if @instance, do: %{}, else: failure(thread, @project)}
+              linked={@instance != nil}
             >
               <:title>
                 <WorktreeComponents.badge name={thread.worktree_branch} />
@@ -309,6 +320,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
                   size="sm"
                   phx-click="wt-archive"
                   phx-value-thread={thread.id}
+                  disabled={@busy}
                 >
                   <.icon name="hero-archive-box-mini" class="size-4" /> Archive thread
                 </.button>
@@ -341,6 +353,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
               id="worktree-new-submit"
               type="submit"
               phx-disable-with="Setting up"
+              disabled={@busy}
             >
               Make worktree
             </.button>
@@ -352,7 +365,9 @@ defmodule OnticWeb.ProjectLive.Worktrees do
   end
 
   attr :row, :map, required: true
-  attr :repo, :string, required: true
+  attr :repo, :string, required: true, doc: "nil for a linked machine, which sends the folder"
+  attr :instance, :string, required: true
+  attr :busy, :boolean, required: true
   attr :status, :any, required: true
   attr :refused, :string, default: nil
   attr :lead, :map, default: nil
@@ -375,7 +390,9 @@ defmodule OnticWeb.ProjectLive.Worktrees do
       <.lamp :if={@entry.locked?} id={"worktree-locked-" <> @id} variant={:text}>Locked</.lamp>
       <.pr_chip :for={pr <- @row.prs} pr={pr} />
     </div>
-    <p class="font-mono text-meta wrap-anywhere text-graphite">{relative(@entry.path, @repo)}</p>
+    <p class="font-mono text-meta wrap-anywhere text-graphite">
+      {@entry[:folder] || relative(@entry.path, @repo)}
+    </p>
     <p id={"worktree-status-" <> @id} class="min-h-5 text-meta text-ink-2">
       {status_text(@status)}
     </p>
@@ -383,7 +400,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
     <ul :if={@row.threads != [] or @row.workers != []} class="grid grid-cols-1">
       <li :for={thread <- @row.threads}>
         <.link
-          navigate={"/chat/" <> thread.id}
+          navigate={chat(@instance, thread.id)}
           id={"worktree-thread-" <> thread.id}
           class="flex min-h-(--o-hit) items-center gap-2.5 rounded-md px-2 py-1.5 text-body-sm text-ink hover:bg-hover"
         >
@@ -391,16 +408,16 @@ defmodule OnticWeb.ProjectLive.Worktrees do
           <span class="min-w-0 flex-1 truncate font-semibold">
             {Threads.Thread.display_title(thread.title) || (@lead && @lead.name) || "Thread"}
           </span>
-          <.harness_mark harness={thread.harness} />
+          <.harness_mark :if={thread.harness} harness={thread.harness} />
         </.link>
       </li>
       <li :for={worker <- @row.workers}>
         <.link
-          navigate={"/chat/" <> worker.ticket_ref}
+          navigate={chat(@instance, worker.ticket_ref)}
           id={"worktree-worker-" <> worker.ticket_ref}
           class="flex min-h-(--o-hit) items-center gap-2.5 rounded-md px-2 py-1.5 text-body-sm text-ink hover:bg-hover"
         >
-          <.agent_mark mark={Ontic.Agents.Icon.mark_for(worker)} size={24} />
+          <.agent_mark mark={worker_mark(worker)} size={24} />
           <span class="min-w-0 flex-1 truncate font-semibold">
             {worker.title || worker.ticket_ref}
           </span>
@@ -416,11 +433,12 @@ defmodule OnticWeb.ProjectLive.Worktrees do
         size="sm"
         phx-click="wt-thread"
         phx-value-path={@entry.path}
+        disabled={@busy}
       >
         <.icon name="hero-pencil-square-mini" class="size-4" /> New thread here
       </.button>
       <.button
-        :if={not @entry.primary?}
+        :if={Map.get(@row, :removable?, not @entry.primary?)}
         id={"worktree-remove-" <> @id}
         type="button"
         size="sm"
@@ -428,6 +446,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
         phx-click="wt-remove"
         phx-value-path={@entry.path}
         phx-value-end={@row.live? && "true"}
+        disabled={@busy}
       >
         <.icon name="hero-trash-mini" class="size-4" />
         {if @row.live?, do: "End session and remove", else: "Remove worktree"}
@@ -444,6 +463,7 @@ defmodule OnticWeb.ProjectLive.Worktrees do
           phx-click="wt-remove"
           phx-value-path={@entry.path}
           phx-value-force="true"
+          disabled={@busy}
         >
           Remove and lose its changes
         </.button>
@@ -469,6 +489,16 @@ defmodule OnticWeb.ProjectLive.Worktrees do
     </.link>
     """
   end
+
+  defp chat(nil, id), do: "/chat/" <> id
+  defp chat(instance, id), do: Ontic.Fleet.Remote.thread_path(instance, id)
+
+  # A linked machine sends its marks ready to draw.
+  defp lead_mark(lead, nil), do: Ontic.Agents.Icon.mark_for(lead)
+  defp lead_mark(lead, _instance), do: lead[:mark]
+
+  defp worker_mark(%Ontic.Workers.Worker{} = worker), do: Ontic.Agents.Icon.mark_for(worker)
+  defp worker_mark(%{mark: mark}), do: mark
 
   # A DOM id from the worktree's folder name.
   defp slug(entry), do: entry.name |> String.replace(~r/[^A-Za-z0-9_-]/, "-")
