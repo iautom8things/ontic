@@ -256,7 +256,7 @@ defmodule Ontic.Attention do
           else: []
         ),
       sources: sources,
-      count: length(rows),
+      count: Enum.count(rows, &counts?/1),
       at: now
     }
 
@@ -290,6 +290,14 @@ defmodule Ontic.Attention do
     |> Enum.reject(&(&1.kind in [:update_approval, :update_failed]))
     |> Shared.once(sources.bw.items, acks)
   end
+
+  @doc """
+  Whether the owner can act on `row` now, so that it counts. One of a linked machine that is out
+  of reach stays in the list and counts again when that machine is back.
+  """
+  @spec counts?(Row.t()) :: boolean()
+  def counts?(%Row{source: :peer, data: %{down: true}}), do: false
+  def counts?(%Row{}), do: true
 
   @doc "How many rows of the Waiting on you index wait on the owner now."
   @spec count(keyword()) :: non_neg_integer()

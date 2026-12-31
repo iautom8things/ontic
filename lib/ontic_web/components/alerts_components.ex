@@ -19,7 +19,8 @@ defmodule OnticWeb.AlertsComponents do
   seen, so a load never alerts. Later it alerts once per new id: the
   notification's tag and a 7-day seen list keep several
   tabs to one alert, and three or more new items within 10 seconds read
-  as one "N things wait on you". In the macOS app, which has no web
+  as one "N things wait on you". What holds up an agent says so and folds
+  only with its like, as "N things hold up your agents". In the macOS app, which has no web
   Notification API, the hook posts to its onticNotify bridge instead.
 
   A test alert shows at once, also in front and in quiet hours, and
@@ -299,7 +300,7 @@ defmodule OnticWeb.AlertsComponents do
           mounted() {
             this.settings = readDraft(KEY) || {}
             this.primed = false
-            this.recent = []
+            this.recent = {}
             this.load()
             this.handleEvent("alerts_save", settings => {
               this.settings = settings
@@ -350,13 +351,20 @@ defmodule OnticWeb.AlertsComponents do
             if (!s.on || !away || quiet(s) || permission() !== "granted") return
             const due = fresh.filter(item => s[item.kind])
             if (!due.length) return
+            // What holds up an agent never goes under in a fold of what can wait.
+            this.show(due.filter(item => item.holds_up), "agents", n => `${n} things hold up your agents`)
+            this.show(due.filter(item => !item.holds_up), "burst", n => `${n} things wait on you`)
+          },
+          show(items, sort, words) {
+            if (!items.length) return
             const now = Date.now()
-            this.recent = this.recent.filter(at => now - at < BURST_MS).concat(due.map(() => now))
-            if (this.recent.length >= BURST) {
-              // One alert a minute, the same in every tab.
-              this.notify({id: `ontic-burst:${Math.floor(now / 60000)}`, title: `${this.recent.length} things wait on you`, body: "", path: "/"})
+            const recent = (this.recent[sort] || []).filter(at => now - at < BURST_MS).concat(items.map(() => now))
+            this.recent[sort] = recent
+            if (recent.length >= BURST) {
+              // One alert of a sort a minute, the same in every tab.
+              this.notify({id: `ontic-${sort}:${Math.floor(now / 60000)}`, title: words(recent.length), body: "", path: "/"})
             } else {
-              for (const item of due) this.notify(item)
+              for (const item of items) this.notify(item)
             }
           },
           // Resolves to what became of the alert. In the app: "app_taken", "app_listed" in

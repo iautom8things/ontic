@@ -1797,11 +1797,13 @@ defmodule OnticWeb.Live.Shell do
     |> push_alerts(state, false)
   end
 
+  @holds_up "An agent waits for you"
+
   @doc """
   What the .Alerts hook compares against what it has seen
   (ontic.web.shell.req.alerts): each Waiting on you row, as an id, a kind, a
-  title, the presence word and the path a tap opens, then the stuck threads
-  (`stuck_items/1`). The domain focus hides none of them.
+  title, whether it holds up an agent, the words for that and the path a tap
+  opens, then the stuck threads (`stuck_items/1`). The domain focus hides none of them.
   """
   @spec alert_items(Attention.t(), [map()]) :: [map()]
   def alert_items(%Attention{rows: rows}, stuck) do
@@ -1813,7 +1815,8 @@ defmodule OnticWeb.Live.Shell do
           id: "row:" <> Map.get(row.data, :alert, row.id),
           kind: "waiting",
           title: row.title,
-          body: Presence.word(:waiting),
+          body: if(row.shelf == :agents, do: @holds_up, else: Presence.word(:waiting)),
+          holds_up: row.shelf == :agents,
           path: alert_path(row)
         }
       end
@@ -1880,7 +1883,8 @@ defmodule OnticWeb.Live.Shell do
   def waiting_by(%Attention{count: 0}), do: %{}
 
   def waiting_by(%Attention{rows: rows, count: count}) do
-    {remote, local} = Enum.split_with(rows, &(&1.source == :peer))
+    {remote, local} =
+      rows |> Enum.filter(&Attention.counts?/1) |> Enum.split_with(&(&1.source == :peer))
 
     case shown_by(local) do
       {:ok, shown} -> counts(shown, local, remote, count)

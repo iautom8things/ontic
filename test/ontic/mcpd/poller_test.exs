@@ -268,6 +268,26 @@ defmodule Ontic.Mcpd.PollerTest do
     end
 
     @tag spec: "ontic.outbox.boot_reconcile_first"
+    @tag spec: "ontic.outbox.poller_full_resync"
+    test "every failed read waits longer, and one that works starts over" do
+      no_key = {401, %{"error" => "No key."}}
+      failures = [{:transport_error, :econnrefused}, no_key, no_key, no_key, no_key]
+      works = %{"cards" => [], "draining" => false}
+      client = ScratchMcpd.stub!(%{cards: sequence(failures ++ [works, no_key])})
+      poller = start_poller!(client)
+
+      waits =
+        for _tick <- 1..7, reduce: [] do
+          waits ->
+            timer = :sys.get_state(poller).timer
+            send(poller, {:timeout, timer, :tick})
+            assert_receive {:scheduled, wait, _timer}
+            [wait | waits]
+        end
+
+      assert Enum.reverse(waits) == [5_000, 10_000, 20_000, 30_000, 30_000, 5_000, 5_000]
+    end
+
     @tag spec: "ontic.outbox.scn.boot_mcpd_unreachable"
     test "while mcpd cannot answer, nothing is submitted or decided", %{session: session} do
       live = draft!(session, "Zuri, the fix is out.")
