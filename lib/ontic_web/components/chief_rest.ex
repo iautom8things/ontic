@@ -213,12 +213,12 @@ defmodule OnticWeb.ChiefRest do
     """
   end
 
-  attr :agent, :map, required: true
+  attr :name, :string, required: true
+  attr :machine, :string, required: true, doc: "the one whose chief is used in its place"
+  attr :href, :string, default: nil, doc: "its page, where it can be brought back"
 
   @doc "What stands in place of the message field in a chat of a chief that rests."
   def resting_line(assigns) do
-    assigns = assign(assigns, machine: Rest.machine(assigns.agent))
-
     ~H"""
     <div
       id="chief-resting-line"
@@ -227,9 +227,9 @@ defmodule OnticWeb.ChiefRest do
     >
       <p class="mx-auto mb-2 flex max-w-(--o-layout-column) flex-wrap items-center gap-x-3 gap-y-2 rounded-obj border border-line bg-tray px-4 py-2.5 text-body-sm text-ink-2">
         <span class="min-w-0 flex-1 basis-56">
-          This one rests. You use the {@agent.name} on {@machine}. An answer you give here is read when you bring this one back.
+          This one rests. You use the {@name} on {@machine}. An answer you give here is read when you bring this one back.
         </span>
-        <.button intent={:secondary} size="sm" navigate={"/agents/" <> @agent.slug}>
+        <.button :if={@href} intent={:secondary} size="sm" navigate={@href}>
           Open its page
         </.button>
       </p>

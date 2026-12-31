@@ -440,6 +440,25 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     end
   end
 
+  @tag spec: "ontic.web.threads.req.linked_health"
+  test "the stream says how the session does with its page, and again when that changes", %{s: s} do
+    grant!([:work, :personal])
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    stream = open_stream("triage-pm")
+    assert %{"health" => %{"saved" => saved}, "commands" => _} = await_sse("page", "Triage PM")
+
+    server = %{name: "jira", status: :needs_auth, tools: nil, error: nil}
+    :ok = Ontic.Runtime.Gate.Rows.put_mcp_status(id, %{servers: [server], updated_at: nil})
+    send(stream.pid, {:session, id, {:mcp_status, %{}}})
+    assert %{"health" => %{"running" => nil}} = await_sse("health", "needs_auth")
+
+    {:ok, _saved} = Agents.update(:owner, s.pm, %{model: "haiku"}, s.pm.version)
+    send(stream.pid, :thread_counts)
+    assert %{"health" => %{"running" => ^saved}} = await_sse("health", ~s("running":#{saved}))
+    FleetStreamAdapter.stop(stream)
+  end
+
   @tag spec: "ontic.web.threads.req.linked_council"
   test "a council's card goes with the page, and again when a member answers", %{s: s} do
     grant!([:work, :personal])

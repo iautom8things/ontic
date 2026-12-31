@@ -520,6 +520,10 @@ defmodule OnticWeb.SessionComponents do
   attr :refresh, :string, default: nil
   attr :refreshing, :boolean, default: false
 
+  attr :linked, :boolean,
+    default: false,
+    doc: "another machine's session, which nobody here can diagnose"
+
   def mcp_servers(assigns) do
     assigns = assign(assigns, :servers, (assigns.status && assigns.status[:servers]) || [])
 
@@ -547,6 +551,7 @@ defmodule OnticWeb.SessionComponents do
               {server.error}
             </span>
             <.diagnose
+              :if={!@linked}
               id={mcp_id(@id, server) <> "-diagnose"}
               failure={mcp_failure(server, @session_id, @status)}
             />

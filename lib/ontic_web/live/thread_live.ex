@@ -130,7 +130,7 @@ defmodule OnticWeb.ThreadLive do
   }
 
   alias OnticWeb.LiveReply
-  alias OnticWeb.ThreadLive.{Act, TurnEnd}
+  alias OnticWeb.ThreadLive.{Act, RemoteHealth, TurnEnd}
 
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
   alias OnticWeb.ThreadLive.Swarm, as: ThreadSwarm
@@ -1433,7 +1433,7 @@ defmodule OnticWeb.ThreadLive do
 
   @doc """
   What the slash menu lists: the session's own `commands`, then Ontic's, with
-  `/decide` in a `project`'s thread. A linked thread passes no commands of its session.
+  `/decide` in a `project`'s thread.
   """
   @spec slash_options([map()], map() | nil) :: [map()]
   def slash_options(commands, project) do
@@ -8119,22 +8119,8 @@ defmodule OnticWeb.ThreadLive do
 
   defp assign_running_version(socket) do
     %{thread: thread, session: session} = socket.assigns
-    assign(socket, running_version: running_version(session, thread.version))
+    assign(socket, running_version: RemoteHealth.running_version(session, thread.version))
   end
-
-  defp running_version(%{kind: :chat, status: status, agent_version_id: id, agent_id: agent}, %{
-         agent_id: agent,
-         n: saved,
-         id: current
-       })
-       when status != :ended and id != current do
-    case Repo.get(Ontic.Agents.Version, id) do
-      %{n: n, agent_id: ^agent} when n < saved -> n
-      _ -> nil
-    end
-  end
-
-  defp running_version(_, _), do: nil
 
   defp restarted(socket, id) do
     socket = socket |> assign(running_version: nil) |> reload_thread()
@@ -12739,7 +12725,9 @@ defmodule OnticWeb.ThreadLive do
             </div>
             <ChiefRest.resting_line
               :if={@thread && Rest.machine(@thread.agent)}
-              agent={@thread.agent}
+              name={@thread.agent.name}
+              machine={Rest.machine(@thread.agent)}
+              href={"/agents/" <> @thread.agent.slug}
             />
             <.composer
               :if={@thread && !Rest.machine(@thread.agent)}

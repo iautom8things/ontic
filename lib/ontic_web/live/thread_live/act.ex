@@ -250,6 +250,12 @@ defmodule OnticWeb.ThreadLive.Act do
     end
   end
 
+  # Asks the live session's program for its MCP servers again. The page's stream brings the answer.
+  def run(thread, "refresh_mcp", _params, _domains) do
+    if id = live(thread), do: Runtime.Session.refresh_mcp(id)
+    {:ok, %{"outcome" => "asked"}}
+  end
+
   # Reads again which models the thread's login offers.
   def run(%Thread{kind: :chat, version: %{}} = thread, "refresh_models", _params, domains) do
     %{harness: harness, profile: profile} = OnticWeb.ThreadComponents.current_runs(thread)
