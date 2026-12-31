@@ -92,8 +92,8 @@ defmodule Ontic.Mcp.Transport do
             {:ok, tools ++ page}
         end
 
-      _ ->
-        :error
+      other ->
+        other
     end
   end
 
@@ -137,7 +137,7 @@ defmodule Ontic.Mcp.Transport do
           {:ok, result}
         else
           {:error, {:tool, _text}} = error -> error
-          {:error, :too_long} = error -> error
+          {:error, late_or_long} = error when late_or_long in [:timeout, :too_long] -> error
           _ -> {:error, :unknown}
         end
       after
@@ -312,7 +312,7 @@ defmodule Ontic.Mcp.Transport do
         # The server quit, or whoever asked is gone.
         {:EXIT, _port_or_caller, _reason} -> :error
       after
-        timeout -> :error
+        timeout -> {:error, :timeout}
       end
     else
       :ok
