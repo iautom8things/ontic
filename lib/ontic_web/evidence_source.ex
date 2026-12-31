@@ -5,14 +5,31 @@ defmodule OnticWeb.EvidenceSource do
   alias OnticWeb.{Entities, Markdown}
   alias OnticWeb.ThreadLive.Entries
 
+  @doc "The item of `items` that a page names by `index`, as `rows/2` counts them."
+  @spec at([map()], term()) :: map() | nil
+  def at(items, index) when is_binary(index) and byte_size(index) <= 8 do
+    with {i, ""} when i > 0 <- Integer.parse(index) do
+      Enum.find_value(counted(items), fn {item, position} -> if position == i, do: item end)
+    else
+      _none -> nil
+    end
+  end
+
+  def at(_items, _index), do: nil
+
+  @doc "`items`, each with the number a page names it by."
+  @spec counted([map()]) :: [{map(), pos_integer()}]
+  def counted(items) do
+    for {item, i} <- Enum.with_index(items, 1), do: {item, Map.get(item, :source_index, i)}
+  end
+
   def rows(items, assigns) do
     items
-    |> Enum.with_index(1)
+    |> counted()
     |> Enum.filter(fn {item, _} -> item.ref =~ ~r/[\p{L}\p{N}]/u end)
     |> Enum.map(fn {item, i} ->
-      i = Map.get(item, :source_index, i)
       {label, target} = link(item.ref)
-      action = action(target, assigns)
+      action = action(target, assigns) || there(item)
 
       %{
         id: "evidence-item-#{i}",
@@ -72,6 +89,10 @@ defmodule OnticWeb.EvidenceSource do
       true -> nil
     end
   end
+
+  # A file of a linked machine, which said that it shows it.
+  defp there(%{file: "" <> name}), do: {:file, %{name: name}}
+  defp there(_item), do: nil
 
   defp external?(target) do
     case URI.new(target) do

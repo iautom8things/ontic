@@ -128,6 +128,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     DiffDrawer,
     DomainFocus,
     Entities,
+    EvidenceSource,
     FactComponents,
     LinkedRows,
     Nav,
@@ -809,7 +810,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       "made_by" => made_by(thread, only),
       # What this machine takes and answers, for one that asks (req.remote_activity).
       "takes" =>
-        ~w(files activity work place stop_started turn_diff councils swarms take_back names) ++
+        ~w(files activity work place stop_started turn_diff councils swarms take_back names sources) ++
           RemoteTabs.names() ++ files(thread, session, only),
       "own_servers" => OnticWeb.OwnServersSwitch.json(thread),
       # Whom a pull request wakes that is watched for this thread, or nil for a helper.
@@ -4284,7 +4285,9 @@ defmodule OnticWeb.ThreadLive.Remote do
               run: nil,
               detail: nil,
               work: nil,
-              helpers: nil
+              helpers: nil,
+              file: nil,
+              preview: nil
             },
             tab: nil,
             info: false,
@@ -4293,7 +4296,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           |> read_turn()
 
     left_on =
-      for key <- ~w(evidence call work)a,
+      for key <- ~w(evidence call work file)a,
           "" <> _ = value <- [params[to_string(key)]],
           do: {key, value}
 
@@ -4302,6 +4305,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> then(&if(asked == "overview", do: &1, else: put(&1, left_turn: left_on)))
     |> open_call(params["call"])
     |> open_work(params["work"])
+    |> open_file(params["file"])
     |> mark_open()
   end
 
@@ -4720,6 +4724,34 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp put_call(detail, failed, instance),
     do: Map.merge(detail, %{state: :error, error: refused(failed, instance)})
 
+  defp open_file(%{assigns: %{remote: %{activity: %{file: index}}}} = socket, index), do: socket
+
+  defp open_file(%{assigns: %{remote: %{activity: activity}}} = socket, index),
+    do: socket |> put(activity: %{activity | file: index, preview: nil}) |> read_file()
+
+  # The file a source of the turn cites, once the turn is here.
+  defp read_file(%{assigns: %{remote: %{activity: %{preview: nil, run: %{}} = now}}} = socket) do
+    %{instance: instance, slug: slug, key: key} = socket.assigns.remote
+    %{file: index, run: run} = now
+
+    with %{file: name} <- EvidenceSource.at(run.evidence, index), true <- connected?(socket) do
+      path = ["sources", run.id, index]
+      before = for at <- List.wrap(now[:at]), do: {:before, at}
+
+      socket
+      |> put(
+        activity: %{now | preview: %{index: index, file: %{name: name, path: name}, result: nil}}
+      )
+      |> start_async({:remote, :file, {key, run.id, index}}, fn ->
+        Fleet.read_thread(instance, slug, path, before)
+      end)
+    else
+      _none -> socket
+    end
+  end
+
+  defp read_file(socket), do: socket
+
   defp open_work(%{assigns: %{remote: %{activity: %{work: %{work_id: id}}}}} = socket, id),
     do: socket
 
@@ -4863,6 +4895,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> mark_open()
     |> work_changed(activity)
     |> call_changed(activity)
+    |> read_file()
   end
 
   # The turn it has is over, or was nowhere, so only the helpers are new.
@@ -5935,6 +5968,18 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_async({:remote, :board, asked}, result, socket),
     do: {:noreply, RemoteBoard.answered(socket, asked, result)}
+
+  def handle_async({:remote, :file, {key, run, index}}, result, socket) do
+    case socket.assigns.remote do
+      %{key: ^key, activity: %{run: %{id: ^run}, preview: %{index: ^index} = preview} = now} =
+          remote ->
+        preview = %{preview | result: RemoteActivity.excerpt(result, remote.instance)}
+        {:noreply, put(socket, activity: %{now | preview: preview})}
+
+      _closed ->
+        {:noreply, socket}
+    end
+  end
 
   def handle_async({:remote, :council, {key, id}}, result, socket) do
     case socket.assigns.remote do
@@ -8489,6 +8534,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # What of a turn is open, for the place it keeps.
+  defp activity_view(%{preview: %{index: index}}), do: "file:" <> index
   defp activity_view(%{detail: %{id: id}}), do: "call:" <> id
   defp activity_view(%{work: %{work_id: id}}), do: "subagent:" <> id
   defp activity_view(_list), do: "list"
@@ -8591,6 +8637,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       facts={@remote.activity.run.facts}
       links={@links}
       tickets={@remote.activity.run.tickets}
+      preview={@remote.activity.preview}
       domain_focus={@domain_focus}
       remote={Map.put(@remote, :tabs, tabs(@remote))}
       started={@remote.counts.active}

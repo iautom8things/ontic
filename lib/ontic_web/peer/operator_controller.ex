@@ -1748,6 +1748,17 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  def thread_source(conn, %{"slug" => slug, "run" => run, "index" => index} = params) do
+    with %Thread{} = thread <- allowed_thread(conn, slug) do
+      before = text(params["before"])
+
+      case RemoteActivity.source(thread, run, index, before, Scope.one(conn), key_focus(conn)) do
+        nil -> reply(conn, 404, %{error: "There is no such source."})
+        excerpt -> json(conn, excerpt)
+      end
+    end
+  end
+
   # Who started the thread and what it started that is over. The rows of the snapshot say the rest.
   def thread_lineage(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- allowed_thread(conn, slug) do

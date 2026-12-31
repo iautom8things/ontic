@@ -168,6 +168,8 @@ defmodule OnticWeb.Peer.ScopeTest do
          "act" => "settle",
          "seq" => "1",
          "ref" => "f-aaaa111",
+         "run" => "run-1",
+         "index" => "1",
          "message_id" => "m-1"
        }, %{}}
 

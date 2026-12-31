@@ -3445,9 +3445,7 @@ defmodule OnticWeb.ThreadLive do
          ^id <- a.evidence,
          nil <- a[:remote],
          %{evidence: items} = run <- a.runs[id],
-         true <- is_binary(index) and byte_size(index) <= 8,
-         {i, ""} when i > 0 <- Integer.parse(index),
-         %{ref: _} = item <- source_at(items, i),
+         %{ref: _} = item <- EvidenceSource.at(items, index),
          {:ok, project} <- preview_project(a, run),
          %{} = file <-
            EvidenceSource.preview(
@@ -3471,14 +3469,6 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp open_file(socket, _), do: assign(socket, preview: nil)
-
-  defp source_at(items, i) do
-    items
-    |> Enum.with_index(1)
-    |> Enum.find_value(fn {item, position} ->
-      if Map.get(item, :source_index, position) == i, do: item
-    end)
-  end
 
   defp preview_project(a, _run), do: {:ok, a.thread.project}
 

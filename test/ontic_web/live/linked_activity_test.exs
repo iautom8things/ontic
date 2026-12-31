@@ -457,6 +457,83 @@ defmodule OnticWeb.LinkedActivityTest do
     refute has_element?(there, "#fact-panel")
   end
 
+  @tag spec: "ontic.web.threads.req.remote_activity"
+  test "a cited file of the project shows its lines here and over the link, and no other", %{
+    conn: conn,
+    s: s
+  } do
+    both_ends!()
+    root = Ontic.TestTmp.dir!("linked-files")
+    dir = Path.join(root, "work")
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "steps.ex"), "one\ntwo\nthree\n")
+    File.write!(Path.join(dir, ".env"), "KEY=hidden-value\n")
+    File.write!(Path.join(root, "outside.ex"), "hidden-value\n")
+
+    n = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{
+        name: "Quay #{n}",
+        slug: "quay-#{n}",
+        domain: :work,
+        workdir: dir
+      })
+
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Steps"}, by: :owner)
+    now = DateTime.utc_now()
+
+    ToolsHelpers.session!(%{id: thread.agent_id}, %{
+      thread_id: thread.id,
+      project_id: project.id,
+      status: :ended,
+      harness: :claude,
+      domain: :work,
+      pointer: %{"id" => "old"},
+      started_at: DateTime.add(now, -60),
+      ended_at: now
+    })
+
+    said = %{at: DateTime.to_iso8601(now), tools: []}
+    ran = %{call_id: "c-1", name: "Bash", input: %{"command" => "ls"}, output: ""}
+
+    text =
+      "Done.\n\n## Evidence\n- `steps.ex:2` - The second step\n" <>
+        "- `#{dir}/.env` - The key\n- `#{root}/outside.ex` - Not here"
+
+    FakeHarness.put_env(FakeHarness,
+      history: [
+        Map.merge(said, %{message_id: "q1", role: :user, text: "Which?"}),
+        Map.merge(said, %{message_id: "a1", role: :assistant, text: text, tools: [ran]})
+      ]
+    )
+
+    for path <- ["/chat/#{thread.id}", "/instances/annex/chat/#{thread.id}"] do
+      {:ok, view, _html} = live(conn, path <> "?evidence=run-c-1")
+      file = "#evidence-item-1 a[data-phx-link=patch]"
+      assert eventually(fn -> has_element?(view, file, "steps.ex:2") end, 8_000)
+      refute has_element?(view, "#evidence-item-2 a, #evidence-item-3 a")
+
+      view |> element(file) |> render_click()
+      assert has_element?(view, "#file-title", "steps.ex")
+      assert eventually(fn -> has_element?(view, "#file-body", "three") end, 8_000)
+      refute has_element?(view, "#file-body", "one")
+      view |> element("#file-back") |> render_click()
+      assert has_element?(view, "#evidence-refs")
+
+      # Nor does an address that names one of the others.
+      for index <- ~w(2 3 9 x) do
+        render_patch(view, path <> "?evidence=run-c-1&file=" <> index)
+        refute has_element?(view, "#file-title")
+      end
+    end
+
+    ask = &Ontic.Fleet.Remote.read_thread("annex", thread.id, ["sources", "run-c-1", &1])
+    assert {:ok, %{"lines" => ["two" | _]} = shown} = ask.("1")
+    refute Jason.encode!(shown) =~ root
+    for index <- ~w(2 3), do: assert({:error, :not_found} = ask.(index))
+  end
+
   @tag spec: "ontic.web.threads.req.linked_output"
   test "all of a long output can be read here and over the link", %{conn: conn, s: s} do
     both_ends!()
