@@ -13143,6 +13143,8 @@ defmodule OnticWeb.ThreadLive do
               this.preUpdate = this.measure()
             }
             const touched = () => { this.placed = false; this.stopHunt(); if (this.seeking) this.stopSeek() }
+            // Enter in the palette starts the jump to their last message, and comes here after that.
+            const typed = e => { if (!this.hunt || e.timeStamp > this.hunt.at) touched() }
             const halt = () => { if (this.owed) this.awaitStand(HALT_MS) }
             const drag = () => { this.finger = Date.now() + DRAG_MS }
             const drop = () => { this.finger = 0 }
@@ -13169,7 +13171,7 @@ defmodule OnticWeb.ThreadLive do
               [window, "pointerup", lift, true], [window, "pointercancel", lift, true], [window, "keydown", key, true],
               [window, "ontic:reveal", reveal, true], [window, "ontic:moved", moved, true], [window, "ontic:last-sent", () => this.jumpSent(), true], [document, "selectionchange", select, true], [this.el, "click", click, true],
               [window, "ontic:patch", patch, true],
-              [s, "wheel", touched, true], [s, "touchstart", touched, true], [s, "pointerdown", touched, true], [window, "keydown", touched, true],
+              [s, "wheel", touched, true], [s, "touchstart", touched, true], [s, "pointerdown", touched, true], [window, "keydown", typed, true],
               [s, "touchstart", halt, true], [s, "pointerdown", halt, true], [window, "keydown", halt, true],
               // A place set under a finger that drags would tear the page from it.
               [s, "touchmove", drag, true], [window, "touchend", drop, true], [window, "touchcancel", drop, true],
@@ -14185,7 +14187,7 @@ defmodule OnticWeb.ThreadLive do
             const row = this.sentRow()
             if (row) return this.toSent(row)
             this.release()
-            this.hunt = {left: HUNT_PAGES, from: null, timer: setTimeout(() => this.stopHunt(), HUNT_MS)}
+            this.hunt = {at: performance.now(), left: HUNT_PAGES, from: null, timer: setTimeout(() => this.stopHunt(), HUNT_MS)}
             this.hunting()
           },
           hunting() {
