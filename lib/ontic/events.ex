@@ -292,6 +292,28 @@ defmodule Ontic.Events do
 
   ## Connect
 
+  @doc """
+  The logins of this machine that can be read and are not connected, as sources that are not
+  saved. It asks each service, as `services/0` does.
+  """
+  @spec off_here() :: [Source.t()]
+  def off_here do
+    for %{provider: name, logins: logins} <- services(),
+        %{workspace: "" <> _, source_id: nil, error: nil} = login <- logins do
+      id = Enum.join(["off", name, login.domain, login.workspace, login.login], "/")
+      struct!(Source, [id: id] ++ key(name, login, login.domain))
+    end
+  end
+
+  @doc "Connects one of `off_here/0`. Any other source stays as it is."
+  @spec turn_on(Source.t()) :: Source.t()
+  def turn_on(%Source{machine: "", connected: false} = source) do
+    {:ok, source} = connect(source.provider, source, source.domain)
+    source
+  end
+
+  def turn_on(source), do: source
+
   @doc "The logins of this machine that are connected, whose events can wake somebody."
   @spec connected() :: [Source.t()]
   def connected do

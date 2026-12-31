@@ -103,6 +103,7 @@ defmodule OnticWeb.Router do
       live "/memory", MemoryLive, :index
       live "/updates", UpdatesLive, :index
       live "/settings", SettingsLive, :index
+      live "/settings/services", ServicesLive, :index
       live "/look", LookLive, :index
       live "/domains", DomainsLive, :index
       live "/projects", ProjectLive, :index

@@ -3,7 +3,8 @@ defmodule OnticWeb.SubscribeSheet do
   The drawer that subscribes an agent to events of a connected login
   (ontic.web.shell.req.subscribe_sheet). /watches shows it.
 
-  The parent gives `sources`, the connected logins it may offer, at least one. The component
+  The parent gives `sources`, the logins it may offer, at least one. One of this machine that is
+  off is turned on with the subscription. The component
   answers with `{:subscribe_sheet, :closed | {:subscribed, text}}`. What there is to choose from
   comes from the service, so it loads after the drawer is open, and a list that is empty or
   misses a name leaves a field to type one. The agent can be one of a linked machine, which then
@@ -55,7 +56,7 @@ defmodule OnticWeb.SubscribeSheet do
   end
 
   def update(%{sources: sources, away: away}, %{assigns: %{source: _open}} = socket),
-    do: {:ok, assign(socket, sources: sources, away: away)}
+    do: {:ok, socket |> assign(sources: sources, away: away) |> turned_on()}
 
   def update(%{sources: [first | _] = sources, id: id} = assigns, socket) do
     {:ok,
@@ -71,6 +72,16 @@ defmodule OnticWeb.SubscribeSheet do
      )
      |> pick(first)}
   end
+
+  # A login that was off has its own id once it is on.
+  defp turned_on(%{assigns: %{source: source, sources: sources}} = socket) do
+    if now = Enum.find(sources, &(&1.connected and login(&1) == login(source))),
+      do: assign(socket, source: now),
+      else: socket
+  end
+
+  defp login(source), do: Map.take(source, [:machine, :provider, :workspace, :login, :domain])
+  defp off?(source), do: source.machine == "" and not source.connected
 
   # A filter as the fields hold it. The places move to the list once it is read.
   defp spoken(filter) do
@@ -111,7 +122,22 @@ defmodule OnticWeb.SubscribeSheet do
       refusal: nil,
       choices: AsyncResult.loading()
     )
-    |> start_async({:choices, source.id}, fn -> Events.choices(source) end)
+    |> start_async({:choices, login(source)}, fn -> Events.choices(source) end)
+  end
+
+  defp chosen(socket, answer) do
+    choices =
+      case answer do
+        {:ok, choices} -> AsyncResult.ok(choices)
+        {:exit, why} -> AsyncResult.failed(socket.assigns.choices, why)
+      end
+
+    params =
+      if socket.assigns.changing && choices.ok?,
+        do: listed(socket.assigns.params, choices.result.resources),
+        else: socket.assigns.params
+
+    assign(socket, choices: choices, params: params)
   end
 
   defp agents do
@@ -149,23 +175,12 @@ defmodule OnticWeb.SubscribeSheet do
   end
 
   @impl Phoenix.LiveComponent
-  def handle_async({:choices, id}, answer, %{assigns: %{source: %{id: id}}} = socket) do
-    choices =
-      case answer do
-        {:ok, choices} -> AsyncResult.ok(choices)
-        {:exit, why} -> AsyncResult.failed(socket.assigns.choices, why)
-      end
-
-    params =
-      if socket.assigns.changing && choices.ok?,
-        do: listed(socket.assigns.params, choices.result.resources),
-        else: socket.assigns.params
-
-    {:noreply, assign(socket, choices: choices, params: params)}
+  def handle_async({:choices, of}, answer, socket) do
+    if of == login(socket.assigns.source),
+      do: {:noreply, chosen(socket, answer)},
+      # Of the login they picked before.
+      else: {:noreply, socket}
   end
-
-  # Of the login they picked before.
-  def handle_async({:choices, _id}, _answer, socket), do: {:noreply, socket}
 
   def handle_async(:subscribe, {:ok, {:ok, now}}, %{assigns: %{changing: %{} = row}} = socket) do
     was = row.subscription
@@ -287,6 +302,8 @@ defmodule OnticWeb.SubscribeSheet do
      socket
      |> assign(saving?: true, refusal: nil)
      |> start_async(:subscribe, fn ->
+       Events.turn_on(source)
+
        case agent do
          %{there: {machine, slug}} -> Remote.subscribe(machine, slug, source, wish["filter"])
          _here -> Events.subscribe({:agent, agent_id}, :owner, wish)
@@ -399,6 +416,9 @@ defmodule OnticWeb.SubscribeSheet do
               </p>
             </div>
 
+            <p :if={!@changing and off?(@source)} id="subscribe-off" class="text-meta text-graphite">
+              Ontic does not read this login yet. Subscribe turns it on.
+            </p>
             <p :for={why <- @away} class="text-meta text-graphite wrap-anywhere">{why}</p>
 
             <p :if={@changing} class="text-body-sm text-ink wrap-anywhere">

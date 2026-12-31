@@ -63,6 +63,7 @@ defmodule OnticWeb.Nav do
     InstancesLive,
     LookLive,
     MemoryLive,
+    ServicesLive,
     SettingsLive,
     ProjectLive,
     SessionComponents,
@@ -301,6 +302,15 @@ defmodule OnticWeb.Nav do
       icon_mini: "hero-adjustments-horizontal-mini"
     },
     %{
+      key: :services,
+      place: :settings,
+      tab: "services",
+      label: "Services",
+      path: "/settings/services",
+      icon: "hero-signal",
+      icon_mini: "hero-signal-mini"
+    },
+    %{
       key: :profiles,
       place: :instances,
       tab: "profiles",
@@ -412,6 +422,7 @@ defmodule OnticWeb.Nav do
       from: "/workers",
       via: "peer-session-row-:key"
     },
+    "/settings/services" => %{place: :settings, via: "settings-nav-services"},
     "/schedules/commands/:id" => %{place: :schedules, via: "command-open-:id"},
     "/tickets/new" => %{place: :tickets, via: "new-ticket"},
     "/tickets/:board/:id" => %{place: :tickets, via: "ticket-show-:id"}
@@ -485,10 +496,15 @@ defmodule OnticWeb.Nav do
 
   @doc """
   The pages Settings gathers, in the order its side nav lists them
-  (ontic.web.shell.req.settings_page), Preferences first.
+  (ontic.web.shell.req.settings_page), Preferences first. A starter install reads no other
+  service, so it has no Services.
   """
   @spec settings() :: [setting()]
-  def settings, do: @settings
+  def settings do
+    if Ontic.Runtime.Profiles.native?(),
+      do: Enum.reject(@settings, &(&1.key == :services)),
+      else: @settings
+  end
 
   @doc """
   The settings page that is open on `active`, with the /instances `tab` when
@@ -730,6 +746,7 @@ defmodule OnticWeb.Nav do
   def active(LookLive, _action, _params), do: :look
   def active(UpdatesLive, _action, _params), do: :updates
   def active(SettingsLive, _action, _params), do: :settings
+  def active(ServicesLive, _action, _params), do: :settings
   def active(DomainsLive, _action, _params), do: :domains
   def active(AgentLive, _action, _params), do: :agents
   def active(StudioLive, _action, _params), do: :evals
@@ -848,6 +865,9 @@ defmodule OnticWeb.Nav do
       project_crumb(slug),
       %{label: "Archive", path: "/projects/#{slug}/archive"}
     ]
+
+  def crumbs(ServicesLive, _action, _params),
+    do: setting_crumbs(setting(:settings, "services"))
 
   def crumbs(view, action, params) do
     case active(view, action, params) do

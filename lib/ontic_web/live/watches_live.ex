@@ -37,6 +37,7 @@ defmodule OnticWeb.WatchesLive do
         subscribing?: false,
         changing: nil,
         linked: %{sources: [], away: []},
+        off: [],
         ctx: nil,
         toast: nil,
         refresh: nil
@@ -46,8 +47,12 @@ defmodule OnticWeb.WatchesLive do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Events.topic())
       Process.send_after(self(), :read_again, @again_ms)
 
-      # The machines are asked once, beside the page.
-      {:ok, socket |> load() |> start_async(:linked, &Events.linked_sources/0)}
+      # The machines and the services are asked once, beside the page.
+      {:ok,
+       socket
+       |> load()
+       |> start_async(:linked, &Events.linked_sources/0)
+       |> start_async(:off, &Events.off_here/0)}
     else
       {:ok, socket}
     end
@@ -101,7 +106,10 @@ defmodule OnticWeb.WatchesLive do
     do: {:noreply, assign(socket, page: AsyncResult.failed(socket.assigns.page, reason))}
 
   def handle_async(:linked, {:ok, linked}, socket), do: {:noreply, assign(socket, linked: linked)}
-  def handle_async(:linked, {:exit, _why}, socket), do: {:noreply, socket}
+  def handle_async(:off, {:ok, off}, socket), do: {:noreply, assign(socket, off: off)}
+
+  def handle_async(name, {:exit, _why}, socket) when name in [:linked, :off],
+    do: {:noreply, socket}
 
   # What the drawer shows is as new as the page, unless they opened another one meanwhile.
   defp reopen(%{assigns: %{open: nil}} = socket), do: socket
@@ -134,6 +142,21 @@ defmodule OnticWeb.WatchesLive do
     do:
       {:noreply,
        assign(socket, subscribing?: true, changing: nil, open: nil, ctx: nil, toast: nil)}
+
+  def handle_event("turn_on", %{"id" => id}, socket) do
+    case Enum.find(socket.assigns.off, &(&1.id == id)) do
+      nil ->
+        {:noreply, socket}
+
+      source ->
+        Events.turn_on(source)
+
+        text =
+          "#{EventComponents.service(source)}, #{source.workspace} is on. Subscribe an agent next."
+
+        {:noreply, socket |> assign(toast: %{kind: :info, text: text}) |> load()}
+    end
+  end
 
   def handle_event("toggle", %{"id" => id}, socket) do
     act(socket, id, fn target, row ->
@@ -313,17 +336,32 @@ defmodule OnticWeb.WatchesLive do
       {all, ""} | rows |> Enum.map(choice) |> Enum.reject(&is_nil/1) |> Enum.uniq() |> Enum.sort()
     ]
 
+  # The services were asked as the page opened, and one can be turned on since.
+  defp off(%{off: off, domain_focus: focus}, connected) do
+    login = &Map.take(&1, [:provider, :workspace, :login, :domain])
+    on = Enum.map(connected, login)
+
+    for source <- off,
+        DomainFocus.matches?(source.domain, focus),
+        login.(source) not in on,
+        do: source
+  end
+
   ## Render
 
   @impl Phoenix.LiveView
   def render(assigns) do
     rows = if assigns.page.ok?, do: assigns.page.result.rows, else: []
+    here = if assigns.page.ok?, do: assigns.page.result.connected, else: []
+    off = if assigns.page.ok?, do: off(assigns, here), else: []
 
     assigns =
       assign(assigns,
         now: DateTime.utc_now(),
-        connected:
-          if(assigns.page.ok?, do: assigns.page.result.connected, else: []) ++
+        off: off,
+        offered:
+          here ++
+            off ++
             Enum.filter(
               assigns.linked.sources,
               &DomainFocus.matches?(&1.domain, assigns.domain_focus)
@@ -349,7 +387,7 @@ defmodule OnticWeb.WatchesLive do
         <.page_head crumbs={@crumbs} title={Nav.watches()}>
           <:actions>
             <.page_ask_button id="watches-ask" />
-            <.subscribe_button :if={@connected != []} id="watches-subscribe" />
+            <.subscribe_button :if={@offered != []} id="watches-subscribe" />
           </:actions>
           <:bar>
             <.page_ask_button id="watches-ask-phone" />
@@ -375,7 +413,7 @@ defmodule OnticWeb.WatchesLive do
             </.failure>
           </:failed>
           <.subscribe_button
-            :if={@connected != [] and page.rows != []}
+            :if={@offered != [] and page.rows != []}
             id="watches-subscribe-phone"
             class="mb-4 desk:hidden"
           />
@@ -386,7 +424,8 @@ defmodule OnticWeb.WatchesLive do
             focus={@domain_focus}
             now={@now}
           />
-          <.nothing :if={page.rows == []} connected?={@connected != []} />
+          <.off_logins :if={@off != []} logins={@off} />
+          <.nothing :if={page.rows == []} connected?={@offered != []} />
           <div :if={page.rows != []}>
             <.filter_bar
               id="watches-filters"
@@ -443,10 +482,10 @@ defmodule OnticWeb.WatchesLive do
       <.row_context id="watches-ctx" ctx={@ctx} />
       <.subscription_sheet :if={@open} open={@open} now={@now} />
       <.live_component
-        :if={@subscribing? and @connected != []}
+        :if={@subscribing? and @offered != []}
         module={SubscribeSheet}
         id={SubscribeSheet.id()}
-        sources={@connected}
+        sources={@offered}
         away={@linked.away}
       />
       <.live_component
@@ -480,6 +519,48 @@ defmodule OnticWeb.WatchesLive do
     <.button id={@id} intent={:primary} phx-click="subscribe" aria-haspopup="dialog" class={@class}>
       <.icon name="hero-plus" class="size-4" /> Subscribe
     </.button>
+    """
+  end
+
+  attr :logins, :list, required: true
+
+  # What Ontic could read here and does not yet, so a watch can start where they look for it.
+  defp off_logins(assigns) do
+    ~H"""
+    <ul
+      id="watches-off"
+      aria-label="Logins that are off"
+      class="mb-4 divide-y divide-line rounded-xl border border-line bg-raised"
+    >
+      <li
+        :for={{source, i} <- Enum.with_index(@logins)}
+        class="flex min-w-0 items-center gap-3 py-3 pr-3 pl-4"
+      >
+        <div class="grid min-w-0 flex-1 gap-0.5">
+          <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-body-sm">
+            <span class="font-semibold text-ink">{service(source)}</span>
+            <span class="min-w-0 text-ink-2 wrap-anywhere">
+              {source.workspace}, as {source.login}
+            </span>
+            <.domain_tag domain={source.domain} />
+          </span>
+          <span class="text-meta text-graphite">
+            Off. Turned on, a watch can wake an agent with what happens there.
+          </span>
+        </div>
+        <.button
+          id={"watches-turn-on-#{i}"}
+          intent={:secondary}
+          size="sm"
+          phx-click="turn_on"
+          phx-value-id={source.id}
+          phx-disable-with="Turning on"
+          aria-label={"Turn on #{service(source)}, #{source.workspace}"}
+        >
+          Turn on
+        </.button>
+      </li>
+    </ul>
     """
   end
 
@@ -518,7 +599,7 @@ defmodule OnticWeb.WatchesLive do
               id="watches-connect"
               intent={:primary}
               size="sm"
-              navigate={~p"/settings#services-h"}
+              navigate={~p"/settings/services"}
             >
               Connect a service
             </.button>
