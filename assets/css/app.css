@@ -1310,6 +1310,16 @@ a:has(> .md-url-icon):focus-visible::before {
   background: var(--o-well);
 }
 
+/* A link to a file keeps the agent's words, which can be many, so these wrap. As a flex box
+   their first line stands on the line of the text, and not their last. */
+.md-prose .md-ref-words {
+  display: inline-flex;
+  max-width: 100%;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .md-prose .md-ref-id {
   font-variant-numeric: tabular-nums;
 }

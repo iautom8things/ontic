@@ -372,6 +372,77 @@ defmodule OnticWeb.MarkdownTest do
     assert tags(html) == html |> LazyHTML.from_fragment() |> LazyHTML.to_html() |> tags()
   end
 
+  defp refs(text) do
+    for ref <- text |> doc() |> LazyHTML.query("button.md-ref") do
+      [sheet] = LazyHTML.attribute(ref, "aria-controls")
+      full = text |> doc() |> LazyHTML.query("##{sheet} code") |> LazyHTML.text()
+      {LazyHTML.text(ref), full}
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.prose_references"
+  test "a path in the text is a reference too, and a word with a slash is none" do
+    assert refs("""
+           The fault is in lib/ontic_web/live/thread_live.ex:12-14. See (./notes.md), "docs/plan.md:3"
+           and lib/x.ex:12:5, then ~/reports/june and /tmp/out/report.txt.
+
+           - test/support/other_folder/thread_live.ex: the same name
+           """) == [
+             {"live/thre…_live.ex:12-14", "lib/ontic_web/live/thread_live.ex:12-14"},
+             {"./notes.md", "./notes.md"},
+             {"docs/plan.md:3", "docs/plan.md:3"},
+             {"lib/x.ex:12", "lib/x.ex:12"},
+             {"~/reports/june", "~/reports/june"},
+             {"/tmp/out/report.txt", "/tmp/out/report.txt"},
+             {"other_folder/th…_live.ex", "test/support/other_folder/thread_live.ex"}
+           ]
+
+    for words <- [
+          "and/or, 24/7, km/h. and 12/31/2026",
+          "feat/new-list on origin/main in acme/payments",
+          "github.com/acme/app/blob/main/lib/x.ex and www.acme.test/a.html",
+          "GET /peer/v1/snapshot, /projects/forge and /api/users.json, then /ship",
+          "lib/**/*.ex, $HOME/lib/x.ex, a=lib/x.ex and s3://bucket/x.csv",
+          "```\nlib/x.ex\n```"
+        ],
+        do: assert(refs(words) == [], words)
+
+    assert Markdown.to_html("Look at lib/x.ex. Then go on.") =~ "</button>. Then go on."
+  end
+
+  @tag spec: "ontic.web.threads.req.prose_references"
+  test "a link to a file keeps the agent's words and opens the file's path" do
+    assert refs("""
+           [the parser](/srv/app/lib/parser.ex#L66-L70), [`parser.ex`](lib/parser.ex:66),
+           [a plan](docs/the%20plan.md), [here](file:///tmp/out.txt), [](lib/none.ex) and
+           [lib/ontic_web/live/thread_live.ex](/srv/app/lib/ontic_web/live/thread_live.ex#L3)
+           """) == [
+             {"the parser", "/srv/app/lib/parser.ex:66-70"},
+             {"parser.ex", "lib/parser.ex:66"},
+             {"a plan", "docs/the plan.md"},
+             {"here", "/tmp/out.txt"},
+             {"lib/none.ex", "lib/none.ex"},
+             {"thread_live.ex", "/srv/app/lib/ontic_web/live/thread_live.ex:3"}
+           ]
+
+    for link <- [
+          "[a](javascript:alert(1)/x)",
+          "[b](//evil.test/x.ex)",
+          "[c](/projects/none/such)",
+          "[d](github.com/acme/x.ex)",
+          "[e](https://acme.test/lib/x.ex)",
+          "[f](README.md)",
+          "[g](lib/x%00.ex)"
+        ],
+        do: assert(refs(link) == [], link)
+
+    # Whatever a link holds stays text.
+    html = Markdown.to_html(~S{[<b>x</b>](</tmp/"onclick=alert(1).txt>)})
+    refute html =~ "<b>"
+    refute html =~ ~s(" onclick)
+    refute html =~ ~s("onclick)
+  end
+
   @tag spec: "ontic.web.threads.req.evidence_fold"
   test "a trailing Evidence section leaves the prose as data and folds as Evidence · N" do
     run = "01a24b4e-6049-7bf0-a784-b7d1f3243a76"
@@ -568,7 +639,7 @@ defmodule OnticWeb.MarkdownTest do
       d = LazyHTML.from_fragment(html)
       assert html =~ "birch-api and cedar-eks are services"
       assert html =~ "<code>bw show app-q02.1</code>"
-      assert html =~ "notes/app-q1.md and app-q02.md"
+      assert html =~ ">notes/app-q1.md</button> and app-q02.md"
       assert html =~ "&lt;b onclick=" and html =~ "&lt;/b&gt;"
       assert d |> LazyHTML.query("a a") |> Enum.empty?()
       assert d |> LazyHTML.query("a") |> Enum.map(&LazyHTML.text/1) |> hd() == "app-z9"

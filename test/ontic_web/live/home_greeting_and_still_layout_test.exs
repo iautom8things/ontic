@@ -132,7 +132,7 @@ defmodule OnticWeb.HomeGreetingAndStillLayoutTest do
   describe "the operations strip" do
     defp strip(snapshot, working \\ 0) do
       here = %{
-        name: "atelier",
+        name: "boathouse",
         enabled: true,
         status: :online,
         allowed_domains: [:work],
@@ -224,7 +224,7 @@ defmodule OnticWeb.HomeGreetingAndStillLayoutTest do
 
     @tag spec: "ontic.attention.live_operations_strip"
     test "names each machine on a quiet pill, not on a plate of ink" do
-      for name <- ~w(atelier cedar) do
+      for name <- ~w(boathouse cedar) do
         [class] =
           strip(%{})
           |> LazyHTML.query("#live-ops-host-#{name} [data-instance=#{name}]")

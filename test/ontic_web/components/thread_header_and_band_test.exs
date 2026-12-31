@@ -36,7 +36,7 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
       render_component(&ThreadComponents.thread_header/1,
         thread: thread,
         presence: :working,
-        instance: "atelier",
+        instance: "boathouse",
         cwd: "/srv/arrivals",
         guard: %{active_watches: 1, next_run_at: at},
         autonomy_pill: ThreadGuard.autonomy_pill(%{}, :run_free)
