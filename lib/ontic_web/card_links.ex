@@ -13,7 +13,7 @@ defmodule OnticWeb.CardLinks do
   alias OnticWeb.PullLinks
 
   # With the edges of a ticket id, so a part of a longer word or an address is none.
-  @ref ~r"(?<![\w./@:&#-])h-[1-9]\d{0,6}(?![\w/-]|\.\w)"
+  @ref ~r"(?<![\w./@:&#-])[h]-[1-9]\d{0,6}(?![\w/-]|\.\w)"
 
   # An answer in words of their own can be a paragraph.
   @most_said 40
