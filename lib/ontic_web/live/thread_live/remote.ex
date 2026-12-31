@@ -911,7 +911,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     "sent" => ~w(id type at text sender),
     "system" => ~w(id type at text),
     "run" => ~w(id type at head answer evidence tests),
-    "shown" => ~w(id type at what)
+    "shown" => ~w(id type at what kind head answer caption session_id images shown files missed
+                  ref part title height viewport inherit_theme bytes hash mark rows)
   }
   # What of `takes` and of a finished run a link gets besides that sees changed files and councils.
   @opened_takes %{messages: ["files"], files: ~w(files diff turn_diff councils)}
@@ -920,7 +921,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   @doc """
   What event `name` of a thread's stream says to a link with one domain that the owner opened
   the thread's project to (ontic.access.req.shared_project): what people and agents wrote, and
-  whether a turn runs, with the owner's files, those `files` names. The line of a turn does not say that it changed files. The calls, the work of
+  whether a turn runs, with the owner's files, those `files` names, and what an agent showed. The line of a turn does not say that it changed files. The calls, the work of
   subagents, the side chat, other files and the login stay on this machine, and so does an
   event that is not named here (nil). A link whose `shares` are `:files` also gets the councils
   and the files that a turn changed.
@@ -995,11 +996,25 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  defp opened_entry(%{"type" => "shown", "what" => what} = entry, _files, words),
-    do:
-      entry
-      |> Map.delete("what")
-      |> Map.merge(%{"type" => "system", "text" => "#{words}: #{what}"})
+  # A picture that an agent only read is a file of the project, and one it showed is for the
+  # owner to see.
+  defp opened_entry(%{"kind" => "images"} = entry, _files, words) do
+    case Enum.filter(entry["images"], &(&1.id in entry["shown"])) do
+      [] ->
+        entry
+        |> Map.take(~w(id at))
+        |> Map.merge(%{"type" => "system", "text" => "#{words}: #{entry["what"]}"})
+
+      images ->
+        entry |> Map.delete("shown") |> Map.put("images", images)
+    end
+  end
+
+  # No folder goes along, also none that the words of an error name.
+  defp opened_entry(%{"kind" => "files"} = entry, _files, _words) do
+    files = for file <- entry["files"], do: %{file | "name" => Path.basename(file["name"])}
+    %{entry | "files" => files, "missed" => for(_line <- entry["missed"], do: "a file")}
+  end
 
   defp opened_entry(%{"type" => "council"} = entry, _files, _words),
     do: entry |> RemoteCouncil.opened_json() |> Map.delete("panes")
@@ -1206,13 +1221,13 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # What an agent showed, at its place (ontic.web.threads.req.linked_shown). Pictures go by
   # their refs, and the page asks for the rest by the entry's id (`RemoteArtifacts.shown/3`).
-  # An Ontic that does not know the type leaves it out. An opened thread says where it opens
-  # (`opened_json/3`).
+  # An Ontic that does not know the type leaves it out. `shown` names the pictures that an
+  # agent did not only read, which alone go along with an opened thread (`opened_json/3`).
   def entry_json(%{type: :images, images: images} = entry),
     do: [
       entry
       |> shown_json("images", many(images, "picture"))
-      |> Map.put("images", Enum.map(images, &ref_json/1))
+      |> Map.merge(%{"images" => Enum.map(images, &ref_json/1), "shown" => entry[:shown] || []})
     ]
 
   def entry_json(%{type: :files, files: files} = entry) do

@@ -138,7 +138,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.DiffDrawer
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
-  alias OnticWeb.Peer.{Body, Piece, ReadController, Scope, ScribeNote}
+  alias OnticWeb.Peer.{Body, Piece, ReadController, Scope, ScribeNote, ShownFiles}
   alias OnticWeb.ThreadLive.{Act, Delivery, Entries, Home, Info, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
@@ -1568,6 +1568,7 @@ defmodule OnticWeb.Peer.OperatorController do
     only = Scope.one(conn)
     shares = if Scope.opens?(conn, :files), do: :files, else: :messages
     data = if shares == :files, do: with_edits(conn, data, only), else: data
+    ShownFiles.note(List.wrap(data["entries"]), only)
     RemoteThread.opened_json(event, data, Scope.owners_files(files, only), shares)
   end
 
@@ -2591,7 +2592,7 @@ defmodule OnticWeb.Peer.OperatorController do
   @doc """
   `detail/1` for a row of a project the owner opened to a link with one domain. A tool hold
   names no server there, so its card offers no Allow in this thread
-  (ontic.runtime.own_servers.linked), and a question names its files alone.
+  (ontic.runtime.own_servers.linked), and what a question shows goes without its paths.
   """
   @spec opened_detail(Row.t()) :: map() | nil
   def opened_detail(row) do
@@ -2607,8 +2608,9 @@ defmodule OnticWeb.Peer.OperatorController do
       %{"signoff" => %{"edits" => true}} = detail ->
         put_in(detail, ["signoff", "edits"], false)
 
-      %{"hold" => %{"payload" => %{"about" => [_ | _]}}} = detail ->
-        update_in(detail, ["hold", "payload", "about"], &About.names/1)
+      %{"hold" => %{"payload" => %{"about" => [_ | _] = about} = payload} = hold} = detail ->
+        words = Jason.encode!(%{hold | "payload" => Map.delete(payload, "about")})
+        put_in(detail, ["hold", "payload", "about"], About.opened(about, words))
 
       detail ->
         detail

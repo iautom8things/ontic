@@ -163,6 +163,11 @@ defmodule Ontic.Attachments do
   @shows ~w(thread.show_image ontic__thread_show_image ontic__thread.show_image
              media.generate_image ontic__media_generate_image ontic__media.generate_image)
 
+  @doc "Whether `tool` shows the owner a picture on purpose, where a read of a file only draws it."
+  @spec shows?(String.t() | nil) :: boolean()
+  def shows?("mcp__" <> tool), do: tool in @shows
+  def shows?(tool), do: tool in @shows
+
   @doc """
   The image an explicit display call showed, with its caption, read from
   its output: `thread.show_image`'s, and `media.generate_image`'s when it

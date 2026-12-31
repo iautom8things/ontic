@@ -185,7 +185,9 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     messages =
       ~w(thread thread_stream thread_send thread_file thread_cancel thread_stop thread_act)a
 
-    messages = for action <- messages, do: {OperatorController, action}
+    messages =
+      for(action <- messages, do: {OperatorController, action}) ++
+        for action <- ~w(shown shown_content)a, do: {ThreadFilesController, action}
 
     files =
       for(action <- ~w(diff diff_file)a, do: {ThreadFilesController, action}) ++
@@ -532,22 +534,19 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     alias OnticWeb.ThreadLive.Remote, as: Page
     here = "Opens on #{Ontic.Instances.name()} only"
     [mine, theirs] = for id <- ["a", "b"], do: %{id: id, name: id <> ".png"}
+    folder = %{name: "trees/plan.md", from: 1, to: 2}
     you = %{"id" => "you-1", "type" => "you", "text" => "Look", "attachments" => [mine, theirs]}
 
     shown =
-      Page.entry_json(%{type: :images, id: "images-1", images: [%{}, %{}]}) ++
-        Page.entry_json(%{
-          type: :files,
-          id: "files-1",
-          files: [%{name: "plan.md", from: 1, to: 2}]
-        })
+      Page.entry_json(%{type: :images, id: "images-1", images: [mine, theirs]}) ++
+        Page.entry_json(%{type: :files, id: "files-1", files: [folder]})
 
     told = Page.opened_json("entries", %{"entries" => [you | shown], "live" => nil}, ["a"])
     assert [%{"attachments" => [^mine], "text" => text}, pictures, file] = told["entries"]
     assert text == "Look\n\n#{here}: b.png"
     assert %{"type" => "system", "text" => words} = pictures
     assert words == here <> ": 2 pictures"
-    assert file["text"] == here <> ": a file"
+    assert file["files"] == [%{"name" => "plan.md", "lines" => 2}]
 
     # One that is not stored yet, as while Ontic updates, is only named.
     kept = %{you | "attachments" => [theirs]} |> Map.put("kept", "Sends after the update")
@@ -952,7 +951,12 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       helper = session!(c.pm, helper)
 
       about = [
-        %{"kind" => "image", "id" => "personal-1.png", "name" => "hedge.png"},
+        %{
+          "kind" => "image",
+          "id" => "personal-1.png",
+          "name" => "hedge.png",
+          "path" => "/srv/trees/hedge.png"
+        },
         %{"kind" => "link", "url" => "https://example.com/hedge", "name" => "example.com/hedge"}
       ]
 
@@ -965,11 +969,10 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       assert Enum.all?(listed, &(&1["domain"] == "personal" and &1["thread"] == thread.id))
       assert presence(thread.id) == "waiting"
 
-      # Its files stay on this machine, so a question about them names them alone.
+      # What it shows goes along, and where that lies here does not.
       asked = Enum.find(listed, &(&1["id"] == decision))
-      why = "it stays on its own machine"
-      gone = %{"kind" => "gone", "name" => "hedge.png", "why" => why}
-      assert asked["detail"]["hold"]["payload"]["about"] == [gone, List.last(about)]
+      shown = Enum.map(about, &Map.delete(&1, "path"))
+      assert asked["detail"]["hold"]["payload"]["about"] == shown
       # A reader that does not know shared projects hears nothing of it.
       assert asks(%{}) == []
 

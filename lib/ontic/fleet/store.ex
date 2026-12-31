@@ -321,6 +321,8 @@ defmodule Ontic.Fleet.Store do
     :ets.new(@idem, [:named_table, :public, :set])
     # What `Ontic.Fleet.Served` keeps. Only that module reads and writes it.
     :ets.new(:ontic_fleet_served, [:named_table, :public, :set, read_concurrency: true])
+    # What `OnticWeb.Peer.ShownFiles` keeps. Only that module reads and writes it.
+    :ets.new(:ontic_shown_files, [:named_table, :public, :set, read_concurrency: true])
     :ets.new(@pages, [:named_table, :public, :set, read_concurrency: true])
     schedule_sweep()
 
