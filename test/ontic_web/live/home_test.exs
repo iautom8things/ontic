@@ -327,7 +327,9 @@ defmodule OnticWeb.HomeTest do
   @tag spec: "ontic.web.shell.req.plain_copy"
   test "the hero reads the count in turn ink over the one index, where each item shows once",
        %{conn: conn} do
-    item!(:report, "Triage PM: filed bw-5t1 for 429 retries", %{})
+    item!(:report, "Triage PM: filed bw-5t1 for 429 retries", %{
+      "fact_ids" => [Ecto.UUID.generate()]
+    })
 
     item!(
       :unguarded_session,
@@ -424,7 +426,11 @@ defmodule OnticWeb.HomeTest do
       )
 
     grade = item!(:grade_run, "Grade the acceptance run", %{}, project_id: s.triage.id)
-    item!(:report, "Triage PM: filed bw-5t1 for 429 retries", %{})
+
+    item!(:report, "Triage PM: filed bw-5t1 for 429 retries", %{
+      "fact_ids" => [Ecto.UUID.generate()]
+    })
+
     Attention.refresh()
 
     # A navigate link ends the page it was tapped on, so each gets its own.
@@ -1806,6 +1812,33 @@ defmodule OnticWeb.HomeTest do
     assert has_element?(view, "#{object}-thumbs")
   end
 
+  @tag spec: "ontic.attention.report_note"
+  test "a report with no fact is a note with Got it, a place to go and Undo", %{conn: conn, s: s} do
+    mcpd!(fn -> [] end)
+    put_env(:home_answered_ms, 60_000)
+    made = item!(:report, "Triage PM created the agent Oak.", %{"agent_id" => s.pm.id})
+    start = item!(:report, "Ontic started 3 times.", %{"about" => "restart_storm"})
+    quota = item!(:report, "Out of quota.", %{"about" => "quota"})
+    view = home(conn)
+    refute has_element?(view, "#waiting-row-item-#{quota.id}")
+
+    for id <- [made.id, start.id],
+        not has_element?(view, "#object-item-#{id}"),
+        do: open_row(view, "item-" <> id)
+
+    object = "#object-item-" <> start.id
+    assert has_element?(view, object <> "-open[href='/instances']", "Open Instances")
+    assert has_element?(view, object <> "-runs", "Ontic runs")
+
+    object = "#object-item-" <> made.id
+    refute has_element?(view, object <> "-thumbs")
+    assert has_element?(view, object <> "-open[href='/agents/#{s.pm.slug}']", "Open agent")
+    view |> element(object <> "-settle", "Got it") |> render_click()
+    assert Pending.get(made.id).status == :settled
+    view |> element("#waiting-row-item-#{made.id}-answered-undo") |> render_click()
+    assert Pending.get(made.id).status == :open
+  end
+
   @tag spec: "ontic.attention.answered_stays"
   test "an answered card keeps its place with Undo, and a denied call with none", %{
     conn: conn,
@@ -1813,7 +1846,10 @@ defmodule OnticWeb.HomeTest do
   } do
     mcpd!(fn -> [] end)
     put_env(:home_answered_ms, 60_000)
-    [first, second, third] = for n <- 1..3, do: item!(:report, "Report #{n}", %{}).id
+
+    [first, second, third] =
+      for n <- 1..3, do: item!(:report, "Report #{n}", %{"fact_ids" => [Ecto.UUID.generate()]}).id
+
     view = home(conn)
     assert [^first, ^second, ^third] = waiting_items(view)
 
@@ -1862,7 +1898,10 @@ defmodule OnticWeb.HomeTest do
     s: s
   } do
     mcpd!(fn -> [] end)
-    [first, second] = for n <- 1..2, do: item!(:report, "Report #{n}", %{}).id
+
+    [first, second] =
+      for n <- 1..2, do: item!(:report, "Report #{n}", %{"fact_ids" => [Ecto.UUID.generate()]}).id
+
     view = home(conn)
     held = &render_hook(element(view, "#waiting-hold"), "hold_still", %{"on" => &1})
     held.(true)

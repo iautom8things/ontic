@@ -183,7 +183,8 @@ defmodule OnticWeb.LinkedHomeButtonsTest do
     defp report!(summary, at) do
       {:ok, {_change, item}} =
         Ledger.transact({:system, :test}, summary, fn _change ->
-          item = Pending.open!({:system, :test}, %{kind: :report, summary: summary, refs: %{}})
+          refs = %{"fact_ids" => [Ecto.UUID.generate()]}
+          item = Pending.open!({:system, :test}, %{kind: :report, summary: summary, refs: refs})
 
           Repo.update_all(from(i in Pending.Item, where: i.id == ^item.id),
             set: [inserted_at: at]

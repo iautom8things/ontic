@@ -343,6 +343,13 @@ defmodule Ontic.Workers.TruthChecksTest do
 
     assert {:error, _} = Apply.submit(id, @patch, check)
     assert [_] = reports()
+
+    # The note stays while the rule stands, and goes once it is as the patch expected it.
+    Ontic.Pending.Over.settle(DateTime.utc_now())
+    assert [_] = reports()
+    {:ok, _} = Ontology.retract(:owner, Repo.get_by!(Ontology.Fact, ref: rule).id)
+    Ontic.Pending.Over.settle(DateTime.utc_now())
+    assert reports() == []
   end
 
   @tag spec: "ontic.workers.req.truth_checks"

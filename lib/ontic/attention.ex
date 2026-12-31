@@ -82,7 +82,6 @@ defmodule Ontic.Attention do
   @refresh_registry Ontic.Runtime.Registry
   @no_answer "It did not answer within 45 seconds."
   @actor :owner
-  @notes ~w(quota undelivered swarm restart_storm low_disk database_started)
 
   defstruct rows: [],
             flagged: [],
@@ -1183,9 +1182,12 @@ defmodule Ontic.Attention do
   end
 
   defp item_rows(items, who) do
-    items = Ontic.Handover.asked_here(items)
+    # The project's page says that its backfill waits for a quota.
+    items =
+      items |> Ontic.Handover.asked_here() |> Enum.reject(&(&1.refs["about"] == "quota"))
 
     titles = %{
+      places: places(items),
       conflicts: conflict_titles(items),
       kinds: proposal_labels(items, "kind_key", Kind),
       link_kinds: proposal_labels(items, "link_kind_key", LinkKind)
@@ -1207,13 +1209,16 @@ defmodule Ontic.Attention do
 
     fields =
       case kind do
-        # A quota notice, an undelivered answer, a restart storm or a full disk has nothing to
-        # approve, so it reads as a note.
-        :report when :erlang.map_get("about", item.refs) in @notes ->
-          %{group: :decide, kind: :note, action: :got_it}
-
         :report ->
-          %{group: :thumbs_up, kind: :report, action: :thumbs_up}
+          # One that lists no fact has nothing to approve, so it reads as a note.
+          if note_item?(item),
+            do: %{
+              group: :decide,
+              kind: :note,
+              action: :got_it,
+              data: %{item: item, place: titles.places[item.id]}
+            },
+            else: %{group: :thumbs_up, kind: :report, action: :thumbs_up}
 
         :digest ->
           %{group: :thumbs_up, kind: :digest, action: :thumbs_up}
@@ -1259,6 +1264,41 @@ defmodule Ontic.Attention do
 
     struct!(Row, Map.merge(base, fields))
   end
+
+  # Where a note's Open button goes, by item.
+  defp places(items) do
+    items = Enum.filter(items, &(&1.kind == :report))
+    agents = slugs(Agents.Agent, for(%{refs: %{"agent_id" => id}} <- items, do: id))
+    projects = slugs(Projects.Project, for(%{refs: %{"project_id" => id}} <- items, do: id))
+
+    for item <- items, place = place(item.refs, agents, projects), into: %{}, do: {item.id, place}
+  end
+
+  defp slugs(_schema, []), do: %{}
+
+  defp slugs(schema, ids),
+    do: Map.new(Repo.all(from r in schema, where: r.id in ^ids, select: {r.id, r.slug}))
+
+  defp place(%{"about" => about}, _agents, _projects)
+       when about in ["restart_storm", "database_started", "low_disk"],
+       do: %{label: "Open Instances", path: "/instances"}
+
+  defp place(%{"about" => "loop", "node_id" => id}, _agents, _projects),
+    do: %{label: "Open in Memory", path: "/memory?" <> URI.encode_query(subject: id)}
+
+  defp place(%{"harness" => _, "profile" => _, "domain" => _}, _agents, _projects),
+    do: %{label: "Open Domains", path: "/domains"}
+
+  defp place(%{"agent_id" => id}, agents, _projects) when is_map_key(agents, id),
+    do: %{label: "Open agent", path: "/agents/" <> agents[id]}
+
+  defp place(%{"project_id" => id}, _agents, projects) when is_map_key(projects, id),
+    do: %{label: "Open project", path: "/projects/" <> projects[id]}
+
+  defp place(%{"session_id" => "" <> _ = id}, _agents, _projects),
+    do: %{label: "Open thread", path: "/sessions/" <> id}
+
+  defp place(_refs, _agents, _projects), do: nil
 
   defp loop_threads(items) do
     ids =
@@ -2624,8 +2664,7 @@ defmodule Ontic.Attention do
   defp safe_ack_item?(%Item{kind: :report} = item), do: note_item?(item)
   defp safe_ack_item?(%Item{kind: kind}), do: kind in @batch_ack_item_kinds
 
-  defp note_item?(%Item{kind: :report, refs: refs}),
-    do: Map.get(refs || %{}, "about") in @notes
+  defp note_item?(%Item{kind: :report} = item), do: listed_facts(item) == []
 
   defp note_item?(_item), do: false
 

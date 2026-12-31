@@ -4372,7 +4372,14 @@ defmodule OnticWeb.ObjectComponents do
 
   def home_object(%{row: %Row{kind: :note}} = assigns) do
     item = assigns.row.data.item
-    assigns = assign(assigns, id: "object-" <> assigns.row.id, item: item)
+
+    assigns =
+      assign(assigns,
+        id: "object-" <> assigns.row.id,
+        item: item,
+        place: assigns.row.data[:place],
+        runs: runs_now(item.refs["about"])
+      )
 
     ~H"""
     <.object_card id={@id} data-kind={@row.kind}>
@@ -4383,6 +4390,7 @@ defmodule OnticWeb.ObjectComponents do
         <.lamp kind="quiet">Note</.lamp>
       </:lamp>
       <:body>
+        <p :if={@runs} id={@id <> "-runs"} class="text-meta text-graphite">{@runs}</p>
         <p
           :if={@item.kind == :unguarded_session and @item.refs["session_ended"] != true}
           id={@id <> "-ask-first"}
@@ -4423,12 +4431,12 @@ defmodule OnticWeb.ObjectComponents do
         Open thread
       </:actions>
       <:actions
-        :if={@item.refs["about"] in ["undelivered", "swarm"] and is_binary(@item.refs["session_id"])}
+        :if={@place}
         id={@id <> "-open"}
         intent={:tertiary}
-        navigate={~p"/sessions/#{@item.refs["session_id"]}"}
+        navigate={@place.path}
       >
-        Open thread
+        {@place.label}
       </:actions>
       <:actions
         :if={@item.kind != :thread_move}
@@ -5310,6 +5318,18 @@ defmodule OnticWeb.ObjectComponents do
 
   defp reset_line(%{reset_at: nil}), do: "gave no reset time."
   defp reset_line(session), do: "resets #{Stamp.at(session.reset_at)}."
+
+  # Whether Ontic runs well now, beside a note that it started again.
+  defp runs_now(about) when about in ["restart_storm", "database_started"] do
+    {up, _since_last} = :erlang.statistics(:wall_clock)
+    at = DateTime.add(DateTime.utc_now(), -up, :millisecond)
+
+    if up >= to_timeout(minute: 10),
+      do: "Ontic runs well now. Its last start was #{Stamp.at(at)}.",
+      else: "Ontic runs now. It started #{Stamp.at(at)}, so watch it for a while."
+  end
+
+  defp runs_now(_about), do: nil
 
   defp thumbs_line(0), do: "Thumbs up clears it. Its facts are already reviewed."
   defp thumbs_line(1), do: "Thumbs up clears it and confirms its one unreviewed fact."

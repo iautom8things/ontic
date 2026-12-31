@@ -2469,8 +2469,15 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp act("att_settle", %Row{data: %{item: item}}, _params, socket) do
     case Attention.settle(item.id) do
-      {:ok, _} -> settled(socket)
-      {:error, reason} -> put_flash(socket, :error, message(reason))
+      # The note of an agent can be taken back, as its Thumbs up can.
+      {:ok, %{kind: :report} = read} ->
+        socket |> settled() |> toast("Got it.", read.settled_change_id)
+
+      {:ok, _} ->
+        settled(socket)
+
+      {:error, reason} ->
+        put_flash(socket, :error, message(reason))
     end
   end
 

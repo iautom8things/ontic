@@ -159,6 +159,13 @@ defmodule Ontic.Ontology.TypedLinksTest do
       assert Enum.sort(item.refs["fact_refs"]) == Enum.sort([a_to_b.ref, moved.ref])
       assert item.summary =~ "Merging CP-11b into CP-11 made a loop of blocked by links"
       assert Fact.standing?(moved)
+
+      Pending.Over.settle(DateTime.utc_now())
+      assert Pending.get(item.id).status == :open
+
+      {:ok, _} = Ontology.retract(:owner, moved.id)
+      Pending.Over.settle(DateTime.utc_now())
+      assert Pending.get(item.id).status == :settled
     end
   end
 end
