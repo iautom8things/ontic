@@ -36,6 +36,7 @@ defmodule Ontic.Worktrees.Trash do
   @most_bytes 10 * 1024 * 1024 * 1024
   @least_free 0.2
   @keep_hours 12
+  @most_names 40
   @timeout to_timeout(second: 30)
   @remove_timeout to_timeout(minute: 2)
 
@@ -47,8 +48,8 @@ defmodule Ontic.Worktrees.Trash do
       entries
       |> Enum.reject(&(&1.locked? or in_use?(&1.path, busy)))
       |> Enum.sort_by(& &1.put_away_at, DateTime)
-      |> Enum.group_by(&Path.dirname(&1.path))
-      |> Enum.each(fn {folder, entries} -> empty_folder(folder, entries, now) end)
+      |> empty_entries(now)
+      |> log()
 
       if setting(:whole, false), do: drop_databases(entries)
     end
@@ -62,36 +63,74 @@ defmodule Ontic.Worktrees.Trash do
         do: Worktrees.drop_databases(repo)
   end
 
-  defp empty_folder(folder, entries, now) do
+  # The builds of every folder go before a whole worktree of any, since one disk can hold several.
+  defp empty_entries(entries, now) do
     limit = DateTime.add(now, -@keep_hours, :hour)
     whole? = setting(:whole, false)
 
     {old, young} =
       Enum.split_with(entries, &(whole? and DateTime.before?(&1.put_away_at, limit)))
 
-    aged = Enum.count(old, &remove/1)
+    aged = for entry <- old, gone <- went(entry, &remove/1), do: gone
+    folders = Enum.group_by(young, &Path.dirname(&1.path))
 
-    {builds, capped} =
-      if full?(folder) do
-        {Enum.count(young, &drop_builds/1), if(whole?, do: make_room(young, folder), else: 0)}
-      else
-        {0, 0}
-      end
+    builds =
+      for {folder, entries} <- folders,
+          full?(folder),
+          entry <- entries,
+          gone <- went(entry, &drop_builds/1),
+          do: gone
 
-    if aged + builds + capped > 0 do
+    capped = if whole?, do: Enum.flat_map(folders, &make_room/1), else: []
+
+    [
+      {"over #{@keep_hours} hours old", aged},
+      {"to make room", capped},
+      {"only the builds", builds}
+    ]
+  end
+
+  defp make_room({folder, entries}) do
+    Enum.reduce_while(entries, [], fn entry, gone ->
+      if full?(folder),
+        do: {:cont, gone ++ went(entry, &remove/1)},
+        else: {:halt, gone}
+    end)
+  end
+
+  # The name and the size of what `fun` deleted of the entry, or nothing.
+  defp went(entry, fun) do
+    before = kb(entry.path)
+    if fun.(entry), do: [{Path.basename(entry.path), before - kb(entry.path)}], else: []
+  end
+
+  # Nobody can look up afterwards which ones went, so the log names them.
+  defp log(groups) do
+    gone = for {why, entries} <- groups, {name, kb} <- entries, do: {why, name, kb}
+
+    if gone != [] do
+      {named, more} = Enum.split(gone, @most_names)
+      counts = for {why, [_ | _] = entries} <- groups, do: "#{length(entries)} #{why}"
+      names = Enum.map_join(named, ", ", fn {why, name, kb} -> "#{name} (#{why}, #{mb(kb)})" end)
+      all = gone |> Enum.map(&elem(&1, 2)) |> Enum.sum() |> mb()
+      rest = if more == [], do: "", else: ", and #{length(more)} more"
+
       Logger.info(
-        "emptied the worktree trash #{folder}: #{aged} over #{@keep_hours} hours old, " <>
-          "the builds of #{builds} and #{capped} more to make room"
+        "emptied the worktree trash, #{all}: #{Enum.join(counts, ", ")}: #{names}#{rest}"
       )
     end
   end
 
-  defp make_room(entries, folder) do
-    Enum.reduce_while(entries, 0, fn entry, count ->
-      if full?(folder),
-        do: {:cont, if(remove(entry), do: count + 1, else: count)},
-        else: {:halt, count}
-    end)
+  defp mb(kb), do: "#{round(kb / 1024)} MB"
+
+  defp kb(path) do
+    with true <- File.dir?(path),
+         {:ok, {out, _status}} <- Cmd.run_leaf("du", ["-sk", path], timeout: @remove_timeout),
+         {kb, _rest} <- Integer.parse(out) do
+      kb
+    else
+      _none -> 0
+    end
   end
 
   ## What is there
@@ -158,16 +197,7 @@ defmodule Ontic.Worktrees.Trash do
 
   defp full?(folder), do: too_big?(folder) or short?(folder)
 
-  defp too_big?(folder) do
-    case Cmd.run_leaf("du", ["-sk", folder], timeout: @remove_timeout) do
-      {:ok, {out, _status}} ->
-        most = setting(:most_bytes, @most_bytes)
-        match?({kb, _rest} when kb * 1024 > most, Integer.parse(out))
-
-      _failed ->
-        false
-    end
-  end
+  defp too_big?(folder), do: kb(folder) * 1024 > setting(:most_bytes, @most_bytes)
 
   defp short?(folder) do
     case [folder] |> Readings.df(@timeout) |> DiskWatch.parse() do

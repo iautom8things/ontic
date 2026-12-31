@@ -184,6 +184,60 @@ defmodule Ontic.Worktrees.TrashTest do
     assert File.dir?(home)
   end
 
+  test "the job empties the trash of a project's repo that the list misses, and each repo once",
+       %{repo: repo} do
+    listed = put_away!(repo, "listed", 13)
+
+    # The scan of the list goes through no symlink, so it holds nothing under this one.
+    root = Path.dirname(repo)
+    File.mkdir_p!(Path.join(root, "disk"))
+    File.ln_s!(Path.join(root, "disk"), Path.join(root, "link"))
+    git!(root, ~w(clone -q origin disk/other))
+    missed = put_away!(Path.join(root, "disk/other"), "missed", 13)
+
+    :ok =
+      Ontic.Repos.Catalog.put_for_test(%{
+        repo_key: "me/app",
+        display_name: "app",
+        domain: :personal,
+        path: repo
+      })
+
+    File.ln_s!(repo, Path.join(root, "app-link"))
+
+    for {slug, folder} <- [{"other", "link/other"}, {"same", "app-link"}, {"plain", "disk"}] do
+      attrs = %{name: slug, slug: slug, domain: :personal, workdir: Path.join(root, folder)}
+      {:ok, _project} = Ontic.Projects.create(:owner, attrs)
+    end
+
+    log = fake_wt!(%{"drop-databases" => "echo '[]'"})
+    send(self(), {:repos_catalog_updated, 1})
+    assert :ok = perform_job(WorktreeSweep, %{only: "trash"})
+    refute File.exists?(listed)
+    refute File.exists?(missed)
+    assert git_calls(log) == ["drop-databases --json", "drop-databases --json"]
+  end
+
+  test "one line in the log names what went and its size", %{repo: repo} do
+    Logger.put_module_level(Trash, :info)
+    on_exit(fn -> Logger.delete_module_level(Trash) end)
+    old = repo |> put_away!("old", 13) |> Path.basename()
+    young = repo |> put_away!("young", 2) |> Path.basename()
+    log = capture_log(fn -> assert :ok = Trash.empty([repo]) end)
+
+    assert log =~
+             ~r/emptied the worktree trash, \d+ MB: 1 over 12 hours old: #{old} \(.*, \d+ MB\)/
+
+    refute log =~ young
+
+    room(0, 0.0, false)
+    log = capture_log(fn -> assert :ok = Trash.empty([repo]) end)
+    assert log =~ "1 only the builds: #{young} (only the builds, "
+
+    # Nothing goes, so there is no line.
+    refute capture_log(fn -> assert :ok = Trash.empty([repo]) end) =~ "emptied"
+  end
+
   test "after whole worktrees went, wt drops their test databases, once in each repo", %{
     repo: repo
   } do

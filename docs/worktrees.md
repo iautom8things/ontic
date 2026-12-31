@@ -29,7 +29,7 @@ and if `undo` fails, it makes a new worktree on the branch. Ontic leaves folders
 in `~/.cache/wt/trash` out of a project's worktrees.
 
 With `wt`, Ontic puts away unused worktrees every day at 04:40 local time, in
-every repo it lists, including worktrees you made yourself. It skips one with
+every repo it lists and in the one of each project, including worktrees you made yourself. It skips one with
 changes, with a process or a live session inside, or used in the last 3 days.
 A worktree goes sooner, about 2 hours after its pull request merged, if it is still at
 the commit that merged, or at one the default branch has, and has no changed or untracked
@@ -42,7 +42,8 @@ a folder holds over 10 GB, or its disk has less than 20% free, the builds in it 
 Linux the oldest worktrees go after them, and one put away over 12 hours ago goes in
 any case. Ontic never empties one with changed or
 untracked files, with a commit that neither origin nor a merged pull request has, with
-a lock, or with a process inside. Files that git ignores there are gone.
+a lock, or with a process inside. Files that git ignores there are gone. Ontic's log names
+what went and how big it was.
 
 To keep a worktree for good, run
 `git worktree lock PATH`. Without `wt`, Ontic puts nothing away.
