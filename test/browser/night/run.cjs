@@ -127,6 +127,8 @@ function cable(port, target) {
 // What the checks share. `page` is one browser page, signed in.
 function hand(page, base) {
   const go = async to => {
+    // A sheet that closed on the phone still steps back in the history. That would end this load.
+    await page.waitForFunction(() => !history.state?.onticSheet, null, {timeout: 1000}).catch(() => {})
     await page.goto(base + to)
     await page.locator(".phx-connected").first().waitFor()
   }
@@ -2957,7 +2959,8 @@ const checks = [
     const review = page.locator("#inspector-ledger [id^=ledger-hold-answer-]")
     await review.first().waitFor()
     await shot("ledger")
-    await review.first().click()
+    // Both threads have the same PM, whose Ledger lists what the workers of either ask.
+    await (size === "desk" ? review.first() : review.last()).click()
     await sheet.getByRole("button", {name: "Deny"}).click()
     await sheet.waitFor({state: "detached"})
     await page.locator("#delegations-bar").waitFor({state: "detached"})
@@ -4488,7 +4491,8 @@ async function main() {
       try {
         note = await check.run({page, line, there: "http://localhost:" + ports.buildbox.web, laptop, buildbox, ask: command => laptop.ask(command), other: command => buildbox.ask(command), freeze: on => buildbox.child.kill(on ? "SIGSTOP" : "SIGCONT"), ...hand(page, check.cuttable ? "http://localhost:" + cut : base)})
       } catch (e) {
-        error = e.message.split("\n")[0]
+        const [first, ...rest] = e.message.split("\n")
+        error = [first, rest.find(line => line.includes("waiting for"))?.trim()].filter(Boolean).join(" ")
         await page.screenshot({path: path.join(proof, check.name.replace(/\W+/g, "-") + ".png")}).catch(() => {})
       }
       await context.close()
