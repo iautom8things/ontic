@@ -26,6 +26,7 @@ defmodule Ontic.Watches.Reconcile do
   @cut_jobs [
     inspect(WatchTick),
     "Ontic.Jobs.HelperDeliver",
+    "Ontic.Jobs.GuestAnswer",
     "Ontic.Jobs.WorkerNotify",
     "Ontic.Jobs.FlowAdvance",
     "Ontic.Jobs.SwarmWake",

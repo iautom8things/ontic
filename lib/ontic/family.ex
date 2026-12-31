@@ -14,13 +14,15 @@ defmodule Ontic.Family do
 
   Nothing else is touched. A stopped agent sends its parent no answer, because
   that would start the turn that was just stopped. The parent reads what was
-  stopped with its next prompt (`tell/3`). Agents on linked machines are not
-  in this record, so they run on.
+  stopped with its next prompt (`tell/3`). A helper on a linked machine counts too
+  (`Ontic.Helpers.Away`) and ends there. Other agents on linked machines are not in
+  this record, so they run on.
   """
   import Ecto.Query
 
   alias Ontic.{Context, Flows, Helpers, Repo, Runtime, Workers}
   alias Ontic.Flows.{Run, Step}
+  alias Ontic.Helpers.Away
   alias Ontic.Runtime.Inbox
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Sessions.{Session, Turn}
@@ -28,10 +30,11 @@ defmodule Ontic.Family do
   alias Ontic.Workers.Worker
 
   @type member :: %{
-          kind: :helper | :flow | :worker | :thread,
-          id: String.t(),
-          name: String.t(),
-          waits?: boolean()
+          required(:kind) => :helper | :away | :flow | :worker | :thread,
+          required(:id) => String.t(),
+          required(:name) => String.t(),
+          required(:waits?) => boolean(),
+          optional(atom()) => term()
         }
 
   @live [:starting, :running, :waiting]
@@ -96,6 +99,7 @@ defmodule Ontic.Family do
   end
 
   defp stop_member(%{kind: :helper, id: id}), do: Helpers.stop(id)
+  defp stop_member(%{kind: :away, id: id}), do: Away.stop(id)
   defp stop_member(%{kind: :flow, id: id}), do: Flows.cancel_run(id, Flows.owner_reason())
   defp stop_member(%{kind: :worker, id: ref}), do: Workers.stop(Workers.owner(), ref, quiet: true)
   defp stop_member(%{kind: :thread, session_id: id}), do: Runtime.stop_turn(id)
@@ -127,7 +131,7 @@ defmodule Ontic.Family do
         %{kind: :helper, id: s.id, name: helper_name(s), waits?: s.status == :starting}
       end
 
-    {members, Enum.map(helpers, & &1.id)}
+    {members ++ away(ids), Enum.map(helpers, & &1.id)}
   end
 
   defp started(:flow, ids) do
@@ -204,6 +208,20 @@ defmodule Ontic.Family do
       end
 
     {members, Enum.map(sessions, &elem(&1, 0))}
+  end
+
+  # Those it asked on other machines. `label` leaves out which.
+  defp away(ids) do
+    for row <- Away.open(ids) do
+      %{
+        kind: :away,
+        id: row.id,
+        name: Away.name(row),
+        label: row.label || "a helper",
+        domain: row.domain,
+        waits?: false
+      }
+    end
   end
 
   defp helper_name(session), do: session.title || Helpers.label(session)
@@ -293,6 +311,7 @@ defmodule Ontic.Family do
       )
 
     for(s <- helpers, untold?(s), do: "#{helper_name(s)} (#{Helpers.thread_url(s.id)})") ++
+      Enum.map(Away.stopped(id, since), &Away.name/1) ++
       Enum.map(flows, &~s(the flow "#{&1}")) ++ Enum.map(workers, &"the worker on #{&1}")
   end
 

@@ -71,7 +71,7 @@ defmodule Ontic.Helpers.Open do
   end
 
   defp away(ids),
-    do: for(row <- Away.open(ids), do: "#{row.label || "a helper"} on #{row.instance}")
+    do: ids |> Away.open() |> Enum.map(&Away.name/1)
 
   defp councils(ids) do
     Repo.all(

@@ -24,6 +24,7 @@ defmodule Ontic.Retention do
     delete(Watch, Watch.ended_before(DateTime.add(now, -60, :day)))
     delete(RemoteNotify, RemoteNotify.over_before(DateTime.add(now, -30, :day)))
     delete(Outbox, Outbox.own_wakes_before(DateTime.add(now, -30, :day)))
+    Outbox.forget_answers(DateTime.add(now, -7, :day))
     delete(Ask, Ask.over_before(DateTime.add(now, -30, :day)))
     Refused.forget_old(now)
   end

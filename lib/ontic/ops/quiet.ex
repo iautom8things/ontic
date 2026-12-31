@@ -55,6 +55,7 @@ defmodule Ontic.Ops.Quiet do
     "Ontic.Jobs.PrWatchPoll",
     "Ontic.Jobs.WorkerNotify",
     "Ontic.Jobs.HelperDeliver",
+    "Ontic.Jobs.GuestAnswer",
     "Ontic.Jobs.CommandTick",
     "Ontic.Jobs.CommandTell",
     "Ontic.Holds.Notify"

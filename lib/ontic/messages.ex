@@ -51,6 +51,7 @@ defmodule Ontic.Messages do
   alias Ontic.Agents.Rest
   alias Ontic.Domains.{Crossing, ProfileDomain}
   alias Ontic.Fleet.{Outbox, Served}
+  alias Ontic.Helpers.Away
   alias Ontic.Holds.Hold
   alias Ontic.Messages.{Chief, Files, OneDomain, Relay, ToOperator}
   alias Ontic.Projects.{Lead, Project, Shared}
@@ -732,6 +733,9 @@ defmodule Ontic.Messages do
 
               answer =
                 cond do
+                  stopped = Away.take(instance, message_id, :new, text, from) ->
+                    stopped
+
                   chat = closed_chief(instance, domain, to) ->
                     chief? = message[:by_chief] == true
                     receive_for_chief(from, sender, chief?, chat, text, message_id, files?)
@@ -747,9 +751,14 @@ defmodule Ontic.Messages do
                       receive_new(from, domain, to, text, message_id, land, files?)
                 end
 
+              # The answer of a helper follows its conversation, as one here does.
+              answer =
+                with {:error, _why} <- answer,
+                     do: Away.take(instance, message_id, :refused, text, from) || answer
+
               if done?(answer) do
                 Files.landed(instance, message_id)
-                Ontic.Helpers.Away.heard(instance, message_id)
+                Away.heard(instance, message_id)
               end
 
               answer

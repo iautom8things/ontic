@@ -12,9 +12,14 @@ defmodule Ontic.Helpers.Guest do
 
   import Ecto.Query, only: [from: 2]
 
+  require Logger
+
   alias Ontic.{Domains, Helpers, Instances, Messages, Projects, Repo}
+  alias Ontic.Fleet.Outbox
   alias Ontic.Helpers.Away
+  alias Ontic.Jobs.GuestAnswer
   alias Ontic.Projects.Project
+  alias Ontic.Runtime.Recovery
   alias Ontic.Sessions.Session
 
   schema "guest_helpers" do
@@ -123,36 +128,97 @@ defmodule Ontic.Helpers.Guest do
     Repo.exists?(from g in __MODULE__, where: g.id in ^line)
   end
 
-  @doc "Sends `text`, how helper `id` ended, to the agent that asked. Once, whoever calls."
+  @doc """
+  Sends `text`, how helper `id` ended, to the agent that asked. Once, whoever calls. When it
+  cannot leave now, `Ontic.Jobs.GuestAnswer` tries again.
+  """
   @spec tell(String.t(), String.t()) :: :ok
   def tell(id, text) do
-    with %__MODULE__{told_at: nil} = guest <- Repo.get(__MODULE__, id) do
-      session = Repo.get!(Session, id)
-
-      sent =
-        Messages.answer_asker(
-          session,
-          guest.instance,
-          guest.asker_session_id,
-          text,
-          Away.message_id(guest.request)
-        )
-
-      case sent do
-        {:ok, _queued} ->
-          Repo.update_all(from(g in __MODULE__, where: g.id == ^id),
-            set: [told_at: DateTime.utc_now()]
-          )
-
-        # The link is off or gone. The answer stays in this thread.
-        {:error, why} ->
-          require Logger
-          Logger.warning("The answer of helper #{id} did not go out: #{why}")
+    if owed?(id) do
+      with {:error, why} <- send_answer(id, text) do
+        Logger.warning("The answer of helper #{id} waits to go out: #{why}")
+        GuestAnswer.enqueue(id, text)
       end
+
+      Repo.update_all(from(g in __MODULE__, where: g.id == ^id),
+        set: [told_at: DateTime.utc_now()]
+      )
     end
 
     :ok
   end
+
+  @doc "Puts `text` on its way to the agent that asked helper `id`, or says why it cannot leave."
+  @spec send_answer(String.t(), String.t()) :: :ok | {:error, String.t()}
+  def send_answer(id, text) do
+    guest = Repo.get!(__MODULE__, id)
+
+    with {:ok, _queued} <-
+           Messages.answer_asker(
+             Repo.get!(Session, id),
+             guest.instance,
+             guest.asker_session_id,
+             text,
+             Away.message_id(guest.request)
+           ),
+         do: :ok
+  end
+
+  @doc """
+  Whether the message `message_id` of session `id` is the answer of a helper that another machine
+  asked. When it does not arrive, that machine finds out by itself (`how/2`): the helper has ended.
+  """
+  @spec answer?(String.t() | nil, String.t()) :: boolean()
+  def answer?(id, "msg-helper-" <> _request) when is_binary(id), do: asked?(id)
+  def answer?(_id, _message_id), do: false
+
+  @doc """
+  How the helpers of the calls `requests` in `domain` are, for the machine that asked them
+  (`Ontic.Helpers.Away.look_after/1`): each `runs`, or is `over` with the `text` that says how it
+  ended. An answer that is on its way counts as running. A call that is not in the list started
+  nothing here.
+  """
+  @spec how([String.t()], :work | :personal) :: [map()]
+  def how(requests, domain) do
+    ids = for id <- requests, {:ok, id} <- [Ontic.UUID.cast_text(id)], do: id
+
+    rows =
+      from g in __MODULE__,
+        join: s in Session,
+        on: s.id == g.id,
+        where: g.request in ^ids and g.domain == ^domain,
+        select: {g, s}
+
+    for {guest, session} <- Repo.all(rows) do
+      %{
+        request: guest.request,
+        session_id: session.id,
+        helper: Helpers.label(session),
+        title: session.title,
+        harness: session.harness,
+        profile: session.profile
+      }
+      |> Map.merge(state(guest, session))
+    end
+  end
+
+  defp state(guest, session) do
+    sent = Outbox.get(guest.instance, Away.message_id(guest.request))
+
+    # What was sent and did not arrive, else what its record says.
+    ended =
+      if not on_its_way?(guest, sent), do: (sent && sent.body) || Helpers.guest_end(session)
+
+    if ended, do: %{state: "over", text: ended}, else: %{state: "runs"}
+  end
+
+  defp on_its_way?(_guest, %{status: status}), do: status == :queued
+
+  defp on_its_way?(%{told_at: nil, id: id}, nil),
+    do: Helpers.answering?(id) or Recovery.running?()
+
+  # The link was off when it ended, and it goes out once that is on again.
+  defp on_its_way?(%{id: id}, nil), do: GuestAnswer.waits?(id)
 
   @doc "Ends the helper of `args` for the machine that asked it with the call it names."
   @spec settle(Ontic.Ledger.actor(), map()) :: {:ok, map()} | {:error, String.t()}

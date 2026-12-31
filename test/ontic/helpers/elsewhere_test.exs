@@ -10,9 +10,10 @@ defmodule Ontic.Helpers.ElsewhereTest do
   @moduletag :runtime
   @moduletag spec: "ontic.helpers.elsewhere"
 
-  alias Ontic.{Domains, FakeHarness, FleetStub, Helpers, Instances, Repo, Runtime, Tools}
+  alias Ontic.{Domains, FakeHarness, Family, FleetStub, Helpers, Instances, Repo, Runtime, Tools}
   alias Ontic.Fleet.Outbox
   alias Ontic.Helpers.{Away, Guest, Open}
+  alias Ontic.Jobs.GuestAnswer
   alias Ontic.Sessions.Session
 
   setup do
@@ -60,8 +61,11 @@ defmodule Ontic.Helpers.ElsewhereTest do
     end)
     |> put_req_header("x-ontic-peer", "annex")
     |> put_req_header("content-type", "application/json")
-    |> dispatch(OnticWeb.AgentEndpoint, :post, conn.request_path, body)
+    |> dispatch(OnticWeb.AgentEndpoint, conn.method, path(conn), body)
   end
+
+  defp path(%{query_string: ""} = conn), do: conn.request_path
+  defp path(conn), do: conn.request_path <> "?" <> conn.query_string
 
   defp call(id, tool, args),
     do: Tools.call(Ontic.ToolsHelpers.ctx(Repo.get!(Session, id)), tool, args)
@@ -79,6 +83,14 @@ defmodule Ontic.Helpers.ElsewhereTest do
     assert eventually(fn -> not Guest.owed?(id) end)
     _ = Outbox.push("annex")
   end
+
+  # What the session `id` holds open for helpers on other machines.
+  defp work(id),
+    do:
+      for("away:" <> _ = key <- Map.keys(:sys.get_state(Runtime.whereis(id)).core.work), do: key)
+
+  defp jobs(worker), do: Repo.all(from j in Oban.Job, where: j.worker == ^worker)
+  defp later(hours), do: DateTime.add(DateTime.utc_now(), hours, :hour)
 
   defp helpers, do: Repo.all(from s in Session, where: s.kind == :helper)
 
@@ -174,10 +186,8 @@ defmodule Ontic.Helpers.ElsewhereTest do
     assert Open.list(child) == []
   end
 
-  test "a helper here goes on after a day without the answer, and a late one still comes", %{
-    seeded: s,
-    log: log
-  } do
+  test "a helper that runs is waited for as long as it does, and one whose machine is silent is not",
+       %{seeded: s, log: log} do
     put_env(Open, every: 50, tell_after: to_timeout(minute: 30))
     pm = start!(s.pm)
     brief = "!approval Bash\n!reply I asked one."
@@ -192,27 +202,156 @@ defmodule Ontic.Helpers.ElsewhereTest do
     assert heard(log, pm, "Claude Opus answered:") == []
     assert [_waits] = Open.list(child)
 
-    :ok = Away.give_up()
+    # Its machine says that it runs, two days after the call too.
+    Repo.update_all(Away, set: [inserted_at: later(-48), updated_at: later(-48)])
+    :ok = Away.look_after()
     assert [_waits] = Open.list(child)
 
-    tomorrow = DateTime.add(DateTime.utc_now(), 25, :hour)
-    :ok = Away.give_up(tomorrow)
-    :ok = Away.give_up(tomorrow)
+    Req.Test.stub(Ontic.Req, &send_resp(&1, 502, ""))
+    :ok = Away.look_after(later(1))
+    assert [_waits] = Open.list(child)
+    :ok = Away.look_after(later(3))
+    :ok = Away.look_after(later(3))
     assert Open.list(child) == []
-    assert eventually(fn -> heard(log, child, "No answer came from") != [] end)
-    assert [notice] = heard(log, child, "No answer came from")
-    assert notice =~ "Claude Opus on annex within 24 hours"
+    assert eventually(fn -> heard(log, child, "said nothing of") != [] end)
+    assert [notice] = heard(log, child, "said nothing of")
+    assert notice =~ "annex said nothing of Claude Opus for 2 hours"
     assert notice =~ "Its thread is /instances/annex/sessions/#{id}."
 
     # The one that waited for it answers its own parent now.
     assert eventually(fn -> heard(log, pm, "Claude Opus answered:") != [] end)
 
+    Req.Test.stub(Ontic.Req, &answered/1)
     Repo.update_all(Away, set: [parent_session_id: pm])
     Repo.update_all(Guest, set: [asker_session_id: pm])
     :ok = Guest.tell(id, "Late, but here.")
     _ = Outbox.push("annex")
     assert eventually(fn -> heard(log, pm, "Late, but here.") != [] end)
     assert [%{status: :over}] = Repo.all(Away)
+  end
+
+  test "an answer that cannot leave is sent again, and one that did not arrive is fetched once",
+       %{
+         seeded: s,
+         log: log
+       } do
+    pm = start!(s.pm)
+
+    {:ok, %{"session_id" => id}} =
+      ask(pm, %{"brief" => "!approval Bash\n!reply The claims hold."})
+
+    assert eventually(fn -> match?(%{status: :waiting}, Runtime.info(id)) end)
+
+    # The link is off when it ends.
+    link!(%{enabled: false})
+    :ok = Runtime.answer_waiting(id, "req-1", :allow)
+    assert eventually(fn -> not Guest.owed?(id) end)
+    assert [%{args: %{"helper_id" => ^id} = args}] = jobs("Ontic.Jobs.GuestAnswer")
+    assert Outbox.get("annex", Away.message_id(Repo.get!(Guest, id).request)) == nil
+
+    link!(%{})
+    job = %Oban.Job{args: args, attempt: 1, max_attempts: 10, inserted_at: DateTime.utc_now()}
+    assert :ok = GuestAnswer.perform(job)
+
+    assert %{status: :queued} =
+             row = Outbox.get("annex", Away.message_id(Repo.get!(Guest, id).request))
+
+    # On its way still counts as running. Then it fails: the ended helper hears nothing of it.
+    :ok = Away.look_after()
+    assert [_waits] = Away.open([pm])
+    assert [_open] = work(pm)
+    :ok = Outbox.failed!(row, "It broke.", notify: true)
+    assert jobs("Ontic.Holds.Notify") == []
+
+    :ok = Away.look_after()
+    :ok = Away.look_after()
+    assert eventually(fn -> heard(log, pm, "answered:\n\nThe claims hold.") != [] end)
+    assert [_once] = heard(log, pm, "The claims hold.")
+    assert Away.open([pm]) == []
+    assert work(pm) == []
+    refute Enum.any?(said(log, id), &(&1 =~ "could not be delivered"))
+  end
+
+  test "an answer goes on to the next session of a conversation that ended meanwhile", %{
+    seeded: s,
+    log: log
+  } do
+    pm = start!(s.pm)
+
+    {:ok, %{"session_id" => id}} =
+      ask(pm, %{"brief" => "!approval Bash\n!reply The claims hold."})
+
+    assert eventually(fn -> match?(%{status: :waiting}, Runtime.info(id)) end)
+    :ok = Runtime.end_session(pm)
+    :ok = Runtime.answer_waiting(id, "req-1", :allow)
+    fetched!(id)
+
+    assert eventually(fn -> Runtime.lookup({:chat, s.pm.id}) not in [nil, pm] end)
+    next = Runtime.lookup({:chat, s.pm.id})
+    assert eventually(fn -> heard(log, next, "The claims hold.") != [] end)
+    assert [%{status: :over}] = Repo.all(Away)
+  end
+
+  test "one that is not there holds nobody up", %{seeded: s, log: log} do
+    pm = start!(s.pm)
+    {:ok, %{"session_id" => id}} = ask(pm, %{"brief" => "!hang"})
+    Repo.delete_all(Guest)
+    :ok = Away.look_after()
+    assert eventually(fn -> heard(log, pm, "is not on annex any more") != [] end)
+    assert Away.open([pm]) == []
+    _ = Runtime.end_session(id)
+
+    # Ontic stopped before the call left. A call can take a while, so a new one is left alone.
+    row = %Away{instance: "annex", parent_session_id: pm, domain: :work, status: :running}
+    Repo.insert!(%{row | id: Ecto.UUID.generate()})
+    :ok = Away.look_after()
+    assert [_new] = Away.open([pm])
+    :ok = Away.look_after(DateTime.add(DateTime.utc_now(), 11, :minute))
+    assert Away.open([pm]) == []
+    assert eventually(fn -> heard(log, pm, "was not started there") != [] end)
+  end
+
+  test "a helper there takes a place among those of the session that asks", %{seeded: s} do
+    {:ok, _} = Ontic.Settings.put_limits(:owner, %{"helper_max" => 1}, 0)
+    pm = start!(s.pm)
+    {:ok, %{"session_id" => id}} = ask(pm, %{"brief" => "!hang"})
+    assert [_open] = work(pm)
+
+    for instance <- ["annex", nil] do
+      assert {:error, "A session can run at most 1 helpers." <> _} =
+               ask(pm, %{"instance" => instance})
+    end
+
+    assert [%{id: ^id}] = helpers()
+  end
+
+  test "Stop ends it there too, and its last word wakes nobody", %{seeded: s, log: log} do
+    pm = start!(s.pm)
+    {:ok, %{"session_id" => id}} = ask(pm, %{"brief" => "!hang"})
+    since = DateTime.add(DateTime.utc_now(), -1, :minute)
+    assert [%{kind: :away, name: "Claude Opus on annex"}] = Family.below(pm, only: :helper)
+
+    # Its machine is away, so it is ended there later.
+    Req.Test.stub(Ontic.Req, &send_resp(&1, 502, ""))
+    assert {1, []} = Family.stop(pm)
+    assert Away.open([pm]) == []
+    assert work(pm) == []
+    assert [%{status: :stopped, ended_at: nil}] = Away.stopped(pm, since)
+    :ok = Away.look_after()
+    assert Repo.get!(Session, id).status != :ended
+    assert Away.any?()
+
+    Req.Test.stub(Ontic.Req, &answered/1)
+    :ok = Away.look_after()
+    assert Repo.get!(Session, id).status == :ended
+    fetched!(id)
+    refute Away.any?()
+
+    assert %{status: :delivered} =
+             Outbox.get("annex", Away.message_id(Repo.get!(Guest, id).request))
+
+    assert heard(log, pm, "ended without an answer") == []
+    assert [%{status: :stopped, ended_at: %DateTime{}}] = Repo.all(Away)
   end
 
   test "only the conversation that asked it ends it there, and hears that it ended", %{
@@ -230,6 +369,8 @@ defmodule Ontic.Helpers.ElsewhereTest do
 
     assert {:ok, _} = call(pm, "helpers.settle", %{"session_id" => id})
     assert %{status: :ended, end_reason: :finished} = Repo.get!(Session, id)
+    assert Away.open([pm]) == []
+    assert work(pm) == []
     fetched!(id)
     assert eventually(fn -> heard(log, pm, "ended without an answer") != [] end)
     assert Away.open([pm]) == []

@@ -878,6 +878,7 @@ defmodule OnticWeb.Peer.Scope do
   @spec member?(domain() | nil, Ontic.Family.member()) :: boolean()
   def member?(nil, _member), do: true
   def member?(only, %{kind: :helper, id: id}), do: session?(only, id)
+  def member?(only, %{kind: :away, domain: domain}), do: domain == only
 
   def member?(only, %{kind: kind, id: id}) when kind in [:worker, :thread],
     do: target_domain(kind, id) == only

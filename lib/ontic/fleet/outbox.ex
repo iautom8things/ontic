@@ -5,7 +5,8 @@ defmodule Ontic.Fleet.Outbox do
   row is `queued` until the other machine answers, then `delivered`,
   `failed` with the reason, or `expired` 24 hours after it was sent. Its
   body and its list of files are cleared on delivery, failure and expiry, so the
-  table never keeps a copy of a message the other machine has.
+  table never keeps a copy of a message the other machine has. Only the answer of a helper that
+  did not arrive stays for a week, for the machine that asked it.
 
   By default, at most 100 messages wait for one machine, and a body holds at most
   64 KiB. A queued row with no `next_attempt_at` is parked: it waits for
@@ -24,12 +25,13 @@ defmodule Ontic.Fleet.Outbox do
   use Ontic, :schema
 
   import Ecto.Query, only: [from: 2]
-  import Ontic.Repo.Dialect, only: [contains: 2, json_text: 2]
+  import Ontic.Repo.Dialect, only: [contains: 2, json_text: 2, starts_with: 2]
 
   require Logger
 
   alias Ontic.{Messages, Repo}
   alias Ontic.Fleet.{AgentRpc, Answer, Served}
+  alias Ontic.Helpers.Guest
   alias Ontic.Holds.Notify
   alias Ontic.Jobs.PeerOutboxDrain
   alias Ontic.Messages.{Chief, Files, OneDomain, Relay, ToOperator}
@@ -305,14 +307,43 @@ defmodule Ontic.Fleet.Outbox do
     {count, expired_rows} =
       Repo.update_all(
         from(o in __MODULE__, where: o.status == :queued and o.expires_at <= ^now, select: o),
-        set: [status: :expired, body: nil, files: nil, updated_at: now]
+        set: [status: :expired, files: nil, updated_at: now]
       )
+
+    clear(expired_rows)
 
     if Keyword.get(opts, :notify, false) do
       Enum.each(expired_rows, &notify_sender_failure(&1, :expired, nil))
     end
 
     count
+  end
+
+  # The answer of a helper that did not arrive is still wanted (`Ontic.Helpers.Guest.how/2`).
+  defp clear([]), do: :ok
+
+  defp clear(rows) do
+    ids = Enum.map(rows, & &1.id)
+
+    Repo.update_all(
+      from(o in __MODULE__, where: o.id in ^ids and not starts_with(o.message_id, "msg-helper-")),
+      set: [body: nil]
+    )
+
+    :ok
+  end
+
+  @doc "Clears the answers of helpers that did not arrive before `time`."
+  @spec forget_answers(DateTime.t()) :: :ok
+  def forget_answers(time) do
+    Repo.update_all(
+      from(o in __MODULE__,
+        where: o.status in [:failed, :expired] and not is_nil(o.body) and o.updated_at < ^time
+      ),
+      set: [body: nil]
+    )
+
+    :ok
   end
 
   # A wake of Ontic's own waits a week, unless the link is gone. What it says is old by then.
@@ -429,9 +460,11 @@ defmodule Ontic.Fleet.Outbox do
 
     case Repo.update_all(
            from(o in __MODULE__, where: o.id == ^id and o.status == :queued, select: o),
-           set: [status: :failed, body: nil, files: nil, last_error: why, updated_at: now]
+           set: [status: :failed, files: nil, last_error: why, updated_at: now]
          ) do
       {1, [failed_row]} ->
+        clear([failed_row])
+
         case Keyword.get(opts, :notify, false) do
           false -> :ok
           true -> unless denied?(why), do: notify_sender_failure(failed_row, :failed, why)
@@ -461,6 +494,15 @@ defmodule Ontic.Fleet.Outbox do
 
   defp notify_sender_failure(%__MODULE__{sender_session_id: sid} = row, kind, why)
        when is_binary(sid) do
+    # Its helper has ended, and the machine that asked it finds out by itself.
+    if Guest.answer?(sid, row.message_id),
+      do: Logger.warning("The answer of helper #{sid} did not arrive: #{inspect(why || kind)}"),
+      else: tell_sender(row, kind, why)
+  end
+
+  defp notify_sender_failure(_row, _kind, _why), do: :ok
+
+  defp tell_sender(%__MODULE__{sender_session_id: sid} = row, kind, why) do
     target = row.target_name || row.target_ref
 
     text =
@@ -478,8 +520,6 @@ defmodule Ontic.Fleet.Outbox do
 
     Notify.deliver_or_enqueue(sid, text, "peer.outbox", "outbox-#{kind}:#{row.id}")
   end
-
-  defp notify_sender_failure(_row, _kind, _why), do: :ok
 
   @doc "Tries a queued row again later: 30 s, then doubling up to 10 minutes."
   @spec retry!(t(), String.t()) :: :ok

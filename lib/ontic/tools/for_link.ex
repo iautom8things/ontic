@@ -26,6 +26,7 @@ defmodule Ontic.Tools.ForLink do
   }
 
   alias Ontic.Agents.{Agent, Version}
+  alias Ontic.Helpers.Guest
   alias Ontic.HostCatalog.Mcp
   alias Ontic.Memory.Linked
   alias Ontic.Ontology.Fact
@@ -43,6 +44,9 @@ defmodule Ontic.Tools.ForLink do
              status.machine logs.files logs.read
              status.since shared.list)
 
+  # What this Ontic itself asks for the helpers that its agents have here. No agent calls it.
+  @own ~w(helpers.asked)
+
   # A query carries them as words.
   @flags ~w(all include_unopened_repos)
 
@@ -50,13 +54,13 @@ defmodule Ontic.Tools.ForLink do
   @recall_max 30
   @question_max 2_000
 
-  @doc "The tools that read here for an agent on another machine."
+  @doc "The tools that read here for an agent on another machine, and what its Ontic itself asks."
   @spec tools() :: [String.t()]
-  def tools, do: @tools
+  def tools, do: @tools ++ @own
 
   @doc "What `tool` answers here at `now`. The values of `args` can be the strings of a query."
   @spec read(String.t(), map(), DateTime.t(), keyword()) :: {:ok, map()} | {:error, String.t()}
-  def read(tool, args, %DateTime{} = now, opts) when tool in @tools,
+  def read(tool, args, %DateTime{} = now, opts) when tool in @tools or tool in @own,
     do: answer(tool, Map.new(args, &flag/1), Map.put(seen(opts), :now, now))
 
   @doc "What a caller sees here: `:work_only` for one with the key for work, and the `:link`."
@@ -78,6 +82,11 @@ defmodule Ontic.Tools.ForLink do
       opened: Shared.with_link(link),
       marks: link && Domains.snapshot(nil)
     }
+  end
+
+  defp answer("helpers.asked", args, %{scope: {:agent, domain}}) do
+    requests = String.split(args["requests"] || "", ",", trim: true)
+    {:ok, %{helpers: Guest.how(requests, domain)}}
   end
 
   defp answer("projects.list", args, seen) do
