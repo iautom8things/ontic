@@ -8,6 +8,7 @@ defmodule Ontic.Tools.Bw do
 
   import Ontic.Tools.Schema
   alias Ontic.Tools.Context
+  alias Ontic.Tools.Status.Elsewhere
 
   alias Ontic.{Bw, Projects}
   alias Ontic.Projects.BoardLinks
@@ -22,8 +23,9 @@ defmodule Ontic.Tools.Bw do
     [
       tool(
         "bw.list",
-        "List tickets on a board, open and in progress by default, 10 by default and up to 50 per call. Use bw.show for the full ticket. Without a board, lists the configured boards.",
+        "List tickets on a board, open and in progress by default, 10 by default and up to 50 per call. Use bw.show for the full ticket. Without a board, lists the configured boards. Name instance for the boards on another of #{Ontic.Identity.display_name()}'s machines, and pass a board as that list names it.",
         %{
+          "instance" => Elsewhere.instance(),
           "board" => @board,
           "status" => str("Only this status: open, in_progress, closed or deferred."),
           "label" =>
@@ -35,8 +37,8 @@ defmodule Ontic.Tools.Bw do
       ),
       tool(
         "bw.show",
-        "One ticket with its description, labels, dependencies and comments, and its link.",
-        %{"board" => @board, "id" => @id},
+        "One ticket with its description, labels, dependencies and comments, and its link. With instance and no board it finds the board there that has the ticket.",
+        %{"instance" => Elsewhere.instance(), "board" => @board, "id" => @id},
         ["id"]
       ),
       tool(
@@ -123,8 +125,13 @@ defmodule Ontic.Tools.Bw do
       ),
       tool(
         "bw.history",
-        "Read a ticket's change history.",
-        %{"board" => @board, "id" => @id, "limit" => int("Maximum number of entries.")},
+        "Read a ticket's change history. instance and board as in bw.show.",
+        %{
+          "instance" => Elsewhere.instance(),
+          "board" => @board,
+          "id" => @id,
+          "limit" => int("Maximum number of entries.")
+        },
         ["id"]
       )
     ]
@@ -132,33 +139,24 @@ defmodule Ontic.Tools.Bw do
 
   @impl Ontic.Tools
   def call("bw.list", args, ctx) do
-    case optional(args, "board") do
-      nil ->
-        {:ok, %{boards: Bw.boards(Context.read_scope(ctx))}}
+    Elsewhere.read("bw.list", args, ctx, "boards", fn ->
+      case optional(args, "board") do
+        nil ->
+          {:ok, %{boards: Bw.boards(Context.read_scope(ctx))}}
 
-      board ->
-        limit = integer(args, "limit")
-        all = args["all"] == true
-
-        filters = %{
-          status: optional(args, "status"),
-          label: optional(args, "label"),
-          grep: optional(args, "grep"),
-          limit: limit,
-          all: all,
-          scope: Context.read_scope(ctx)
-        }
-
-        cap = if is_integer(limit) and limit > 0, do: min(limit, 50), else: 50
-
-        Bw.list_summary(ctx.actor, board, filters, cap)
-        |> answer(ctx, &Function.identity/1)
-    end
+        board ->
+          ctx.actor
+          |> page(board, args, Context.read_scope(ctx))
+          |> answer(ctx, &Function.identity/1)
+      end
+    end)
   end
 
   def call("bw.show", args, ctx) do
-    Bw.show(ctx.actor, board(args, ctx), args["id"], scope: Context.read_scope(ctx))
-    |> answer(ctx, &%{ticket: &1})
+    Elsewhere.read("bw.show", args, ctx, "tickets", fn ->
+      Bw.show(ctx.actor, board(args, ctx), args["id"], scope: Context.read_scope(ctx))
+      |> answer(ctx, &%{ticket: &1})
+    end)
   end
 
   def call("bw.create", args, ctx) do
@@ -259,11 +257,31 @@ defmodule Ontic.Tools.Bw do
   end
 
   def call("bw.history", args, ctx) do
-    Bw.history(ctx.actor, board(args, ctx), args["id"],
-      scope: Context.read_scope(ctx),
-      limit: integer(args, "limit")
-    )
-    |> answer(ctx, &%{history: &1})
+    Elsewhere.read("bw.history", args, ctx, "tickets", fn ->
+      Bw.history(ctx.actor, board(args, ctx), args["id"],
+        scope: Context.read_scope(ctx),
+        limit: integer(args, "limit")
+      )
+      |> answer(ctx, &%{history: &1})
+    end)
+  end
+
+  @doc "The tickets of `board` that the `args` of `bw.list` ask for."
+  @spec page(Ontic.Ledger.actor(), Path.t(), map(), term()) :: {:ok, map()} | {:error, term()}
+  def page(actor, board, args, scope) do
+    limit = integer(args, "limit")
+
+    filters = %{
+      status: optional(args, "status"),
+      label: optional(args, "label"),
+      grep: optional(args, "grep"),
+      limit: limit,
+      all: args["all"] == true,
+      scope: scope
+    }
+
+    cap = if is_integer(limit) and limit > 0, do: min(limit, 50), else: 50
+    Bw.list_summary(actor, board, filters, cap)
   end
 
   # Without a board, the one of the session's project that has the ticket, else its first.

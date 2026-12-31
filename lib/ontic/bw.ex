@@ -826,6 +826,12 @@ defmodule Ontic.Bw do
     )
   end
 
+  @doc "Whether a failed show/4 says that the board has no such ticket, and not that it could not be read."
+  def no_ticket?(reason),
+    do:
+      is_binary(reason) and
+        String.starts_with?(reason, "bw show failed (exit 1): error: no issue found matching ")
+
   defp read_ticket(board, id), do: json(board, ["show", id, "--json"])
 
   defp run(board, args), do: impl().run(["-C", board | args])
