@@ -3642,11 +3642,12 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
     & > a[data-thread-row] {
       padding-inline-end: var(--row-end);
       column-gap: var(--o-sp-1_5);
-      --sky-gap: var(--o-sp-1_5);
-      --sky-slot: var(--o-sp-9);
 
       & > [data-delegated] { margin-inline-end: 0; }
       & > [data-tone=turn] { margin-inline-end: var(--o-sp-1_5); }
+
+      /* The columns of its grid that a row leaves empty take no gap. */
+      &[data-sky] { --sky-gap: var(--o-sp-1_5); column-gap: 0; }
     }
   }
 }
@@ -3682,39 +3683,75 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
    large text draws them, where the token would cut the second one. */
 .o-row-name { max-block-size: 2lh; }
 
-/* What was finished below a row in the last day (OnticWeb.Skyline), at one distance from the
-   row's end, so it is one column down the list. --sky-used is what the row draws between its
-   name and its harness, each with its gap. Up to --sky-slot of it leaves the column alone, and
-   only a row with more, such as a count beside a green one, moves its picture left. */
-a[data-thread-row]:has(.o-skyline) {
-  --sky-gap: var(--o-sp-3);
-  --sky-slot: calc(var(--o-sp-7) + var(--o-sp-0_5));
-  --sky-below: 0px;
-  --sky-count: 0px;
-  --sky-size: 0px;
-  --sky-clock: 0px;
-  --sky-dot: 0px;
-  --sky-used: calc(var(--sky-below) + var(--sky-count) + var(--sky-size) + var(--sky-clock) + var(--sky-dot));
-  --sky-column: max(var(--sky-slot) + var(--sky-gap), var(--sky-used));
-  position: relative;
+/* What was finished below a row in the last day (OnticWeb.Skyline) ends the row's second line,
+   right before the harness, so it is one column down the list whatever else a row shows. Such a
+   row is a grid: its name, sizes, marks and counts share the first line, and the second one runs
+   under them. No width is assumed, so nothing can lie on the picture. */
+a[data-thread-row][data-sky][data-sky] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) repeat(7, auto) auto;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: 0;
+  row-gap: var(--o-sp-0_5);
+  padding-block: var(--sky-top, var(--o-sp-1_5)) var(--o-sp-1);
 
-  &:has(> [data-delegated]) { --sky-below: calc(var(--sky-slot) + var(--sky-gap)); }
-  &:has(> [data-tone=turn]) { --sky-count: calc(var(--o-sp-5) + var(--sky-gap)); }
-  &:has(> [data-delegated]):has(> [data-tone=turn]) { --sky-count: calc(var(--o-sp-7) + var(--sky-gap)); }
-  &:has([data-tokens]) { --sky-size: calc(var(--o-sp-7) + var(--o-sp-0_5) + var(--sky-gap)); }
-  &:has([data-guarded]) { --sky-clock: calc(var(--o-sp-3_5) + var(--sky-gap)); }
-  &:has(> [data-unread]) { --sky-dot: calc(var(--o-sp-2) + var(--sky-gap)); }
+  & > * { grid-row: 1; margin-inline-start: var(--sky-gap, var(--o-sp-3)); }
+  & > :first-child { grid-area: 1 / 1 / -1 / 2; align-self: center; margin-inline-start: 0; }
+  & > [data-harness-slot] { grid-area: 1 / -2 / -1 / -1; align-self: center; margin-inline-start: var(--sky-gap, var(--o-sp-3)); }
+
+  & > [data-row-main] { display: contents; }
+  & [data-name] { grid-area: 1 / 2; margin-inline-start: var(--sky-gap, var(--o-sp-3)); margin-block-end: 0; }
+  & .o-row-room { grid-row: 1; margin-inline-start: var(--sky-gap, var(--o-sp-3)); }
+  & .o-sky-line { grid-area: 2 / 2 / 3 / -2; margin-inline-start: var(--sky-gap, var(--o-sp-3)); }
+
+  /* One line for a size, a clock, a dot and a count, on the phone too. */
+  & > :not(:first-child, [data-row-main], [data-harness-slot]) { min-block-size: var(--o-sp-5); align-items: center; }
+  & > .contents { flex-direction: row; margin-inline-end: 0; }
+  & > .contents > * { grid-row: 1; margin-inline-start: var(--sky-gap, var(--o-sp-3)); }
+  & [data-tokens] { line-height: var(--o-sp-5); }
+  & [data-guarded] { min-block-size: var(--o-sp-5); }
+  & > [data-unread] { min-block-size: 0; margin-block-start: var(--o-sp-1_5); }
+
+  /* The room for a row's actions, left of its green count. */
+  &::after { content: ""; grid-row: 1; order: 1; inline-size: var(--row-acts, 0px); }
+  & > [data-delegated] { order: 2; }
+
+  /* A name beside all that breaks before it loses a letter. */
+  & [data-name] { overflow-wrap: anywhere; }
+
+  /* A phone has no room for a size beside a green count. It stays in the row's title. */
+  @media (width < 47.5625rem) {
+    &:has(> [data-delegated]) [data-tokens] { @apply sr-only; }
+  }
+}
+
+.o-triage-row:has(> [data-sky]) {
+  --sky-top: var(--o-sp-1_5);
+
+  &:has(> a[data-compact]) { --sky-top: var(--o-sp-1); }
+  @media (width < 47.5625rem) { --sky-top: var(--o-sp-2); }
+
+  /* What lies over the link keeps to the line of what it covers. */
+  & > .o-row-count, & > .o-row-active { inset-block: var(--sky-top) auto; block-size: var(--o-sp-5); }
+
+  @media (width >= 47.5625rem) {
+    & > .o-row-actions:not([data-stuck]) { inset-block: var(--sky-top) auto; block-size: var(--o-sp-5); }
+  }
+
+  /* The buttons under the pointer stand left of the picture. */
+  & > .o-row-quick.o-row-quick { --quick-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-3) + var(--o-sp-10) + var(--o-sp-1)); }
 }
 
 .o-sky-line {
   display: flex;
+  gap: var(--o-sp-2);
   min-inline-size: 0;
-  padding-inline-end: calc(var(--o-sp-12) + var(--sky-column) - var(--sky-used));
 }
 
 .o-skyline {
-  position: absolute;
-  inset-inline-end: calc(var(--row-end, var(--o-sp-2_5)) + var(--row-acts, 0px) + var(--o-sp-4) + var(--sky-gap) + var(--sky-column));
+  position: relative;
+  flex: none;
   display: flex;
   align-items: flex-end;
   block-size: 1lh;
@@ -4017,6 +4054,8 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     .o-triage-row:has(> .o-row-actions[data-stuck]) {
       --row-act: var(--o-hit);
       &:has(> .o-row-active button) { --row-count: calc(var(--o-hit) + var(--o-sp-1)); }
+      /* Its harness stands where other rows have their menu, and its picture in the column. */
+      & .o-sky-line { margin-inline-end: calc(var(--o-hit) + var(--o-sp-1) - var(--o-sp-2_5)); }
     }
   }
 }

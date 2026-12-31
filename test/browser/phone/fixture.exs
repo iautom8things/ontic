@@ -1680,7 +1680,10 @@ defmodule Ontic.PhoneProbes do
 
     rows = [
       {"Tide table", [1, 0, 0, 2, 0, 0, 1, 0], %{}},
-      {"Crane slots for January", [0, 0, 3, 1, 0, 2, 3, 4], %{usage: %{"input" => 1_240_000}}},
+      {"Crane slots for January", [0, 0, 3, 1, 0, 2, 3, 4], %{usage: %{"input" => 130_300_000}}},
+      {"Rope orders", [3, 0, 1, 0, 0, 2, 5, 9],
+       %{usage: %{"input" => 24_600_000}, watched: true, below: 12}},
+      {"Anchor log", [0, 2, 0, 1, 0, 0, 4, 6], %{status: :ended, below: 1}},
       {"Harbor rebuild", [2, 5, 9, 4, 0, 6, 12, 8], %{status: :running, below: 3}},
       {"Dredging plan", [0, 0, 1, 2, 0, 3, 4, 5], %{ask: 57, below: 2}},
       {"Quay lights", [0, 0, 0, 0, 2, 5, 7, 6], %{watched: true}},
@@ -1688,6 +1691,8 @@ defmodule Ontic.PhoneProbes do
       {"Count the crane hours of every berth along the north quay before the new season",
        [0, 0, 4, 2, 1, 0, 0, 3], %{}},
       {"Ferry timetable", [0, 0, 0, 1, 6, 2, 0, 1], %{ask: 56}},
+      {"Sort the mooring lines", [0, 1, 0, 0, 2, 0, 1, 3],
+       %{under: "Harbor rebuild", status: :running, usage: %{"input" => 98_700_000}, below: 1}},
       {"Winter rota", [0, 0, 0, 0, 0, 0, 0, 0], %{}}
     ]
 
@@ -1695,11 +1700,21 @@ defmodule Ontic.PhoneProbes do
       {:ok, thread} = Ontic.Threads.create_standalone(%{title: title}, by: :owner)
       if more[:pinned], do: {:ok, _} = Ontic.Threads.pin(thread)
 
+      if more[:under] do
+        parent = Ontic.Repo.get_by!(Ontic.Threads.Thread, title: more.under)
+
+        thread
+        |> Ecto.Changeset.change(parent_thread_id: parent.id, started_by: :agent)
+        |> Ontic.Repo.update!()
+      end
+
       asker =
         ToolsHelpers.session!(owner, %{
           thread_id: thread.id,
           status: if(more[:ask], do: :waiting, else: more[:status] || :idle),
-          usage: more[:usage] || %{}
+          usage: more[:usage] || %{},
+          end_reason: if(more[:status] == :ended, do: :crashed),
+          ended_at: if(more[:status] == :ended, do: now)
         })
 
       if more[:ask], do: Ontic.RuntimeCase.ask_hold!(asker, more.ask)

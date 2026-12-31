@@ -889,6 +889,7 @@ defmodule OnticWeb.RailRows do
         id={@dom}
         current={@open == @row.slug}
         data-thread-row
+        data-sky={OnticWeb.Skyline.any?(@row)}
         data-presence={@row.presence}
         data-level={@level}
         title={ShellComponents.row_title(@row)}

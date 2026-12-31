@@ -45,7 +45,7 @@ defmodule OnticWeb.Skyline do
   def put_peak(row, %{peak: peak}), do: Map.put(row, :peak, peak)
   def put_peak(row, nil), do: row
 
-  @doc "Whether a row has something to draw."
+  @doc "Whether a row has something to draw. Its link says so as `data-sky`, which lays it out."
   @spec any?(map()) :: boolean()
   def any?(row), do: match?(%{done: %{day: day}} when day > 0, row)
 
