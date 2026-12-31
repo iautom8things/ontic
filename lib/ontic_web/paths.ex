@@ -23,6 +23,10 @@ defmodule OnticWeb.Paths do
   @spec prefix() :: String.t()
   def prefix, do: Process.get(@key, "")
 
+  @doc "Whether this process draws a page of this machine for a frame in the Ontic of another one."
+  @spec framed?() :: boolean()
+  def framed?, do: prefix() != ""
+
   # What Phoenix.VerifiedRoutes asks an endpoint for.
 
   @doc false

@@ -66,7 +66,23 @@ defmodule OnticWeb.Layouts do
   slot :overlays
   slot :toast, doc: "a page's own toasts, rendered in #toasts with the flash"
 
-  def app(assigns) do
+  def app(assigns), do: if(OnticWeb.Paths.framed?(), do: framed(assigns), else: shell(assigns))
+
+  # The page alone: the Ontic around the frame has the rail, search and the sheets
+  # (ontic.decision.peer_ui_embed).
+  defp framed(assigns) do
+    ~H"""
+    <.look_style look={@look} />
+    <span id="push-aside" phx-hook="PushAside" hidden></span>
+    <main id="main" class="o-page relative h-dvh overflow-auto bg-canvas">
+      {render_slot(@inner_block)}
+    </main>
+    <div id="page-overlays" class="contents">{render_slot(@overlays)}</div>
+    <.toasts flash={@flash} look_toast={@look.toast} dock={@dock}>{render_slot(@toast)}</.toasts>
+    """
+  end
+
+  defp shell(assigns) do
     ~H"""
     <.look_style look={@look} />
     <%!-- First, so it is there before a hook of the page pushes (assets/js/push_aside.js). --%>
