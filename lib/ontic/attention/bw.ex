@@ -62,10 +62,7 @@ defmodule Ontic.Attention.Bw do
 
   @doc false
   def read_cached do
-    {boards, failed} =
-      Store.boards()
-      |> Enum.reject(&(&1.state in [:cold, :missing] or Map.get(&1, :watch_on_home) == false))
-      |> Enum.split_with(&is_nil(&1.active_error))
+    {boards, failed} = on_home()
 
     tickets =
       for board <- boards,
@@ -85,6 +82,29 @@ defmodule Ontic.Attention.Bw do
       boards == [] -> {:error, message}
       true -> {:partial, found, message}
     end
+  end
+
+  @doc """
+  Whether the last check read the boards at `paths` that show on Home: `:ok`, `:partial` when
+  some failed and `:failing` when none could be read. With no such board nothing failed.
+  """
+  @spec status([Path.t()]) :: :ok | :partial | :failing
+  def status(paths) do
+    {read, failed} = on_home()
+    of = fn boards -> Enum.any?(boards, &(&1.path in paths)) end
+
+    case {of.(failed), of.(read)} do
+      {false, _read?} -> :ok
+      {true, true} -> :partial
+      {true, false} -> :failing
+    end
+  end
+
+  # The boards Home reads: the ones that answered and the ones that failed.
+  defp on_home do
+    Store.boards()
+    |> Enum.reject(&(&1.state in [:cold, :missing] or Map.get(&1, :watch_on_home) == false))
+    |> Enum.split_with(&is_nil(&1.active_error))
   end
 
   @doc false

@@ -25,6 +25,8 @@ defmodule OnticWeb.Peer.ReadController do
       with its repository and the conversation that leads it, and is never cut.
       With `?shared=1` a machine whose link serves one domain also gets what the owner opened
       to it, each marked `shared` (ontic.access.req.shared_project).
+      `silent` names the sources Home here cannot read (`mcpd`, `bw`, `records`), each with
+      `partial` when some of it answered. A link for one domain hears of its own boards only.
       `put_away` counts the settled and the snoozed threads, whose rows
       `GET /peer/v1/operator/rows` answers when asked.
     * `GET /peer/v1/events` - server-sent events: `ready` when the stream
@@ -271,6 +273,7 @@ defmodule OnticWeb.Peer.ReadController do
       "waiting" => listed.(rows),
       "snoozed" => listed.(away),
       "answered" => listed.(answered),
+      "silent" => silent_json(attention, key_focus),
       "agents" => for(a <- agents, a["shared"] == true or keep.(a), do: bare(a)),
       # A machine Ontic cannot place learns of none, whatever it asks for.
       "put_away" =>
@@ -351,6 +354,23 @@ defmodule OnticWeb.Peer.ReadController do
     }
     |> Map.merge(load_json())
   end
+
+  # The sources that this machine cannot read, so that Home there does not say All clear.
+  defp silent_json(_attention, :none), do: []
+
+  defp silent_json(attention, key_focus) do
+    for {source, _message} <- Attention.failing(attention),
+        status = silent_status(source, attention, key_focus),
+        status != :ok,
+        do: %{"source" => source, "partial" => status == :partial}
+  end
+
+  # A link for one domain hears of that domain's boards only.
+  defp silent_status(:bw, _attention, one) when one != :all,
+    do: Attention.Bw.status(Ontic.Bw.boards({:domain, one}))
+
+  defp silent_status(source, attention, _key_focus),
+    do: if(Attention.partial?(attention, source), do: :partial, else: :failing)
 
   # A row without what is empty, off or 0. Every reader takes a field that is not there as that.
   defp bare(row) do

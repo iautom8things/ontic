@@ -434,6 +434,25 @@ defmodule Ontic.Fleet.Remote do
   ## Waiting on you
 
   @doc """
+  The sources that linked machines cannot read, by machine: `{name, [{source, partial?}]}`.
+  What waits in them is in no snapshot. A machine out of reach is not here, nor is an older
+  Ontic, which does not say.
+  """
+  @spec silent([map()]) :: [{String.t(), [{:mcpd | :bw | :records, boolean()}]}]
+  def silent(peers \\ Store.list()) do
+    for {peer, %{"silent" => [_ | _] = rows}} <- with_snapshot(peers),
+        not down?(peer),
+        sources =
+          for(
+            %{"source" => name} = row <- rows,
+            source = atom(name, [:mcpd, :bw, :records]),
+            do: {source, row["partial"] == true}
+          ),
+        sources != [],
+        do: {peer.name, sources}
+  end
+
+  @doc """
   The waiting items of every peer with a snapshot, as Waiting on you rows
   (`source: :peer`). Each row's `data` names its `instance`, its id there
   (`remote_id`), whether it is `down`, its `domain` under a focus,
