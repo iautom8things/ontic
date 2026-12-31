@@ -47,6 +47,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   @type offers :: %{groups: [{String.t(), [{String.t(), String.t(), String.t()}]}], host: map()}
   @type agent :: %{
           name: String.t(),
+          slug: String.t() | nil,
           version: pos_integer(),
           instructions: String.t(),
           login: String.t(),
@@ -86,6 +87,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
     [current | _others] = Enum.filter(logins, &(&1.pair == pair(version)))
 
     %{
+      "slug" => agent.slug,
       "name" => agent.name,
       "version" => version.n,
       "instructions" => version.instructions,
@@ -682,6 +684,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
         {:ok,
          %{
            name: name,
+           # nil from an older Ontic, and then nothing leads to the agent's own page.
+           slug: if(is_binary(json["slug"]), do: json["slug"]),
            version: version,
            instructions: instructions,
            login: login,
