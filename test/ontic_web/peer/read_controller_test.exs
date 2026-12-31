@@ -691,6 +691,13 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     refute_receive {:fleet_stream, 1, "event: artifacts" <> _}, 600
     refute_received {:flush_timer, _, _, _}
 
+    # So do tickets and boards, and the snapshot is not read for them.
+    for _burst <- 1..3, do: send(pid, {:bw_tickets_changed, "/srv/boards/shop", ["sh-1"], "a"})
+    send(pid, {:bw_board_state, "/srv/boards/shop", :ready})
+    send(pid, :peer_tickets)
+    assert_receive {:fleet_stream, 1, "event: tickets\ndata: {}\n\n"}
+    refute_received {:flush_timer, _, _, _}
+
     # A new CPU band goes out at once; a load that only moves waits its turn.
     fills! = memory!()
     fills!.(0.4)

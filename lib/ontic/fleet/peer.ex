@@ -62,6 +62,7 @@ defmodule Ontic.Fleet.Peer do
 
   @topic "fleet"
   @artifacts_topic "fleet:artifacts"
+  @tickets_topic "fleet:tickets"
   @looks_topic "fleet:looks"
   @backoff [2_000, 5_000, 15_000, 30_000, 60_000]
   @grace_ms to_timeout(second: 30)
@@ -105,6 +106,13 @@ defmodule Ontic.Fleet.Peer do
   """
   @spec artifacts_topic() :: String.t()
   def artifacts_topic, do: Ontic.Env.test_topic(@artifacts_topic)
+
+  @doc """
+  The topic for `{:linked_tickets_changed, name}`, the same for the tickets and boards of a peer
+  that has the step `:tickets_event` (`Ontic.Fleet.Protocol`).
+  """
+  @spec tickets_topic() :: String.t()
+  def tickets_topic, do: Ontic.Env.test_topic(@tickets_topic)
 
   @doc """
   Says that the calling page shows what a worker on a linked machine does, until `look_away/0` or
@@ -299,7 +307,7 @@ defmodule Ontic.Fleet.Peer do
       # What that snapshot left out, by the name of each page, so none is read twice.
       rest: %{},
       again?: false,
-      artifacts?: false,
+      opened?: false,
       online?: false,
       attempt: 0,
       grace: nil,
@@ -383,11 +391,12 @@ defmodule Ontic.Fleet.Peer do
       if Enum.any?(events, &(&1 in ["ready", "outbox"])), do: drain(state, :pull), else: state
 
     if "artifacts" in events, do: artifacts_changed(state)
+    if "tickets" in events, do: tickets_changed(state)
     state = for {"load", load} <- read, reduce: state, do: (state -> load(state, load))
     if "facts" in events and not line?(state), do: FactSync.told(state.name)
     if "ready" in events and not line?(state), do: FactSync.opened(state.name)
     # Whatever changed before the stream opened went unheard. The snapshot comes first.
-    state = %{state | artifacts?: state.artifacts? or "ready" in events}
+    state = %{state | opened?: state.opened? or "ready" in events}
 
     cond do
       "ready" in events -> {:noreply, state |> cancel(:timer) |> fetch()}
@@ -967,8 +976,9 @@ defmodule Ontic.Fleet.Peer do
     state = state |> agree(snapshot) |> seen(now)
     state = if told?, do: state, else: announce(state, :snapshot)
     state = back_online(state, was_online?)
-    if state.artifacts?, do: artifacts_changed(state)
-    state = %{state | artifacts?: false}
+    if state.opened?, do: artifacts_changed(state)
+    if state.opened?, do: tickets_changed(state)
+    state = %{state | opened?: false}
     if state.again?, do: {:noreply, fetch(state)}, else: {:noreply, state}
   end
 
@@ -1144,6 +1154,11 @@ defmodule Ontic.Fleet.Peer do
   defp artifacts_changed(state) do
     message = {:linked_artifacts_changed, state.name}
     Phoenix.PubSub.broadcast(Ontic.PubSub, artifacts_topic(), message)
+  end
+
+  defp tickets_changed(state) do
+    message = {:linked_tickets_changed, state.name}
+    Phoenix.PubSub.broadcast(Ontic.PubSub, tickets_topic(), message)
   end
 
   defp announce(state, kind) do
