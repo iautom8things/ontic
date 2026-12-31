@@ -32,12 +32,11 @@ defmodule Ontic.Domains.AccountMarksTest do
   end
 
   # What annex says of its login "there", as its snapshot carries it.
-  defp annex!(key, domain, minutes, more \\ %{}) do
+  defp annex!(key, domain, minutes, more \\ %{}, domains \\ [:work, :personal]) do
     mark = %{"domain" => domain, "at" => DateTime.add(DateTime.utc_now(), minutes, :minute)}
     login = %{"harness" => "claude", "profile" => "there", "key" => key, "mark" => mark}
     logins = [login |> Map.merge(more) |> Jason.encode!() |> Jason.decode!()]
-    both = [:work, :personal]
-    fields = %{status: :online, allowed_domains: both, snapshot: %{"logins" => logins}}
+    fields = %{status: :online, allowed_domains: domains, snapshot: %{"logins" => logins}}
     Ontic.FleetStub.peer!("annex", fields)
     AccountMarks.sync()
   end
@@ -96,6 +95,30 @@ defmodule Ontic.Domains.AccountMarksTest do
     Ontic.Fleet.Store.update("annex", &%{&1 | snapshot: %{"logins" => [login]}})
     AccountMarks.sync()
     assert marked("mine") == :personal
+  end
+
+  @tag spec: @spec_id
+  test "a machine linked for one domain gives an account its first mark and never another one" do
+    signed_in!(%{"mine" => "acc", "new" => "other"})
+
+    for {domain, only} <- [personal: :work, work: :personal] do
+      mark!("mine", domain)
+      annex!("acc", to_string(only), 10, %{}, [only])
+      assert marked("mine") == domain
+      # The profiles are read again as after a restart, from what the first sync wrote.
+      AccountMarks.sync()
+      assert marked("mine") == domain
+      assert told() == %{"acc" => domain}
+    end
+
+    annex!("other", "work", 10, %{}, [:work])
+    assert marked("new") == :work
+
+    # The mark that the seeds made for the owner stays too.
+    signed_in!(%{"seeded" => "third"})
+    {:ok, _} = Domains.ensure_profile_domain(:owner, {:claude, "seeded"}, :personal)
+    annex!("third", "work", 10, %{}, [:work])
+    assert marked("seeded") == :personal
   end
 
   @tag spec: @spec_id
