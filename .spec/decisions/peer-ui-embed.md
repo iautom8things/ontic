@@ -13,7 +13,7 @@ affects:
 
 # A setup page of a linked machine opens inside Ontic here
 
-Settings, Services, and Domains and spaces run this way. The rest of the order below does not yet.
+Settings, Services, Domains and spaces, and Updates run this way. The rest of the order below does not yet.
 
 ## Context
 
