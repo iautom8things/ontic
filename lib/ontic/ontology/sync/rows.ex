@@ -28,7 +28,7 @@ defmodule Ontic.Ontology.Sync.Rows do
   @doc "The mark of every fact of `project` that may leave, by id."
   @spec marks(Project.t()) :: %{String.t() => String.t()}
   def marks(%Project{} = project) do
-    held = Map.new(Repo.all(from h in Held, select: {h.fact_id, h.mark}))
+    held = Map.new(Repo.all(from h in Held.known(), select: {h.fact_id, h.mark}))
 
     for {id, state} <- project |> leaving() |> Repo.all() |> states(:project, project.id),
         mark = Merge.mark(state),

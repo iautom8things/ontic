@@ -146,6 +146,37 @@ defmodule OnticWeb.ProjectFactsLineTest do
     assert %{running?: true, says: "Bringing facts up to date with shed", at: nil} = line
   end
 
+  test "it links to each fact that the check keeps here, with its rule and no text", %{
+    conn: conn,
+    project: project
+  } do
+    sync!()
+
+    {:ok, kite} =
+      Ontology.create_node(:owner, %{kind: "ticket", name: "Red kite", project_id: project.id})
+
+    {:ok, %{fact: fact}} =
+      Ontology.assert(:owner, %{
+        subject_id: kite.id,
+        predicate: "note",
+        value: "flies on Sundays",
+        project_id: project.id
+      })
+
+    Repo.insert!(%Sync.Held{fact_id: fact.id, mark: "1", rule: "credential"})
+    FactSync.heard("annex", %{project.id => {:held, %{"secret" => 1}}})
+    FactSync.standing(project.id)
+    view = open(conn, project)
+    assert has_element?(view, "#facts-line summary", "1 stayed home")
+    assert has_element?(view, "#facts-kept dd", "rule “credential”")
+    assert has_element?(view, ~s(#facts-kept a[href="/memory?fact=#{fact.ref}"]), fact.ref)
+    refute view |> element("#facts-kept") |> render() =~ "Sundays"
+
+    # The other machine keeps it, so there is nothing to open here.
+    Repo.delete_all(Sync.Held)
+    refute has_element?(open(conn, project), "#facts-kept")
+  end
+
   test "it says that a run goes on only after a tap that asked for it", %{
     conn: conn,
     project: project

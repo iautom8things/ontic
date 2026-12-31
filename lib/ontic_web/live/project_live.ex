@@ -123,6 +123,7 @@ defmodule OnticWeb.ProjectLive do
         lead_chat: nil,
         led_there: nil,
         fact_standing: [],
+        facts_kept: [],
         fact_awaited: FactsLine.awaited(socket)
       )
 
@@ -4436,7 +4437,13 @@ defmodule OnticWeb.ProjectLive do
           lead={@lead}
           chat={@lead_chat}
           machines={Machines.read(assigns)}
-          facts={FactsLine.read(@fact_standing, if(@led_there, do: 0, else: @stats["conflict"] || 0))}
+          facts={
+            FactsLine.read(
+              @fact_standing,
+              if(@led_there, do: 0, else: @stats["conflict"] || 0),
+              @facts_kept
+            )
+          }
           crumbs={@crumbs}
           upload_ref={@uploads.transcript.ref}
         />

@@ -703,6 +703,29 @@ defmodule Ontic.Ontology.SyncTest do
       assert map_size(marks(project)) == 2
       assert %{held: %{"secret" => 1}} = Sync.export(project, [stays.id])
       assert_received {:scanned, _text, false}
+
+      # Which one and by which rule, with no text.
+      assert Sync.kept(project) == [%{ref: stays.ref, rule: "token"}]
+      assert Ontic.Fleet.FactSync.at_home(project, "north") == %{"secret" => 1}
+
+      # A release from before the rule was kept stopped it. It is scanned once more.
+      Repo.update_all(Sync.Held, set: [rule: nil])
+      Sync.Digests.changed(project.id)
+      assert Sync.kept(project) == []
+      assert Ontic.Fleet.FactSync.at_home(project, "north") == %{}
+      assert map_size(marks(project)) == 2
+      assert %{rows: [], held: %{"secret" => 1}} = Sync.export(project, [stays.id])
+      assert_received {:scanned, _text, false}
+      assert %{rows: [], held: %{"secret" => 1}} = Sync.export(project, [stays.id])
+      refute_received {:scanned, _text, _open}
+      assert [%{rule: "token"}] = Sync.kept(project)
+
+      # The scan lets it pass by now.
+      Repo.update_all(Sync.Held, set: [rule: nil])
+      Ontic.SecretsProbe.use!(fn _text -> :clean end)
+      assert %{rows: [_], held: held} = Sync.export(project, [stays.id])
+      assert held == %{}
+      assert Sync.kept(project) == []
     end
 
     test "a scan that never ends holds the facts for this run only" do
