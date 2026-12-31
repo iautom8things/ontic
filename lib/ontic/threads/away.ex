@@ -40,6 +40,10 @@ defmodule Ontic.Threads.Away do
   @cancelled {:error, "This move was taken back."}
   # Longer than one attempt of `Ontic.Jobs.ThreadAway` and the wait for the next.
   @attempt_s 20 * 60
+  # A machine that fetches a thread asks every few seconds. That is written down at most so often,
+  # and after this long without a word the thread stays.
+  @heard_s 15
+  @silent_s 60
   @arriving_s 24 * 60 * 60
 
   ## The machine the thread leaves
@@ -47,7 +51,8 @@ defmodule Ontic.Threads.Away do
   @doc """
   Marks `thread` as moving to `to`: the move's id, the machine's name and the name of the
   project there, or nil. `adds` says what that machine gets first: the `"project"`, or the
-  `"repo"` and then the project.
+  `"repo"` and then the project. With `fetched?` a job on that machine moves it, and has to be
+  heard here (`heard/2`, `silent?/1`).
   """
   @spec leave(Thread.t(), %{move: String.t(), instance: String.t(), project: String.t() | nil}) ::
           {:ok, Thread.t()} | {:error, String.t()}
@@ -65,7 +70,8 @@ defmodule Ontic.Threads.Away do
           "state" => "waiting",
           "instance" => instance,
           "project" => project,
-          "adds" => to[:adds]
+          "adds" => to[:adds],
+          "heard" => if(to[:fetched?], do: DateTime.utc_now())
         })
     end
   end
@@ -88,6 +94,38 @@ defmodule Ontic.Threads.Away do
   end
 
   def stuck?(_away), do: false
+
+  @doc "Keeps that the job of move `move`, on the machine that fetches `thread`, was heard now."
+  @spec heard(Thread.t(), String.t()) :: :ok
+  def heard(%Thread{away: %{"move" => move, "state" => "waiting", "heard" => at}} = thread, move) do
+    if age_s(at) > @heard_s do
+      away = %{thread.away | "heard" => DateTime.utc_now()}
+      unchanged(thread, &(&1 |> Ecto.Changeset.change(away: away) |> Repo.update()))
+    end
+
+    :ok
+  end
+
+  def heard(_thread, _move), do: :ok
+
+  @doc "Whether a move still waits and the machine that fetches the thread was not heard for a minute."
+  @spec silent?(map()) :: boolean()
+  def silent?(%{"state" => "waiting", "heard" => at}) when is_binary(at),
+    do: age_s(at) > @silent_s
+
+  def silent?(_away), do: false
+
+  defp age_s(at) do
+    case time(at) do
+      nil -> @attempt_s
+      at -> DateTime.diff(DateTime.utc_now(), at)
+    end
+  end
+
+  @doc "Ends the move of `thread` with `words`, unless it went on since `thread` was read."
+  @spec give_up(Thread.t(), String.t()) :: boolean()
+  def give_up(%Thread{away: %{"move" => move}} = thread, words),
+    do: unchanged(thread, &failed(&1, move, words))
 
   @doc """
   Takes a move back that still waits or is stuck, or puts away the line of one that failed.

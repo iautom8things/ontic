@@ -26,6 +26,9 @@ defmodule Ontic.Cards.Act do
 
   @callback offer(args :: map(), Context.t()) :: {:ok, t()} | {:error, String.t()}
   @callback check(t()) :: :ok | {:error, String.t()}
+  @doc "Whether the owner tapped where the act can run. `answer` says by whom. Without it, anywhere."
+  @callback tapped(t(), answer :: map()) :: :ok | {:error, String.t()}
+  @optional_callbacks tapped: 2
   @callback start(t()) :: :ok | {:error, String.t()}
   @callback stand(t()) :: :going | {:done, String.t(), path :: String.t()} | {:error, String.t()}
 
@@ -73,6 +76,13 @@ defmodule Ontic.Cards.Act do
 
   @spec check(t()) :: :ok | {:error, String.t()}
   def check(act), do: module(act).check(act)
+
+  @doc "Whether `answer` was tapped where `act` can run."
+  @spec tapped(t(), map()) :: :ok | {:error, String.t()}
+  def tapped(act, answer) do
+    module = Code.ensure_loaded!(module(act))
+    if function_exported?(module, :tapped, 2), do: module.tapped(act, answer), else: :ok
+  end
 
   @spec start(t()) :: :ok | {:error, String.t()}
   def start(act), do: module(act).start(act)

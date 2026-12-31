@@ -6,6 +6,12 @@ defmodule Ontic.Cards.Act.MoveThread do
 
   The id of the move is made with the offer, so `stand/1` finds this move in the thread's `away`
   and never another one.
+
+  A machine that only connects to this one fetches the thread itself, since it alone reaches
+  both. Then the owner has to tap the card there (`tapped/2`). Its job asks here whether the
+  answer stands and has begun (`Ontic.Jobs.ThreadAway`), and this machine asks it for nothing.
+  When that job is not heard for a minute before the thread left, the card is open again, so no
+  move begins long after the tap.
   """
   @behaviour Ontic.Cards.Act
 
@@ -13,7 +19,7 @@ defmodule Ontic.Cards.Act.MoveThread do
   alias Ontic.Cards.Act
   alias Ontic.Fleet.Remote
   alias Ontic.Jobs.ThreadAway
-  alias Ontic.Projects.{AddThere, Clones}
+  alias Ontic.Projects.Clones
   alias Ontic.Threads.{Away, There, Thread}
   alias OnticWeb.ThreadLive.PlaceAct
 
@@ -28,13 +34,15 @@ defmodule Ontic.Cards.Act.MoveThread do
     with {:ok, thread} <- mine(thread, own, ctx),
          {:ok, name} <- one(args["machines"]),
          :ok <- free(thread),
-         {:ok, project, add} <- there(thread, name) do
+         {:ok, machine, project, add} <- way(thread, name) do
       act = %{
         "do" => "move_thread",
         "thread" => thread.id,
         "machine" => name,
         "project" => project && project.name,
         "move" => ThreadAway.id(),
+        "there" => machine.connects?,
+        "adds" => adds(add),
         "doing" => "Moving #{called(thread, own)} to #{name}"
       }
 
@@ -79,7 +87,10 @@ defmodule Ontic.Cards.Act.MoveThread do
       "Work that is not committed or not pushed stays here."
       | PlaceAct.changes(thread, act["project"])
     ]
-    |> Enum.concat(["You can move it back."])
+    |> Enum.concat([
+      "You can move it back.",
+      if(act["there"], do: "Tap this on #{act["machine"]}, which fetches the thread.")
+    ])
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
   end
@@ -92,57 +103,20 @@ defmodule Ontic.Cards.Act.MoveThread do
     "It clones the repo there first (#{size}) and adds #{act["project"]}."
   end
 
-  # The menu's rules (`Ontic.Threads.There`): the project there, and how that machine gets it
-  # when it does not have it.
-  defp there(thread, name) do
+  # By the menu's rules (`Ontic.Threads.There`).
+  defp way(thread, name) do
     project = project(thread)
-
-    case machine(thread, project, name) do
-      {:ok, %{asks?: true}} ->
-        with {kind, how} when kind in [:can, :clone] <- add(project, name),
-             do: {:ok, project, {kind, how}},
-             else: ({:cannot, why} -> {:error, "#{name} does not have #{project.name}. #{why}"})
-
-      {:ok, machine} ->
-        {:ok, machine.project, nil}
-
-      error ->
-        error
-    end
+    There.way(Instances.name(), project, domain(thread), name, fn -> source(project) end)
   end
 
-  defp machine(thread, project, name) do
-    here = Instances.name()
-    machines = There.machines(here, project, to_string(Threads.domain(thread)))
-
-    case Enum.find(machines, &(&1.name == name)) do
-      %{name: ^here} ->
-        {:error, "It runs on #{here} already."}
-
-      %{connects?: true} ->
-        {:error, "#{name} only connects to this machine. Move it from the Ontic of #{name}."}
-
-      %{why: why, asks?: false} when is_binary(why) ->
-        {:error, "#{name}: #{why}."}
-
-      %{} = machine ->
-        {:ok, machine}
-
-      nil ->
-        {:error,
-         "#{name}: no such machine. There are #{Enum.map_join(machines, ", ", & &1.name)}."}
-    end
-  end
+  defp domain(thread), do: to_string(Threads.domain(thread))
 
   defp project(%Thread{project_id: nil}), do: nil
   defp project(%Thread{project_id: id}), do: Projects.get(id, as: :owner)
 
-  defp add(project, name) do
-    source =
-      with %{} = source <- Clones.source(project),
-           do: %{"url" => source.url, "bytes" => source.bytes}
-
-    AddThere.offer(Instances.name(), project.slug, name, source)
+  defp source(project) do
+    with %{} = source <- Clones.source(project),
+         do: %{"url" => source.url, "bytes" => source.bytes}
   end
 
   defp free(%Thread{away: %{"state" => state, "instance" => there}})
@@ -160,32 +134,46 @@ defmodule Ontic.Cards.Act.MoveThread do
     with %Thread{} = thread <- Threads.get(act["thread"]) || {:error, @changed},
          :ok <- free(thread),
          project = project(thread),
-         {:ok, machine} <- machine(thread, project, act["machine"]) do
-      goes = if machine.asks?, do: project, else: machine.project
-      if (goes && goes.name) == act["project"], do: :ok, else: {:error, @changed}
+         {:ok, machine} <- There.find(Instances.name(), project, domain(thread), act["machine"]) do
+      goes = if machine.lacks?, do: project, else: machine.project
+
+      same? =
+        (goes && goes.name) == act["project"] and machine.connects? == (act["there"] == true)
+
+      if same?, do: :ok, else: {:error, @changed}
     end
   end
 
+  # Only that machine says `runs`, with a tap of its own on this card.
   @impl Act
+  def tapped(%{"there" => true, "machine" => name}, answer) do
+    if answer["by"] == "peer:" <> name and is_binary(answer["runs"]),
+      do: :ok,
+      else: {:error, "Open this card on #{name} and tap it there."}
+  end
+
+  def tapped(_act, _answer), do: :ok
+
+  @impl Act
+  def start(%{"there" => true} = act) do
+    with :ok <- check(act),
+         to = to(act, act["adds"]) |> Map.put(:fetched?, true),
+         {:ok, _thread} <- Away.leave(Threads.get(act["thread"]), to),
+         do: :ok
+  end
+
   def start(act) do
     with :ok <- check(act),
          thread = Threads.get(act["thread"]),
-         {:ok, project, add} <- there(thread, act["machine"]),
+         {:ok, _machine, project, add} <- way(thread, act["machine"]),
          {:ok, _job} <- leave(thread, act, project, add),
          do: :ok
   end
 
   # Both or none, so no thread waits for a job that is not there.
   defp leave(thread, act, project, add) do
-    to = %{
-      move: act["move"],
-      instance: act["machine"],
-      project: act["project"],
-      adds: adds(add)
-    }
-
     Repo.transact(fn ->
-      with {:ok, _thread} <- Away.leave(thread, to) do
+      with {:ok, _thread} <- Away.leave(thread, to(act, adds(add))) do
         ThreadAway.start(%{
           move: act["move"],
           slug: thread.id,
@@ -197,6 +185,9 @@ defmodule Ontic.Cards.Act.MoveThread do
       end
     end)
   end
+
+  defp to(act, adds),
+    do: %{move: act["move"], instance: act["machine"], project: act["project"], adds: adds}
 
   defp adds(nil), do: nil
   defp adds({:can, _how}), do: "project"
@@ -211,8 +202,13 @@ defmodule Ontic.Cards.Act.MoveThread do
       %Thread{away: %{"move" => ^move, "state" => "failed", "words" => words}} ->
         {:error, "The thread stays here. #{words}"}
 
-      %Thread{away: %{"move" => ^move, "state" => state}} when state in ~w(waiting moving) ->
-        :going
+      %Thread{away: %{"move" => ^move, "state" => state}} = thread
+      when state in ~w(waiting moving) ->
+        words = "#{name} went away before the move began."
+
+        if act["there"] && Away.silent?(thread.away) && Away.give_up(thread, words),
+          do: {:error, "The thread stays here. #{words}"},
+          else: :going
 
       _taken_back ->
         {:error, "The move was taken back. The thread is still here."}

@@ -12,7 +12,7 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
     * `place_go` moves the thread (`Ontic.Threads.Place.go/3`).
     * `place_leave` marks it as moving to another machine, and `place_stay` takes that back
       (`Ontic.Threads.Away`). `place_repo` answers where the project's repository is cloned from.
-      `place_waits`, `place_pack`, `place_gone` and `place_failed` are the steps of
+      `place_run`, `place_waits`, `place_pack`, `place_gone` and `place_failed` are the steps of
       that move, which `Ontic.Jobs.ThreadAway` asks for.
 
   A linked machine sees and picks only projects of the domains it may see.
@@ -88,8 +88,9 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
 
   def run(record, "place_stay", _params, _offered?), do: Away.stay(record)
 
-  def run(record, "place_" <> step, params, _offered?) when step in ~w(waits pack gone failed),
-    do: ThreadAway.step(record, step, params)
+  def run(record, "place_" <> step, params, _offered?)
+      when step in ~w(run waits pack gone failed),
+      do: ThreadAway.step(record, step, params)
 
   def run(record, name, params, offered?) when name in ~w(place_folders place_left place_go) do
     with {:ok, project} <- project(record, params["project"], offered?),

@@ -22,7 +22,9 @@ defmodule Ontic.Fleet.Protocol do
     {5, :machine_names, "Its snapshot says which machine each of its names stands for."},
     {6, :card_source, "It gives what an answer about a card is read from to a login elsewhere."},
     {7, :project_clone, "It clones the repository of a project that is set up there."},
-    {8, :answered_cards, "It lists what was answered in a thread, a page at a time."}
+    {8, :answered_cards, "It lists what was answered in a thread, a page at a time."},
+    {9, :card_move,
+     "It fetches a thread of another machine when its owner taps a card of it here."}
   ]
 
   @version @steps |> List.last() |> elem(0)

@@ -35,11 +35,13 @@ defmodule Ontic.Fleet.Remote do
   alias Ecto.Changeset
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
+  alias Ontic.Cards.Act
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, Protocol, Shown, SnapshotRest}
   alias Ontic.Fleet.{Starters, Store}
   alias Ontic.Holds.{DraftRevision, Hold}
   alias Ontic.HostCatalog.Mcp
+  alias Ontic.Jobs.ThreadAway
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{LeadPin, Project, Repository}
@@ -2861,9 +2863,27 @@ defmodule Ontic.Fleet.Remote do
         retry_turn(instance, target, opts)
 
       true ->
-        post_decision(instance, target, opts)
+        post_decision(instance, target, fetching(instance, target, opts))
     end
   end
+
+  # That machine cannot send its thread here, so this one fetches it once the answer began there.
+  defp fetching(instance, {:decision_ask, id}, opts) do
+    peer = List.wrap(Store.get(instance))
+
+    with "decide" <- opts[:decision],
+         %Row{data: %{hold: %Hold{} = hold}} <-
+           Enum.find(rows(peer) ++ snoozed(peer), &(&1.data.remote_id == id)),
+         %{"do" => "move_thread", "there" => true} = act <-
+           Act.of(hold, %{"choice" => opts[:choice]}) do
+      run = ThreadAway.fetch(instance, String.replace_prefix(id, "decision-", ""), act)
+      Keyword.put(opts, :runs, run)
+    else
+      _none -> opts
+    end
+  end
+
+  defp fetching(_instance, _target, opts), do: opts
 
   # The thread's own Retry there, which offers the logins that may serve it and decides.
   defp retry_turn(instance, {:quota, "quota-" <> session}, opts) do
@@ -2921,7 +2941,8 @@ defmodule Ontic.Fleet.Remote do
         "until" => opts[:until],
         "change" => opts[:change],
         "revision" => opts[:revision],
-        "as_is" => opts[:as_is]
+        "as_is" => opts[:as_is],
+        "runs" => opts[:runs]
       }
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
