@@ -2411,21 +2411,35 @@ defmodule OnticWeb.Peer.ReadController do
       %{} = project ->
         workers = project.id |> Workers.list() |> workers_json(Scope.one(conn))
 
-        json(conn, %{
-          "slug" => project.slug,
-          "name" => project.name,
-          "kind" => project.kind,
-          "domain" => project.domain,
-          "shared" => true,
-          "boards" => [],
-          "handover" => false,
-          "workers" => opened |> opened_workers(workers) |> newest_first()
-        })
+        json(
+          conn,
+          %{
+            "slug" => project.slug,
+            "name" => project.name,
+            "kind" => project.kind,
+            "domain" => project.domain,
+            "shared" => true,
+            "boards" => [],
+            "handover" => false,
+            "workers" => opened |> opened_workers(workers) |> newest_first()
+          }
+          |> Map.merge(whole_project(project, Scope.wide_reach(conn)))
+        )
 
       nil ->
         not_found(conn, "no project #{slug}")
     end
   end
+
+  # The page there has its facts, decisions and timeline too.
+  defp whole_project(project, {:opened, _only}),
+    do: %{
+      "whole" => true,
+      "description" => project.description,
+      "archived" => project.archived_at != nil
+    }
+
+  defp whole_project(_project, _reach), do: %{}
 
   # Named only. Their tickets come from OnticWeb.Peer.TicketsController.
   defp project_boards(project, domains) do

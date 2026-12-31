@@ -32,7 +32,9 @@ defmodule OnticWeb.LinkedSources do
   def answer(slug, params, domains) do
     with {:ok, project} <- LinkedProjects.shared(slug, domains) do
       limit = Facts.sources_limit()
-      page = Facts.sources_page(project, cursor(params["after"]), limit, only(domains))
+
+      page =
+        Facts.sources_page(project, cursor(params["after"]), limit, LinkedProjects.only(domains))
 
       {:ok,
        %{
@@ -42,9 +44,6 @@ defmodule OnticWeb.LinkedSources do
        }}
     end
   end
-
-  defp only(domains),
-    do: with([_one, _other] <- Enum.uniq(domains), do: nil, else: ([one] -> one))
 
   defp row_json(%{source: source, count: count}) do
     %{
@@ -102,13 +101,13 @@ defmodule OnticWeb.LinkedSources do
   @spec file(String.t(), String.t(), LinkedProjects.domains()) ::
           {:ok, Files.file()} | {:error, String.t()} | :none
   def file(slug, id, domains) do
-    only = only(domains)
+    only = LinkedProjects.only(domains)
 
     with {:ok, _project} <- LinkedProjects.shared(slug, domains),
          {:ok, id} <- Ecto.UUID.cast(id),
          %Source{} = source <- Repo.get(Source, id),
          from = source.project_id && Projects.get(source.project_id, as: :owner),
-         true <- only == nil or match?(%{domain: ^only}, from),
+         true <- only == nil or (from != nil and match?({:ok, _}, seen(from, only))),
          {:ok, file} <- Files.resolve(id),
          true <- Enum.all?(folders(from, file.path), &Scope.folder?(only, &1)) do
       {:ok, file}
@@ -117,6 +116,14 @@ defmodule OnticWeb.LinkedSources do
       _hidden_or_gone -> :none
     end
   end
+
+  # The file of an opened project's source can also be of a project of the link's own domain.
+  defp seen(project, {:opened, only} = reach) do
+    with :none <- LinkedProjects.shared(project.slug, [only]),
+         do: LinkedProjects.shared(project.slug, reach)
+  end
+
+  defp seen(project, only), do: LinkedProjects.shared(project.slug, [only])
 
   # The project's own folders that the file lies in. An upload lies in none.
   defp folders(project, path) do

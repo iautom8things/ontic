@@ -34,7 +34,16 @@ defmodule OnticWeb.Peer.MemoryController do
     json(conn, LinkedMemory.answer(params, domains, nil, Scope.manages?(conn)))
   end
 
-  def act(conn, params), do: reply(conn, LinkedMemory.run(params, conn.assigns.peer_domains))
+  # A fact of a project that the owner opened with all of it takes the same taps.
+  def act(conn, params) do
+    domains =
+      case Scope.wide_reach(conn) do
+        {:opened, _only} = reach -> reach
+        _own -> conn.assigns.peer_domains
+      end
+
+    reply(conn, LinkedMemory.run(params, domains))
+  end
 
   def kinds(conn, _params), do: json(conn, MemoryKinds.answer())
   def kind_act(conn, params), do: reply(conn, MemoryKinds.tap(params))

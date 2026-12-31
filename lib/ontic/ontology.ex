@@ -4440,9 +4440,32 @@ defmodule Ontic.Ontology do
   `domain` alone may see: facts of its projects about things of that domain. None without a
   project, and none about a thing that belongs to a project of the other domain. Without a
   `domain` the query stays as it is.
+
+  `{:opened, domain}` is a link that gets all of the projects the owner opened to it
+  (`Ontic.Projects.Shared`). It also sees the facts of those, but none about a thing of a project
+  that stays closed.
   """
-  @spec of_domain(Ecto.Queryable.t(), :work | :personal | nil) :: Ecto.Queryable.t()
+  @spec of_domain(Ecto.Queryable.t(), :work | :personal | nil | {:opened, :work | :personal}) ::
+          Ecto.Queryable.t()
   def of_domain(query, nil), do: query
+
+  def of_domain(query, {:opened, domain}) do
+    opened = Map.keys(Ontic.Projects.Shared.with_link(domain).projects)
+    open = from p in Ontic.Projects.Project, where: p.domain == ^domain, select: p.id
+
+    seen =
+      from p in Ontic.Projects.Project,
+        where: p.domain == ^domain or p.id in ^opened,
+        select: p.id
+
+    from [fact: f, subject: s, object: o] in query,
+      where:
+        f.project_id in ^opened or
+          (f.project_id in subquery(open) and s.domain == ^domain and
+             (is_nil(o.id) or o.domain == ^domain)),
+      where: is_nil(s.project_id) or s.project_id in subquery(seen),
+      where: is_nil(o.project_id) or o.project_id in subquery(seen)
+  end
 
   def of_domain(query, domain) do
     open = from p in Ontic.Projects.Project, where: p.domain == ^domain, select: p.id

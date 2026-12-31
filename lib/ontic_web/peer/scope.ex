@@ -537,8 +537,9 @@ defmodule OnticWeb.Peer.Scope do
 
   For a thread of an opened project this is not enough, see `thread_folder?/3`.
   """
-  @spec folder?(domain() | nil, Path.t()) :: boolean()
+  @spec folder?(reach(), Path.t()) :: boolean()
   def folder?(nil, _root), do: true
+  def folder?({:opened, only}, root), do: opened_folder?(root, only)
 
   def folder?(only, root) do
     case folder_projects(root) do
@@ -555,12 +556,14 @@ defmodule OnticWeb.Peer.Scope do
   def thread_folder?(_thread, nil, _root), do: true
 
   def thread_folder?(thread, only, root) do
-    if thread_domain(thread) == only do
-      folder?(only, root)
-    else
-      projects = folder_projects(root)
-      projects not in [:error, []] and Enum.all?(projects, &reads?(&1, only))
-    end
+    if thread_domain(thread) == only,
+      do: folder?(only, root),
+      else: opened_folder?(root, only)
+  end
+
+  defp opened_folder?(root, only) do
+    projects = folder_projects(root)
+    projects not in [:error, []] and Enum.all?(projects, &reads?(&1, only))
   end
 
   defp reads?(project, only), do: project.domain == only or Autonomy.linked_messages?(project)

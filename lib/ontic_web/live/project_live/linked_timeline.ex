@@ -10,7 +10,7 @@ defmodule OnticWeb.ProjectLive.LinkedTimeline do
 
   import Phoenix.LiveView, only: [connected?: 1, start_async: 3]
 
-  alias OnticWeb.LinkedTimeline
+  alias OnticWeb.{LinkedProjects, LinkedTimeline}
   alias OnticWeb.ProjectLive.Timeline
 
   def new, do: %{found: nil, silent: nil, count: LinkedTimeline.step()}
@@ -19,7 +19,7 @@ defmodule OnticWeb.ProjectLive.LinkedTimeline do
   def read(%{assigns: %{instance: name, slug: slug, project: %{} = project} = assigns} = socket) do
     count = assigns.timeline.count
 
-    if connected?(socket) and project["shared"] != true,
+    if connected?(socket) and LinkedProjects.whole?(project),
       do: start_async(socket, :linked_timeline, fn -> LinkedTimeline.read(name, slug, count) end),
       else: socket
   end

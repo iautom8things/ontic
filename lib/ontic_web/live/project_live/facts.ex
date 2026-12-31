@@ -570,11 +570,24 @@ defmodule OnticWeb.ProjectLive.Facts do
   @doc "Sources visible to this project, including citations owned by another visible project."
   def visible_sources(%Project{domain: domain}), do: Ontology.visible_sources(domain)
 
-  defp seen_sources(project, nil), do: visible_sources(project)
+  defp seen_sources(sources, nil), do: sources
 
-  defp seen_sources(project, only) do
-    its = from p in Project, where: p.domain == ^only, select: p.id
-    from s in visible_sources(project), where: s.project_id in subquery(its)
+  defp seen_sources(sources, reach) do
+    {only, opened} =
+      case reach do
+        {:opened, only} -> {only, Map.keys(Projects.Shared.with_link(only).projects)}
+        only -> {only, []}
+      end
+
+    its = from p in Project, where: p.domain == ^only or p.id in ^opened, select: p.id
+    from s in sources, where: s.project_id in subquery(its)
+  end
+
+  @doc "Those of the sources `ids` that a link which reads by `reach` may know of."
+  @spec seen_source_ids([String.t()], OnticWeb.Peer.Scope.reach()) :: [String.t()]
+  def seen_source_ids(ids, reach) do
+    sources = from s in Source, where: s.id in ^ids
+    Repo.all(from s in seen_sources(sources, reach), select: s.id)
   end
 
   @doc """
@@ -593,7 +606,7 @@ defmodule OnticWeb.ProjectLive.Facts do
     ids = from(c in "source_counts", select: %{id: c.id}) |> union(^own)
 
     sources =
-      from s in seen_sources(project, only),
+      from s in seen_sources(visible_sources(project), only),
         join: ids in "source_ids",
         on: ids.id == s.id,
         left_join: c in "source_counts",

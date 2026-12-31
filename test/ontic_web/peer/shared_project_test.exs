@@ -1211,11 +1211,11 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       hold
     end
 
-    defp fact!(project, about \\ nil) do
+    defp fact!(project, about \\ nil, name \\ "The hedge") do
       {:ok, node} =
         Ontic.Ontology.create_node(:owner, %{
           kind: :decision,
-          name: "The hedge",
+          name: name,
           project_id: (about || project).id
         })
 
@@ -1537,9 +1537,124 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     test "the project's page there has no board, no handover and no login", c do
       page = call(:get, "/peer/v1/projects/larkspur") |> json_response(200)
       assert %{"shared" => true, "boards" => [], "handover" => false, "workers" => []} = page
-      for key <- ~w(description archived), do: refute(is_map_key(page, key))
+      for key <- ~w(description archived whole), do: refute(is_map_key(page, key))
       assert call(:get, "/peer/v1/operator/projects/larkspur/edit").status in [403, 404]
       assert call(:get, "/peer/v1/projects/#{c.closed.slug}").status == 404
+    end
+  end
+
+  describe "a link with all of a project" do
+    setup do
+      allow!(["work"], %{shared_projects: "full"})
+    end
+
+    defp of_project(slug, part, params \\ %{}, method \\ :get),
+      do: call(method, "/peer/v1/operator/projects/#{slug}/#{part}", params)
+
+    @reads ~w(work facts archived timeline truth sources)
+
+    test "reads its page and its facts, and none about a closed project's thing", c do
+      {:ok, _} = Projects.update(:owner, c.opened, %{description: "Beds and borders"})
+      page = fn -> call(:get, "/peer/v1/projects/larkspur") |> json_response(200) end
+      assert %{"whole" => true, "description" => "Beds and borders"} = page.()
+
+      mine = fact!(c.opened)
+
+      hidden =
+        for {project, about, name} <- [
+              {c.opened, c.closed, "A quill"},
+              {c.closed, c.closed, "A feather"},
+              {c.closed, c.opened, "A nib"}
+            ],
+            do: fact!(project, about, name)
+
+      rows = &for(row <- json_response(&1, 200)["rows"], do: row["id"])
+      assert rows.(of_project("larkspur", "facts", %{"tab" => "facts"})) == [mine]
+      assert rows.(of_project("larkspur", "list", %{"list" => "unreviewed"})) == [mine]
+      truth = of_project("larkspur", "truth") |> json_response(200)
+      assert truth["health"]["unreviewed"] == 1
+      timeline = of_project("larkspur", "timeline") |> json_response(200)
+      assert [_one] = timeline["entries"]
+
+      ref = &Repo.get!(Ontic.Ontology.Fact, &1).ref
+      one = &of_project("larkspur", "fact", %{"ref" => &1})
+      assert %{"id" => ^mine} = json_response(one.(ref.(mine)), 200)
+      none = json_response(one.("f-none"), 422)
+      for id <- hidden, do: assert(json_response(one.(ref.(id)), 422) == none)
+
+      # What it takes to change the project itself stays here.
+      for part <- ~w(edit autonomy worktrees accounts backfill),
+          do: assert(of_project("larkspur", part).status in [403, 404], part)
+
+      for part <- @reads,
+          do: assert(of_project("quillfeather", part).status == 404, part)
+
+      for level <- ~w(messages files) do
+        allow!(["work"], %{shared_projects: level})
+        refute is_map_key(page.(), "whole")
+
+        for part <- @reads,
+            do: assert(of_project("larkspur", part).status in [403, 404], "#{level} #{part}")
+      end
+    end
+
+    test "lists its archived threads, and none that came from a closed project", c do
+      archived = fn thread ->
+        {:ok, _} = Threads.archive(thread)
+        thread.id
+      end
+
+      id = archived.(thread!(c.opened, c.pm, "An old plan"))
+      moved = thread!(c.closed, c.clerk, "Another plan")
+      {:ok, moved} = Threads.attach_project(moved, c.opened)
+      archived.(moved)
+
+      answer = of_project("larkspur", "archived") |> json_response(200)
+      assert [%{"id" => ^id}] = answer["threads"]
+    end
+
+    test "takes the owner's decision and taps, and no tap on a closed project's fact", c do
+      new = %{"title" => "Gate", "text" => "Gate opens at six"}
+      assert of_project("larkspur", "decisions", new, :post).status == 200
+
+      assert [%{value: "Gate opens at six"}] =
+               Ontic.Ontology.Resolver.agreements(c.opened).current
+
+      assert of_project("quillfeather", "decisions", new, :post).status == 404
+
+      tap = fn id, seen ->
+        params = %{"ask" => "confirm", "id" => id, "seen" => seen}
+        call(:post, "/peer/v1/operator/memory", params).status
+      end
+
+      mine = fact!(c.opened)
+      [row] = json_response(of_project("larkspur", "facts", %{"q" => "hedge"}), 200)["rows"]
+      assert row["id"] == mine
+      assert tap.(mine, row["seen"]) == 200
+      assert Repo.get!(Ontic.Ontology.Fact, mine).review == :confirmed
+
+      closed = fact!(c.opened, c.closed, "A quill")
+      assert tap.(closed, row["seen"]) == 422
+      assert Repo.get!(Ontic.Ontology.Fact, closed).review == :unreviewed
+    end
+
+    @tag :tmp_dir
+    test "opens the files of its sources, and none of a closed project", c do
+      path = Path.join(c.tmp_dir, "beds.txt")
+
+      stored = fn project, words ->
+        File.write!(path, words)
+        {:ok, %{source: source}} = Ontic.Uploads.store(:owner, project, path, "beds.txt")
+        source.id
+      end
+
+      mine = stored.(c.opened, "Trim the hedge")
+      closed = stored.(c.closed, "Another hedge")
+      list = of_project("larkspur", "sources")
+      assert list.resp_body =~ mine
+      refute list.resp_body =~ closed
+      assert of_project("larkspur", "sources/#{mine}").resp_body =~ "Trim the hedge"
+      assert of_project("larkspur", "sources/#{closed}").status == 404
     end
   end
 end

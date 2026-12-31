@@ -9283,9 +9283,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     """
   end
 
-  # The decisions of the thread's project there. A project that is only shared shows none here.
+  # The decisions of the thread's project there. One that is only shared shows none here.
   defp effects_path(%{instance: instance, thread: %{project: %{slug: "" <> _ = slug}} = thread}),
-    do: if(!thread[:shared?], do: Fleet.project_path(instance, slug) <> "?tab=truth")
+    do: if(!part?(thread), do: Fleet.project_path(instance, slug) <> "?tab=truth")
 
   defp effects_path(_remote), do: nil
 

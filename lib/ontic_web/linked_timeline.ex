@@ -40,7 +40,7 @@ defmodule OnticWeb.LinkedTimeline do
   @spec answer(String.t(), term(), LinkedProjects.domains()) :: {:ok, map()} | :none
   def answer(slug, count, domains) do
     with {:ok, project} <- LinkedProjects.shared(slug, domains) do
-      only = with [only] <- Enum.uniq(domains), do: only, else: (_both -> nil)
+      only = LinkedProjects.only(domains)
       opts = [limit: count(count), last_visit_at: nil, only: only]
       page = Timeline.page(project, opts)
       labels = Facts.labels()
@@ -90,7 +90,7 @@ defmodule OnticWeb.LinkedTimeline do
           limit: 200
       )
 
-    with [newest | _] <- Scope.of_domain(visited, only),
+    with [newest | _] <- Scope.known(:session, visited, only),
          do: newest.last_visit_at,
          else: ([] -> nil)
   end

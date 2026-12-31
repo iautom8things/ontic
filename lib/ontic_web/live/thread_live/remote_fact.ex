@@ -22,7 +22,7 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.Shared
   alias Ontic.Repo
-  alias OnticWeb.{DomainFocus, FactComponents, LinkedAsk, LinkedMemory, LinkedTruth}
+  alias OnticWeb.{DomainFocus, FactComponents, LinkedAsk, LinkedMemory, LinkedTruth, MemoryFacts}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ProjectComponents
   alias OnticWeb.ProjectLive.Facts
@@ -35,14 +35,19 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
 
   ## The machine that runs the thread
 
-  @doc "The fact `ref` as JSON, or nil for one that `focus`, what the asking key serves, does not reach."
-  @spec json(String.t(), DomainFocus.focus() | :none) :: map() | nil
-  def json(_ref, :none), do: nil
+  @doc """
+  The fact `ref` as JSON, or nil for one that `focus`, what the asking key serves, does not reach.
+  For a fact of a project that is opened to the link `focus` is that project's domain, and `reach`
+  says what the link may hear of besides.
+  """
+  @spec json(String.t(), DomainFocus.focus() | :none, Scope.reach()) :: map() | nil
+  def json(ref, focus, reach \\ nil)
+  def json(_ref, :none, _reach), do: nil
 
-  def json(ref, focus) do
+  def json(ref, focus, reach) do
     with %{^ref => %{fact: fact}} <- Thread.facts([ref], nil, focus),
          {:ok, panel} <- Facts.panel(fact.ref, if(focus == :work, do: :work, else: :personal)) do
-      only = if focus in [:work, :personal], do: focus
+      only = reach || if focus in [:work, :personal], do: focus
 
       panel.fact
       |> Map.take(@fields)
@@ -82,7 +87,7 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   defp changed_by(fact, only) do
     with %Change{actor_kind: :agent, actor_id: id} = change <- Facts.agent_change(fact),
          %{id: agent} <- Agents.get(id),
-         false <- agent in Shared.unnamed(only, [agent]) do
+         false <- agent in Shared.unnamed(one(only), [agent]) do
       Facts.who(change)
     else
       # Another machine never reads the name of a third one.
@@ -92,7 +97,14 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
     end
   end
 
+  defp one({:opened, only}), do: only
+  defp one(only), do: only
+
   defp now(nil, _focus, _only), do: nil
+
+  # The fact that took its place can be about a thing of a closed project.
+  defp now(%{id: id} = fact, _focus, {:opened, _domain} = reach),
+    do: if(MemoryFacts.get(id, reach), do: fact |> told(reach) |> Facts.value())
 
   defp now(%{ref: ref} = fact, focus, only) do
     if is_map_key(Thread.facts([ref], nil, focus), ref), do: fact |> told(only) |> Facts.value()
@@ -103,6 +115,11 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
     ids = for %{source: source} <- sources, do: source.id
     work = Repo.all(from s in Ontology.visible_sources(:work), where: s.id in ^ids, select: s.id)
     Enum.reject(sources, &(&1.source.id in work))
+  end
+
+  defp shared(sources, {:opened, _only} = reach) do
+    seen = Facts.seen_source_ids(for(%{source: %{id: id}} <- sources, do: id), reach)
+    Enum.filter(sources, &(&1.source.id in seen))
   end
 
   defp shared(sources, _only), do: sources

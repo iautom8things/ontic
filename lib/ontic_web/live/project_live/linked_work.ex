@@ -33,7 +33,7 @@ defmodule OnticWeb.ProjectLive.LinkedWork do
 
   @doc "Reads them when the project there was read. Another read is on its way at most once."
   def read(%{assigns: %{instance: name, slug: slug, tab: tab, project: %{} = project}} = socket) do
-    if connected?(socket) and project["shared"] != true do
+    if connected?(socket) and LinkedProjects.whole?(project) do
       start_async(socket, :linked_work, fn ->
         # The Board has no watches or routines.
         {LinkedProjects.read(name, slug), if(tab == "work", do: LinkedSchedules.read(name))}

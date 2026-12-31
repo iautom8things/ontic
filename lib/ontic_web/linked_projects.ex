@@ -10,7 +10,7 @@ defmodule OnticWeb.LinkedProjects do
   alias Ontic.{Bw, Projects, Repos}
   alias Ontic.Bw.Boards
   alias Ontic.Fleet.{Protocol, Remote}
-  alias Ontic.Projects.{BoardLinks, Lead, Project}
+  alias Ontic.Projects.{BoardLinks, Lead, Project, Shared}
   alias Ontic.Repos.Domain
   alias Ontic.Workers.{Commitment, Proposal}
   alias OnticWeb.{LinkedAsk, ThreadGuard}
@@ -23,7 +23,11 @@ defmodule OnticWeb.LinkedProjects do
   # What is missing when the other machine does not say it.
   @what "commitments, proposals and board buttons"
 
-  @type domains :: [:work | :personal]
+  @typedoc """
+  What the link serves, or `{:opened, domain}` for a project that the owner opened to a link for
+  `domain` alone and with all of it (`OnticWeb.Peer.Scope.opened_project/2`).
+  """
+  @type domains :: [:work | :personal] | {:opened, :work | :personal}
   @type board :: %{slug: String.t(), name: String.t(), linked?: boolean()}
   @type found :: %{
           commitments: [map()],
@@ -41,7 +45,8 @@ defmodule OnticWeb.LinkedProjects do
   def answer(slug, domains) do
     with {:ok, project} <- shared(slug, domains) do
       boards = boards(project, domains)
-      lead = Lead.lead(project)
+      # Who leads an opened project can also be of one that stays closed.
+      lead = if not match?({:opened, _only}, domains), do: Lead.lead(project)
 
       {:ok,
        %{
@@ -56,17 +61,30 @@ defmodule OnticWeb.LinkedProjects do
     end
   end
 
+  @doc "What a link for `domains` reads by: the one domain, nil for both, or an opened project."
+  @spec only(domains()) :: Scope.reach()
+  def only({:opened, _domain} = reach), do: reach
+  def only(domains), do: with([only] <- Enum.uniq(domains), do: only, else: (_both -> nil))
+
   @doc "The archived threads of project `slug` here, newest first, for its page on another machine."
   @spec archived_json(String.t(), domains()) :: {:ok, map()} | :none
   def archived_json(slug, domains) do
     with {:ok, project} <- shared(slug, domains) do
       threads = Ontic.Threads.list_for_project(project, archived: true)
+      # A thread that came from a closed project stays closed.
+      reach = with({:opened, _domain} <- domains, do: domains, else: (_own -> nil))
+      threads = Scope.known(:thread, threads, reach)
       {:ok, %{"threads" => for(t <- threads, do: Map.take(t, [:id, :title, :harness]))}}
     end
   end
 
   @doc "The project `slug` here when a link that serves `domains` may see it."
   @spec shared(String.t(), domains()) :: {:ok, Project.t()} | :none
+  def shared(slug, {:opened, only}) do
+    opened = Map.values(Shared.with_link(only).projects)
+    if project = Enum.find(opened, &(&1.slug == slug)), do: {:ok, project}, else: :none
+  end
+
   def shared(slug, domains) do
     case Projects.get_by_slug(slug, as: :owner) do
       %Project{domain: domain} = project ->
@@ -91,10 +109,15 @@ defmodule OnticWeb.LinkedProjects do
   defp named(%{slug: slug, name: name, domain: domain}),
     do: %{"slug" => slug, "name" => name, "domain" => domain}
 
+  # Its tickets are not part of what an opened project gives yet.
+  defp boards(_project, {:opened, _only}), do: []
+
   defp boards(project, domains),
     do: for(board <- BoardLinks.for_project(project), board.domain in domains, do: board)
 
   # A board that the link may not see is left out with no word about it.
+  defp linkable(_project, {:opened, _only}), do: []
+
   defp linkable(project, domains) do
     for %{allowed?: true, board: board} <- BoardLinks.available_to_link(project),
         board.domain in domains,
@@ -102,6 +125,8 @@ defmodule OnticWeb.LinkedProjects do
   end
 
   # Boards in the project's folder that the list there does not have, each with its domain.
+  defp unlisted(_project, {:opened, _only}), do: []
+
   defp unlisted(project, domains) do
     only = if match?([_one], Enum.uniq(domains)), do: hd(domains)
 
@@ -198,6 +223,13 @@ defmodule OnticWeb.LinkedProjects do
   end
 
   ## The machine that asks
+
+  @doc """
+  Whether the `project` that a machine sent has its facts, timeline and commitments here. One that
+  is only shared has not, unless its machine shares it as a whole.
+  """
+  @spec whole?(map()) :: boolean()
+  def whole?(project), do: project["shared"] != true or project["whole"] == true
 
   @doc """
   What project `slug` of the machine `name` has, or why it is not shown. `{:gone, why}` is the
