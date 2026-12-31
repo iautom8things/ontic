@@ -1890,14 +1890,16 @@ defmodule Ontic.Fleet.Remote do
   @doc """
   How many rows of each list a peer has that are not in its snapshot here, for the peers that lack
   some: `%{instance, counts, outdated?}`. An outdated one cannot send the rest of its rows
-  (`Ontic.Fleet.SnapshotRest`).
+  (`Ontic.Fleet.SnapshotRest`). A list that lacks some for the first read is left out here.
   """
   @spec left_out([map()]) :: [
           %{instance: String.t(), counts: %{String.t() => pos_integer()}, outdated?: boolean()}
         ]
   def left_out(peers \\ Store.list()) do
     for {peer, %{"truncated" => %{} = truncated} = snapshot} <- with_snapshot(peers),
-        counts = Map.filter(truncated, fn {_list, n} -> is_integer(n) and n > 0 end),
+        late = snapshot["late"] || [],
+        counts =
+          Map.filter(truncated, fn {list, n} -> is_integer(n) and n > 0 and list not in late end),
         counts != %{},
         do: %{
           instance: peer.name,

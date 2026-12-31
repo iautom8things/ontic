@@ -179,6 +179,15 @@ defmodule Ontic.Fleet.SnapshotRestTest do
     assert length(peer.snapshot["pr_watches"]) == 30
     assert peer.snapshot["truncated"]["pr_watches"] == 2
     refute Enum.any?(waiting_there(peer), fn {_ref, row} -> row.data.blind? end)
+
+    # The pages say so only when the next read lacks them too.
+    assert Remote.left_out([peer]) == []
+    watch!(33)
+    Attention.broadcast()
+    assert_receive {:fleet_changed, "annex", :snapshot}, 10_000
+
+    assert [%{counts: %{"pr_watches" => 3}, outdated?: false}] =
+             Remote.left_out([Store.get("annex")])
   end
 
   test "a change between the snapshot and its first page takes nothing away", c do
