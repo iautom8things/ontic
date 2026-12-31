@@ -104,7 +104,9 @@ defmodule OnticWeb.LinkedMemory do
     Map.new(Repo.all(from p in Project, where: p.id in ^ids), &{&1.id, &1})
   end
 
-  defp row_json(%{fact: fact} = row, project) do
+  @doc "A row of `OnticWeb.MemoryFacts` as this machine sends it, for `rows/2` to read."
+  @spec row_json(MemoryFacts.row(), Project.t() | nil) :: map()
+  def row_json(%{fact: fact} = row, project) do
     fact
     |> Map.take(@fact)
     |> Map.merge(%{
@@ -235,7 +237,9 @@ defmodule OnticWeb.LinkedMemory do
     end
   end
 
-  defp rows(rows, domains) do
+  @doc "The rows that `row_json/2` made on another machine, as this one draws them."
+  @spec rows(term(), [:work | :personal]) :: [row()]
+  def rows(rows, domains) do
     rows =
       for %{"id" => id, "statement" => statement, "domain" => domain} = row <- List.wrap(rows),
           is_binary(id) and is_binary(statement),

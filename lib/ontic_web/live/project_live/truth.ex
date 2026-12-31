@@ -1,5 +1,8 @@
 defmodule OnticWeb.ProjectLive.Truth do
-  @moduledoc "Project facts at a recorded time, and how they differ from today."
+  @moduledoc """
+  Project facts at a recorded time, and how they differ from today. The parts that a project on a
+  linked machine has too (ontic.web.project.req.linked_truth) are `compare/1` and `heading/1`.
+  """
   use OnticWeb, :html
   import OnticWeb.FactComponents
   import OnticWeb.ShellComponents, only: [badge: 1]
@@ -39,24 +42,33 @@ defmodule OnticWeb.ProjectLive.Truth do
     }
   end
 
-  def load(project, date, changes?, labels) do
+  @doc "The end of the day `date`, or nil when it names none."
+  @spec at(term()) :: DateTime.t() | nil
+  def at(date) do
+    case Date.from_iso8601(if is_binary(date), do: date, else: "") do
+      {:ok, day} -> DateTime.new!(day, ~T[23:59:59.999999], "Etc/UTC")
+      _ -> nil
+    end
+  end
+
+  @doc "The date field of `compare/1`, yesterday when `date` is nil."
+  @spec date_form(String.t() | nil) :: Phoenix.HTML.Form.t()
+  def date_form(date),
+    do: to_form(%{"date" => date || Date.to_iso8601(Date.add(Date.utc_today(), -1))}, as: :truth)
+
+  @doc """
+  The facts of `project` at the end of `date`, or now. `only` is the one domain of a link, for
+  what such a link may see.
+  """
+  def load(project, date, changes?, labels, only \\ nil) do
     date = if is_binary(date), do: date
-
-    at =
-      case Date.from_iso8601(date || "") do
-        {:ok, day} -> DateTime.new!(day, ~T[23:59:59.999999], "Etc/UTC")
-        _ -> nil
-      end
-
-    past = Ontology.project_truth(project, at)
-    now = if changes? and at != nil, do: Ontology.project_truth(project, nil)
+    at = at(date)
+    past = Ontology.project_truth(project, at, only)
+    now = if changes? and at != nil, do: Ontology.project_truth(project, nil, only)
     rows = if now, do: diff(past, now), else: Enum.map(past, &{&1, nil})
 
-    form =
-      to_form(%{"date" => date || Date.to_iso8601(Date.add(Date.utc_today(), -1))}, as: :truth)
-
     %{
-      form: form,
+      form: date_form(date),
       at: at,
       rows: rows,
       empty?: rows == [],
@@ -120,6 +132,38 @@ defmodule OnticWeb.ProjectLive.Truth do
     end)
   end
 
+  @doc "An entry of `Ontic.Ontology.neighbors/2` in words, with the kind of its thing."
+  @spec link(map(), map()) :: map()
+  def link(%{fold: kind, count: n}, _labels),
+    do: %{
+      label: "#{n} #{kind_words(kind, n)}, not listed",
+      kind: to_string(kind),
+      predicate: nil,
+      fold: kind_words(kind, 2),
+      count: n
+    }
+
+  def link(%{node: node, predicate: predicate}, labels),
+    do: %{
+      label: node.name,
+      kind: node.kind_key,
+      predicate: Map.get(labels, predicate, predicate)
+    }
+
+  # A folded kind as words after its count: "14 people", "3 pull requests", "2 other links".
+  defp kind_words(:other, 1), do: "other link"
+  defp kind_words(:other, _n), do: "other links"
+
+  defp kind_words(kind, n) do
+    words = kind |> to_string() |> String.replace("_", " ")
+
+    cond do
+      n == 1 -> words
+      words == "person" -> "people"
+      true -> words <> "s"
+    end
+  end
+
   def tab(assigns) do
     ~H"""
     <div id="project-truth" class="space-y-5">
@@ -160,120 +204,34 @@ defmodule OnticWeb.ProjectLive.Truth do
           <.icon name="hero-plus-mini" class="size-4" /> Add decision
         </.button>
       </div>
-      <details id="decision-records" open={not is_nil(@truth.at)} class="group">
-        <summary class="cursor-pointer py-3 text-meta font-semibold text-ink-2">
-          Compare dates and review sources
-        </summary>
-        <.form
-          for={@truth.form}
-          id="truth-date"
-          phx-submit="truth-date"
-          class="flex flex-wrap items-end gap-2"
-        >
-          <.input
-            field={@truth.form[:date]}
-            type="date"
-            label="As of (end of day UTC)"
-            required
-            max={Date.to_iso8601(Date.utc_today())}
-          />
-          <.button id="truth-as-of" intent={:secondary} name="view" value="past">Show facts</.button>
-          <.button id="truth-changes" intent={:tertiary} name="view" value="changes">
-            What changed?
-          </.button>
-          <.button :if={@truth.at} id="truth-now" patch={@base <> "?tab=truth"} intent={:tertiary}>
-            Back to now
-          </.button>
-        </.form>
-        <div class="grid gap-5 desk:grid-cols-2">
-          <section class="min-w-0">
-            <h2 class="text-body font-semibold">10-second brief</h2>
-            <.empty_state :if={@truth.brief == []} id="truth-no-brief" icon="hero-document-text">
-              Confirm a fact to include it in the brief.
-            </.empty_state>
-            <div :if={@truth.brief != []} class="mt-2 space-y-2">
-              <p class="whitespace-pre-line wrap-anywhere text-ink-2">{copy(@truth.brief, false)}</p>
-              <div class="flex flex-wrap gap-1">
-                <.button
-                  :for={
-                    {key, label} <- [
-                      {"engineer", "Brief a new engineer"},
-                      {"agent", "Brief an agent"}
-                    ]
-                  }
-                  id={"brief-" <> key}
-                  intent={:tertiary}
-                  size="sm"
-                  data-copy={copy(@truth.brief, key == "agent")}
-                >
-                  <.icon name="hero-document-duplicate-mini" class="size-4" />
-                  <span data-copy-label>{label}</span>
-                </.button>
-              </div>
-            </div>
-            <h2 class="mt-4 text-body font-semibold">Truth Health today</h2>
-            <div class="mt-1">
-              <div :for={
-                {key, label} <- [
-                  {"conflict", "Resolve conflicts"},
-                  {"changed", "Check edits"},
-                  {"unreviewed", "Review facts"},
-                  {"gone", "Check missing sources"}
-                ]
-              }>
-                <.button
-                  :if={@stats[key] > 0}
-                  patch={@base <> "?review=" <> key}
-                  intent={:tertiary}
-                  size="sm"
-                >
-                  {label}
-                  <.badge>{@stats[key]}</.badge>
-                </.button>
-                <p :if={@stats[key] == 0} class="flex items-center gap-2 py-1 text-meta text-ink-2">
-                  <.icon name="hero-check-mini" class="size-4" />{label}
-                </p>
-              </div>
-            </div>
-          </section>
-          <section :if={!@panel} class="min-w-0">
-            <h2 class="text-body font-semibold">Direct links</h2>
-            <.one_hop_map
-              :if={@links != []}
-              center={%{label: @project.name, glyph: :project}}
-              nodes={@links}
-            />
-            <.empty_state :if={@links == []} id="truth-no-links" icon="hero-share">
-              Link a person or decision to see it here.
-            </.empty_state>
-          </section>
+      <.compare truth={@truth} base={@base} name={@project.name} links={!@panel && @links}>
+        <h2 class="mt-4 text-body font-semibold">Truth Health today</h2>
+        <div class="mt-1">
+          <div :for={
+            {key, label} <- [
+              {"conflict", "Resolve conflicts"},
+              {"changed", "Check edits"},
+              {"unreviewed", "Review facts"},
+              {"gone", "Check missing sources"}
+            ]
+          }>
+            <.button
+              :if={@stats[key] > 0}
+              patch={@base <> "?review=" <> key}
+              intent={:tertiary}
+              size="sm"
+            >
+              {label}
+              <.badge>{@stats[key]}</.badge>
+            </.button>
+            <p :if={@stats[key] == 0} class="flex items-center gap-2 py-1 text-meta text-ink-2">
+              <.icon name="hero-check-mini" class="size-4" />{label}
+            </p>
+          </div>
         </div>
-      </details>
+      </.compare>
       <section>
-        <h2 class="text-body font-semibold">
-          {cond do
-            @truth.at && @truth.changes? ->
-              "Changes since " <> Stamp.date(DateTime.to_date(@truth.at))
-
-            @truth.at ->
-              "Facts as of " <> Stamp.date(DateTime.to_date(@truth.at))
-
-            true ->
-              case @truth.filter do
-                "attention" -> "Needs attention"
-                "history" -> "Decision history"
-                _ -> "Current decisions"
-              end
-          end}
-        </h2>
-        <p :if={@truth.at && @truth.capped?} class="text-meta text-graphite">
-          Each view covers the latest {Ontology.truth_limit()} facts. Older changes may fall outside this range.
-        </p>
-        <.empty_state :if={@truth.empty?} id="truth-empty" icon="hero-clock">
-          {if @truth.changes?,
-            do: "No changes since then. Try an earlier date.",
-            else: "No matching decisions. Try another search or filter."}
-        </.empty_state>
+        <.heading truth={@truth} />
         <.row_menus id="truth-menus" rows="#truth-rows > [id^=fact-row-]">
           <div id="truth-rows" phx-update="stream" data-rows>
             <.fact_row
@@ -323,6 +281,119 @@ defmodule OnticWeb.ProjectLive.Truth do
         </div>
       </section>
     </div>
+    """
+  end
+
+  attr :truth, :map, required: true, doc: "its `form`, `at` and `brief`"
+  attr :base, :string, required: true, doc: "the project's page"
+  attr :name, :string, required: true
+  attr :links, :any, required: true, doc: "what the map shows, or false for no map"
+  attr :rest, :global
+  slot :inner_block, doc: "what stands below the brief"
+
+  @doc "The date to look at or compare with, the brief and the map of the direct links."
+  def compare(assigns) do
+    ~H"""
+    <details id="decision-records" open={not is_nil(@truth.at)} class="group" {@rest}>
+      <summary class="cursor-pointer py-3 text-meta font-semibold text-ink-2">
+        Compare dates and review sources
+      </summary>
+      <.form
+        for={@truth.form}
+        id="truth-date"
+        phx-submit="truth-date"
+        class="flex flex-wrap items-end gap-2"
+      >
+        <.input
+          field={@truth.form[:date]}
+          type="date"
+          label="As of (end of day UTC)"
+          required
+          max={Date.to_iso8601(Date.utc_today())}
+        />
+        <.button id="truth-as-of" intent={:secondary} name="view" value="past">Show facts</.button>
+        <.button id="truth-changes" intent={:tertiary} name="view" value="changes">
+          What changed?
+        </.button>
+        <.button :if={@truth.at} id="truth-now" patch={@base <> "?tab=truth"} intent={:tertiary}>
+          Back to now
+        </.button>
+      </.form>
+      <div class="grid gap-5 desk:grid-cols-2">
+        <section class="min-w-0">
+          <h2 class="text-body font-semibold">10-second brief</h2>
+          <.empty_state :if={@truth.brief == []} id="truth-no-brief" icon="hero-document-text">
+            Confirm a fact to include it in the brief.
+          </.empty_state>
+          <div :if={@truth.brief != []} class="mt-2 space-y-2">
+            <p class="whitespace-pre-line wrap-anywhere text-ink-2">{copy(@truth.brief, false)}</p>
+            <div class="flex flex-wrap gap-1">
+              <.button
+                :for={
+                  {key, label} <- [
+                    {"engineer", "Brief a new engineer"},
+                    {"agent", "Brief an agent"}
+                  ]
+                }
+                id={"brief-" <> key}
+                intent={:tertiary}
+                size="sm"
+                data-copy={copy(@truth.brief, key == "agent")}
+              >
+                <.icon name="hero-document-duplicate-mini" class="size-4" />
+                <span data-copy-label>{label}</span>
+              </.button>
+            </div>
+          </div>
+          {render_slot(@inner_block)}
+        </section>
+        <section :if={@links} class="min-w-0">
+          <h2 class="text-body font-semibold">Direct links</h2>
+          <.one_hop_map
+            :if={@links != []}
+            center={%{label: @name, glyph: :project}}
+            nodes={@links}
+          />
+          <.empty_state :if={@links == []} id="truth-no-links" icon="hero-share">
+            Link a person or decision to see it here.
+          </.empty_state>
+        </section>
+      </div>
+    </details>
+    """
+  end
+
+  attr :truth, :map, required: true
+
+  @doc "What the list below it holds, and why it holds nothing."
+  def heading(assigns) do
+    ~H"""
+    <h2 class="text-body font-semibold">
+      {cond do
+        @truth.at && @truth.changes? ->
+          "Changes since " <> Stamp.date(DateTime.to_date(@truth.at))
+
+        @truth.at ->
+          "Facts as of " <> Stamp.date(DateTime.to_date(@truth.at))
+
+        true ->
+          case @truth[:filter] do
+            "attention" -> "Needs attention"
+            "history" -> "Decision history"
+            _ -> "Current decisions"
+          end
+      end}
+    </h2>
+    <p :if={@truth.at && @truth.capped?} class="text-meta text-graphite">
+      Each view covers the latest {Ontology.truth_limit()} facts. Older changes may fall outside this range.
+    </p>
+    <.empty_state :if={@truth.empty?} id="truth-empty" icon="hero-clock">
+      {cond do
+        @truth.changes? -> "No changes since then. Try an earlier date."
+        @truth.at -> "No facts on that day yet. Try a later date."
+        true -> "No matching decisions. Try another search or filter."
+      end}
+    </.empty_state>
     """
   end
 end

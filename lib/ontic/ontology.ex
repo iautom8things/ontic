@@ -4438,9 +4438,12 @@ defmodule Ontic.Ontology do
   @doc """
   Narrows a query of facts, with their `:subject` and `:object` things, to what a link for
   `domain` alone may see: facts of its projects about things of that domain. None without a
-  project, and none about a thing that belongs to a project of the other domain.
+  project, and none about a thing that belongs to a project of the other domain. Without a
+  `domain` the query stays as it is.
   """
-  @spec of_domain(Ecto.Queryable.t(), :work | :personal) :: Ecto.Query.t()
+  @spec of_domain(Ecto.Queryable.t(), :work | :personal | nil) :: Ecto.Queryable.t()
+  def of_domain(query, nil), do: query
+
   def of_domain(query, domain) do
     open = from p in Ontic.Projects.Project, where: p.domain == ^domain, select: p.id
     shut = from p in Ontic.Projects.Project, where: p.domain != ^domain, select: p.id
@@ -4462,8 +4465,11 @@ defmodule Ontic.Ontology do
   @truth_limit 50
   def truth_limit, do: @truth_limit
 
-  @doc "Latest 50 standing project statements at the given transaction time."
-  def project_truth(%Project{} = project, at) do
+  @doc """
+  Latest 50 standing project statements at the given transaction time. `only` is the one domain
+  of a link, for what such a link may see (`of_domain/2`).
+  """
+  def project_truth(%Project{} = project, at, only \\ nil) do
     ids = Ontic.Projects.node_ids(project)
     scope = scope(as: {:agent, project.domain})
 
@@ -4475,6 +4481,7 @@ defmodule Ontic.Ontology do
       limit: @truth_limit,
       preload: [subject: s, object_node: o]
     )
+    |> of_domain(only)
     |> Repo.all()
     |> then(fn facts ->
       if at do
@@ -4626,7 +4633,8 @@ defmodule Ontic.Ontology do
   `:direction` (`:out`, `:in` or `:both`, the default), `:valid_at` (the
   links true in the world at that time), `:as_of` (the links as Ontic held
   them then, as `search/2` reads it), `:include_history` (replaced links
-  too, and retired ones where `as:` sees them) and `:limit`, the entry cap
+  too, and retired ones where `as:` sees them), `:only` (the links that a link
+  for that one domain may see, `of_domain/2`) and `:limit`, the entry cap
   (12, at most 500).
 
   `:depth` is 1, the default, or 2 (ontic.ontology.req.neighbors_two_hops).
@@ -4697,7 +4705,7 @@ defmodule Ontic.Ontology do
 
     order = [asc: dynamic([fact: f], f.inserted_at), asc: dynamic([fact: f], f.ref)]
 
-    from([fact: f] in visible_facts(scope, opts[:as_of]),
+    from([fact: f] in of_domain(visible_facts(scope, opts[:as_of]), opts[:only]),
       where: not is_nil(f.object_node_id),
       where: ^link_direction(origins, direction),
       where: f.subject_id not in ^away and f.object_node_id not in ^away,

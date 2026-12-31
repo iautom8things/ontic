@@ -38,12 +38,14 @@ defmodule OnticWeb.ProjectLive.Linked do
     LinkedHandover,
     LinkedSources,
     LinkedTimeline,
+    LinkedTruth,
     LinkedUploads,
     LinkedWork,
     LinkedWorktrees,
     Tabs
   }
 
+  alias OnticWeb.ThreadLive.RemoteFact
   alias OnticWeb.{LinkedProjects, WorkerCards}
 
   @read_again_ms 3_000
@@ -77,6 +79,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        accounts: LinkedAccounts.new(),
        sources: LinkedSources.new(),
        timeline: LinkedTimeline.new(),
+       truth: LinkedTruth.new(),
        archived: [],
        archived_read?: false,
        show_archived: false,
@@ -92,6 +95,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        unsent: [],
        show_all_threads: false,
        show_ended: false,
+       fact: nil,
        ctx: nil
      )
      |> put()
@@ -146,6 +150,8 @@ defmodule OnticWeb.ProjectLive.Linked do
     socket
     |> assign(tab: tab, handover: handover, facts_q: q, archived_read?: false, edit?: edit?)
     |> LinkedSources.opened()
+    |> assign(fact: with("" <- params["fact"], do: nil))
+    |> update(:truth, &if(tab == "truth", do: LinkedTruth.pick(&1, params), else: &1))
     |> read_tab()
   end
 
@@ -156,7 +162,9 @@ defmodule OnticWeb.ProjectLive.Linked do
   defp read_tab(%{assigns: %{tab: "overview"}} = socket),
     do: socket |> glyphs() |> read_archived() |> LinkedSources.read()
 
-  defp read_tab(%{assigns: %{tab: "truth"}} = socket), do: glyphs(socket)
+  defp read_tab(%{assigns: %{tab: "truth"}} = socket),
+    do: socket |> glyphs() |> LinkedTruth.read()
+
   defp read_tab(socket), do: socket |> read_work() |> read_board() |> read_handover()
 
   # What the kinds of facts look like, as this machine has them.
@@ -350,6 +358,13 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_event("timeline-earlier", _params, socket),
     do: {:noreply, LinkedTimeline.more(socket)}
 
+  def handle_event("truth-date", %{"truth" => %{"date" => date}} = params, socket) do
+    truth =
+      LinkedTruth.pick(socket.assigns.truth, Map.put(params, "date", date))
+
+    {:noreply, push_patch(socket, to: page_path(socket.assigns, "truth", truth))}
+  end
+
   def handle_event("more_linked_tickets", _params, socket),
     do: {:noreply, LinkedBoard.more(socket)}
 
@@ -442,6 +457,9 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_async(:linked_timeline, answer, socket),
     do: {:noreply, LinkedTimeline.answered(socket, answer)}
 
+  def handle_async(:linked_truth, answer, socket),
+    do: {:noreply, LinkedTruth.answered(socket, answer)}
+
   def handle_async(:linked_worktrees, answer, socket),
     do: {:noreply, LinkedWorktrees.answered(socket, answer)}
 
@@ -469,6 +487,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        accounts: LinkedAccounts.new(),
        sources: LinkedSources.new(),
        timeline: LinkedTimeline.new(),
+       truth: LinkedTruth.new(),
        archived: [],
        archived_read?: false
      )
@@ -751,8 +770,17 @@ defmodule OnticWeb.ProjectLive.Linked do
       >
         No open threads in this project on {@instance}{if @lead, do: " beside its PM's"}.
       </.empty_state>
+      <LinkedTruth.tab
+        :if={@tab == "truth"}
+        truth={@truth}
+        instance={@instance}
+        slug={@slug}
+        name={@name}
+        glyphs={@glyphs}
+        open={@fact}
+      />
       <.facts
-        :if={@own? and @tab in ~w(overview truth)}
+        :if={@own? and (@tab == "overview" or (@tab == "truth" and @truth.date == nil))}
         kind={if @tab == "truth", do: "decisions", else: "facts"}
         q={@facts_q}
         instance={@instance}
@@ -767,7 +795,12 @@ defmodule OnticWeb.ProjectLive.Linked do
         slug={@slug}
       />
       <LinkedHandover.tab :if={@tab == "handover"} handover={@handover} instance={@instance} />
-      <LinkedTimeline.tab :if={@tab == "timeline"} timeline={@timeline} instance={@instance} />
+      <LinkedTimeline.tab
+        :if={@tab == "timeline"}
+        timeline={@timeline}
+        instance={@instance}
+        there={&page_path(assigns, "timeline", @truth, &1)}
+      />
       <LinkedWorktrees.tab
         :if={@tab == "worktrees"}
         worktrees={@worktrees}
@@ -815,6 +848,15 @@ defmodule OnticWeb.ProjectLive.Linked do
         repo={@repo}
         lead={@lead}
       />
+      <.live_component
+        :if={@fact && @own?}
+        module={RemoteFact}
+        id="linked-fact"
+        ref={@fact}
+        instance={@instance}
+        project={@slug}
+        close={page_path(assigns, @tab, @truth)}
+      />
     </.page>
     """
   end
@@ -859,11 +901,14 @@ defmodule OnticWeb.ProjectLive.Linked do
         glyphs={@glyphs}
       />
       <p :if={@kind == "decisions"} id="linked-decisions-there" class="px-2 text-meta text-graphite">
-        The map, the changes and the look at an earlier day are on {@instance}.
+        New decisions, the replaced ones and the check of what a change affects are on {@instance}.
       </p>
     </section>
     """
   end
+
+  defp page_path(%{instance: instance, slug: slug}, tab, truth, ref \\ nil),
+    do: LinkedTruth.path(instance, slug, tab, truth, ref)
 
   defp tabs(%{instance: instance, slug: slug}, shown?) do
     base = Remote.project_path(instance, slug)

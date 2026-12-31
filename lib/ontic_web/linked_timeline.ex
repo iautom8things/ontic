@@ -101,7 +101,8 @@ defmodule OnticWeb.LinkedTimeline do
   @spec read(String.t(), String.t(), pos_integer()) ::
           {:ok, found()} | {:gone, String.t()} | {:error, String.t()}
   def read(name, slug, count) do
-    with {:ok, json} <- LinkedProjects.ask(name, slug, "timeline", "the Timeline", count: count) do
+    with {:ok, json} <-
+           LinkedProjects.ask(name, slug, "timeline", "Timeline entries", count: count) do
       entries = for row <- List.wrap(json["entries"]), entry = entry(row), do: entry
       here = LinkedMemory.here(for entry <- entries, do: entry.fact)
       entries = for entry <- entries, do: Map.put(entry, :here, here[entry.fact])
@@ -121,7 +122,7 @@ defmodule OnticWeb.LinkedTimeline do
     end
   end
 
-  defp entry(%{"id" => "" <> _ = id, "statement" => "" <> _ = statement} = row) do
+  defp entry(%{"id" => "" <> id, "statement" => "" <> statement, "ref" => "" <> ref} = row) do
     kind = known(row["kind"], @kinds)
     at = time(row["at"])
 
@@ -136,6 +137,7 @@ defmodule OnticWeb.LinkedTimeline do
         actor: actor,
         actor_name: name,
         fact: row["fact"],
+        ref: ref,
         statement: statement,
         marks: Enum.filter(@marks, &(to_string(&1) in List.wrap(row["marks"])))
       }

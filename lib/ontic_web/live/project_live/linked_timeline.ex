@@ -45,6 +45,7 @@ defmodule OnticWeb.ProjectLive.LinkedTimeline do
 
   attr :timeline, :map, required: true
   attr :instance, :string, required: true
+  attr :there, :any, required: true, doc: "the page that opens a ref of that machine"
 
   def tab(assigns) do
     ~H"""
@@ -68,6 +69,7 @@ defmodule OnticWeb.ProjectLive.LinkedTimeline do
           entries={@timeline.found.entries}
           empty={@timeline.found.entries == [] and !@timeline.found.more?}
           more={@timeline.found.more?}
+          there={@there}
         />
         <p
           :if={@timeline.found.older?}

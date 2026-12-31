@@ -155,7 +155,7 @@ defmodule OnticWeb.LinkedProjectFactsTest do
 
     view |> element("#tab-truth") |> render_click()
     settle(view)
-    assert has_element?(view, "#linked-decisions-there", "an earlier day are on annex")
+    assert has_element?(view, "#linked-decisions-there", "what a change affects are on annex")
     view |> element("#tab-overview") |> render_click()
     settle(view)
     refute has_element?(view, "#project-threads-archived")

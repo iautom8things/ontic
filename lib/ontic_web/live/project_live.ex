@@ -930,11 +930,7 @@ defmodule OnticWeb.ProjectLive do
   end
 
   defp fetch_tab_payload(%{tab: "truth"} = ctx) do
-    as_of =
-      case Date.from_iso8601((is_binary(ctx.truth_date) && ctx.truth_date) || "") do
-        {:ok, day} -> DateTime.new!(day, ~T[23:59:59.999999], "Etc/UTC")
-        _ -> nil
-      end
+    as_of = Truth.at(ctx.truth_date)
 
     {stats, truth, decisions, neighbors} =
       Ontic.Repo.read_many([
@@ -1187,11 +1183,7 @@ defmodule OnticWeb.ProjectLive do
   end
 
   defp load_tab_with_stats(%{assigns: %{tab: "truth"} = a} = socket, _mode) do
-    as_of =
-      case Date.from_iso8601((is_binary(a.truth_date) && a.truth_date) || "") do
-        {:ok, day} -> DateTime.new!(day, ~T[23:59:59.999999], "Etc/UTC")
-        _ -> nil
-      end
+    as_of = Truth.at(a.truth_date)
 
     {stats, truth, decisions, neighbors} =
       Ontic.Repo.read_many([
@@ -1687,22 +1679,13 @@ defmodule OnticWeb.ProjectLive do
 
   defp map_link(link, assigns), do: link_entry(link, assigns)
 
-  defp link_entry(%{fold: kind, count: n}, %{glyphs: glyphs}),
-    do: %{
-      label: "#{n} #{kind_words(kind, n)}, not listed",
-      glyph: Map.get(glyphs, to_string(kind), :note),
-      predicate: nil,
-      fold: kind_words(kind, 2),
-      count: n
-    }
+  defp link_entry(link, assigns) do
+    {kind, entry} = link |> Truth.link(assigns.labels) |> Map.pop(:kind)
+    entry = Map.put(entry, :glyph, Map.get(assigns.glyphs, kind, :note))
 
-  defp link_entry(%{node: node, predicate: predicate, ref: ref}, assigns) do
-    %{
-      label: node.name,
-      glyph: Map.get(assigns.glyphs, node.kind_key, :note),
-      predicate: Map.get(assigns.labels, predicate, predicate),
-      href: href(assigns, %{"fact" => ref})
-    }
+    if link[:ref],
+      do: Map.put(entry, :href, href(assigns, %{"fact" => link.ref})),
+      else: entry
   end
 
   # The page's path with its query, changed by `changes` (nil drops a key).
@@ -1808,21 +1791,6 @@ defmodule OnticWeb.ProjectLive do
     case event["pm_machine"] do
       "" when today == nil -> assign(socket, pm_on: nil)
       machine -> if machine in machines, do: assign(socket, pm_on: machine), else: socket
-    end
-  end
-
-  # A folded kind as words after its count: "14 people", "3 pull requests",
-  # "2 other links".
-  defp kind_words(:other, 1), do: "other link"
-  defp kind_words(:other, _n), do: "other links"
-
-  defp kind_words(kind, n) do
-    words = kind |> to_string() |> String.replace("_", " ")
-
-    cond do
-      n == 1 -> words
-      words == "person" -> "people"
-      true -> words <> "s"
     end
   end
 

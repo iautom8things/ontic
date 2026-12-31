@@ -234,6 +234,57 @@ defmodule OnticWeb.Peer.ProjectControllerTest do
     call(:get, own.slug, %{}, 404, "timeline")
   end
 
+  @tag spec: "ontic.web.project.req.linked_truth"
+  test "the map, the changes and one fact tell a link for one domain only what is of it", c do
+    own = project!(:personal, c.root)
+
+    fact! = fn name, domain ->
+      home = if domain == own.domain, do: own.id
+      thing = %{kind: "person", name: name, project_id: home, domain: domain}
+      {:ok, node} = Ontic.Ontology.create_node(:owner, thing)
+      about = %{subject_id: node.id, predicate: "works_on", object_id: own.node_id}
+
+      {:ok, %{fact: fact}} =
+        Ontic.Ontology.assert(:owner, Map.put(about, :project_id, own.id))
+
+      {:ok, _} = Ontic.Ontology.confirm(:owner, fact.id)
+      fact
+    end
+
+    ana = fact!.("Ana Diaz", :personal)
+    # In the same project, and about a person of work.
+    ben = fact!.("Ben Ode", :work)
+    day = Date.to_iso8601(Date.utc_today())
+    before = Date.to_iso8601(Date.add(Date.utc_today(), -2))
+    read = &call(:get, own.slug, &1, 200, "truth")
+    asks = [%{}, %{"date" => day}, %{"date" => before, "view" => "changes"}]
+    fact = &call(:get, own.slug, %{"ref" => &1.ref}, &2, "fact")
+
+    link!(["work", "personal"])
+    for ask <- asks, do: assert(inspect(read.(ask)) =~ "Ben Ode")
+    assert %{"rows" => []} = read.(%{})
+    assert %{"statement" => "Ben Ode" <> _} = fact.(ben, 200)
+
+    link!(["personal"])
+
+    for ask <- asks do
+      answer = read.(ask)
+
+      assert inspect(answer) =~ "Ana Diaz"
+      refute inspect(answer) =~ "Ben"
+      refute inspect(answer) =~ ben.ref
+    end
+
+    assert %{"rows" => [%{"change" => "Added"}]} = read.(%{"date" => before, "view" => "changes"})
+    assert %{"statement" => "Ana Diaz" <> _, "changed_by" => nil} = fact.(ana, 200)
+    # One that is hidden reads as one that is not there.
+    assert fact.(ben, 422) == fact.(%{ref: "f-none"}, 422)
+
+    link!(["work"])
+    call(:get, own.slug, %{}, 404, "truth")
+    call(:get, own.slug, %{"ref" => ana.ref}, 404, "fact")
+  end
+
   @tag spec: "ontic.web.project.req.linked_timeline"
   test "the Timeline has the last visit, over a link for one domain only one of its own", c do
     {:ok, thread} = Ontic.Threads.create(c.work, %{title: "Tides"}, by: :owner)
