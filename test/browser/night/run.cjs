@@ -3146,6 +3146,52 @@ const checks = [
     await page.locator("#diff-sheet").waitFor({state: "detached"})
     must(page.url() === at, "Back left the thread")
   }},
+  {name: "an agent on a linked machine takes a tool and skills from its sheet", async run({page, go, key}) {
+    await go("/instances/buildbox/agents/triage-pm")
+    await page.click("#linked-agent-edit")
+    const chip = name => page.locator("#chip-skills-" + name)
+    const list = page.locator("#skills-picker-list")
+    await page.locator("#edit-agent-tools > summary").click()
+    const before = await page.innerText("#edit-agent-version")
+    const tool = page.locator("#tool-agents-all")
+    must(await tool.getAttribute("aria-checked") === "false", "The tool is on already")
+    await tool.click()
+    await page.locator("#tool-agents-all[aria-checked=true]").waitFor()
+    await page.locator("#edit-agent-tools > summary").click()
+
+    // The list of what buildbox has opens whole inside the sheet, and Escape closes it alone.
+    await page.locator("#edit-agent-skills > summary").click()
+    await page.click("#show-skills")
+    const option = list.getByText("tides", {exact: true})
+    await option.waitFor()
+    await wait(400)
+    await page.screenshot({path: path.join(proof, "linked-agent-skills.png")})
+    must(await option.evaluate(el => {
+      const {left, top, width, height} = el.getBoundingClientRect()
+      return el.closest("[role=listbox]").contains(document.elementFromPoint(left + width / 2, top + height / 2))
+    }), "Something lies over the list")
+    await key("Escape")
+    await list.waitFor({state: "hidden"})
+    must(await page.locator("#edit-agent-form").isVisible(), "Escape closed the sheet too")
+
+    await page.click("#show-skills")
+    await option.click()
+    await chip("tides").waitFor()
+    await until(async () => await page.inputValue("#add-skills-item") === "", "The box keeps the picked name")
+    await page.keyboard.type("charts")
+    await key("Enter")
+    await chip("charts").waitFor()
+    must(await page.innerText("#edit-agent-version") === before, "It was saved before Save")
+
+    await page.click("#edit-agent-save")
+    await page.locator("#edit-agent-saved", {hasText: "Saved as v"}).waitFor()
+    await page.click("#edit-agent-done")
+    await go("/instances/buildbox/agents/triage-pm")
+    const card = page.locator("#linked-agent-tools")
+    await card.waitFor()
+    const text = await card.innerText()
+    for (const name of ["Agents", "tides", "charts"]) must(text.includes(name), name + " is not in " + text)
+  }},
   {name: "a waiting row shows its machine and its state whole", async run({other, page, go}) {
     await other({ask: "Restore test of the backup", question: "Which copy first?"})
     await go("/")

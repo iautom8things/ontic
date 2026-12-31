@@ -6,7 +6,10 @@ defmodule OnticWeb.LinkedAgentsTest do
   import Phoenix.LiveViewTest
 
   alias Ontic.Fleet.Remote
-  alias Ontic.{Agents, Domains, FleetStub, Instances, Projects, Repo, Threads, ToolsHelpers}
+  alias Ontic.Agents.Version
+  alias Ontic.Mcp.Mounts
+  alias Ontic.{Agents, Domains, FleetStub, HostCatalog, Instances, Projects, Repo, TestEnv}
+  alias Ontic.{Threads, ToolsHelpers}
 
   @moduletag :web_pages
   @moduletag spec: "ontic.agents.linked_pages"
@@ -289,6 +292,144 @@ defmodule OnticWeb.LinkedAgentsTest do
     assert has_element?(page, "#version-1", "You")
   end
 
+  # The skills, mcpd mounts and local reads of this machine, some of one domain alone.
+  defp catalog! do
+    HostCatalog.put_for_test(%{
+      profiles: %{claude: ["home", "work"], codex: [], antigravity: [], grok: []},
+      skills: [
+        %{name: "tides", description: "Read the tide table.", link: nil},
+        %{name: "diary", description: "Quillfeather's diary.", link: nil}
+      ],
+      mounts: [
+        %{name: "slack", profiles: nil},
+        %{name: "linear", profiles: ["claude-work"]},
+        %{name: "journal", profiles: ["claude-home"]}
+      ]
+    })
+
+    read = %{transport: {:http, "http://127.0.0.1:8123/secret-path"}, reads: %{"find" => %{}}}
+    TestEnv.put(Mounts, %{{:work, "lantern"} => read, {:personal, "garden"} => read})
+  end
+
+  defp tap_tool(view, id), do: view |> element("#tool-" <> id) |> render_click()
+
+  defp add(view, field, item),
+    do: view |> element("#add-" <> field) |> render_submit(%{"field" => field, "item" => item})
+
+  @tag spec: "ontic.agents.linked_holds"
+  test "a blueprint, tools, skills and MCP servers are picked the same here and on annex", c do
+    catalog!()
+    annex!()
+    {:ok, here, _html} = live(c.conn, "/agents/new")
+    there = new_there(c.conn)
+    named = %{"name" => "Tide keeper", "project_id" => c.work.project.id}
+    here |> element("#new-agent-form") |> render_change(%{"agent" => named})
+
+    here
+    |> element("[phx-click=pick_profile][phx-value-harness=claude][phx-value-profile=work]")
+    |> render_click()
+
+    fill(there, %{
+      "name" => "Tide watcher",
+      "project" => c.work.project.id,
+      "login" => "claude:work"
+    })
+
+    for view <- [here, there] do
+      view |> element("#blueprint-slack_jira_monitor") |> render_click()
+      tap_tool(view, "bw-all")
+      tap_tool(view, "outbox-all")
+      tap_tool(view, "builtin")
+      view |> element("#mount-local-lantern_find") |> render_click()
+      refute has_element?(view, "#mount-local-garden_find")
+      add(view, "skills", "tides")
+      add(view, "mcpd_mounts", "Linear")
+      view |> element("#chip-mcpd_mounts-jira button") |> render_click()
+      assert has_element?(view, "#chips-mcpd_mounts", "linear")
+      # Nothing is saved before the button.
+      assert {Agents.get("tide-keeper"), Agents.get("tide-watcher")} == {nil, nil}
+    end
+
+    assert has_element?(there, "#new-linked-agent-allows", "Add reactions and mark read")
+    here |> element("#new-agent-form") |> render_submit()
+    create(there)
+    assert_redirect(there, "/instances/annex/agents/tide-watcher", 5_000)
+
+    [one, other] =
+      for slug <- ["tide-keeper", "tide-watcher"],
+          do: slug |> Agents.get() |> Agents.current_version() |> Version.definition()
+
+    assert one == other
+    assert one.blueprint_role == "slack_jira_monitor"
+    assert one.autonomy["slack_react_mark"]
+    assert one.mcpd_mounts == ["slack", "linear"]
+    assert "local.lantern_find" in one.tools
+  end
+
+  @tag spec: "ontic.agents.linked_holds"
+  test "Edit agent saves tools, skills and MCP servers as one version, over the one it read", c do
+    catalog!()
+    annex!()
+    slug = c.work.agent.slug
+    page = open(c.conn, "/instances/annex/agents/" <> slug)
+    page |> element("#linked-agent-edit") |> render_click()
+    render_async(page, 5_000)
+    assert has_element?(page, "#edit-agent-tools", "Ontology")
+    # No page of another machine hears how that one reaches a server.
+    refute render(page) =~ "secret-path"
+
+    # On and off again is no edit.
+    for _ <- 1..2, do: tap_tool(page, "ontology-all")
+    assert has_element?(page, "#edit-agent-save[disabled]")
+
+    tap_tool(page, "bw-all")
+    add(page, "skills", "charts")
+    add(page, "mcpd_mounts", "linear")
+    assert has_element?(page, "#notes-skills", "annex has no shared skill named charts.")
+    page |> element("#edit-agent-form") |> render_change(%{"instructions" => "Mine."})
+    page |> element("#edit-agent-form") |> render_submit()
+    render_async(page, 5_000)
+    assert has_element?(page, "#edit-agent-saved", "Saved as v2.")
+    saved = Agents.current_version(Agents.get(slug))
+    assert {saved.n, saved.instructions, saved.tools} == {2, "Mine.", ["ontology.*", "bw.*"]}
+    assert {saved.skills, saved.mcpd_mounts} == {["tides", "charts"], ["linear"]}
+
+    # Somebody saves there meanwhile, and what they picked here stays.
+    {:ok, _} = Agents.update(:owner, Agents.get(slug), %{instructions: "Theirs."}, 2)
+    tap_tool(page, "pr-all")
+    page |> element("#edit-agent-form") |> render_submit()
+    render_async(page, 5_000)
+    assert has_element?(page, "#edit-agent-stale", "at v3 on annex")
+    assert has_element?(page, "#tool-pr-all[aria-checked=true]")
+    refute "pr.*" in Agents.current_version(Agents.get(slug)).tools
+  end
+
+  @tag spec: "ontic.agents.linked_holds"
+  test "an Ontic from before tools could be changed from here keeps them", c do
+    annex!([:work, :personal], fn conn ->
+      conn = there(conn)
+
+      if conn.method == "GET" and String.ends_with?(conn.request_path, "/edit") do
+        old = conn.resp_body |> Jason.decode!() |> Map.drop(~w(tools offers))
+        %{conn | resp_body: Jason.encode!(old)}
+      else
+        conn
+      end
+    end)
+
+    page = open(c.conn, "/instances/annex/agents/" <> c.work.agent.slug)
+    page |> element("#linked-agent-edit") |> render_click()
+    render_async(page, 5_000)
+    refute has_element?(page, "#edit-agent-tools")
+    assert has_element?(page, "#edit-agent-note", "update Ontic on annex")
+    page |> element("#edit-agent-form") |> render_change(%{"instructions" => "Mine."})
+    page |> element("#edit-agent-form") |> render_submit()
+    render_async(page, 5_000)
+    saved = Agents.current_version(Agents.get(c.work.agent.slug))
+    assert {saved.instructions, saved.tools} == {"Mine.", ["ontology.*"]}
+    assert {saved.skills, saved.mcpd_mounts} == {["tides"], []}
+  end
+
   test "a name that is taken on annex keeps what they typed, and so does a close", c do
     annex!()
     view = new_there(c.conn)
@@ -464,6 +605,76 @@ defmodule OnticWeb.LinkedAgentsTest do
       assert {:ok, _path} = Remote.start_agent_thread("annex", "loose")
       assert Remote.start_agent_thread("annex", closed.agent.slug) == {:error, :not_found}
       assert Remote.start_agent_thread("annex", "chief-of-staff") == {:error, :not_found}
+    end
+
+    @tag spec: "ontic.agents.linked_holds"
+    test "a link for #{only} alone hears of no #{other} skill or server, and leaves it be", c do
+      {only, seen, closed} = {unquote(only), c[unquote(only)], c[unquote(other)]}
+      catalog!()
+      annex!([only])
+
+      {mine, hidden} =
+        {%{work: "linear", personal: "journal"}, %{work: "lantern", personal: "garden"}}
+
+      {own, away} = {mine[only], mine[unquote(other)]}
+      slug = seen.agent.slug
+
+      {:ok, _} =
+        Agents.update(:owner, closed.agent, %{skills: ["diary"], mcpd_mounts: [away]}, 1)
+
+      {:ok, _} = Agents.update(:owner, seen.agent, %{mcpd_mounts: [away, "slack"]}, 1)
+
+      {:ok, edit} = Remote.get_agent_edit("annex", slug)
+      {:ok, new} = Remote.get_new_agent("annex")
+
+      for json <- [edit, new] do
+        assert Enum.map(json["offers"]["skills"], & &1["name"]) == ["tides"]
+        assert Enum.map(json["offers"]["mounts"], & &1["name"]) == ["slack", own]
+        text = Jason.encode!(json)
+        assert text =~ hidden[only]
+
+        for name <- [
+              away,
+              hidden[unquote(other)],
+              "diary",
+              "claude-" <> unquote(login),
+              "claude:" <> unquote(login),
+              "secret-path"
+            ],
+            do: refute(text =~ name)
+      end
+
+      assert edit["mounts"] == ["slack"]
+
+      body =
+        edit
+        |> Map.take(~w(instructions login model permission version tools tools_off skills mounts))
+        |> Map.merge(%{"effort" => "", "builtin_tools" => true})
+
+      save = &Remote.save_agent("annex", slug, Map.merge(body, &1))
+
+      # A name of the other domain, also one the agent has, reads as one that is not there.
+      for {key, what, closed, base} <- [
+            {"mounts", "MCP server", away, []},
+            {"skills", "skill", "diary", []},
+            {"tools", "tool", "local.#{hidden[unquote(other)]}_find", ["ontology.*"]}
+          ] do
+        [one, none] =
+          for name <- [closed, "nowhere"] do
+            assert {:error, {:refused, words}} = save.(%{key => base ++ [name]})
+            assert words == "Nothing saved. #{Instances.name()} offers no #{what} named #{name}."
+            String.replace(words, name, "")
+          end
+
+        assert one == none
+      end
+
+      # The server that the link does not hear of stays, and nobody is told.
+      assert {:ok, %{"saved" => 3, "mounts" => ["slack", ^own]} = json} =
+               save.(%{"mounts" => ["slack", own]})
+
+      refute Jason.encode!(json) =~ away
+      assert Agents.current_version(Agents.get(slug)).mcpd_mounts == [away, "slack", own]
     end
 
     test "a link for #{only} alone hears of no #{other} agent, login or earlier project", c do

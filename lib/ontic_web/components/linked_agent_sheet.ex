@@ -1,7 +1,8 @@
 defmodule OnticWeb.Components.LinkedAgentSheet do
   @moduledoc """
   Edit agent on a thread of a linked machine (ontic.web.threads.req.linked_agent): the
-  instructions, the login, the model, the effort and Run free, read from that machine as the
+  instructions, the login, the model, the effort, Run free, the tools, the skills and the MCP
+  servers, read from that machine as the
   sheet opens and saved there as the agent's next version. Archive agent and Restore act at once,
   as on the agent's own page there.
 
@@ -12,7 +13,9 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
   """
   use OnticWeb, :live_component
 
-  import OnticWeb.Components.LinkedAgentFields, only: [definition_fields: 1]
+  import OnticWeb.Components.LinkedAgentFields,
+    only: [definition_fields: 1, holds_fields: 1, is_pick: 1]
+
   import OnticWeb.Components.Marks, only: [instance_tag: 1]
   import OnticWeb.ShellComponents, only: [archived_agent: 2, lamp: 1]
 
@@ -56,6 +59,18 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
       when permission in ~w(run_free ask),
       do: {:noreply, change(socket, %{"permission" => permission})}
 
+  def handle_event(event, params, socket) when is_pick(event) do
+    picked = LinkedAgentFields.pick(socket.assigns.form, event, params)
+    socket = put_form(socket, picked)
+
+    # Only an add that landed clears the box (the .ChipInput hook).
+    {:noreply,
+     if(event == "add_item" and picked != %{},
+       do: push_event(socket, "chip-added", %{field: params["field"]}),
+       else: socket
+     )}
+  end
+
   def handle_event("save", params, %{assigns: %{busy: nil, stale: nil}} = socket) do
     socket = change(socket, params)
 
@@ -95,21 +110,25 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
     socket
   end
 
-  defp change(%{assigns: %{agent: nil}} = socket, _params), do: socket
+  defp change(socket, params), do: put_form(socket, Map.take(params, @fields))
 
-  defp change(%{assigns: %{agent: agent, form: was}} = socket, params) do
-    form = LinkedAgentFields.change(was, Map.take(params, @fields), agent)
-    assign(socket, form: form, dirty?: form != saved(agent), leaving?: false)
+  defp put_form(%{assigns: %{agent: nil}} = socket, _changed), do: socket
+
+  defp put_form(%{assigns: %{agent: agent, form: was}} = socket, changed) do
+    form = LinkedAgentFields.change(was, changed, agent)
+    dirty? = not LinkedAgentFields.same?(form, saved(agent))
+    assign(socket, form: form, dirty?: dirty?, leaving?: false)
   end
 
-  defp saved(agent),
-    do: %{
+  defp saved(agent) do
+    Map.merge(LinkedAgentFields.holds(agent), %{
       "instructions" => agent.instructions,
       "login" => agent.login,
       "model" => agent.model,
       "effort" => agent.effort,
       "permission" => to_string(agent.permission)
-    }
+    })
+  end
 
   defp send_edit(%{assigns: %{instance: instance, thread: slug, agent: agent}} = socket, body) do
     body = Map.put(body, "version", agent.version)
@@ -166,7 +185,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
 
   defp show(%{assigns: %{form: form}} = socket, agent, sent) do
     typed = for {field, value} <- form, value != sent[field], into: %{}, do: {field, value}
-    socket |> show(agent) |> change(typed)
+    socket |> show(agent) |> put_form(typed)
   end
 
   defp receipt(%{archived?: true}, agent),
@@ -230,22 +249,32 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
             class="-mr-2"
           />
         </header>
-        <form
-          :if={@agent}
-          id="edit-agent-form"
-          phx-change="change"
-          phx-submit="save"
-          phx-target={@myself}
-          phx-hook="LeaveGuard"
-          data-leave="Leave and lose your edit to the agent?"
-          class="flex min-h-0 flex-1 flex-col"
-        >
+        <div :if={@agent} class="flex min-h-0 flex-1 flex-col">
           <div class="grid min-h-0 flex-1 grid-cols-1 content-start gap-4 overflow-y-auto overscroll-contain px-4 py-3">
-            <.definition_fields
+            <form
+              id="edit-agent-form"
+              phx-change="change"
+              phx-submit="save"
+              phx-target={@myself}
+              phx-hook="LeaveGuard"
+              data-leave="Leave and lose your edit to the agent?"
+              class="grid min-w-0 grid-cols-1 gap-4"
+            >
+              <%!-- What is changed outside a field, such as a switch, for the guard. --%>
+              <input type="hidden" id="edit-agent-dirty" data-saved="" value={@dirty? && "edited"} />
+              <.definition_fields
+                id="edit-agent"
+                form={@form}
+                choices={@agent}
+                saved={@agent}
+                target={@myself}
+              />
+            </form>
+            <.holds_fields
+              :if={@agent.offers}
               id="edit-agent"
               form={@form}
               choices={@agent}
-              saved={@agent}
               target={@myself}
             />
             <p id="edit-agent-note" class="text-caption text-graphite">
@@ -253,7 +282,10 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
                 do:
                   "This thread keeps its own login, model, effort and Run free. A new thread takes these. Running sessions keep the old instructions until they restart.",
                 else:
-                  "Run free applies at once. For the rest, running sessions keep the old version until they restart."} Tools and skills are on {@instance}.
+                  "Run free applies at once. For the rest, running sessions keep the old version until they restart."}
+              <span :if={!@agent.offers}>
+                To change tools and skills from here, update Ontic on {@instance}.
+              </span>
             </p>
           </div>
           <footer class="grid shrink-0 gap-3 border-t border-line px-4 pt-3 pb-safe-sheet desk:pb-3">
@@ -337,6 +369,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
                   <.button
                     id="edit-agent-save"
                     type="submit"
+                    form="edit-agent-form"
                     intent={:primary}
                     disabled={!@dirty? or @busy != nil}
                   >
@@ -345,7 +378,7 @@ defmodule OnticWeb.Components.LinkedAgentSheet do
               <% end %>
             </div>
           </footer>
-        </form>
+        </div>
         <div :if={!@agent} class="grid gap-3 px-4 py-4 pb-safe-sheet">
           <p :if={!@error} role="status" class="text-body-sm text-graphite">
             Reading the agent on {@instance}.

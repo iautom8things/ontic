@@ -14,7 +14,7 @@ defmodule OnticWeb.AgentComponents do
 
   import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1]
 
-  alias Ontic.Agents.{Agent, Blueprints}
+  alias Ontic.Agents.Agent
   alias Ontic.Autonomy
   alias Ontic.Schedules.Cadence
   alias Ontic.Stamp
@@ -116,6 +116,12 @@ defmodule OnticWeb.AgentComponents do
   }
 
   @autonomy_boolean_keys Autonomy.boolean_keys()
+
+  @doc """
+  The tool switches of an agent's form, by group: each grant with its label and what it does.
+  """
+  @spec tool_groups() :: [{String.t(), [{String.t(), String.t(), String.t()}]}]
+  def tool_groups, do: @tool_groups
 
   def known_tool?(grant), do: Map.has_key?(@held, grant) or List.keymember?(@tools, grant, 0)
 
@@ -276,6 +282,19 @@ defmodule OnticWeb.AgentComponents do
   def tool_on?(grant, tools, off),
     do: grant in tools or Ontic.Tools.starts_of(grant) -- off != []
 
+  @doc "The grants and the switched off tools after a tap on the switch of `grant`."
+  @spec flip(String.t(), [String.t()], [String.t()]) ::
+          %{tools: [String.t()], tools_off: [String.t()]}
+  def flip(grant, tools, off) do
+    if tool_on?(grant, tools, off) do
+      off = Enum.uniq(off ++ Ontic.Tools.starts([grant]))
+      %{tools: List.delete(tools, grant), tools_off: off}
+    else
+      tools = tools ++ [grant]
+      %{tools: tools, tools_off: off -- Ontic.Tools.starts(tools)}
+    end
+  end
+
   @doc """
   The tool switches: one per grant in the catalog, then one per other grant
   the definition holds, and the harness's built-in tools. Each switch sends
@@ -289,9 +308,13 @@ defmodule OnticWeb.AgentComponents do
   attr :harness, :atom, default: :claude
 
   attr :local_choices, :list, default: []
+  attr :groups, :list, default: @tool_groups, doc: "those of a linked machine, else of this one"
+  attr :target, :any, default: nil
 
   def tool_switches(assigns) do
-    known = Enum.map(@tools, &elem(&1, 0)) ++ Enum.map(assigns.local_choices, & &1.grant)
+    known =
+      for({_title, rows} <- assigns.groups, {grant, _label, _about} <- rows, do: grant) ++
+        Enum.map(assigns.local_choices, & &1.grant)
 
     extra =
       for grant <- assigns.tools, grant not in known do
@@ -302,7 +325,7 @@ defmodule OnticWeb.AgentComponents do
     locked? = assigns.harness != :claude and assigns.builtin_tools
 
     groups =
-      @tool_groups ++
+      assigns.groups ++
         if(extra != [], do: [{"Other granted tools", extra}], else: [])
 
     assigns = assign(assigns, groups: groups, builtin_locked?: locked?)
@@ -322,6 +345,7 @@ defmodule OnticWeb.AgentComponents do
               on={tool_on?(grant, @tools, @tools_off)}
               label={label}
               phx-click="toggle_tool"
+              phx-target={@target}
               phx-value-grant={grant}
             />
           </li>
@@ -346,6 +370,7 @@ defmodule OnticWeb.AgentComponents do
               label="Built-in tools"
               disabled={@builtin_locked?}
               phx-click="toggle_builtin"
+              phx-target={@target}
             />
           </li>
         </ul>
@@ -355,64 +380,95 @@ defmodule OnticWeb.AgentComponents do
   end
 
   @doc """
-  One-click role blueprint starter cards for `/agents/new`. Selecting a card
-  prefills the draft's role, instructions, tools, mounts, and default autonomy
-  profile while keeping every field editable.
+  The approved reads of the owner's own MCP servers (`Ontic.Mcp.Mounts.choices/1`), each a
+  switch that sends toggle_tool with its grant. A linked machine does not say how it reaches one.
   """
-  attr :selected, :string, default: nil
+  attr :tools, :list, required: true
+  attr :choices, :list, required: true
+  attr :target, :any, default: nil
 
-  def blueprint_picker(assigns) do
-    assigns = assign(assigns, :blueprints, Blueprints.all())
+  def local_mounts(assigns) do
+    assigns = assign(assigns, all?: "local.*" in assigns.tools)
 
     ~H"""
-    <.card id="blueprint-picker" title="Start from a blueprint">
-      <:aside :if={@selected}>
-        <.button
-          id="blueprint-clear"
-          type="button"
-          intent={:tertiary}
-          size="xs"
-          phx-click="clear_blueprint"
-        >
-          Clear blueprint
-        </.button>
-      </:aside>
-      <div
-        id="blueprint-grid"
-        role="radiogroup"
-        aria-label="Agent blueprint"
-        class="grid gap-2 sm:grid-cols-2"
-      >
-        <button
-          :for={bp <- @blueprints}
-          id={"blueprint-" <> bp.key}
-          type="button"
-          role="radio"
-          aria-checked={to_string(@selected == bp.key)}
-          phx-click="pick_blueprint"
-          phx-value-key={bp.key}
-          class={[
-            "flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors duration-(--o-dur-fast)",
-            if(@selected == bp.key,
-              do: "border-ink bg-raised ring-1 ring-ink",
-              else: "border-edge bg-raised hover:bg-hover"
-            )
-          ]}
-        >
-          <span class="grid size-8 shrink-0 place-items-center rounded-md bg-well" aria-hidden="true">
-            <.icon name={blueprint_icon(bp)} class="size-4 text-ink" />
-          </span>
-          <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-            <b class="text-body-sm font-semibold text-ink">{bp.label}</b>
-            <span class="text-meta text-graphite">{bp.summary}</span>
-          </span>
-        </button>
+    <div id="local-mounts" class="mt-4 grid gap-2 border-t border-line pt-3">
+      <h3 class="text-body-sm font-semibold">Local MCP servers</h3>
+      <p class="text-meta text-graphite">
+        <%= if @all? do %>
+          All local reads are on. Remove local.* under Tools to choose individual reads.
+        <% else %>
+          Choose the reads this profile can use in new sessions.
+        <% end %>
+      </p>
+      <div :for={item <- @choices} class="flex items-center justify-between gap-3">
+        <div class="min-w-0 wrap-anywhere">
+          <p class="text-body-sm font-medium">{item.server} · {item.tool}</p>
+          <p :if={item[:transport]} class="text-meta text-graphite">
+            {if item.transport == :http, do: "HTTP", else: "stdio"}
+          </p>
+        </div>
+        <.switch
+          id={("mount-" <> item.grant) |> String.replace(".", "-")}
+          label={item.server <> " " <> item.tool}
+          on={@all? or item.grant in @tools}
+          disabled={@all?}
+          phx-click="toggle_tool"
+          phx-target={@target}
+          phx-value-grant={item.grant}
+        />
       </div>
-    </.card>
+    </div>
     """
   end
 
-  defp blueprint_icon(bp), do: Map.get(@blueprint_icons, bp.key, bp.icon)
+  @doc """
+  The role blueprints a new agent can start from. A pick sends pick_blueprint and prefills the
+  draft's kind, instructions, tools, mounts and permission, and every field stays editable.
+  """
+  attr :selected, :string, default: nil
+  attr :blueprints, :list, required: true, doc: "each with its key, label, summary and icon"
+  attr :target, :any, default: nil
+  attr :class, :any, default: "sm:grid-cols-2"
+
+  def blueprint_grid(assigns) do
+    ~H"""
+    <div
+      id="blueprint-grid"
+      role="radiogroup"
+      aria-label="Agent blueprint"
+      class={["grid gap-2", @class]}
+    >
+      <button
+        :for={bp <- @blueprints}
+        id={"blueprint-" <> bp.key}
+        type="button"
+        role="radio"
+        aria-checked={to_string(@selected == bp.key)}
+        phx-click="pick_blueprint"
+        phx-target={@target}
+        phx-value-key={bp.key}
+        class={[
+          "flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors duration-(--o-dur-fast)",
+          if(@selected == bp.key,
+            do: "border-ink bg-raised ring-1 ring-ink",
+            else: "border-edge bg-raised hover:bg-hover"
+          )
+        ]}
+      >
+        <span class="grid size-8 shrink-0 place-items-center rounded-md bg-well" aria-hidden="true">
+          <.icon name={blueprint_icon(bp)} class="size-4 text-ink" />
+        </span>
+        <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+          <b class="text-body-sm font-semibold text-ink">{bp.label}</b>
+          <span class="text-meta text-graphite">{bp.summary}</span>
+        </span>
+      </button>
+    </div>
+    """
+  end
+
+  # One that only a newer Ontic on a linked machine has takes a plain mark.
+  defp blueprint_icon(bp), do: Map.get(@blueprint_icons, bp.key, "hero-clipboard-document-check")
 
   @doc """
   Preferred host affinity picker persisted to `agent_versions.default_instance`.
@@ -934,6 +990,7 @@ defmodule OnticWeb.AgentComponents do
   attr :none, :string, required: true, doc: "what the list says when nothing matches"
   attr :notes, :list, default: [], doc: "sentences, or notes `picker_note/1` draws"
   attr :rows, :list, default: [], doc: "the Runs on grid's rows, for profile domains"
+  attr :target, :any, default: nil
 
   def chip_editor(assigns) do
     ~H"""
@@ -951,6 +1008,7 @@ defmodule OnticWeb.AgentComponents do
             label={"Remove " <> item}
             size="xs"
             phx-click="remove_item"
+            phx-target={@target}
             phx-value-field={@field}
             phx-value-item={item}
           />
@@ -960,6 +1018,7 @@ defmodule OnticWeb.AgentComponents do
       <form
         id={"add-" <> @field}
         phx-submit="add_item"
+        phx-target={@target}
         phx-hook=".ChipInput"
         data-field={@field}
         class="relative mt-2.5 flex items-center gap-1.5 desk:max-w-96"
@@ -1027,7 +1086,7 @@ defmodule OnticWeb.AgentComponents do
   @doc """
   The Skills and mcpd mounts card's body: both pickers, with options and
   notes from `host` (an `Ontic.HostCatalog` snapshot) for an agent on
-  `harness` and `profile`.
+  `harness` and `profile`. The host of a linked machine has its name as `on`.
   """
   attr :skills, :list, required: true
   attr :mounts, :list, required: true
@@ -1035,6 +1094,7 @@ defmodule OnticWeb.AgentComponents do
   attr :harness, :atom, required: true
   attr :profile, :string, default: nil
   attr :rows, :list, default: [], doc: "the Runs on grid's rows, for profile domains"
+  attr :target, :any, default: nil
 
   def skills_and_mounts(assigns) do
     ~H"""
@@ -1049,6 +1109,7 @@ defmodule OnticWeb.AgentComponents do
         none="No shared skill matches. Add keeps the name as you typed it."
         options={skill_options(@host)}
         notes={skill_notes(@skills, @host)}
+        target={@target}
       />
       <.chip_editor
         field="mcpd_mounts"
@@ -1056,15 +1117,18 @@ defmodule OnticWeb.AgentComponents do
         label="mcpd mounts"
         placeholder="Add a mount"
         empty="No mounts"
-        list_label="mcpd mounts on this machine"
+        list_label={"mcpd mounts on " <> on(@host)}
         none="No mount matches. Add keeps the name as you typed it."
         options={mount_options(@host)}
         notes={mount_notes(@mounts, @host, @harness, @profile)}
         rows={@rows}
+        target={@target}
       />
     </div>
     """
   end
+
+  defp on(host), do: host[:on] || "this machine"
 
   @doc """
   The skills list's options from a catalog snapshot (`Ontic.HostCatalog`),
@@ -1074,19 +1138,19 @@ defmodule OnticWeb.AgentComponents do
   @spec skill_options(Ontic.HostCatalog.snapshot()) :: [map()] | nil
   def skill_options(%{checked_at: nil}), do: nil
 
-  def skill_options(%{skills: skills}) do
+  def skill_options(%{skills: skills} = host) do
     for skill <- skills do
       %{
         value: skill.name,
         label: skill.name,
-        description: skill_line(skill),
+        description: skill_line(skill, on(host)),
         tag: link_word(skill.link)
       }
     end
   end
 
-  defp skill_line(%{link: :broken}), do: "Its folder is gone from this machine."
-  defp skill_line(%{description: description}), do: description
+  defp skill_line(%{link: :broken}, on), do: "Its folder is gone from #{on}."
+  defp skill_line(%{description: description}, _on), do: description
 
   defp link_word(nil), do: nil
   defp link_word(:broken), do: "Missing"
@@ -1129,9 +1193,9 @@ defmodule OnticWeb.AgentComponents do
     Enum.reject(
       [
         missing != [] &&
-          "This machine has no shared skill named #{or_list(missing)}.",
+          "#{host[:on] || "This machine"} has no shared skill named #{or_list(missing)}.",
         broken != [] &&
-          "The folder for #{and_list(broken)} is gone from this machine."
+          "The folder for #{and_list(broken)} is gone from #{on(host)}."
       ],
       &(&1 == false)
     )
@@ -1153,9 +1217,9 @@ defmodule OnticWeb.AgentComponents do
 
       off =
         host.mcpd_off? &&
-          "mcpd is switched off on this machine, so no mount reaches an agent until it is back on."
+          "mcpd is switched off on #{on(host)}, so no mount reaches an agent until it is back on."
 
-      gone = missing != [] && "mcpd on this machine has no mount named #{or_list(missing)}."
+      gone = missing != [] && "mcpd on #{on(host)} has no mount named #{or_list(missing)}."
 
       fenced =
         for item <- items,

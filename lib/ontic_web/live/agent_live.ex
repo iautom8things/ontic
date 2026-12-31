@@ -91,13 +91,6 @@ defmodule OnticWeb.AgentLive do
     :make_lead?,
     :login_picked?
   ]
-  @blueprint_icons %{
-    "project_pm" => "hero-clipboard-document-check",
-    "slack_jira_monitor" => "hero-inbox-stack",
-    "pr_watchdog" => "hero-code-bracket-square",
-    "research_analyst" => "hero-magnifying-glass",
-    "worker_template" => "hero-wrench"
-  }
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket) do
@@ -443,42 +436,6 @@ defmodule OnticWeb.AgentLive do
   end
 
   defp approved_local?(_, _), do: false
-
-  attr :tools, :list, required: true
-  attr :choices, :list, required: true
-
-  defp local_mounts(assigns) do
-    assigns = assign(assigns, all?: "local.*" in assigns.tools)
-
-    ~H"""
-    <div id="local-mounts" class="mt-4 grid gap-2 border-t border-line pt-3">
-      <h3 class="text-body-sm font-semibold">Local MCP servers</h3>
-      <p class="text-meta text-graphite">
-        <%= if @all? do %>
-          All local reads are on. Remove local.* under Tools to choose individual reads.
-        <% else %>
-          Choose the reads this profile can use in new sessions.
-        <% end %>
-      </p>
-      <div :for={item <- @choices} class="flex items-center justify-between gap-3">
-        <div class="min-w-0 wrap-anywhere">
-          <p class="text-body-sm font-medium">{item.server} · {item.tool}</p>
-          <p class="text-meta text-graphite">
-            {if item.transport == :http, do: "HTTP", else: "stdio"}
-          </p>
-        </div>
-        <.switch
-          id={("mount-" <> item.grant) |> String.replace(".", "-")}
-          label={item.server <> " " <> item.tool}
-          on={@all? or item.grant in @tools}
-          disabled={@all?}
-          phx-click="toggle_tool"
-          phx-value-grant={item.grant}
-        />
-      </div>
-    </div>
-    """
-  end
 
   # The definition the shared parts draw: the draft on /agents/new, the
   # current version on an agent page.
@@ -854,19 +811,9 @@ defmodule OnticWeb.AgentLive do
     tools = definition(socket).tools
     off = tools_off(socket)
 
-    cond do
-      AgentComponents.tool_on?(grant, tools, off) ->
-        off = Enum.uniq(off ++ Ontic.Tools.starts([grant]))
-        {:noreply, change(socket, %{tools: List.delete(tools, grant), tools_off: off}, "tools")}
-
-      not known_grant?(socket, grant) ->
-        {:noreply, put_flash(socket, :error, "That read is unavailable for this profile.")}
-
-      true ->
-        tools = tools ++ [grant]
-        off = off -- Ontic.Tools.starts(tools)
-        {:noreply, change(socket, %{tools: tools, tools_off: off}, "tools")}
-    end
+    if AgentComponents.tool_on?(grant, tools, off) or known_grant?(socket, grant),
+      do: {:noreply, change(socket, AgentComponents.flip(grant, tools, off), "tools")},
+      else: {:noreply, put_flash(socket, :error, "That read is unavailable for this profile.")}
   end
 
   def handle_event("toggle_builtin", _params, socket),
@@ -2629,42 +2576,10 @@ defmodule OnticWeb.AgentLive do
           </.button>
         </div>
       </:aside>
-      <div
-        id="blueprint-grid"
-        role="radiogroup"
-        aria-label="Agent blueprint"
-        class="grid gap-2 sm:grid-cols-2"
-      >
-        <button
-          :for={bp <- @blueprints}
-          id={"blueprint-" <> bp.key}
-          type="button"
-          role="radio"
-          aria-checked={to_string(@selected == bp.key)}
-          phx-click="pick_blueprint"
-          phx-value-key={bp.key}
-          class={[
-            "flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-3 text-left transition-colors duration-(--o-dur-fast)",
-            if(@selected == bp.key,
-              do: "border-ink bg-raised ring-1 ring-ink",
-              else: "border-edge bg-raised hover:bg-hover"
-            )
-          ]}
-        >
-          <span class="grid size-8 shrink-0 place-items-center rounded-md bg-well" aria-hidden="true">
-            <.icon name={blueprint_icon(bp)} class="size-4 text-ink" />
-          </span>
-          <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-            <b class="text-body-sm font-semibold text-ink">{bp.label}</b>
-            <span class="text-meta text-graphite">{bp.summary}</span>
-          </span>
-        </button>
-      </div>
+      <.blueprint_grid selected={@selected} blueprints={@blueprints} />
     </.card>
     """
   end
-
-  defp blueprint_icon(bp), do: Map.get(@blueprint_icons, bp.key, bp.icon)
 
   # Prose an agent reads, in the sans the page reads in, in a tall field
   # that grows with it.

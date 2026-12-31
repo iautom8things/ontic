@@ -1,12 +1,21 @@
 defmodule OnticWeb.Components.LinkedAgentFields do
   @moduledoc """
   The fields of an agent's definition that a sheet here changes on a linked machine: its
-  instructions, login, model, effort and Run free. `OnticWeb.Components.LinkedAgentSheet` edits
-  an agent with them and `OnticWeb.Components.LinkedNewAgent` makes one.
+  instructions, login, model, effort and Run free, and its tools, skills and MCP servers, drawn
+  with the parts of /agents. `OnticWeb.Components.LinkedAgentSheet` edits an agent with them and
+  `OnticWeb.Components.LinkedNewAgent` makes one.
   """
   use OnticWeb, :html
 
+  import OnticWeb.AgentComponents,
+    only: [local_mounts: 1, skills_and_mounts: 1, tool_switches: 1]
+
+  alias Ontic.Agents.Version
   alias Ontic.Harness.Models
+  alias Ontic.Mcp.Mounts
+  alias OnticWeb.AgentComponents
+
+  @picks ~w(toggle_tool toggle_builtin add_item remove_item)
 
   @type choices :: %{
           :logins => [OnticWeb.ThreadLive.RemoteAgent.login()],
@@ -21,12 +30,71 @@ defmodule OnticWeb.Components.LinkedAgentFields do
     if form["login"] == was["login"], do: form, else: fit(form, choices)
   end
 
+  @doc "The events of the switches and chips in `holds_fields/1`, for `pick/3`."
+  defguard is_pick(event) when event in @picks
+
+  @doc "What `agent` holds as fields of a form, or none from an Ontic that does not change it from here."
+  @spec holds(map()) :: map()
+  def holds(%{offers: nil}), do: %{}
+
+  def holds(agent),
+    do: %{
+      "tools" => agent.tools,
+      "tools_off" => agent.tools_off,
+      "builtin_tools" => agent.builtin_tools,
+      "skills" => agent.skills,
+      "mounts" => agent.mounts
+    }
+
+  @doc "What a tap on a switch or a chip changes of `form`."
+  @spec pick(map(), String.t(), map()) :: map()
+  def pick(%{"tools" => tools, "tools_off" => off}, "toggle_tool", %{"grant" => grant}) do
+    %{tools: tools, tools_off: off} = AgentComponents.flip(grant, tools, off)
+    %{"tools" => tools, "tools_off" => off}
+  end
+
+  def pick(%{"builtin_tools" => on?}, "toggle_builtin", _params),
+    do: %{"builtin_tools" => not on?}
+
+  def pick(form, "add_item", %{"field" => field, "item" => item})
+      when is_map_key(form, "tools") do
+    {key, item} = item(field, item)
+    if item == "" or item in form[key], do: %{}, else: %{key => form[key] ++ [item]}
+  end
+
+  def pick(form, "remove_item", %{"field" => field, "item" => item})
+      when is_map_key(form, "tools") do
+    {key, item} = item(field, item)
+    %{key => List.delete(form[key], item)}
+  end
+
+  def pick(_form, _event, _params), do: %{}
+
+  defp item("skills", item), do: {"skills", String.trim(item)}
+  defp item("mcpd_mounts", item), do: {"mounts", Version.normalize_mount(item)}
+
+  @doc "Whether two forms say the same. A switch that is off and on again moved its tool to the end."
+  @spec same?(map(), map()) :: boolean()
+  def same?(form, other), do: sorted(form) == sorted(other)
+
+  defp sorted(form),
+    do:
+      Map.new(form, fn {key, value} ->
+        {key, if(is_list(value), do: Enum.sort(value), else: value)}
+      end)
+
   defp fit(form, choices) do
     login = login(choices, form["login"])
     model = if Enum.any?(login.models, &(&1.id == form["model"])), do: form["model"]
     effort = if form["effort"] in login.efforts, do: form["effort"], else: ""
     first = with [first | _] <- login.models, do: first.id, else: ([] -> "")
-    Map.merge(form, %{"login" => login.value, "model" => model || first, "effort" => effort})
+
+    form =
+      Map.merge(form, %{"login" => login.value, "model" => model || first, "effort" => effort})
+
+    if tools = form["tools"],
+      do: %{form | "tools" => Mounts.keep(tools, login.reads)},
+      else: form
   end
 
   defp login(choices, value),
@@ -123,5 +191,69 @@ defmodule OnticWeb.Components.LinkedAgentFields do
       />
     </div>
     """
+  end
+
+  attr :id, :string, required: true
+  attr :form, :map, required: true
+  attr :choices, :map, required: true, doc: "with the `offers` of its machine"
+  attr :target, :any, required: true, doc: "takes the events of `pick/3`"
+
+  @doc "The tools, skills and MCP servers. It has forms of its own, so it stands beside the sheet's."
+  def holds_fields(assigns) do
+    login = login(assigns.choices, assigns.form["login"])
+
+    assigns =
+      assign(assigns,
+        login: login,
+        profile: profile(login),
+        tools: AgentComponents.held_tools(assigns.form["tools"], assigns.form["tools_off"])
+      )
+
+    ~H"""
+    <div class="grid grid-cols-1 border-t border-line pt-1">
+      <.fold id={@id <> "-tools"} label="Tools" detail={names(@tools)}>
+        <.tool_switches
+          groups={@choices.offers.groups}
+          local_choices={@login.reads}
+          tools={@form["tools"]}
+          tools_off={@form["tools_off"]}
+          builtin_tools={@form["builtin_tools"]}
+          harness={@login.harness}
+          target={@target}
+        />
+      </.fold>
+      <.fold
+        id={@id <> "-skills"}
+        label="Skills and MCP servers"
+        detail={names(@form["skills"] ++ @form["mounts"])}
+      >
+        <.skills_and_mounts
+          skills={@form["skills"]}
+          mounts={@form["mounts"]}
+          host={@choices.offers.host}
+          harness={@login.harness}
+          profile={@profile}
+          target={@target}
+        />
+        <.local_mounts
+          :if={@login.reads != []}
+          choices={@login.reads}
+          tools={@form["tools"]}
+          target={@target}
+        />
+      </.fold>
+    </div>
+    """
+  end
+
+  defp names([]), do: "None"
+  defp names(names), do: Enum.join(names, ", ")
+
+  # A login that the link may not name has none.
+  defp profile(%{value: value}) do
+    case String.split(value, ":", parts: 2) do
+      [_harness, profile] -> profile
+      [_kept] -> nil
+    end
   end
 end

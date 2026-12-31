@@ -4,7 +4,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   (ontic.web.threads.req.linked_agent).
 
   The machine that has the agent answers what a thread's owner changes most with `read_json/2`:
-  the instructions, the login with its models and efforts, and Run free. `save_json/4` writes
+  the instructions, the login with its models and efforts, Run free, and the tools, skills and
+  MCP servers, each by its name alone. `save_json/4` writes
   the next version there, takes the last one back or restores an earlier one, and only while the
   agent is still at the version the other machine read. It also archives the agent and brings it back. It refuses what
   its own agent page refuses.
@@ -14,12 +15,14 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   itself, which needs no thread (ontic.agents.linked_pages).
   """
 
-  alias Ontic.{Agents, Domains, Runtime}
-  alias Ontic.Agents.{Agent, Presence, Version}
+  alias Ontic.{Agents, Autonomy, Domains, HostCatalog, Runtime}
+  alias Ontic.Agents.{Agent, Blueprints, Presence, Version}
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Harness.Models
+  alias Ontic.HostCatalog.Mcp
   alias Ontic.Mcp.Mounts
-  alias OnticWeb.{AgentLive, LinkedAgents}
+  alias Ontic.Tools.ForLink
+  alias OnticWeb.{AgentComponents, AgentLive, LinkedAgents}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
@@ -28,6 +31,8 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   # The agent's login while the link may not hear its name.
   @kept "kept"
   @unreadable "Ontic could not read what it sent."
+  # What /agents/new starts with.
+  @start %Version{tools: ["ontology.*", "status.*"], tools_off: [], skills: [], mcpd_mounts: []}
   @gone_project "That project is not offered there any more. Pick another."
 
   @type login :: %{
@@ -35,8 +40,11 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           harness: atom(),
           label: String.t(),
           models: [%{id: String.t(), label: String.t()}],
-          efforts: [String.t()]
+          efforts: [String.t()],
+          reads: [%{server: String.t(), tool: String.t(), grant: String.t()}]
         }
+  @typedoc "What an agent may hold there: the tool switches, and its machine as a `HostCatalog` snapshot."
+  @type offers :: %{groups: [{String.t(), [{String.t(), String.t(), String.t()}]}], host: map()}
   @type agent :: %{
           name: String.t(),
           version: pos_integer(),
@@ -46,6 +54,13 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           effort: String.t(),
           permission: :run_free | :ask,
           logins: [login()],
+          # nil from an Ontic that does not change the tools from here.
+          offers: offers() | nil,
+          tools: [String.t()],
+          tools_off: [String.t()],
+          builtin_tools: boolean(),
+          skills: [String.t()],
+          mounts: [String.t()],
           archived?: boolean() | nil,
           threads_left: non_neg_integer()
         }
@@ -82,6 +97,61 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       "archived" => if(not Agents.protected?(agent), do: agent.archived_at != nil),
       "logins" => Enum.map(logins, &Map.delete(&1, :pair))
     }
+    |> Map.merge(holds_json(version, only))
+  end
+
+  # The tools, skills and MCP servers of `version`, and what else it could have. A link for one
+  # domain hears of none that only the other one reaches, and no link how a server is reached.
+  defp holds_json(version, only) do
+    shown = shown(version, only)
+
+    %{
+      "tools" => shown.tools,
+      "tools_off" => Agents.tools_off(version),
+      "builtin_tools" => version.builtin_tools,
+      "skills" => shown.skills,
+      "mounts" => shown.mcpd_mounts,
+      "offers" => offers(only)
+    }
+  end
+
+  defp shown(version, only), do: ForLink.fenced(version, ForLink.view(only))
+
+  defp offers(only) do
+    HostCatalog.look()
+    host = HostCatalog.snapshot()
+    marks = only && Domains.snapshot(nil)
+    serves? = &Mcp.serves?(&1, only, marks)
+
+    %{
+      "groups" =>
+        for(
+          {title, rows} <- AgentComponents.tool_groups(),
+          do: [title, Enum.map(rows, &Tuple.to_list/1)]
+        ),
+      "skills" => skills(host, only),
+      "mounts" =>
+        for %{name: name, profiles: profiles} <- host.mounts, serves?.(profiles) do
+          %{"name" => name, "profiles" => profiles && Enum.filter(profiles, &serves?.([&1]))}
+        end,
+      "looked" => host.checked_at != nil,
+      "mcpd_off" => host.mcpd_off?,
+      "profileless" => host.profileless?
+    }
+  end
+
+  defp skills(host, nil),
+    do:
+      for(
+        s <- host.skills,
+        do: %{"name" => s.name, "description" => s.description, "link" => s.link}
+      )
+
+  # A skill has no domain, so such a link is offered those that the agents it sees have.
+  defp skills(_host, only) do
+    {own, _opened} = only |> ForLink.view() |> ForLink.agents()
+    names = for {_agent, version, _project} <- own, name <- version.skills, do: name
+    for name <- names |> Enum.uniq() |> Enum.sort(), do: %{"name" => name}
   end
 
   @doc """
@@ -184,13 +254,41 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       "logins" => Enum.map(logins, &Map.delete(&1, :pair)),
       "login" => login && login.value,
       "model" => Enum.find(models, List.first(models), &(version != nil and &1 == version.model)),
-      "permission" => if(native?, do: :ask, else: :run_free)
+      "permission" => if(native?, do: :ask, else: :run_free),
+      "blueprints" => blueprints(only)
     }
+    |> Map.merge(holds_json(@start, only))
+  end
+
+  # A link for one domain gets a blueprint without the servers that it may not hear of.
+  defp blueprints(only) do
+    served = for %{"name" => name} <- offers(only)["mounts"], do: name
+
+    for bp <- Blueprints.all() do
+      %{
+        "key" => bp.key,
+        "label" => bp.label,
+        "summary" => bp.summary,
+        "kind" => bp.kind,
+        "instructions" => String.trim(bp.instructions),
+        "tools" => bp.tools,
+        "skills" => bp.skills,
+        "mounts" =>
+          if(only, do: Enum.filter(bp.mcpd_mounts, &(&1 in served)), else: bp.mcpd_mounts),
+        "builtin_tools" => bp.builtin_tools,
+        "permission" => bp.permission,
+        "allows" =>
+          for(
+            {key, true} <- Autonomy.normalize(bp.autonomy),
+            do: AgentComponents.autonomy_label(key)
+          )
+      }
+    end
   end
 
   @doc """
-  Makes the agent that `params` name at v1, with the tools that /agents/new starts with, and
-  answers its slug. A link that serves `only` one domain makes one that it then sees, and never
+  Makes the agent that `params` name at v1, and answers its slug. Without `tools`, as from an
+  older Ontic, it has those that /agents/new starts with. A link that serves `only` one domain makes one that it then sees, and never
   hears whose a name that is taken is.
   """
   @spec create_json(map(), Scope.domain() | nil, Ontic.Ledger.actor()) ::
@@ -209,20 +307,21 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   end
 
   defp create(basics, project, params, only, actor) do
-    with {:ok, _login, picked} <- picks(new_logins(only), params),
+    with {:ok, login, picked} <- picks(new_logins(only), params),
          true <- project != nil or marked?(only, pair(picked)),
+         {:ok, role} <- role(params["blueprint"]),
+         {:ok, holds} <- holds(@start, params, login, true, only),
          attrs =
-           basics
-           |> Map.merge(picked)
+           [
+             picked,
+             role,
+             Map.take(@start, ~w(tools tools_off skills mcpd_mounts builtin_tools)a),
+             holds
+           ]
+           |> Enum.reduce(basics, &Map.merge(&2, &1))
            |> Map.merge(%{
              slug: AgentLive.slugify(basics.name),
-             project_id: project && project.id,
-             tools: ["ontology.*", "status.*"],
-             tools_off: [],
-             skills: [],
-             mcpd_mounts: [],
-             builtin_tools: true,
-             autonomy: %{}
+             project_id: project && project.id
            }),
          {:ok, %{agent: agent}} <- Agents.create(actor, attrs) do
       {:ok, %{"slug" => agent.slug, "name" => agent.name}}
@@ -232,6 +331,16 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       {:error, {why, words}} when why in [:refused, :domain_rule] -> {:error, words}
       {:error, words} when is_binary(words) -> {:error, words}
       {:error, _reason} -> {:error, "Ontic could not make that agent. Try again."}
+    end
+  end
+
+  # What only a blueprint says of an agent. The rest of it stands in the form.
+  defp role(none) when none in [nil, ""], do: {:ok, %{autonomy: %{}}}
+
+  defp role(key) do
+    case Blueprints.get(key) do
+      nil -> {:error, "#{Ontic.Instances.name()} does not have that blueprint. Pick another."}
+      bp -> {:ok, %{blueprint_role: bp.key, autonomy: Autonomy.normalize(bp.autonomy)}}
     end
   end
 
@@ -260,8 +369,74 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
 
   defp attrs(agent, before, params, only) do
     with {:ok, login, picked} <- picks(logins(agent, before, only), params),
-         do: {:ok, Map.merge(picked, tools(before, login.pair))}
+         {:ok, holds} <- holds(before, params, login, login.pair != pair(before), only),
+         do: {:ok, Map.merge(picked, holds)}
   end
+
+  # The tools, skills and MCP servers that `params` name, as attributes of the next version after
+  # `before`. What the link does not hear of stays. A name that it was not offered reads as one
+  # that is not here. An older Ontic sends none, and a new login still takes its own local reads.
+  defp holds(before, params, login, moved?, _only) when not is_map_key(params, "tools"),
+    do: {:ok, if(moved?, do: %{tools: Mounts.keep(before.tools, login.reads)}, else: %{})}
+
+  defp holds(before, params, login, moved?, only) do
+    shown = shown(before, only)
+    keep = &if(moved?, do: Mounts.keep(&1, login.reads), else: &1)
+    [tools, off, skills] = for key <- ~w(tools tools_off skills), do: names(params[key])
+    mounts = if names(params["mounts"]), do: Version.normalize_mounts(params["mounts"])
+    offers = if only, do: offers(only)
+    offered = fn kind -> for %{"name" => name} <- offers[kind], do: name end
+
+    cond do
+      nil in [tools, off, skills, mounts] or not is_boolean(params["builtin_tools"]) ->
+        {:error, "Nothing saved. The tools, skills and MCP servers did not arrive."}
+
+      name = Enum.find(keep.(tools) -- shown.tools, &(not tool?(&1, login))) ->
+        {:error, not_here("tool", name)}
+
+      name = only && List.first((skills -- shown.skills) -- offered.("skills")) ->
+        {:error, not_here("skill", name)}
+
+      name = only && List.first((mounts -- shown.mcpd_mounts) -- offered.("mounts")) ->
+        {:error, not_here("MCP server", name)}
+
+      true ->
+        tools = before.tools |> chosen(shown.tools, tools) |> keep.()
+        off = Enum.filter(off, &(&1 in Ontic.Tools.starts())) -- Ontic.Tools.starts(tools)
+
+        {:ok,
+         Map.merge(switched(before, tools, off), %{
+           builtin_tools: params["builtin_tools"],
+           skills: chosen(before.skills, shown.skills, skills),
+           mcpd_mounts: chosen(before.mcpd_mounts, shown.mcpd_mounts, mounts)
+         })}
+    end
+  end
+
+  defp tool?(grant, login),
+    do: AgentComponents.known_tool?(grant) or Enum.any?(login.reads, &(&1.grant == grant))
+
+  defp not_here(what, name),
+    do: "Nothing saved. #{Ontic.Instances.name()} offers no #{what} named #{name}."
+
+  # A save that changes nothing is none, also when a switch went off and on again.
+  defp chosen(before, shown, picked) do
+    if Enum.sort(picked) == Enum.sort(shown), do: before, else: (before -- shown) ++ picked
+  end
+
+  # A version from before a tool could be switched off keeps saying so until one is.
+  defp switched(before, tools, off) do
+    if tools == before.tools and Enum.sort(off) == Enum.sort(Agents.tools_off(before)),
+      do: %{},
+      else: %{tools: tools, tools_off: off}
+  end
+
+  defp names(list) when is_list(list) do
+    if Enum.all?(list, &is_binary/1),
+      do: list |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == "")) |> Enum.uniq()
+  end
+
+  defp names(_none), do: nil
 
   defp picks(logins, params) do
     login = Enum.find(logins, &(&1.value == params["login"]))
@@ -298,13 +473,6 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
     end
   end
 
-  # A login of the other domain has other local reads, as on the agent's own page.
-  defp tools(before, login) do
-    if login == pair(before),
-      do: %{},
-      else: %{tools: Mounts.keep(before.tools, Mounts.choices(Domains.domain_of(login)))}
-  end
-
   # The logins that work there now, and the agent's own also when it does not or has no name here.
   defp logins(agent, version, only) do
     {pairs, _refused, _domains} = Thread.choices(thread(agent, version))
@@ -324,7 +492,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
           offered
 
       true ->
-        [login(own, @kept, Models.name(version.harness), version) | offered]
+        [%{login(own, @kept, Models.name(version.harness), version) | reads: []} | offered]
     end
   end
 
@@ -347,7 +515,10 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       harness: harness,
       label: label,
       models: for(entry <- own ++ entries, do: %{id: entry.id, label: entry.label}),
-      efforts: Models.efforts(harness)
+      efforts: Models.efforts(harness),
+      # The approved reads of the domain it is of, by server and tool alone.
+      reads:
+        for(read <- Mounts.choices(Domains.domain_of(pair)), do: Map.delete(read, :transport))
     }
   end
 
@@ -421,7 +592,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   defp read_new(_json, [], instance),
     do: {:error, "#{instance} has no login that a new agent can run on from here."}
 
-  defp read_new(json, [first | _] = logins, _instance) do
+  defp read_new(json, [first | _] = logins, instance) do
     login = Enum.find(logins, first, &(&1.value == json["login"]))
     models = Enum.map(login.models, & &1.id)
 
@@ -431,13 +602,37 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
        login: login.value,
        model: Enum.find(models, List.first(models) || "", &(&1 == json["model"])),
        permission: atom(json["permission"], @permissions) || :ask,
+       blueprints: json["blueprints"] |> List.wrap() |> Enum.flat_map(&read_blueprint/1),
        projects:
          for(
            %{"id" => "" <> _ = id, "name" => "" <> _ = name} = project <- json["projects"],
            do: %{id: id, name: name, domain: atom(project["domain"], [:work, :personal])}
          )
-     }}
+     }
+     |> Map.merge(read_holds(json, instance))}
   end
+
+  defp read_blueprint(%{"key" => "" <> _ = key, "label" => "" <> _ = label} = json) do
+    [
+      %{
+        key: key,
+        label: label,
+        summary: json["summary"],
+        allows: texts(json["allows"]),
+        form: %{
+          "kind" => json["kind"],
+          "instructions" => json["instructions"],
+          "tools" => texts(json["tools"]),
+          "skills" => texts(json["skills"]),
+          "mounts" => texts(json["mounts"]),
+          "builtin_tools" => json["builtin_tools"] != false,
+          "permission" => json["permission"]
+        }
+      }
+    ]
+  end
+
+  defp read_blueprint(_unreadable), do: []
 
   @doc "Makes an agent on `instance` (`create_json/3`), and answers its slug there."
   @spec create(String.t(), map()) :: {:ok, String.t()} | :gone | {:error, String.t()}
@@ -477,7 +672,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
             "model" => model,
             "logins" => logins
           } = json},
-         _instance
+         instance
        )
        when is_integer(version) and is_list(logins) do
     logins = Enum.flat_map(logins, &read_login/1)
@@ -497,11 +692,57 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
            archived?: if(is_boolean(json["archived"]), do: json["archived"]),
            # An older Ontic does not say.
            threads_left: count(json["threads_left"])
-         }},
+         }
+         |> Map.merge(read_holds(json, instance))},
       else: {:error, @unreadable}
   end
 
   defp read(_other, _instance), do: {:error, @unreadable}
+
+  defp read_holds(json, instance) do
+    %{
+      offers: read_offers(json["offers"], instance),
+      tools: texts(json["tools"]),
+      tools_off: texts(json["tools_off"]),
+      builtin_tools: json["builtin_tools"] != false,
+      skills: texts(json["skills"]),
+      mounts: texts(json["mounts"])
+    }
+  end
+
+  defp read_offers(%{"groups" => groups, "skills" => skills, "mounts" => mounts} = json, instance)
+       when is_list(groups) and is_list(skills) and is_list(mounts) do
+    %{
+      groups:
+        for(
+          [title, rows] <- groups,
+          do: {title, for([grant, label, about] <- rows, do: {grant, label, about})}
+        ),
+      host: %{
+        on: instance,
+        checked_at: if(json["looked"] == true, do: DateTime.utc_now()),
+        skills:
+          for %{"name" => name} = skill <- skills do
+            %{
+              name: name,
+              description: skill["description"],
+              link: atom(skill["link"], [:broken, :worktree])
+            }
+          end,
+        mounts:
+          for(
+            %{"name" => name} = mount <- mounts,
+            do: %{name: name, profiles: mount["profiles"] && texts(mount["profiles"])}
+          ),
+        mcpd_off?: json["mcpd_off"] == true,
+        profileless?: json["profileless"] == true
+      }
+    }
+  end
+
+  defp read_offers(_older, _instance), do: nil
+
+  defp texts(list), do: for("" <> _ = text <- List.wrap(list), do: text)
 
   defp read_login(
          %{"value" => "" <> _ = value, "label" => "" <> _ = label, "models" => models} = json
@@ -513,7 +754,12 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
         harness: atom(json["harness"], @harnesses),
         label: label,
         models: for(%{"id" => id, "label" => label} <- models, do: %{id: id, label: label}),
-        efforts: for("" <> _ = level <- List.wrap(json["efforts"]), do: level)
+        efforts: for("" <> _ = level <- List.wrap(json["efforts"]), do: level),
+        reads:
+          for(
+            %{"server" => server, "tool" => tool, "grant" => grant} <- List.wrap(json["reads"]),
+            do: %{server: server, tool: tool, grant: grant}
+          )
       }
     ]
   end
