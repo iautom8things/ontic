@@ -6406,7 +6406,7 @@ defmodule OnticWeb.ObjectComponents do
     <OnticWeb.SweepComponents.counts
       id={@id}
       w={@data.waiting}
-      base={OnticWeb.LinkedEvals.base(@data[:instance])}
+      base={OnticWeb.LinkedEvals.way(@data[:instance])}
     />
     """
   end

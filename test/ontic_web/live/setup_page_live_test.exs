@@ -102,6 +102,68 @@ defmodule OnticWeb.SetupPageLiveTest do
     assert_redirect(view, @page)
   end
 
+  @evals "/instances/annex/setup/evals"
+
+  test "Evals of annex are picked in Evals and stand in a frame, with the query of their address",
+       %{conn: conn} do
+    annex!(fn -> 204 end, %{"setup_pages" => true, "experiments" => true})
+    {:ok, here, _html} = live(conn, "/evals")
+    here |> element("#studio-machine button", "annex") |> render_click()
+    assert_redirect(here, @evals)
+
+    {:ok, view, _html} = live(conn, @evals)
+    assert has_element?(view, "iframe[src='/peer-ui/annex/evals']")
+    assert has_element?(view, "#settings-machine [aria-checked=true]", "annex")
+    assert has_element?(view, "#rail [aria-current=page]", "Evals")
+
+    view
+    |> element("[id^=setup-frame-][phx-hook]")
+    |> render_hook("frame", %{"at" => "/evals/e-1/build/2?view=judges"})
+
+    assert_patch(view, @evals <> "/e-1/build/2?view=judges")
+    assert page_title(view) =~ "Experiment"
+    assert has_element?(view, "#page-bar", "Pair 2")
+    assert has_element?(view, "#page-bar a[href='#{@evals}/e-1']", "Experiment")
+    assert has_element?(view, "#setup-page-where a[href='/instances?item=annex']", "Open annex")
+    refute has_element?(view, "#settings-machine")
+
+    # The same after a reload, and from the page of an agent there.
+    for {path, back} <- [
+          {"/e-1/build/2?view=judges", @evals <> "/e-1"},
+          {"/new?agent=shop", "/instances/annex/agents/shop"},
+          {"/sweeps/shop", "/instances/annex/agents/shop"}
+        ] do
+      {:ok, view, _html} = live(conn, @evals <> path)
+      assert has_element?(view, "iframe[src='/peer-ui/annex/evals#{path}']")
+      assert has_element?(view, "#page-bar a[href='#{back}']")
+    end
+
+    {:ok, view, _html} = live(conn, @evals)
+    view |> element("#settings-machine button[aria-checked=false]") |> render_click()
+    assert_redirect(view, "/evals")
+  end
+
+  test "where Evals of annex get no frame, the pages here show them", %{conn: conn} do
+    copy = "/instances/annex/evals/e-1?start=1"
+
+    status = start_supervised!({Agent, fn -> 204 end})
+    annex!(fn -> Agent.get(status, & &1) end)
+
+    # Its Ontic has no such page yet.
+    {:ok, view, _html} = live(conn, @evals <> "/e-1?start=1")
+    view |> element("[id^=setup-frame-][phx-hook]") |> render_hook("frame", %{"empty" => true})
+    assert_redirect(view, copy)
+
+    # Annex took the frame away while it was open, or before.
+    {:ok, view, _html} = live(conn, @evals <> "/e-1?start=1")
+    Agent.update(status, fn _ -> 403 end)
+    view |> element("[id^=setup-frame-][phx-hook]") |> render_hook("frame", %{"live" => false})
+    assert_redirect(view, copy)
+
+    Store.update("annex", &put_in(&1, [:snapshot, "capabilities", "setup_pages"], false))
+    assert {:error, {:live_redirect, %{to: ^copy}}} = live(conn, @evals <> "/e-1?start=1")
+  end
+
   test "a refusal gets words in place of the frame, until annex shows it again", %{conn: conn} do
     status = start_supervised!({Agent, fn -> 403 end})
     annex!(fn -> Agent.get(status, & &1) end)

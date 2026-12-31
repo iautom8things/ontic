@@ -12,7 +12,7 @@ defmodule OnticWeb.SetupPageLive do
   import OnticWeb.ShellComponents, only: [page_bar: 1]
 
   alias Ontic.Fleet.{Remote, Store}
-  alias OnticWeb.{LinkedSettings, LinkedSettingsLive, SetupPages}
+  alias OnticWeb.{LinkedEvals, LinkedSettings, LinkedSettingsLive, SetupPages}
 
   # How long a page that did not come waits before it asks again.
   @again_ms to_timeout(second: 5)
@@ -23,7 +23,6 @@ defmodule OnticWeb.SetupPageLive do
      socket
      |> assign(
        machine: name,
-       machines: LinkedSettings.machines(),
        more?: name |> Store.get() |> Remote.can?("settings"),
        frame: 0,
        timer: nil
@@ -42,12 +41,38 @@ defmodule OnticWeb.SetupPageLive do
 
   @impl Phoenix.LiveView
   # The frame moves by itself and this page follows, so a new `src` counts for the next frame alone.
-  def handle_params(%{"page" => page}, _uri, %{assigns: %{machine: name}} = socket) do
-    src = "/peer-ui/" <> URI.encode(name) <> "/" <> Enum.map_join(page, "/", &URI.encode/1)
-    {:noreply, assign(socket, src: src, settings?: page == ["settings"])}
+  def handle_params(%{"page" => page}, uri, %{assigns: %{machine: name}} = socket) do
+    query = if query = URI.parse(uri).query, do: "?" <> query, else: ""
+    path = "/" <> Enum.map_join(page, "/", &URI.encode/1) <> query
+
+    socket =
+      assign(socket,
+        path: path,
+        src: "/peer-ui/" <> URI.encode(name) <> path,
+        settings?: page == ["settings"],
+        evals: with(["evals" | rest] <- page, do: rest, else: (_other -> nil)),
+        machines: machines(page)
+      )
+
+    {:noreply, if(is_binary(socket.assigns.why), do: turned_away(socket), else: socket)}
   end
 
+  # The machines to choose from, on the pages that have the choice.
+  defp machines(["evals"]), do: LinkedEvals.machines()
+  defp machines(["evals" | _rest]), do: []
+  defp machines(_setting), do: LinkedSettings.machines()
+
+  # Evals has pages here for a link that gets no frame, and for an Ontic there without this one.
+  defp turned_away(%{assigns: %{evals: nil}} = socket), do: assign(socket, shown?: false)
+  defp turned_away(socket), do: to_copy(socket)
+
+  defp to_copy(%{assigns: %{machine: name, path: "/evals" <> rest}} = socket),
+    do: push_navigate(socket, to: LinkedEvals.base(name) <> rest)
+
   @impl Phoenix.LiveView
+  def handle_event("pick-machine", %{"machine" => name}, %{assigns: %{evals: []}} = socket),
+    do: {:noreply, push_navigate(socket, to: LinkedEvals.way(if(name != "", do: name)))}
+
   def handle_event("pick-machine", %{"machine" => machine}, socket),
     do: {:noreply, push_navigate(socket, to: LinkedSettingsLive.path(machine))}
 
@@ -63,9 +88,12 @@ defmodule OnticWeb.SetupPageLive do
   def handle_event("frame", %{"empty" => true}, socket),
     do: {:noreply, socket |> assign(why: :away, shown?: false) |> ask()}
 
-  def handle_event("frame", %{"at" => "/" <> path}, %{assigns: %{machine: name}} = socket) do
-    page = String.split(path, "/", trim: true)
-    {:noreply, push_patch(socket, to: ~p"/instances/#{name}/setup/#{page}", replace: true)}
+  def handle_event("frame", %{"at" => "/" <> _ = at}, %{assigns: %{machine: name}} = socket) do
+    uri = URI.parse(at)
+    page = String.split(uri.path, "/", trim: true)
+    query = if uri.query, do: "?" <> uri.query, else: ""
+    to = ~p"/instances/#{name}/setup/#{page}" <> query
+    {:noreply, push_patch(socket, to: to, replace: true)}
   end
 
   def handle_event("frame", %{"leave" => "/" <> _ = path}, %{assigns: %{machine: name}} = socket) do
@@ -90,12 +118,16 @@ defmodule OnticWeb.SetupPageLive do
 
   @impl Phoenix.LiveView
   def handle_async(:ask, {:ok, {:refused, why}}, socket),
-    do: {:noreply, assign(socket, why: why, shown?: false)}
+    do: {:noreply, socket |> assign(why: why) |> turned_away()}
 
   def handle_async(:ask, _here_or_away, %{assigns: %{shown?: true}} = socket),
     do: {:noreply, socket}
 
-  # It shows its pages and not this one, which its Ontic may not have yet. Its settings lead on.
+  # It shows its pages and not this one, which its Ontic may not have yet.
+  def handle_async(:ask, {:ok, :ok}, %{assigns: %{evals: rest}} = socket) when is_list(rest),
+    do: {:noreply, to_copy(socket)}
+
+  # Its settings lead on.
   def handle_async(:ask, {:ok, :ok}, %{assigns: %{machine: name, settings?: false}} = socket),
     do: {:noreply, push_navigate(socket, to: ~p"/instances/#{name}/setup/settings")}
 
@@ -105,7 +137,7 @@ defmodule OnticWeb.SetupPageLive do
   def handle_async(:retry, {:ok, :ok}, socket), do: {:noreply, open(socket)}
 
   def handle_async(:retry, {:ok, {:refused, why}}, socket),
-    do: {:noreply, assign(socket, why: why)}
+    do: {:noreply, socket |> assign(why: why) |> turned_away()}
 
   def handle_async(:retry, _away, socket), do: {:noreply, socket |> assign(why: :away) |> later()}
 
@@ -139,7 +171,12 @@ defmodule OnticWeb.SetupPageLive do
       current_path={@current_path}
       waiting={@waiting}
     >
-      <div id="setup-page" class="flex h-full flex-col">
+      <div
+        id="setup-page"
+        phx-hook="LeaveGuard"
+        data-leave="Leave and lose what you typed?"
+        class="flex h-full flex-col"
+      >
         <.page_bar
           title={title(@crumbs)}
           crumbs={@crumbs}
@@ -148,6 +185,15 @@ defmodule OnticWeb.SetupPageLive do
         />
         <div class="shrink-0 px-4 pt-4 desk:px-14 desk:pt-6">
           <LinkedSettingsLive.machine_choice machines={@machines} machine={@machine} />
+          <p :if={@evals not in [nil, []]} id="setup-page-where" class="mb-3 text-meta text-graphite">
+            This is on {@machine}.
+            <.link
+              navigate={~p"/instances?#{%{item: @machine}}"}
+              class="underline underline-offset-2 hover:text-ink"
+            >
+              Open {@machine}
+            </.link>
+          </p>
           <%!-- These are tabs of Instances there and not in the frame yet. --%>
           <.link
             :if={@settings? and @more?}

@@ -530,7 +530,7 @@ defmodule OnticWeb.Live.Shell do
 
   # The params that name a page. Each /instances tab is a settings page of
   # its own, with its own title and entry.
-  defp identity(OnticWeb.SetupPageLive), do: ["instance", "page"]
+  defp identity(OnticWeb.SetupPageLive), do: ["instance", "page", "agent"]
   defp identity(OnticWeb.InstancesLive), do: ["tab"]
   defp identity(_view), do: ["slug", "id", "board"]
 
