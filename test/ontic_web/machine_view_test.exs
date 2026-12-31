@@ -101,9 +101,26 @@ defmodule OnticWeb.MachineViewTest do
       away = [away?: true, slot: @start + 14, heard: History.at(@start + 2)]
       view = MachineView.new(history(times(%{cpu: 0.95}, 3)), away)
       assert %{word: "Offline", for: "for 3 min", says: [says]} = MachineView.verdict(view)
-      assert says == "Last heard at #{clock(2)}. The figures are from then."
+      assert says == "Last heard #{Stamp.at(History.at(@start + 2))}. The figures are from then."
       assert %{off: true, now: now, heard: heard} = MachineView.json(view, nil, MapSet.new())
       assert now - heard == 12
+    end
+
+    test "names the day when a machine is away for days" do
+      now = DateTime.utc_now()
+
+      for {hours, lasted} <- [{1, "for 60 min"}, {5, "for 5 hours"}, {24 * 9, "for 9 days"}] do
+        heard = DateTime.add(now, -hours, :hour)
+        slot = History.slot(DateTime.to_unix(now))
+        view = MachineView.new(history([%{}]), away?: true, slot: slot, heard: heard)
+        assert %{for: ^lasted, says: [says]} = MachineView.verdict(view)
+        assert says == "Last heard #{Stamp.at(heard)}. The figures are from then."
+        assert MachineView.brief(view).says == ["Last heard #{Stamp.at(heard)}."]
+        assert %{since: %{says: axis}} = MachineView.json(view, nil, MapSet.new())
+        assert axis == "last heard #{Stamp.stamp(heard)}"
+      end
+
+      assert Stamp.at(DateTime.add(now, -9, :day)) =~ ~r/^on \w+ \d+/
     end
   end
 

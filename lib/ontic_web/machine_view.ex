@@ -268,7 +268,7 @@ defmodule OnticWeb.MachineView do
       mark: :gone,
       word: "Offline",
       for: if(now > slot, do: lasted(now - slot)),
-      says: ["Last heard at #{Stamp.clock(heard)}. The figures are from then."]
+      says: ["Last heard #{Stamp.at(heard)}. The figures are from then."]
     }
   end
 
@@ -346,7 +346,7 @@ defmodule OnticWeb.MachineView do
   @doc "The verdict in the few words of the compact section."
   @spec brief(t()) :: %{mark: atom() | nil, word: String.t(), for: String.t() | nil, says: list()}
   def brief(%{away?: true} = view),
-    do: %{verdict(view) | for: nil, says: ["Last heard at #{Stamp.clock(view.heard)}."]}
+    do: %{verdict(view) | for: nil, says: ["Last heard #{Stamp.at(view.heard)}."]}
 
   def brief(%{tone: :quiet} = view), do: verdict(view)
 
@@ -375,7 +375,14 @@ defmodule OnticWeb.MachineView do
 
   defp lasted(%{since: nil}), do: nil
   defp lasted(%{since: since, now: now}), do: lasted(now - since)
-  defp lasted(slots), do: "for #{max(round(slots * History.slot_s() / 60), 1)} min"
+
+  defp lasted(slots) do
+    case max(round(slots * History.slot_s() / 60), 1) do
+      minutes when minutes < 120 -> "for #{minutes} min"
+      minutes when minutes < 2880 -> "for #{div(minutes, 60)} hours"
+      minutes -> "for #{div(minutes, 1440)} days"
+    end
+  end
 
   @doc "The figures of a column in words, by its parts."
   @spec figures(map()) :: map()
@@ -486,7 +493,7 @@ defmodule OnticWeb.MachineView do
   end
 
   defp since_json(%{away?: true, heard: at}, heard),
-    do: %{s: heard, tone: :quiet, says: "last heard #{Stamp.clock(at)}"}
+    do: %{s: heard, tone: :quiet, says: "last heard #{Stamp.stamp(at)}"}
 
   defp since_json(%{since: nil}, _heard), do: nil
 
