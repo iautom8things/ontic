@@ -1,7 +1,7 @@
 defmodule Ontic.Domains.AccountStartsTest do
   # What starts here from another machine takes the login of the account it has there,
   # whatever the profile is called, and the pickers name an account once.
-  use Ontic.RuntimeCase, async: true
+  use Ontic.RuntimeCase, async: true, group: :logins
 
   @moduletag :domains
 

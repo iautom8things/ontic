@@ -5,7 +5,7 @@ defmodule Ontic.Workers.RemoteCallersTest do
   # through /peer/v1/agent/workers on the agent endpoint (FC3d), on the
   # fake harness and the fake git: its key's domain, the remote_agent
   # actor, the provenance columns and the empty local foreign keys.
-  use Ontic.RuntimeCase, async: true
+  use Ontic.RuntimeCase, async: true, group: :logins
 
   @moduletag :workers
 

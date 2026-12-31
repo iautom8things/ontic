@@ -1,7 +1,7 @@
 defmodule OnticWeb.AgentHostTest do
   # An agent with a Host starts its new chats there. annex is this machine behind its own peer
   # routes, so both ends run, and the agent there is the one here.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   import Phoenix.LiveViewTest
 

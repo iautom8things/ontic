@@ -1,7 +1,7 @@
 defmodule Ontic.Runtime.SideChatTest do
   # T3C: a /btw side chat beside a thread, on its own :side_chat session
   # that no thread machinery can find, and /btw refused anywhere else.
-  use Ontic.RuntimeCase, async: true
+  use Ontic.RuntimeCase, async: true, group: :logins
 
   @moduletag :runtime
 

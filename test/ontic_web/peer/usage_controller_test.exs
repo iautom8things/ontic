@@ -1,6 +1,6 @@
 defmodule OnticWeb.Peer.UsageControllerTest do
   # What a linked machine learns of the sums here: only of the domains the link serves.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_platform
   @moduletag spec: "ontic.web.shell.req.linked_usage"

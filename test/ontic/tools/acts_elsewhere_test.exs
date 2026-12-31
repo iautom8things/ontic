@@ -1,7 +1,7 @@
 defmodule Ontic.Tools.ActsElsewhereTest do
   # What agents' tools do on a linked machine (ontic.tools.acts_elsewhere). The other machine is
   # this one: each request goes to its own agent endpoint.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :tools
   @moduletag spec: "ontic.tools.acts_elsewhere"

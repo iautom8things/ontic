@@ -3,7 +3,7 @@ defmodule OnticWeb.Agent.McpTest do
   # MCP clients reach it: the bearer, the tool list as the grant, and the
   # browser endpoint's refusal. Bearers come from Ontic.Tools.Tokens, the
   # issue and revoke functions C1 calls from Runtime.start_session/2.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_platform
 

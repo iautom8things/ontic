@@ -4,7 +4,7 @@ defmodule Ontic.SchedulesTest do
   # reaches the agent as the owner's own routine; pause, delete and Undo move
   # the tick; boot runs a recent missed slot once and records an old one,
   # and a tick that waited through the outage is held to the same rule.
-  use Ontic.RuntimeCase, async: true
+  use Ontic.RuntimeCase, async: true, group: :logins
 
   @moduletag :runtime
 

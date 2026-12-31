@@ -1,7 +1,7 @@
 defmodule OnticWeb.LinkedSettingsTest do
   # The settings of a linked machine, opened from /settings, and the taps that go there. The
   # linked machine answers with the real settings of this one.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_pages
   @moduletag spec: "ontic.web.shell.req.linked_settings"

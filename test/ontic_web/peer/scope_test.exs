@@ -7,7 +7,7 @@ end
 defmodule OnticWeb.Peer.ScopeTest do
   # A link for one domain reaches only that domain, on every operator route. Both projects here
   # run on the same work login, since a thing is its project's before it is its login's.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_platform
   @moduletag spec: "ontic.access.req.one_domain_link"

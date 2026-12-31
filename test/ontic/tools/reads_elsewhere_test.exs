@@ -2,7 +2,7 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
   # What agents' tools read on a linked machine (ontic.tools.reads_elsewhere). The other machine
   # is this one: each request goes to its own agent endpoint, so a test can hold the answer over
   # the link against the one here.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :tools
   @moduletag spec: "ontic.tools.reads_elsewhere"

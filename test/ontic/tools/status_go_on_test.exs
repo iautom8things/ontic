@@ -1,6 +1,6 @@
 defmodule Ontic.Tools.StatusGoOnTest do
   # Whether an ended session can go on, as status.sessions says it.
-  use Ontic.DataCase, async: true
+  use Ontic.DataCase, async: true, group: :logins
 
   @moduletag :tools
   @moduletag spec: "ontic.tools.status_sessions"

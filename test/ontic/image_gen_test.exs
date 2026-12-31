@@ -2,7 +2,7 @@ defmodule Ontic.ImageGenTest do
   # Where media.generate_image runs, against a test registry of Codex and
   # Grok profiles: Auto takes Codex first, then Grok, and never a work
   # profile for a personal thread; a custom pick and Off override it.
-  use Ontic.DataCase, async: true
+  use Ontic.DataCase, async: true, group: :logins
 
   @moduletag :tools
 

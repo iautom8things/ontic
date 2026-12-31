@@ -1,7 +1,7 @@
 defmodule OnticWeb.LinkedSessionsTest do
   # /sessions with the sessions of linked machines: what a machine answers for a link, and the
   # one list made of all of them.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_threads
   @moduletag spec: "ontic.web.shell.req.linked_sessions"

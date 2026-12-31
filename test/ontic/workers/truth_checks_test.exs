@@ -1,5 +1,5 @@
 defmodule Ontic.Workers.TruthChecksTest do
-  use Ontic.RuntimeCase, async: true
+  use Ontic.RuntimeCase, async: true, group: :logins
   @moduletag :workers
   @moduletag :tmp_dir
 

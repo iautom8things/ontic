@@ -1,7 +1,7 @@
 defmodule OnticWeb.LinkedAgentsTest do
   # The agents of the machine annex on /agents, and the page of one. annex is this machine behind
   # its own peer routes, so both ends run.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest

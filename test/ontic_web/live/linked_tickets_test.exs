@@ -1,6 +1,6 @@
 defmodule OnticWeb.LinkedTicketsTest do
   # /tickets with the boards of a linked machine. cedar is a stub that keeps 120 tickets.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_pages
 
