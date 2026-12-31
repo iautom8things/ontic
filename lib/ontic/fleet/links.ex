@@ -76,6 +76,18 @@ defmodule Ontic.Fleet.Links do
          do: Manager.check_now(name)
   end
 
+  @doc "The domains of the link `name` that `remove/1` took away, or nil when there is none to restore."
+  @spec removed(String.t()) :: [String.t()] | nil
+  def removed(name) do
+    with false <- name in listed(),
+         {:ok, before} <- HostFiles.read_json(HostFiles.backup(Instances.peers_path()), []),
+         %{} = entry <- Enum.find(before, &named?(&1, name)) do
+      List.wrap(entry["allowed_domains"])
+    else
+      _none -> nil
+    end
+  end
+
   @doc "Takes back `remove/1`, from the copies it kept."
   @spec restore(String.t()) :: :ok | {:error, String.t()}
   def restore(name) do

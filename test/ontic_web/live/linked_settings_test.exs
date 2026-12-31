@@ -156,15 +156,79 @@ defmodule OnticWeb.LinkedSettingsTest do
     assert Domains.domain_of({:claude, "home"}) == :work
   end
 
+  test "a machine there is unlinked after one question, and Undo takes it back", %{conn: conn} do
+    annex!()
+    FleetStub.peer!("pine", %{enabled: false})
+    here = Ontic.Instances.name()
+    FleetStub.peer!(here, %{enabled: false})
+
+    entries =
+      for name <- ["pine", here],
+          do: %{name: name, ssh_target: "x", allowed_domains: ["work"], enabled: false}
+
+    path = Ontic.Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, Jason.encode!(entries))
+    view = open(conn)
+
+    press(view, "#linked-link-#{here}-unlink")
+    assert has_element?(view, "#linked-link-#{here}-ask", "This is the machine you use now.")
+    press(view, "#linked-link-pine-unlink")
+    refute has_element?(view, "#linked-link-#{here}-ask")
+    assert has_element?(view, "#linked-link-pine-ask", "pine keeps its own link")
+    refute_receive {:tapped, _params}, 20
+
+    press(view, "#linked-link-pine-yes")
+    assert_receive {:tapped, %{"set" => "unlink", "name" => "pine", "seen" => "" <> _}}
+    assert has_element?(view, "#toast-info-text", "Unlinked pine on annex.")
+    refute File.read!(path) =~ "pine"
+
+    render_click(view, "undo-unlink", %{"name" => "pine"})
+    render_async(view)
+    assert_receive {:tapped, %{"set" => "relink", "name" => "pine"}}
+    assert File.read!(path) =~ "pine"
+  end
+
+  test "the messages that wait there have Retry and Cancel here", %{conn: conn} do
+    annex!()
+    now = DateTime.utc_now()
+
+    message =
+      Ontic.Repo.insert!(%Ontic.Fleet.Outbox{
+        message_id: Ecto.UUID.generate(),
+        sender_session_id: Ontic.ToolsHelpers.session!(Ontic.Agents.get("plain")).id,
+        sender_name: "Cedar PM",
+        sender_domain: :work,
+        target_instance: "pine",
+        target_ref: "cedar-pm",
+        via: "messages.send",
+        body: "Hello",
+        last_error: "Pine did not answer.",
+        next_attempt_at: DateTime.add(now, 300, :second),
+        expires_at: DateTime.add(now, 3600, :second)
+      })
+
+    view = open(conn)
+    assert has_element?(view, "#outbox-row-#{message.id}", "Cedar PM to cedar-pm")
+    press(view, "#outbox-retry-#{message.id}")
+    assert_receive {:tapped, %{"set" => "retry"}}
+    assert has_element?(view, "#toast-info-text", "Trying again on annex.")
+    press(view, "#outbox-cancel-#{message.id}")
+    assert_receive {:tapped, %{"set" => "cancel"}}
+    assert has_element?(view, "#outbox-row-#{message.id}[data-outbox-status=failed]")
+  end
+
   test "a machine on an older Ontic tells the mark, and says what it needs", %{conn: conn} do
     FleetStub.online!("annex", %{"capabilities" => %{"settings" => true}}, fn conn ->
-      Req.Test.json(conn, Map.delete(LinkedSettings.answer(), "marks"))
+      Req.Test.json(conn, Map.drop(LinkedSettings.answer(), ["marks", "reach"]))
     end)
 
     view = open(conn)
     assert has_element?(view, "#linked-login-#{@acme}", "Work")
     refute has_element?(view, "#linked-login-#{@acme}-domain")
     assert has_element?(view, "#linked-marks-older", "Update Ontic on annex")
+    assert has_element?(view, "#linked-reach-older", "Update Ontic on annex")
+    refute has_element?(view, "#fleet-queue")
   end
 
   test "a setting that changed there since is not written over", %{conn: conn} do

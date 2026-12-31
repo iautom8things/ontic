@@ -48,6 +48,7 @@ defmodule Ontic.Fleet.Outbox do
   @agent_vias ~w(messages.send messages.reply)
   # The receipt of a machine that fetched a message and could not take it.
   @not_taken "It could not take the message."
+  @not_queued "That message is no longer queued."
 
   schema "peer_outbox" do
     field :status, Ecto.Enum, values: [:queued, :delivered, :expired, :failed], default: :queued
@@ -349,6 +350,47 @@ defmodule Ontic.Fleet.Outbox do
     from o in __MODULE__,
       where: o.status != :queued and o.updated_at < ^before,
       where: contains(o.message_id, "msg-wake-") and o.via not in @agent_vias
+  end
+
+  @doc "The newest 50 messages that did not arrive, for the owner's page."
+  @spec unsent() :: [t()]
+  def unsent do
+    Repo.all(
+      from o in __MODULE__,
+        where: o.status in [:queued, :failed, :expired],
+        order_by: [desc: o.inserted_at, asc: o.message_id],
+        limit: 50
+    )
+  end
+
+  @doc "The owner's Retry: tries the queued message `id` now. Answers its machine, or why not."
+  @spec retry_now(Ecto.UUID.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def retry_now(id) do
+    case Repo.get(__MODULE__, id) do
+      %__MODULE__{status: :queued, next_attempt_at: nil} ->
+        {:error, "This message needs approval on Home before sending."}
+
+      %__MODULE__{status: :queued, target_instance: instance} ->
+        wake!(instance)
+        announce(instance)
+        {:ok, instance}
+
+      _other ->
+        {:error, @not_queued}
+    end
+  end
+
+  @doc "The owner's Cancel of the queued message `id`. Answers its machine, or why not."
+  @spec cancel(Ecto.UUID.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def cancel(id) do
+    case Repo.get(__MODULE__, id) do
+      %__MODULE__{status: :queued, target_instance: instance} = row ->
+        failed!(row, "Cancelled by owner.")
+        {:ok, instance}
+
+      _other ->
+        {:error, @not_queued}
+    end
   end
 
   @doc "The row `instance` knows as `message_id`, or nil."

@@ -7,8 +7,10 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
   @moduletag spec: "ontic.web.shell.req.linked_settings"
 
   alias Ontic.{Domains, FleetStub, HostCatalog, House, ImageGen, Instances, Settings}
+  alias Ontic.Fleet.{Outbox, RemoteNotify}
   alias Ontic.Instances.Harnesses
   alias Ontic.Ops.Capacity.Weight
+  alias OnticWeb.{LinkedReach, LinkedSettings}
   alias OnticWeb.Peer.ReadController
 
   @path "/peer/v1/operator/settings"
@@ -192,6 +194,127 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
     end
 
     assert profile("acme")[:domain] == :work
+  end
+
+  defp message!(fields) do
+    now = DateTime.utc_now()
+
+    Ontic.Repo.insert!(
+      struct!(
+        %Outbox{
+          message_id: Ecto.UUID.generate(),
+          sender_session_id: Ontic.ToolsHelpers.session!(Ontic.Agents.get("plain")).id,
+          sender_name: "Cedar PM",
+          sender_domain: :work,
+          target_instance: "pine",
+          target_ref: "cedar-pm",
+          via: "messages.send",
+          body: "The secret plan",
+          next_attempt_at: DateTime.add(now, 300, :second),
+          expires_at: DateTime.add(now, 3600, :second)
+        },
+        fields
+      )
+    )
+  end
+
+  # Two links and a key for each, as the owner made them.
+  defp links!(pine) do
+    entries =
+      for {name, domains} <- [{"annex", ["work", "personal"]}, {"pine", pine}] do
+        FleetStub.peer!(name, %{
+          allowed_domains: Enum.map(domains, &String.to_existing_atom/1),
+          enabled: false
+        })
+
+        %{name: name, ssh_target: "me@" <> name, allowed_domains: domains, enabled: false}
+      end
+
+    FleetStub.write_key!("annex", "operator")
+    File.write!(Instances.peers_path(), Jason.encode!(entries))
+  end
+
+  test "the owner retries and cancels the messages that wait here, and ends a watch" do
+    links!(["work"])
+    [late, extra] = for _ <- 1..2, do: message!(%{})
+    held = message!(%{next_attempt_at: nil})
+    session = Ontic.ToolsHelpers.session!(Ontic.Agents.get("plain"))
+    {:ok, watch} = RemoteNotify.register("pine", "bw-far-1", session, "running")
+
+    read = ask(:get)
+    refute read.resp_body =~ "The secret plan"
+    refute read.resp_body =~ "me@"
+    assert %{"reach" => %{"messages" => messages, "watches" => [_]}} = json_response(read, 200)
+    assert Enum.sort(for m <- messages, do: m["id"]) == Enum.sort([late.id, extra.id, held.id])
+
+    assert :post |> ask(%{"set" => "retry", "id" => late.id}) |> json_response(200)
+    assert DateTime.compare(reload(late).next_attempt_at, DateTime.utc_now()) != :gt
+
+    assert %{"error" => "This message needs approval" <> _} =
+             :post |> ask(%{"set" => "retry", "id" => held.id}) |> json_response(422)
+
+    assert :post |> ask(%{"set" => "cancel", "id" => extra.id}) |> json_response(200)
+    assert %{status: :failed, last_error: "Cancelled by owner."} = reload(extra)
+    again = :post |> ask(%{"set" => "cancel", "id" => extra.id}) |> json_response(422)
+    assert again == %{"error" => "That message is no longer queued."}
+
+    tap = %{"set" => "unwatch", "peer" => "pine", "ref" => "bw-far-1"}
+    assert %{"reach" => %{"watches" => []}} = :post |> ask(tap) |> json_response(200)
+    assert reload(watch).status == :cancelled
+  end
+
+  defp reload(row), do: Ontic.Repo.get!(row.__struct__, row.id)
+
+  test "the owner unlinks a machine here and takes it back" do
+    links!(["work"])
+    key = Ontic.Fleet.Peer.key_path("pine")
+    pine = &row(&1["reach"]["links"], %{"name" => "pine"})
+    assert %{"domains" => ["work"], "seen" => seen} = pine.(settings())
+
+    tap = %{"set" => "unlink", "name" => "pine"}
+    assert :post |> ask(Map.put(tap, "seen", "old")) |> json_response(422) == @stale
+    assert File.exists?(key)
+
+    assert :post |> ask(Map.put(tap, "seen", seen)) |> json_response(200)
+    refute File.exists?(key)
+    refute File.read!(Instances.peers_path()) =~ "pine"
+
+    assert :post |> ask(%{"set" => "relink", "name" => "pine"}) |> json_response(200)
+    assert File.read!(key) == "key-for-pine"
+    assert File.read!(Instances.peers_path()) =~ "pine"
+
+    # It stands again, so there is nothing to take back.
+    assert %{"error" => _} =
+             :post |> ask(%{"set" => "relink", "name" => "pine"}) |> json_response(422)
+  end
+
+  test "a link for one domain hears of and changes nothing the other one has a part in" do
+    links!(["work", "personal"])
+    FleetStub.peer!("oak", %{allowed_domains: [:work], enabled: false})
+    [work, home] = for domain <- [:work, :personal], do: message!(%{sender_domain: domain})
+
+    assert %{"links" => [%{"name" => "oak"}], "messages" => [%{"id" => id}]} =
+             LinkedReach.answer(:work)
+
+    assert id == work.id
+    pine = Enum.find(LinkedReach.answer(nil)["links"], &(&1["name"] == "pine"))
+
+    for tap <- [
+          %{"set" => "cancel", "id" => home.id},
+          %{"set" => "retry", "id" => home.id},
+          %{"set" => "unlink", "name" => "pine", "seen" => pine["seen"]}
+        ] do
+      assert {:error, _why} = LinkedSettings.run(tap, :work)
+    end
+
+    assert reload(home).status == :queued
+    assert File.exists?(Ontic.Fleet.Peer.key_path("pine"))
+
+    assert :ok =
+             LinkedSettings.run(%{pine | "seen" => pine["seen"]} |> Map.put("set", "unlink"), nil)
+
+    assert {:error, _why} = LinkedSettings.run(%{"set" => "relink", "name" => "pine"}, :work)
+    refute File.exists?(Ontic.Fleet.Peer.key_path("pine"))
   end
 
   test "a change stands in the history as the owner's" do

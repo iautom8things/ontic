@@ -22,7 +22,7 @@ defmodule OnticWeb.LinkedSettings do
   alias Ontic.Sessions.Session
   alias Ontic.Settings.Schema
   alias Ontic.Watches.Governance
-  alias OnticWeb.{InstancesComponents, LinkedAsk}
+  alias OnticWeb.{InstancesComponents, LinkedAsk, LinkedReach}
   alias OnticWeb.Live.Shell
 
   @path "/peer/v1/operator/settings"
@@ -57,7 +57,8 @@ defmodule OnticWeb.LinkedSettings do
           marks?: boolean() | nil,
           model: map(),
           images: map(),
-          weight: %{weight: String.t(), seen: String.t()}
+          weight: %{weight: String.t(), seen: String.t()},
+          reach: LinkedReach.t() | nil
         }
 
   ## The machine that answers
@@ -79,7 +80,8 @@ defmodule OnticWeb.LinkedSettings do
       "marks" => marks?(only),
       "model" => model(domains),
       "images" => images(domains),
-      "weight" => seal(%{"weight" => to_string(Weight.saved() || "automatic")})
+      "weight" => seal(%{"weight" => to_string(Weight.saved() || "automatic")}),
+      "reach" => LinkedReach.answer(only)
     }
   end
 
@@ -201,7 +203,13 @@ defmodule OnticWeb.LinkedSettings do
     end
   end
 
-  def run(params, _only), do: set(params)
+  def run(params, only) do
+    case LinkedReach.run(params, only) do
+      nil -> set(params)
+      :stale -> {:error, @stale}
+      answer -> answer
+    end
+  end
 
   defp mark(login, domain) do
     with {:ok, _row} = marked <- AccountMarks.mark(login, domain) do
@@ -413,7 +421,8 @@ defmodule OnticWeb.LinkedSettings do
        weight: %{
          weight: Enum.find(["automatic" | @weights], "automatic", &(&1 == weight)),
          seen: weight_seen
-       }
+       },
+       reach: LinkedReach.parsed(body["reach"])
      }}
   end
 
