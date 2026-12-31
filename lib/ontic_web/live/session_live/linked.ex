@@ -1,7 +1,7 @@
 defmodule OnticWeb.SessionLive.Linked do
   @moduledoc """
   The turns of a session on another of the owner's machines
-  (ontic.web.shell.req.federated_views): `json/3` on the machine that holds
+  (ontic.web.shell.req.linked_session): `json/3` on the machine that holds
   the session, `turns/2` on the one that shows it. Messages travel as a
   linked thread's do (`OnticWeb.ThreadLive.Remote.entry_json/1`), so a run
   of tool calls arrives as its label alone and cites carry their chips.
@@ -15,25 +15,29 @@ defmodule OnticWeb.SessionLive.Linked do
   @by %{"owner" => :owner, "agent" => :agent, "peer" => :peer, "system" => :system}
 
   @doc """
-  A page of `OnticWeb.SessionLive.page/3` for the other machine: who replied, the
-  thread, the turns, and the turn to go on after. `rows` are the turns on record by
+  A page of `OnticWeb.SessionLive.page/3` for the other machine: the turns, and the turns
+  that the pages beside it start from. `rows` are the turns on record by
   number; `focus` is what the asking key serves.
   """
   @spec json(map(), map(), atom()) :: map()
   def json(page, rows, focus) do
-    page.who
-    |> who_json()
-    |> Map.merge(%{
+    %{
       "said" => "ok",
       "turns" => Enum.map(page.turns, &turn_json(&1, rows[&1.seq], focus)),
+      "before" => if(page.first > page.source.first, do: page.first),
       "next" => if(page.last < page.source.last, do: page.last)
-    })
+    }
   end
 
   @doc "Who ran the session and the thread it belongs to."
   @spec who_json(map()) :: map()
   def who_json(%{name: name, mark: mark, path: path}),
     do: %{"name" => name, "mark" => mark_json(mark), "thread" => slug(path)}
+
+  @doc "The thread that a helper answers."
+  @spec asker_json(map() | nil) :: map() | nil
+  def asker_json(%{name: name, path: path}), do: %{"name" => name, "thread" => slug(path)}
+  def asker_json(nil), do: nil
 
   defp slug("/chat/" <> slug), do: if(Thread.load(slug), do: slug)
   defp slug(_none), do: nil
@@ -98,14 +102,14 @@ defmodule OnticWeb.SessionLive.Linked do
 
   @doc "The turns in a page `instance` sent, as `OnticWeb.SessionComponents.turn/1` draws them."
   @spec turns(map(), String.t()) :: [map()]
-  def turns(page, instance),
-    do:
-      for(
-        %{"seq" => seq} = turn when is_integer(seq) <- List.wrap(page["turns"]),
-        do: turn(turn, instance)
-      )
+  def turns(page, instance) do
+    of = %{instance: instance, slug: page["thread"]}
 
-  defp turn(%{"entries" => entries} = json, instance) when is_list(entries) do
+    for %{"seq" => seq} = turn when is_integer(seq) <- List.wrap(page["turns"]),
+        do: turn(turn, of)
+  end
+
+  defp turn(%{"entries" => entries} = json, %{instance: instance} = of) when is_list(entries) do
     prompt = List.first(RemoteThread.decoded(List.wrap(json["prompt"]), instance))
 
     %{
@@ -122,13 +126,16 @@ defmodule OnticWeb.SessionLive.Linked do
       entries:
         for(
           entry <- RemoteThread.decoded(entries, instance),
-          drawn?(entry),
-          do: Map.update!(entry, :facts, &Map.new(&1, fn fact -> ticket_page(fact) end))
+          drawn?(entry, of),
+          do:
+            entry
+            |> Map.update!(:facts, &Map.new(&1, fn fact -> ticket_page(fact) end))
+            |> place(of)
         )
     }
   end
 
-  defp turn(json, _instance),
+  defp turn(json, _of),
     do: %{seq: json["seq"], said?: false, by: json["by"], started_at: json["started_at"]}
 
   # This page has no drawer, so a ticket's chip leads to its page.
@@ -139,9 +146,16 @@ defmodule OnticWeb.SessionLive.Linked do
 
   defp ticket_page(fact), do: fact
 
-  # The page asks that machine for nothing more, so only what came with the turn is drawn.
-  # A picture reads itself by its address.
-  defp drawn?(%{type: type}), do: type not in [:part, :files, :not_shown]
+  # A chart, a widget and a file are read through the session's thread.
+  defp drawn?(%{type: type}, %{slug: nil}), do: type not in [:part, :files]
+  defp drawn?(_entry, _of), do: true
+
+  # What `OnticWeb.SessionLive.Shown` reads once its place comes near. A picture reads itself
+  # by its address.
+  defp place(%{type: type} = entry, of) when type in [:part, :files],
+    do: Map.merge(entry, %{of: of, head?: false})
+
+  defp place(entry, _of), do: entry
 
   defp from(%{"name" => name} = json, instance) when is_binary(name) do
     %{

@@ -2481,12 +2481,22 @@ defmodule Ontic.Fleet.Remote do
          do: :ok
   end
 
-  @doc "Reads a page of a peer's session: `GET /peer/v1/sessions/:id`, turns after `after`."
+  @doc """
+  Reads a page of a peer's session: `GET /peer/v1/sessions/:id`, the newest turns with
+  `at: "latest"`, those before `before`, around `turn` or after `after`. `:closed` when it has no
+  such session or does not show it here.
+  """
   @spec get_session(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_session(instance, id, opts \\ []) do
-    query = URI.encode_query(Keyword.take(opts, [:after, :limit]))
+    query = URI.encode_query(Keyword.take(opts, [:at, :before, :turn, :after, :limit]))
     path = "/peer/v1/sessions/" <> URI.encode(id)
-    get(instance, if(query == "", do: path, else: path <> "?" <> query))
+
+    with {:ok, req} <- Peer.rpc(instance) do
+      case Req.get(req, url: if(query == "", do: path, else: path <> "?" <> query)) do
+        {:ok, %Req.Response{status: status}} when status in [403, 404] -> {:error, :closed}
+        answer -> answer(answer)
+      end
+    end
   end
 
   @doc "Looks up a ticket on a peer's boards: `GET /peer/v1/tickets/:ref`."

@@ -1381,9 +1381,16 @@ defmodule OnticWeb.Peer.ReadControllerTest do
   # The page on the other machine, over what this one answered.
   defp page(conn, path) do
     FleetStub.online!("box", FleetStub.snapshot(), fn conn ->
-      Req.Test.json(conn, path.(conn.query_string))
+      case path.(conn.query_string) do
+        {status, json} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(json)
+        json -> Req.Test.json(conn, json)
+      end
     end)
 
+    open(conn)
+  end
+
+  defp open(conn) do
     {:ok, view, _html} =
       live(conn, "/instances/box/sessions/0193a0a0-0000-7000-8000-000000000001")
 
@@ -1428,8 +1435,11 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       refute render(view) =~ "Read only."
     end
 
-    @tag spec: "ontic.web.shell.req.federated_views"
-    test "a long session comes a page at a time, each turn once", %{conn: conn, s: s} do
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "a long session opens at its newest turns and at a turn that a link names", %{
+      conn: conn,
+      s: s
+    } do
       lines =
         for n <- 1..30,
             line <- [
@@ -1440,15 +1450,242 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
       {session, _path} = said_session!(s, 30, lines)
       path = "/peer/v1/sessions/#{session.id}"
+      # An older Ontic asks for nothing and gets the first page.
       assert %{"next" => 25} = read(path) |> json_response(200)
 
       view = page(conn, fn query -> read(path <> "?" <> query) |> json_response(200) end)
-      assert has_element?(view, "#t-25", "Answer 25.")
-      refute has_element?(view, "#t-26")
+      assert has_element?(view, "#t-30", "Answer 30.")
+      refute has_element?(view, "#t-5")
+      refute has_element?(view, "#remote-session-more")
+      view |> element("#remote-session-earlier") |> render_click()
+      _ = render_async(view)
+      assert has_element?(view, "#t-1", "Answer 1.")
+      assert has_element?(view, "#t-30")
+      refute has_element?(view, "#remote-session-earlier")
+
+      # What the page does when its address names #t-3.
+      view = open(conn)
+      render_hook(view, "jump", %{"seq" => "3"})
+      _ = render_async(view)
+      assert has_element?(view, "#t-3", "Answer 3.")
+      refute has_element?(view, "#t-30")
       view |> element("#remote-session-more") |> render_click()
       _ = render_async(view)
       assert has_element?(view, "#t-30", "Answer 30.")
-      refute has_element?(view, "#remote-session-more")
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "its record says how it stands, what it used and which sessions stand beside it", %{
+      conn: conn,
+      s: s
+    } do
+      {session, _path} = said_session!(s, 2, conversation())
+      usage = %{"input" => 12_000, "output" => 3_000, "cost_usd" => 1.24}
+
+      session =
+        session
+        |> Ecto.Changeset.change(status: :ended, end_reason: :crashed, usage: usage)
+        |> Repo.update!()
+
+      later = fn project_id ->
+        Repo.insert!(%Session{
+          project_id: project_id,
+          kind: :chat,
+          harness: :claude,
+          model: "claude-opus-5-5",
+          status: :ended,
+          agent_id: session.agent_id,
+          agent_version_id: session.agent_version_id,
+          profile: session.profile,
+          handoff_from_id: session.id,
+          domain: :work
+        })
+      end
+
+      {:ok, garden} = Ontic.Projects.create(:owner, %{name: "Garden", domain: :personal})
+      hidden = later.(garden.id)
+      path = "/peer/v1/sessions/#{session.id}"
+      json = read(path) |> json_response(200)
+      assert %{"later" => nil, "earlier" => nil, "asker" => nil, "end_reason" => "crashed"} = json
+      refute Jason.encode!(json) =~ hidden.id
+
+      Repo.delete!(hidden)
+      %{id: id} = later.(nil)
+      json = read(path) |> json_response(200)
+      assert %{"later" => %{"id" => ^id}} = json
+
+      view = page(conn, fn _query -> json end)
+      assert has_element?(view, "#remote-session-status", "Crashed")
+      assert has_element?(view, "#remote-session", "12k in, 3k out, $1.24")
+
+      assert has_element?(
+               view,
+               "#remote-session-later-session[href='/instances/box/sessions/#{id}']",
+               "Handed off"
+             )
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "a running one grows on the page, and an ended one is not read again", %{conn: conn} do
+      test = self()
+      turn = &%{"seq" => &1, "by" => "owner", "started_at" => "2026-12-03T17:31:00Z"}
+      json = %{"id" => "x", "harness" => "claude", "said" => "unread", "before" => nil}
+
+      view =
+        page(conn, fn query ->
+          send(test, {:asked, query})
+
+          case query do
+            "at=latest" ->
+              Map.merge(json, %{"status" => "running", "turns" => [turn.(1)], "next" => nil})
+
+            "after=0" ->
+              Map.merge(json, %{
+                "status" => "ended",
+                "turns" => [turn.(1), turn.(2)],
+                "next" => nil
+              })
+          end
+        end)
+
+      assert_received {:asked, "at=latest"}
+      assert has_element?(view, "#remote-session-status", "Live")
+      send(view.pid, :follow_remote)
+      _ = render_async(view)
+      assert_received {:asked, "after=0"}
+      assert has_element?(view, "#remote-session-turns #t-2")
+      send(view.pid, :fleet_refreshed)
+      _ = render(view)
+      refute :sys.get_state(view.pid).socket.private[:follow]
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "once its machine no longer shows it, nothing of it stays on the page", %{conn: conn} do
+      says = start_supervised!({Agent, fn -> {500, %{"error" => "busy"}} end})
+      gone = {404, %{"error" => "no session x"}}
+
+      view =
+        page(conn, fn
+          "at=latest" ->
+            %{
+              "id" => "x",
+              "harness" => "claude",
+              "model" => "secret-model",
+              "said" => "unread",
+              "status" => "running",
+              "before" => 30,
+              "next" => nil,
+              "turns" => [%{"seq" => 30, "by" => "owner", "started_at" => "2026-12-03T17:31:00Z"}]
+            }
+
+          _follow_or_earlier ->
+            Agent.get(says, & &1)
+        end)
+
+      # Another failure keeps what stands there.
+      send(view.pid, :follow_remote)
+      _ = render_async(view)
+      assert has_element?(view, "#t-30")
+
+      Agent.update(says, fn _busy -> gone end)
+      send(view.pid, :follow_remote)
+      _ = render_async(view)
+      assert has_element?(view, "#remote-session-closed", "box does not show this session here.")
+      refute has_element?(view, "#remote-session")
+      refute has_element?(view, "#t-30")
+      refute render(view) =~ "secret-model"
+
+      # A refusal of any other read does the same.
+      Agent.update(says, fn _gone -> {403, %{"error" => "No."}} end)
+      view = open(conn)
+      assert has_element?(view, "#t-30")
+      view |> element("#remote-session-earlier") |> render_click()
+      _ = render_async(view)
+      assert has_element?(view, "#remote-session-closed")
+      refute has_element?(view, "#t-30")
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "a link to a turn waits for the read that is under way", %{conn: conn} do
+      test = self()
+      turn = &%{"seq" => &1, "by" => "owner", "started_at" => "2026-12-03T17:31:00Z"}
+      json = %{"id" => "x", "harness" => "claude", "said" => "unread", "status" => "running"}
+      page = &Map.merge(json, %{"turns" => [turn.(&1)], "before" => &1, "next" => &2})
+
+      view =
+        page(conn, fn
+          "at=latest" ->
+            page.(30, nil)
+
+          "after=29" ->
+            send(test, {:following, self()})
+            receive do: (:go_on -> page.(30, nil))
+
+          "turn=3" ->
+            page.(3, 4)
+        end)
+
+      send(view.pid, :follow_remote)
+      assert_receive {:following, read}, 2_000
+      render_hook(view, "jump", %{"seq" => "3"})
+      send(read, :go_on)
+      # The follow, then the turn.
+      _ = render_async(view)
+      _ = render_async(view)
+      assert has_element?(view, "#t-3")
+      refute has_element?(view, "#t-30")
+    end
+
+    @tag spec: "ontic.web.shell.req.linked_session"
+    test "a chart in it is read through its thread, and a refusal has Retry", %{conn: conn} do
+      shown = %{
+        "id" => "part-c1",
+        "type" => "shown",
+        "kind" => "part",
+        "part" => "chart",
+        "title" => "Crane hours",
+        "mark" => "bar",
+        "rows" => 2,
+        "session_id" => "s1"
+      }
+
+      turn = %{
+        "seq" => 1,
+        "by" => "owner",
+        "prompt" => nil,
+        "replied" => true,
+        "entries" => [shown]
+      }
+
+      json = %{
+        "id" => "x",
+        "harness" => "claude",
+        "said" => "ok",
+        "thread" => "far-thread",
+        "status" => "ended",
+        "before" => nil,
+        "next" => nil,
+        "turns" => [turn]
+      }
+
+      thread = start_supervised!({Agent, fn -> "far-thread" end})
+      view = page(conn, fn _query -> %{json | "thread" => Agent.get(thread, & &1)} end)
+      place = "#wait-part-c1"
+      assert has_element?(view, place, "Loading Crane hours")
+
+      # The stand-in answers each read with the session, which is no chart.
+      view
+      |> with_target("#shown-part-c1")
+      |> render_hook("shown_near", %{"id" => "part-c1"})
+
+      _ = render_async(view)
+      assert has_element?(view, "#part-c1-retry")
+      refute has_element?(view, place)
+
+      # With no thread to read it through, the place is not drawn.
+      Agent.update(thread, fn _slug -> nil end)
+      view = open(conn)
+      refute has_element?(view, place)
     end
 
     @tag spec: "ontic.web.shell.req.federated_views"
