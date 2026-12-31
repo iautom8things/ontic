@@ -8,7 +8,9 @@ defmodule Ontic.Domains.AccountMarks do
   account signed in here and writes it to its profiles: the owner's before the system's, then
   the newest. It looks at the account's last mark, the owner's marks the linked machines
   send, and marks made on a profile whose account was not known yet. When a profile
-  signs in to another account it takes that one's mark, or none.
+  signs in to another account it takes that one's mark, or none. A machine linked for one
+  domain knows only half of the accounts, so its mark fills in a missing one and never
+  changes one.
 
   The server runs `sync/0` after a scan of this machine, news from a linked one and a
   change of a mark. A login with no known account keeps the mark of its profile.
@@ -19,6 +21,7 @@ defmodule Ontic.Domains.AccountMarks do
 
   alias Ontic.{Agents, Domains, HostCatalog, Logins, Repo}
   alias Ontic.Domains.{AccountMark, ProfileDomain}
+  alias Ontic.Fleet.Store
   alias Ontic.Ledger.Change
 
   require Logger
@@ -82,14 +85,15 @@ defmodule Ontic.Domains.AccountMarks do
 
     if accounts != %{} do
       stored = stored(Map.keys(accounts))
-      linked = Enum.group_by(Logins.linked(), & &1.key, & &1.mark)
+      {whole, one_domain} = Enum.split_with(Store.list(), &match?([_, _ | _], &1.allowed_domains))
+      {whole, one_domain} = {marks_of(whole), marks_of(one_domain)}
       rows = Map.new(Repo.all(ProfileDomain), &{{&1.harness, &1.profile}, &1})
 
       for {key, pairs} <- accounts do
         known =
-          [stored[key] | Map.get(linked, key, [])] ++ Enum.map(pairs, &made_on(&1, rows[&1], key))
+          [stored[key] | Map.get(whole, key, [])] ++ Enum.map(pairs, &made_on(&1, rows[&1], key))
 
-        best = best(known)
+        best = best(known) || best(Map.get(one_domain, key, []))
 
         if best && best != stored[key], do: save!(key, best)
         for pair <- pairs, do: Domains.follow_account(pair, rows[pair], key, best && best.domain)
@@ -98,6 +102,8 @@ defmodule Ontic.Domains.AccountMarks do
 
     :ok
   end
+
+  defp marks_of(peers), do: peers |> Logins.linked() |> Enum.group_by(& &1.key, & &1.mark)
 
   # The owner's before the system's, then the newest. A tie counts as work, as
   # an unmarked profile does.
