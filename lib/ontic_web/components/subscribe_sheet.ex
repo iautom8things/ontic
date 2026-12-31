@@ -114,7 +114,7 @@ defmodule OnticWeb.SubscribeSheet do
   defp pick(%{assigns: %{silent: silent}} = socket, source) do
     {own, others} = Enum.split_with(socket.assigns.all, &(&1.serves == source.domain))
     own = Enum.filter(own, &hears?(&1, source.machine, silent))
-    crossing? = source.domain == :work and Events.crossable?(source)
+    crossing? = source.domain == :work and Events.crossable?(source.machine)
     others = for a <- others, crossing?, not is_map_key(a, :there), do: %{a | domain: a.serves}
     agents = own ++ others
 

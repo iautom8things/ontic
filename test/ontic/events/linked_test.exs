@@ -612,60 +612,6 @@ defmodule Ontic.Events.LinkedTest do
     assert Phoenix.ConnTest.json_response(call.(:post, "/events/read", read), 422)
   end
 
-  @tag spec: ["ontic.events.home", "ontic.access.req.peer_agent_acts"]
-  test "over the routes a key reaches its own domain alone, whatever the question names" do
-    entry!(%{"allowed_domains" => ["work", "personal"]})
-    FleetStub.write_key!("annex", "work-key", :agent_work)
-    FleetStub.write_key!("annex", "personal-key", :agent_personal)
-    Repo.update_all(from(s in Source, where: s.machine == ""), set: [home: "annex", given: true])
-
-    ask = fn key, workspace ->
-      params = %{
-        "provider" => "harbor",
-        "workspace" => workspace,
-        "login" => "robin",
-        "domain" => "personal",
-        "principal" => "U-robin",
-        "wanted" => [%{}],
-        "cursor" => %{}
-      }
-
-      call(key, :post, "/agent/events/page", params)
-    end
-
-    not_here = %{"error" => "That login is not connected on homebox."}
-    assert %{"events" => []} = Phoenix.ConnTest.json_response(ask.("work-key", "northstar"), 200)
-    assert Phoenix.ConnTest.json_response(ask.("work-key", "home"), 422) == not_here
-    assert %{"events" => []} = Phoenix.ConnTest.json_response(ask.("personal-key", "home"), 200)
-    assert Phoenix.ConnTest.json_response(ask.("personal-key", "northstar"), 422) == not_here
-
-    # An offer lands in the domain of the key too.
-    offer = %{
-      "provider" => "harbor",
-      "workspace" => "tidewater",
-      "login" => "sam",
-      "principal" => "U-sam",
-      "cursor" => %{},
-      "domain" => "personal"
-    }
-
-    assert %{"login" => "sam"} =
-             Phoenix.ConnTest.json_response(
-               call("work-key", :post, "/agent/events/offer", offer),
-               200
-             )
-
-    assert %{domain: :work, reader: "annex"} = Repo.get_by!(Source, workspace: "tidewater")
-
-    entry!(%{"may_ask_here" => false})
-    assert Phoenix.ConnTest.json_response(ask.("work-key", "northstar"), 422)
-
-    assert Phoenix.ConnTest.json_response(
-             call("work-key", :post, "/agent/events/offer", offer),
-             422
-           )
-  end
-
   @tag spec: "ontic.events.states"
   test "a project that another machine watches is refused on the routes, whatever name is sent" do
     Ontic.TestEnv.put(Events, providers: %{"sentry" => Ontic.Events.Sentry})

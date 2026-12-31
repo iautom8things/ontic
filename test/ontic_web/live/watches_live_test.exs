@@ -557,6 +557,24 @@ defmodule OnticWeb.WatchesLiveTest do
     refute has_element?(view, "#subscribe-agent-" <> chief.slug)
   end
 
+  test "the drawer of a login says who reads it and why it cannot be read, and moves nothing",
+       %{conn: conn, pm: pm} do
+    s = subscribe!(pm, %{})
+    source = from(x in Events.Source, where: x.id == ^s.source_id)
+    Repo.update_all(source, set: [error: "Harbor needs a sign-in on homebox."])
+
+    view = open(conn)
+    view |> element("#event-source-open-" <> s.source_id) |> render_click()
+    render_async(view)
+    assert has_element?(view, "#source-sheet", "#{Ontic.Instances.name()} reads")
+    assert has_element?(view, "#source-sheet", "Harbor needs a sign-in on homebox.")
+    assert has_element?(view, "#source-sheet #source-read")
+    refute has_element?(view, "#source-sheet #source-read", "Not yet")
+    refute has_element?(view, "#source-machines")
+    view |> element("#source-close") |> render_click()
+    refute has_element?(view, "#source-sheet")
+  end
+
   test "a pause can be undone, and Undo never pauses", %{conn: conn, pm: pm} do
     s = subscribe!(pm, %{})
     view = open(conn)

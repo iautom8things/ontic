@@ -93,20 +93,8 @@ defmodule Ontic.Events.Jira do
       {:wait, _seconds, words} ->
         {:error, words}
 
-      {:sign_in, words} ->
-        {:error, words}
-
       {:error, _words} = error ->
         error
-    end
-  end
-
-  @impl true
-  def principal(account) do
-    case Mcpd.principal(account) do
-      {:ok, nil} -> {:error, "mcpd does not say who is signed in to Jira."}
-      {:sign_in, words} -> {:error, words}
-      answer -> answer
     end
   end
 
@@ -186,7 +174,6 @@ defmodule Ontic.Events.Jira do
           :no -> {:halt, {:error, gone([name])}}
           :unknown -> {:halt, {:error, unknown(name)}}
           {:wait, _seconds, words} -> {:halt, {:error, words}}
-          {:sign_in, words} -> {:halt, {:error, words}}
           {:error, _words} = error -> {:halt, error}
         end
       end)
@@ -244,22 +231,12 @@ defmodule Ontic.Events.Jira do
       step(account, %{
         "me" => me,
         "said" => cursor["said"],
-        "before" => cursor["places"] || %{},
         "places" => Map.new(names, &{&1, cursor["places"][&1] || %{}}),
         "done" => %{},
         "queue" => for(name <- names, do: %{"do" => "search", "place" => name})
       })
     end
   end
-
-  # A place moves on as soon as it was searched, while the issues it showed still wait in the
-  # queue. So a read that ended in the middle begins where its places stood before it.
-  @impl true
-  def restart(cursor),
-    do:
-      cursor
-      |> Map.take(~w(me said))
-      |> Map.put("places", cursor["before"] || cursor["places"] || %{})
 
   # Until mcpd names who is signed in, each read asks again.
   defp me(_account, %{"me" => "" <> _ = me}), do: {:ok, me}

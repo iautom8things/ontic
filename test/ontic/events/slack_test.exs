@@ -107,29 +107,6 @@ defmodule Ontic.Events.SlackTest do
     end
   end
 
-  @tag spec: "ontic.events.home"
-  test "another login goes on from a cursor in the middle of a read, with nothing told twice",
-       ctx do
-    old = for n <- 1..5, do: message(at(n))
-    put!(messages: %{@release => old})
-    subscription = active!(ctx.session)
-
-    new = for n <- 101..350, do: message(at(n))
-    put!(messages: %{@release => old ++ new})
-    source = Repo.reload!(ctx.source)
-    wanted = [%{"resources" => ["release-ops"]}]
-
-    assert {:ok, %{cursor: %{"queue" => [_ | _]} = middle}} =
-             Slack.read(ctx.account, wanted, source.cursor)
-
-    again = Slack.restart(middle)
-    # Nothing in it says which channel a name stands for, or who is a member.
-    assert Map.keys(again) == ["edits", "since", "threads"]
-    Repo.update_all(from(s in Source, where: s.id == ^source.id), set: [cursor: again])
-    Events.read(source.id)
-    assert subscription |> heard() |> Enum.map(&elem(&1, 1)) == Enum.to_list(101..350)
-  end
-
   @tag spec: "ontic.events.slack"
   test "a channel that was empty or stayed quiet for weeks tells the next message alone", ctx do
     subscription = active!(ctx.session)
@@ -508,20 +485,5 @@ defmodule Ontic.Events.SlackTest do
     new = [message(at(3600)), reply(at(7200), at(0)), message(at(0))]
     assert heard(subscription, new) == [{"message.created", 3600}, {"reply.created", 7200}]
     assert Repo.reload!(ctx.source).error == nil
-  end
-
-  @tag spec: "ontic.events.lead"
-  test "the first read of a login says too that it needs a sign-in", ctx do
-    wanted = [%{"resources" => ["release-ops"]}]
-    put!(messages: %{}, state: "needs_sign_in")
-    assert {:sign_in, "Slack " <> _} = Slack.read(ctx.account, wanted, %{})
-    # And so does a later one, while it looks up a channel and when it knows them all.
-    put!(messages: %{}, answer: {:error, {:refused, "auth_failed", "refresh failed"}})
-    assert {:sign_in, "Slack " <> _} = Slack.read(ctx.account, wanted, %{"me" => "U0ROBIN"})
-    place = %{"id" => @release, "name" => "release-ops", "direct" => false}
-    known = %{"me" => "U0ROBIN", "places" => %{"release-ops" => place}}
-    assert {:sign_in, "Slack " <> _} = Slack.read(ctx.account, wanted, known)
-    put!(messages: %{}, answer: {:error, {:wait, 30, "slow down"}})
-    assert {:wait, 30, _} = Slack.read(ctx.account, wanted, %{"me" => "U0ROBIN"})
   end
 end

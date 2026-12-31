@@ -108,23 +108,6 @@ defmodule Ontic.Events.SentryTest do
     end
   end
 
-  @tag spec: "ontic.events.home"
-  test "another login goes on from a cursor in the middle of a read, with nothing told twice",
-       ctx do
-    put!(issues: [issue(1, @at)])
-    subscription = active!(ctx.session)
-    issues = for n <- 1..250, do: issue(n, at(n))
-    put!(issues: issues)
-    source = Repo.get!(Source, subscription.source_id)
-    account = Map.take(source, [:workspace, :login])
-    assert {:ok, %{cursor: %{"next" => _} = middle}} = Sentry.read(account, [%{}], source.cursor)
-
-    again = Sentry.restart(middle)
-    assert again |> Map.keys() |> Enum.sort() == ["regressed", "seen", "since"]
-    Repo.update_all(from(s in Source, where: s.id == ^source.id), set: [cursor: again])
-    assert length(heard(subscription, issues)) == 249
-  end
-
   @tag spec: "ontic.events.sentry"
   test "an issue that stays the newest one for weeks is not new again", ctx do
     put!(issues: [])

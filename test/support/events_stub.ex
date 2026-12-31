@@ -62,17 +62,6 @@ defmodule Ontic.EventsStub do
     do: {:ok, Ontic.Env.get(:events_stub_resources, ~w(release-ops deploy-log))}
 
   @impl true
-  def check(_account, filter, _by),
-    do: Ontic.Env.get(:events_stub_check, fn filter -> {:ok, filter} end).(filter)
-
-  @impl true
-  def principal(_account), do: Ontic.Env.get(:events_stub_principal, {:ok, "U-robin"})
-
-  # A made-up mark for the next page.
-  @impl true
-  def restart(cursor), do: Map.delete(cursor, "next")
-
-  @impl true
   def direct?(filter), do: Ontic.Events.Filter.all_direct?(filter)
 
   @impl true

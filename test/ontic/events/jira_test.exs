@@ -161,47 +161,6 @@ defmodule Ontic.Events.JiraTest do
     refute inspect(Repo.reload!(ctx.source).cursor) =~ "harbor-words"
   end
 
-  @tag spec: "ontic.events.home"
-  test "another login goes on from the middle of a read and misses nothing", ctx do
-    wanted = [%{"resources" => ["HARB"]}]
-    put!(issues: [issue("HARB-1", at(0))])
-    {:ok, %{cursor: before, more?: false}} = Jira.read(ctx.account, wanted, %{})
-
-    issues =
-      for i <- 1..4,
-          do: issue("HARB-#{i}", at(1_000 * i), comments: [comment("#{i}", at(1_000 * i))])
-
-    put!(issues: issues)
-    whole = keys(ctx.account, wanted, before)
-    assert length(whole) > 4
-
-    put!(issues: issues, limit: 2)
-    {told, cursor} = read_on(ctx.account, wanted, before, [])
-    assert cursor["queue"] != []
-    put!(issues: issues)
-    rest = keys(ctx.account, wanted, Jira.restart(cursor))
-    assert Enum.uniq(told ++ rest) |> Enum.sort() == whole
-    # At the end of a read there is nothing to go back to.
-    assert Jira.restart(before) == before
-    assert Jira.principal(ctx.account) == {:ok, "acct-robin"}
-  end
-
-  defp keys(account, wanted, cursor) do
-    {keys, _cursor} = read_on(account, wanted, cursor, [])
-    Enum.sort(keys)
-  end
-
-  defp read_on(account, wanted, cursor, keys) do
-    case Jira.read(account, wanted, cursor) do
-      {:ok, page} ->
-        keys = keys ++ Enum.map(page.events, & &1.key)
-        if page.more?, do: read_on(account, wanted, page.cursor, keys), else: {keys, page.cursor}
-
-      {:wait, _seconds, _words} ->
-        {keys, cursor}
-    end
-  end
-
   test "an agent's own writes wake nobody, and what the owner typed does", ctx do
     put!(issues: [issue("HARB-1", at(0))])
     subscription = active!(ctx.session)

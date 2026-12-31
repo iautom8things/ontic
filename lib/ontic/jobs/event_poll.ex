@@ -17,7 +17,6 @@ defmodule Ontic.Jobs.EventPoll do
 
   alias Ontic.{Events, Repo, Watches}
   alias Ontic.Events.Source
-  alias Ontic.Jobs.EventLead
 
   @every 60
   @waiting ~w(available scheduled retryable)
@@ -30,18 +29,11 @@ defmodule Ontic.Jobs.EventPoll do
 
       Events.wanted?(id) ->
         {:ok, _next} = %{source_id: id} |> new(schedule_in: @every) |> Oban.insert()
-        EventLead.start(id)
-        if Events.read(id) == :busy, do: {:snooze, 5}, else: offer(id)
+        if Events.read(id) == :busy, do: {:snooze, 5}, else: :ok
 
       true ->
         Events.leave(id)
     end
-  end
-
-  # A login that was given to another machine and has not arrived there yet.
-  defp offer(id) do
-    _later = Events.Home.offer(id)
-    :ok
   end
 
   @doc "Reads source `id` at once: the job that waits is moved up, or one is made."

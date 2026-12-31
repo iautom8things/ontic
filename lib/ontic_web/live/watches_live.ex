@@ -21,8 +21,7 @@ defmodule OnticWeb.WatchesLive do
   import OnticWeb.Components.EventComponents
   import OnticWeb.Components.ScheduleComponents, only: [linked_note: 1]
 
-  alias Ontic.{Events, Instances, Repo, Stamp}
-  alias Ontic.Events.Lead
+  alias Ontic.{Events, Repo, Stamp}
   alias OnticWeb.{AskPage, DomainFocus, LinkedSubscriptions, Nav, SubscribeSheet, WakePlaces}
   alias OnticWeb.Components.EventComponents
   alias Phoenix.LiveView.AsyncResult
@@ -43,7 +42,7 @@ defmodule OnticWeb.WatchesLive do
         page: AsyncResult.loading(),
         open: nil,
         # Services leads here with one.
-        source: if(is_binary(params["source"]), do: %{id: params["source"], error: nil}),
+        source: if(is_binary(params["source"]), do: params["source"]),
         subscribing?: false,
         changing: nil,
         # What another machine is asked about now: a source, with the machine that is to read it, or a
@@ -76,9 +75,8 @@ defmodule OnticWeb.WatchesLive do
   end
 
   defp load(socket) do
-    %{domain_focus: focus, open: open} = socket.assigns
+    %{domain_focus: focus, open: open, source: source} = socket.assigns
     id = if open && !open.row[:instance], do: open.row.subscription.id
-    source = socket.assigns.source && socket.assigns.source.id
     today = today()
     start_async(socket, :read, fn -> read(focus, id, source, today) end)
   end
@@ -146,21 +144,18 @@ defmodule OnticWeb.WatchesLive do
   # Every row under the focus. The filters narrow them as the page draws.
   defp read(focus, open, source, today) do
     subscriptions = Enum.filter(Events.list(), &DomainFocus.matches?(&1.source.domain, focus))
-    connected = Enum.filter(Events.here(), &DomainFocus.matches?(&1.domain, focus))
+    connected = Enum.filter(Events.connected(), &DomainFocus.matches?(&1.domain, focus))
 
     source =
       source && Enum.find(connected ++ Enum.map(subscriptions, & &1.source), &(&1.id == source))
 
-    {heard, places, matches, listeners, moves} =
+    {heard, places, matches, listeners} =
       Repo.read_many([
         fn -> Events.heard_of(Enum.map(subscriptions, & &1.id), today) end,
         fn -> WakePlaces.read(Enum.map(subscriptions, &place/1)) end,
         fn -> if open, do: Events.matches(open), else: [] end,
-        fn -> Events.Linked.listeners(Enum.map(connected, & &1.id)) end,
-        fn -> if source, do: Lead.moves(source.id), else: [] end
+        fn -> Events.Linked.listeners(Enum.map(connected, & &1.id)) end
       ])
-
-    readers = Lead.readers_of(Enum.map(connected, & &1.id))
 
     rows =
       for s <- subscriptions,
@@ -174,8 +169,7 @@ defmodule OnticWeb.WatchesLive do
       connected: connected,
       sources: Enum.uniq_by(listening ++ Enum.filter(connected, &listeners[&1.id]), & &1.id),
       listeners: listeners,
-      readers: readers,
-      source: source && %{source: source, readers: readers[source.id] || [], moves: moves},
+      source: source,
       matches: matches
     }
   end
@@ -243,25 +237,6 @@ defmodule OnticWeb.WatchesLive do
       else: {:noreply, socket}
   end
 
-  def handle_async({:moved, id, machine}, answer, socket) do
-    name = if machine == "", do: Instances.name(), else: machine
-    socket = socket |> update(:taps, &Map.delete(&1, id)) |> load()
-
-    {kind, text} =
-      case answer do
-        {:ok, :ok} -> {:info, "#{name} reads it now."}
-        {:ok, {:error, why}} -> {:error, why}
-        {:exit, _why} -> {:error, "Ontic could not ask #{name}. Try again."}
-      end
-
-    # The drawer says it while it is open.
-    case {socket.assigns.source, kind} do
-      {%{id: ^id}, :info} -> {:noreply, socket}
-      {%{id: ^id}, :error} -> {:noreply, assign(socket, source: %{id: id, error: text})}
-      _closed -> {:noreply, assign(socket, toast: %{kind: kind, text: text})}
-    end
-  end
-
   # What the drawer shows is as new as the page, unless they opened another one meanwhile.
   defp reopen(%{assigns: %{open: nil}} = socket), do: socket
 
@@ -298,33 +273,9 @@ defmodule OnticWeb.WatchesLive do
   def handle_event("close", _params, socket), do: {:noreply, assign(socket, open: nil)}
 
   def handle_event("open_source", %{"id" => id}, socket),
-    do: {:noreply, socket |> assign(source: %{id: id, error: nil}) |> load()}
+    do: {:noreply, socket |> assign(source: id) |> load()}
 
   def handle_event("close_source", _params, socket), do: {:noreply, assign(socket, source: nil)}
-
-  # It asks that machine whether its login is ready, which can take long. The page goes on
-  # meanwhile, and a second tap does nothing.
-  def handle_event(
-        "move_source",
-        %{"machine" => machine},
-        %{assigns: %{source: %{id: id}, taps: taps}} = socket
-      )
-      when not is_map_key(taps, id) do
-    case socket.assigns.page do
-      %{ok?: true, result: %{source: %{source: %{id: ^id}}}} ->
-        {:noreply,
-         socket
-         |> assign(source: %{id: id, error: nil}, taps: Map.put(taps, id, machine))
-         |> start_async({:moved, id, machine}, fn ->
-           Events.finish(fn -> Lead.choose(id, machine) end)
-         end)}
-
-      _closed ->
-        {:noreply, socket}
-    end
-  end
-
-  def handle_event("move_source", _params, socket), do: {:noreply, socket}
 
   def handle_event("subscribe", _params, socket),
     do:
@@ -684,7 +635,6 @@ defmodule OnticWeb.WatchesLive do
             :if={page.sources != []}
             sources={page.sources}
             listeners={page.listeners}
-            readers={page.readers}
             focus={@domain_focus}
             now={@now}
           />
@@ -768,7 +718,7 @@ defmodule OnticWeb.WatchesLive do
       <.subscription_sheet :if={@open} open={@open} now={@now} />
       <.source_sheet
         :if={@source && @page.ok? && @page.result.source}
-        open={Map.merge(@page.result.source, %{error: @source.error, asking: @taps[@source.id]})}
+        source={@page.result.source}
         now={@now}
       />
       <.live_component
