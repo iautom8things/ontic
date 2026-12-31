@@ -21,11 +21,12 @@ defmodule Ontic.Projects.Shared do
   import Ecto.Query, only: [dynamic: 2, from: 2]
 
   alias Ontic.Agents.Agent
-  alias Ontic.{Autonomy, Repo, Threads}
+  alias Ontic.{Autonomy, Bw, Paths, Repo, Threads}
+  alias Ontic.Ops.Disk
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
-  alias Ontic.Workers.Worker
+  alias Ontic.Workers.{Tickets, Worker}
 
   @enforce_keys [:projects, :closed, :strange, :left, :led]
   defstruct @enforce_keys
@@ -123,6 +124,97 @@ defmodule Ontic.Projects.Shared do
 
     for {id, project} <- rows, not Autonomy.linked_messages?(project), into: MapSet.new(), do: id
   end
+
+  @doc """
+  Whether `path` lies in a project that a link for `only` may not see, or in the attachments of
+  a chat of the other domain. A project's are its own folders and those its sessions and workers
+  ran in, and the innermost folder decides, so a shared checkout inside a closed folder is open.
+  A folder that both kinds used is no sign of a closed one, and neither is one that holds the
+  home folder.
+  """
+  @spec closed_path?(:work | :personal, Path.t()) :: boolean()
+  def closed_path?(only, path) do
+    other = if only == :work, do: "personal", else: "work"
+
+    if inside?(path, real([Path.join([Paths.state_dir(), "attachments", other])])) do
+      true
+    else
+      {closed, open} =
+        Project
+        |> Repo.all()
+        |> Enum.split_with(&(&1.domain != only and not Autonomy.linked_messages?(&1)))
+
+      open = folders(open)
+      closed = (folders(closed) ++ boards(only, closed)) -- open
+      deepest(path, real(closed)) > deepest(path, real(open))
+    end
+  end
+
+  defp folders(projects) do
+    ids = Enum.map(projects, & &1.id)
+
+    own =
+      for project <- projects,
+          folder <- [
+            project.workdir,
+            Paths.workdir(project.slug),
+            Paths.uploads_dir(project.slug),
+            Paths.archive_dir(project.slug)
+          ],
+          do: folder
+
+    ran =
+      Repo.all(
+        from s in Session,
+          where: s.project_id in ^ids,
+          distinct: true,
+          select: [s.cwd, s.worktree]
+      )
+
+    worked =
+      Repo.all(from w in Worker, where: w.project_id in ^ids, distinct: true, select: w.worktree)
+
+    home = Path.expand(Paths.home())
+
+    for "/" <> _ = folder <- Enum.uniq(own ++ List.flatten(ran) ++ worked),
+        folder = Path.expand(folder),
+        folder != home and not inside?(home, [folder]),
+        uniq: true,
+        do: folder
+  end
+
+  # A board of no project is of no opened one.
+  defp boards(only, closed) do
+    ids = Enum.map(closed, & &1.id)
+
+    for %{path: path, domain: domain} <- Bw.Boards.entries(),
+        domain != only,
+        of_none_or?(Tickets.board_project(path), ids),
+        do: path
+  end
+
+  defp of_none_or?(nil, _ids), do: true
+  defp of_none_or?(project, ids), do: project.id in ids
+
+  # As written and as they really lie.
+  defp real(folders) do
+    Enum.flat_map(folders, fn folder ->
+      case Disk.realpath(folder) do
+        {:ok, real} -> Enum.uniq([folder, real])
+        _unreadable -> [folder]
+      end
+    end)
+  end
+
+  defp deepest(path, folders) do
+    folders
+    |> Enum.filter(&inside?(path, [&1]))
+    |> Enum.map(&length(Path.split(&1)))
+    |> Enum.max(fn -> 0 end)
+  end
+
+  defp inside?(path, folders),
+    do: Enum.any?(folders, &(path == &1 or String.starts_with?(path, &1 <> "/")))
 
   @doc "The conversation that leads the opened `project`, or nil when it is also of a closed one."
   @spec lead(t(), Project.t()) :: Ontic.Projects.Lead.chat() | nil

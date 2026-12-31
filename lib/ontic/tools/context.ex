@@ -103,7 +103,19 @@ defmodule Ontic.Tools.Context do
     }
   end
 
-  @doc "Project-aware reads only. Remote calls and unrelated tools keep the profile scope."
+  @doc """
+  Project-aware reads only, of a call or of a session. Remote calls and unrelated tools keep the
+  profile scope.
+  """
+  def read_scope(%Session{} = session) do
+    domain = Domains.reads(session)
+
+    case Domains.shared_project_id(domain, session.project_id) do
+      nil -> {:agent, domain}
+      id -> {:agent, domain, id}
+    end
+  end
+
   def read_scope(%__MODULE__{scope: {:agent, :work}, shared_project_id: id}) when is_binary(id),
     do: {:agent, :work, id}
 

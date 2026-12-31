@@ -1,8 +1,8 @@
 defmodule Ontic.Holds.About do
   @moduledoc """
   What a question to the owner is about (ontic.attention.question_shows):
-  the pictures, pages, widgets, charts and links an agent names with a
-  decision (`decisions.ask`) or in a question of its own harness.
+  the pictures, pages, Markdown and text files, widgets, charts and links an
+  agent names with a decision (`decisions.ask`) or in a question of its own harness.
 
   `attach/2` keeps a copy of each as an attachment of the asking thread, so
   the question still shows it when the file changed or the thread moved on.
@@ -11,31 +11,47 @@ defmodule Ontic.Holds.About do
     * `%{"kind" => "image", "id", "name", "mime", "width", "height"}`
     * `%{"kind" => "html", "id", "name", "inherit_theme", "height", "viewport"}`
     * `%{"kind" => "chart", "id", "name"}`
+    * `%{"kind" => "markdown" | "text", "id", "name"}`
     * `%{"kind" => "link", "url", "name"}`
     * `%{"kind" => "gone", "name", "why"}`, which could not be copied
 
-  One named by a path has it too, as `"path"`.
+  One named by a path has it too, as `"path"`. A gone one with a path that may be there after
+  all, such as a file that an older Ontic could not show, is copied once somebody opens it
+  (`open/3`).
 
   Nothing here stops a question. What cannot be attached also comes back in words. A linked
   machine gets this list with the question, and reads a copy once somebody looks at it
   (`load/2`).
   """
 
-  alias Ontic.{Artifacts, Attachments, Parts}
+  alias Ontic.{Artifacts, Attachments, Parts, Paths, Repo}
   alias Ontic.Fleet.{Contents, Remote}
   alias Ontic.Holds.Hold
+  alias Ontic.Messages.Files
   alias Ontic.Ops.Disk
-  alias Ontic.Tools.Thread
+  alias Ontic.Projects.Shared
+  alias Ontic.Sessions.Session
+  alias Ontic.Tools.{Context, Thread}
 
   @max 6
   # A question waits no longer than this for its copies.
   @wait_ms to_timeout(second: 8)
+  # A longer text is no longer something to read beside a question.
+  @text_bytes 500_000
+
+  @slow "it took too long to read"
+  @unchecked "it could not be checked for secrets"
+  @stays "it stays on its own machine"
+  # Why a file is missing that may show at the next try. An older Ontic gave no reason for a
+  # kind of file it did not know.
+  @passing [nil, @slow, @unchecked]
+  @pictures ~w(.png .jpg .jpeg .gif .webp .svg)
 
   @part ~r/\Ap-[0-9a-f]{16}\z/
   @image ~r/\A(?:work|personal)-[a-f0-9-]{36}-[a-f0-9]{64}\.(?:png|jpg|gif|webp|svg)\z/
 
   @url ~r{https?://[^\s<>"'`)\]]+}
-  @named ~r"(?<![\w/-])(?:p-(?:[0-9a-f]{16})(?![\w-])|[~\w./@+-]*[\w-]\.(?:png|jpe?g|gif|webp|svg|html?)(?!\w))"i
+  @named ~r"(?<![\w/-])(?:p-(?:[0-9a-f]{16})(?![\w-])|[~\w./@+-]*[\w-]\.(?:png|jpe?g|gif|webp|svg|html?|md|markdown|txt|log|csv)(?!\w))"i
 
   @type item :: %{required(String.t()) => term()}
 
@@ -49,12 +65,14 @@ defmodule Ontic.Holds.About do
   items and, for each one that could not be copied, its name and why.
   """
   @spec attach(map(), term(), timeout()) :: {[item()], [String.t()]}
-  def attach(session, given, wait_ms \\ @wait_ms) do
+  def attach(session, given, wait_ms \\ @wait_ms), do: attach(session, given, wait_ms, nil)
+
+  defp attach(session, given, wait_ms, only) do
     {names, over} = given |> List.wrap() |> Enum.map(&name/1) |> Enum.uniq() |> Enum.split(@max)
 
     results =
       Ontic.Holds.AboutTasks
-      |> Task.Supervisor.async_stream_nolink(names, &copy(session, &1),
+      |> Task.Supervisor.async_stream_nolink(names, &copy(session, &1, only),
         max_concurrency: @max,
         timeout: wait_ms,
         on_timeout: :kill_task
@@ -66,7 +84,7 @@ defmodule Ontic.Holds.About do
         case result do
           {:ok, {:ok, item}} -> item
           {:ok, {:error, why}} -> gone(name, reason(why))
-          {:exit, _reason} -> gone(name, "it took too long to read")
+          {:exit, _reason} -> gone(name, @slow)
         end
         |> with_path(name)
       end
@@ -82,8 +100,8 @@ defmodule Ontic.Holds.About do
   end
 
   @doc """
-  What a harness's own questions name: links, the paths of pictures and HTML files, and the
-  references of what the thread showed. Those that lead nowhere are left out later.
+  What a harness's own questions name: links, the paths of pictures, HTML, Markdown and text
+  files, and the references of what the thread showed. Those that lead nowhere are left out later.
   """
   @spec named([map()]) :: [String.t()]
   def named(questions) do
@@ -115,14 +133,94 @@ defmodule Ontic.Holds.About do
   defp known?(%{"kind" => "link", "url" => url, "name" => name}) when is_binary(url),
     do: is_binary(name) and url =~ ~r{\Ahttps?://}
 
-  defp known?(%{"kind" => kind, "id" => id, "name" => name}) when kind in ~w(image html chart),
-    do: is_binary(id) and is_binary(name)
+  defp known?(%{"kind" => kind, "id" => id, "name" => name})
+       when kind in ~w(image html chart markdown text),
+       do: is_binary(id) and is_binary(name)
 
   defp known?(_item), do: false
 
   @doc "Whether an item stands for something that could not be copied."
   @spec gone?(item()) :: boolean()
   def gone?(item), do: item["kind"] == "gone"
+
+  @doc "Whether an item opens large: it has a copy, or its file may be there to copy (`open/3`)."
+  @spec opens?(item()) :: boolean()
+  def opens?(%{"kind" => "gone"} = item) do
+    item["why"] in @passing and
+      case item do
+        %{"path" => path} when is_binary(path) -> not Thread.secret_name?(path)
+        # Its path stayed on the machine that asked (`opened/2`).
+        _none -> item["opens"] == true
+      end
+  end
+
+  def opens?(item), do: is_binary(item["id"])
+
+  @doc "Whether an item is only on the machine that asked, which does not share its files."
+  @spec stays?(item()) :: boolean()
+  def stays?(item), do: gone?(item) and item["why"] == @stays
+
+  @doc "The sentence for something that cannot be shown, with why when it is known."
+  @spec missing(item()) :: String.t()
+  def missing(%{"name" => name} = item),
+    do: "#{name} cannot be shown here#{item["why"] && ": " <> item["why"]}."
+
+  @doc """
+  Copies the file of the gone item `n` of `hold` now, by the rules of `attach/2`, and answers
+  the item it became, or why not, in words. The hold stays as it is. The question of a linked
+  machine names it and the thread there, and that machine makes the copy. For a link that serves
+  one domain it does so with `{:link, domain}`, which leaves out what lies in a project or a chat
+  that this link may not see (`Ontic.Projects.Shared.closed_path?/2`).
+  """
+  @spec open(
+          Hold.t(),
+          non_neg_integer(),
+          {String.t(), String.t() | nil} | {:link, :work | :personal | nil} | nil
+        ) ::
+          {:ok, item()} | {:error, String.t()}
+  def open(hold, n, place \\ nil)
+
+  def open(hold, n, nil), do: open(hold, n, {:link, nil})
+
+  def open(hold, n, {:link, only}) do
+    with %{"kind" => "gone", "path" => path} = item <- Enum.at(items(hold), n),
+         true <- opens?(item),
+         %Session{} = session <- hold.session_id && Repo.get(Session, hold.session_id) do
+      case attach(session, [path], @wait_ms, only) do
+        {[%{"kind" => "gone"} = still], _why} -> {:error, missing(still)}
+        {[copied], _none} -> {:ok, copied}
+      end
+    else
+      _none -> {:error, "This cannot be shown here."}
+    end
+  end
+
+  def open(_hold, _n, {instance, nil}),
+    do: {:error, "#{instance} did not say which thread asked this."}
+
+  def open(hold, n, {instance, slug}) do
+    case Remote.open_about(instance, slug, hold.ref, n) do
+      {:ok, %{"item" => %{"id" => _} = item}} ->
+        if known?(item),
+          do: {:ok, item},
+          else: {:error, "This Ontic cannot show what #{instance} sent."}
+
+      {:ok, _other} ->
+        {:error, "This Ontic cannot show what #{instance} sent."}
+
+      {:error, :updating} ->
+        {:error, "#{instance} runs an older Ontic that cannot send this file. Update it first."}
+
+      {:error, why} when why in [:gone, :not_found] ->
+        {:error, "#{instance} does not have this file for this machine."}
+
+      {:error, {:refused, words}} ->
+        {:error, words}
+
+      {:error, _away} ->
+        {:error, "#{instance} does not answer."}
+    end
+  end
 
   @doc """
   The items as they go to a link that sees a project only in part
@@ -134,9 +232,11 @@ defmodule Ontic.Holds.About do
     for item <- items do
       path = item["path"]
 
-      if is_binary(path) and String.contains?(words, path),
-        do: item,
-        else: Map.delete(item, "path")
+      cond do
+        is_binary(path) and String.contains?(words, path) -> item
+        gone?(item) and opens?(item) -> item |> Map.delete("path") |> Map.put("opens", true)
+        true -> Map.delete(item, "path")
+      end
     end
   end
 
@@ -154,7 +254,7 @@ defmodule Ontic.Holds.About do
 
   @doc """
   Has the copy of an item here, ready to draw: `{:ok, nil}` for a picture, `{:ok, part}` for
-  a widget or chart, or why not, in words. One of the linked machine `instance` is read from
+  a widget, chart or text, or why not, in words. One of the linked machine `instance` is read from
   it once and then kept (`Ontic.Fleet.Contents`).
   """
   @spec load(item(), String.t() | nil) :: {:ok, map() | nil} | {:error, String.t()}
@@ -188,7 +288,7 @@ defmodule Ontic.Holds.About do
   end
 
   defp fetch(%{"id" => id}, instance) do
-    case Regex.run(~r/-([0-9a-f]{64})\.(html|json)\z/, id) do
+    case Regex.run(~r/-([0-9a-f]{64})\.([a-z0-9]{1,16})\z/, id) do
       [_, hash, ext] ->
         Contents.keep(
           hash,
@@ -216,9 +316,9 @@ defmodule Ontic.Holds.About do
     end
   end
 
-  @doc "The widget or chart of an item, checked and ready to draw."
+  @doc "The widget, chart or text of an item, checked and ready to draw."
   @spec part(item()) :: {:ok, map()} | :error
-  def part(%{"kind" => kind, "id" => id} = item) when kind in ~w(html chart) do
+  def part(%{"kind" => kind, "id" => id} = item) when kind in ~w(html chart markdown text) do
     with {:ok, bytes, _mime} <- Attachments.read(id, false),
          {:ok, part} <- parse(item, bytes) do
       {:ok, part}
@@ -244,6 +344,12 @@ defmodule Ontic.Holds.About do
          do: Parts.validate(%{"kind" => "chart", "spec" => spec})
   end
 
+  defp parse(%{"kind" => kind}, text) when kind in ~w(markdown text) do
+    if String.valid?(text),
+      do: {:ok, %{kind: if(kind == "markdown", do: :markdown, else: :text), text: text}},
+      else: :error
+  end
+
   ## Copies
 
   # A map is what an agent makes of "a path, a reference or a link" now and then.
@@ -260,9 +366,15 @@ defmodule Ontic.Holds.About do
     cond do
       why =~ ~r/no such file/i -> "the file is no longer there"
       why =~ ~r/\bMB\b|too (?:big|large)|over \d/ -> "it is too big"
+      why =~ "could not check" -> @unchecked
       why =~ ~r/secrets|credentials/ -> "it can hold secrets"
+      why =~ "not shared with" -> "it lies in a project or a chat that this link does not share"
+      why =~ "is personal" -> "it is personal, and this thread is for work"
       why =~ "showed no such" -> "this thread did not show it"
-      true -> nil
+      why =~ ~r/not a text file|Choose a PNG/ -> "Ontic cannot show this kind of file"
+      why =~ "is a folder" -> "it is a folder"
+      why =~ "is empty" -> "it is empty"
+      true -> "it could not be read"
     end
   end
 
@@ -280,7 +392,7 @@ defmodule Ontic.Holds.About do
     if why, do: Map.put(item, "why", why), else: item
   end
 
-  defp copy(_session, "http" <> _ = url) do
+  defp copy(_session, "http" <> _ = url, _only) do
     case URI.new(url) do
       {:ok, %URI{scheme: scheme, host: "" <> _} = uri} when scheme in ["http", "https"] ->
         {:ok, %{"kind" => "link", "url" => url, "name" => link_name(uri)}}
@@ -290,12 +402,83 @@ defmodule Ontic.Holds.About do
     end
   end
 
-  defp copy(session, name) do
+  defp copy(session, name, only) do
     cond do
       name =~ @part -> shown_part(session, name)
       name =~ @image -> shown_image(session, name)
-      Path.extname(String.downcase(name)) in [".html", ".htm"] -> page(session, name)
-      true -> with {:ok, ref} <- Thread.image(session, name), do: {:ok, image(ref)}
+      true -> with {:ok, real} <- source(session, name, only), do: file(session, name, real)
+    end
+  end
+
+  # Where the file really lies. The copy counts as the thread's own from then on, also for a
+  # linked machine, so a work thread copies nothing personal, whatever link leads there.
+  defp source(session, name, only) do
+    with path when is_binary(path) <- Thread.resolve(name, Thread.workdir(session)),
+         {:ok, real} <- Disk.realpath(path),
+         false <-
+           only != nil and not own?(session, real) and
+             Enum.any?([path, real], &Shared.closed_path?(only, &1)),
+         :ok <- allowed(session, path, real),
+         {:ok, _stat} <- Disk.stat(real) do
+      {:ok, real}
+    else
+      nil -> {:error, "give an absolute path, since this session has no working folder."}
+      true -> {:error, "it is not shared with that machine."}
+      {:error, "" <> _ = why} -> {:error, why}
+      {:error, :enoent} -> {:error, "no such file."}
+      {:error, why} -> {:error, "it could not be read: #{Disk.format_error(why)}"}
+    end
+  end
+
+  # What came to this very thread is its own, also in a personal project on a work login.
+  defp allowed(session, path, real) do
+    scope = Context.read_scope(session)
+
+    if not own?(session, real) and
+         (Files.personal?(path, scope) or Files.personal?(real, scope)),
+       do: {:error, "it is personal, and this session works in work."},
+       else: :ok
+  end
+
+  defp own?(session, real) do
+    {domain, thread} = Attachments.scope(session)
+
+    case Disk.realpath(Paths.attachments_dir(domain, thread)) do
+      {:ok, dir} -> String.starts_with?(real, dir <> "/")
+      _none -> false
+    end
+  end
+
+  defp file(session, given, real) do
+    name = Path.basename(given)
+    ext = name |> Path.extname() |> String.downcase()
+
+    cond do
+      Thread.secret?(Path.expand(given, Thread.workdir(session) || "/")) ->
+        {:error, "it can hold secrets, so Ontic does not show it."}
+
+      ext in [".html", ".htm"] ->
+        page(session, name, real)
+
+      ext in @pictures ->
+        picture(session, name, real)
+
+      true ->
+        text(session, name, real, if(ext in [".md", ".markdown"], do: "markdown", else: "text"))
+    end
+  end
+
+  defp picture(session, name, real),
+    do: with({:ok, ref} <- Thread.image(session, real), do: {:ok, image(%{ref | name: name})})
+
+  # What is no text may be a picture without its extension.
+  defp text(session, name, real, kind) do
+    with {:ok, text} <- Thread.text(session, real, @text_bytes),
+         {:ok, id} <- store(session, text, name) do
+      {:ok, %{"kind" => kind, "id" => id, "name" => clip(name)}}
+    else
+      {:error, why} ->
+        with {:error, _no_picture} <- picture(session, name, real), do: {:error, why}
     end
   end
 
@@ -339,21 +522,9 @@ defmodule Ontic.Holds.About do
     }
   end
 
-  defp page(session, path) do
-    spec = %{"title" => Path.basename(path), "path" => path}
-    input = %{"kind" => "html", "spec" => spec}
-
-    workdir = Thread.workdir(session)
-
-    with :ok <- there(Thread.resolve(path, workdir)),
-         {:ok, part} <- checked(input, workdir: workdir),
-         do: keep(session, part)
-  end
-
-  defp there(path) do
-    if is_binary(path) and Disk.stat(path) == {:error, :enoent},
-      do: {:error, "no such file."},
-      else: :ok
+  defp page(session, name, real) do
+    input = %{"kind" => "html", "spec" => %{"title" => name, "path" => name}}
+    with {:ok, part} <- checked(input, path: real), do: keep(session, part)
   end
 
   defp shown_part(session, ref) do
@@ -411,7 +582,8 @@ defmodule Ontic.Holds.About do
 
     try do
       with :ok <- File.write(path, text),
-           {:ok, ref} <- Attachments.put_file(Attachments.scope(session), path, name) do
+           {:ok, ref} <-
+             Attachments.put_file(Attachments.scope(session), path, name, text: true) do
         {:ok, ref.id}
       else
         {:error, reason} -> {:error, Attachments.file_message(reason)}

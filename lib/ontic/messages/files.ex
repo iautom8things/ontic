@@ -82,13 +82,22 @@ defmodule Ontic.Messages.Files do
       Ontic.Tools.Thread.secret?(path) ->
         {:error, "can hold secrets, so it does not go with a message."}
 
-      Bw.allow_path(path, scope) != :ok or (work?(scope) and personal_copy?(path)) ->
+      personal?(path, scope) ->
         {:error, "is personal, so it does not go with a message from here."}
 
       true ->
         :ok
     end
   end
+
+  @doc """
+  Whether `path`, as given or where a link leads, is personal and so closed to a session that
+  reads as `scope` (`Ontic.Tools.Context.read_scope/1`): a folder of a personal project, or
+  what came to a personal chat.
+  """
+  @spec personal?(Path.t(), tuple()) :: boolean()
+  def personal?(path, scope),
+    do: Bw.allow_path(path, scope) != :ok or (work?(scope) and personal_copy?(path))
 
   defp work?(scope), do: elem(scope, 1) == :work
 

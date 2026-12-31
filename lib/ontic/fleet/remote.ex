@@ -4165,6 +4165,18 @@ defmodule Ontic.Fleet.Remote do
     do: get(instance, below_thread(slug, ["holds", ref]), receive_timeout: @update_ms)
 
   @doc """
+  Has a peer copy the file that item `n` of its question `ref` names, and answers the item
+  (`Ontic.Holds.About.open/3`). The path stays there. An older Ontic has no such page.
+  """
+  @spec open_about(String.t(), String.t(), String.t(), non_neg_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def open_about(instance, slug, ref, n) do
+    get(instance, below_thread(slug, ["holds", ref, "about", Integer.to_string(n)]),
+      receive_timeout: @update_ms
+    )
+  end
+
+  @doc """
   Reads one piece of what a program runs by itself in a peer's thread: the end
   of what a `"job"` printed, or the transcript of an `"agent"`.
   """

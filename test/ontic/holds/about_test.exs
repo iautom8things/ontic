@@ -50,6 +50,17 @@ defmodule Ontic.Holds.AboutTest do
       }
   end
 
+  defmodule Planted do
+    @behaviour Ontic.Secrets
+    @impl Ontic.Secrets
+    def screen(text, _opts) do
+      case :binary.match(text, "PLANTED") do
+        :nomatch -> :clean
+        {at, length} -> {:found, [%{kind: "api_key", start: at, length: length}]}
+      end
+    end
+  end
+
   setup do
     ToolsHelpers.clean_secrets(%{})
     Ontic.TestEnv.put(Ontic.Harness, modules: %{claude: Stored})
@@ -161,6 +172,123 @@ defmodule Ontic.Holds.AboutTest do
     hold = Holds.get(answer.hold_id)
     text = "Should #{home} replace #{big}, or #{cwd}/other.png?"
     assert About.words(text, hold) == "Should home.png replace big.png, or #{cwd}/other.png?"
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "Markdown and text files are kept as they were, and nothing that can hold secrets",
+       %{ctx: ctx, cwd: cwd} do
+    for {name, text} <- [
+          {"notes.md", "# Notes"},
+          {"run.log", "ok ✓"},
+          {".env", "A=1"},
+          {"long.txt", String.duplicate("x", 500_001)},
+          {"blob.bin", <<0, 255>>},
+          {"empty.txt", ""}
+        ],
+        do: File.write!(Path.join(cwd, name), text)
+
+    names = ["notes.md", Path.join(cwd, "run.log"), ".env", "long.txt", "blob.bin", "empty.txt"]
+    {answer, [notes, log | missing]} = ask(ctx, names)
+    File.rm_rf!(cwd)
+
+    assert %{"kind" => "markdown", "name" => "notes.md"} = notes
+    assert About.load(notes, nil) == {:ok, %{kind: :markdown, text: "# Notes"}}
+    assert %{"kind" => "text", "name" => "run.log"} = log
+    assert About.load(log, nil) == {:ok, %{kind: :text, text: "ok ✓"}}
+
+    assert Enum.map(missing, & &1["why"]) == [
+             "it can hold secrets",
+             "it is too big",
+             "Ontic cannot show this kind of file",
+             "it is empty"
+           ]
+
+    assert length(answer.not_attached) == 4
+    refute Enum.any?(missing, &About.opens?/1)
+    assert About.named([%{"question" => "Is docs/plan.md right?"}]) == ["docs/plan.md"]
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "a work thread copies nothing personal, whatever link leads there",
+       %{pm: pm, cwd: cwd} do
+    temp = Path.join(cwd, "kept")
+    File.write!(temp, "# Private")
+    owner = {:personal, Ecto.UUID.generate()}
+    {:ok, note} = Attachments.put_file(owner, temp, "note.md")
+    {:ok, picture} = Attachments.put(owner, @png, "home.png")
+    File.write!(temp, "<p>private</p>")
+    {:ok, page} = Attachments.put_file(owner, temp, "page.html")
+
+    links =
+      for {name, ref} <- [{"a.md", note}, {"b.png", picture}, {"c.html", page}] do
+        link = Path.join(cwd, name)
+        File.ln_s!(ref.path, link)
+        link
+      end
+
+    session = ToolsHelpers.session!(pm, %{harness: :claude, cwd: cwd, domain: :work})
+    given = [note.path | links]
+    {items, missing} = About.attach(session, given)
+    assert length(missing) == 4
+
+    for item <- items,
+        do: assert(item["why"] == "it is personal, and this thread is for work")
+
+    # What came to this very thread is its own.
+    File.write!(temp, "# Mine")
+    {:ok, mine} = Attachments.put_file(Attachments.scope(session), temp, "mine.md")
+    assert {[%{"kind" => "markdown"}], []} = About.attach(session, [mine.path])
+
+    # Nor when an older card's file is opened later, here or for a linked machine.
+    old = for path <- given, do: %{"kind" => "gone", "name" => "a.md", "path" => path}
+    hold = %Holds.Hold{session_id: session.id, payload: %{"about" => old}}
+
+    for n <- 0..3 do
+      assert {:error, words} = About.open(hold, n)
+      assert words =~ "it is personal"
+    end
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "text that begins like a PDF is checked for secrets as any text is",
+       %{session: session, cwd: cwd} do
+    Ontic.TestEnv.put(Ontic.Secrets, impl: Planted)
+    for name <- ["a.md", "b.txt"], do: File.write!(Path.join(cwd, name), "%PDF-1.7 PLANTED")
+
+    {[markdown, text], []} = About.attach(session, ["a.md", "b.txt"])
+    assert {:ok, %{kind: :markdown, text: "%PDF-1.7 [redacted]"}} = About.load(markdown, nil)
+    assert {:ok, %{kind: :text, text: "%PDF-1.7 [redacted]"}} = About.load(text, nil)
+
+    # Without a check nothing is kept.
+    ToolsHelpers.unfinished_secrets()
+    {items, [_, _]} = About.attach(session, ["a.md", "b.txt"])
+    for item <- items, do: assert(item["why"] == "it could not be checked for secrets")
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "a file that an older card could not show opens as it is now", %{ctx: ctx, cwd: cwd} do
+    {answer, _items} = ask(ctx, [])
+    path = Path.join(cwd, "plan.md")
+    old = %{"kind" => "gone", "name" => "plan.md", "path" => path}
+    secret = %{"kind" => "gone", "name" => ".env", "path" => Path.join(cwd, ".env")}
+    known = Map.put(old, "why", "it is too big")
+    hold = Holds.get(answer.hold_id)
+    hold = %{hold | payload: Map.put(hold.payload, "about", [old, secret, known])}
+
+    assert Enum.map(About.items(hold), &About.opens?/1) == [true, false, false]
+
+    assert About.open(hold, 0) ==
+             {:error, "plan.md cannot be shown here: the file is no longer there."}
+
+    File.write!(path, "# Plan")
+    assert {:ok, %{"kind" => "markdown"} = item} = About.open(hold, 0)
+    assert {:ok, %{text: "# Plan"}} = About.load(item, nil)
+    for n <- [1, 2, 3], do: assert({:error, _words} = About.open(hold, n))
+
+    # Over a link that sees the project only in part it opens too, and its path stays here.
+    assert [open, closed] = About.opened([old, known], "")
+    refute is_map_key(open, "path") or is_map_key(closed, "path")
+    assert About.opens?(open) and not About.opens?(closed)
   end
 
   @tag spec: "ontic.attention.question_shows"

@@ -267,14 +267,17 @@ defmodule Ontic.Attachments do
   and any other file read `:unscanned`.
 
   `:sha256` in `opts` is the file's hash in lower-case hex when the caller has
-  it, as `OnticWeb.UploadWriter` does. Otherwise the file is read once more.
+  it, as `OnticWeb.UploadWriter` does. Otherwise the file is read once more. With `text: true`
+  the file is text for the caller, which shows it as such, so it is checked as text whatever its
+  first bytes say, and one that is no text is `{:error, :unscreened}`.
   """
   @spec put_file({atom() | String.t(), String.t()}, Path.t(), String.t(), keyword()) ::
           {:ok, map()} | {:error, :unscreened | term()}
   def put_file({domain, thread}, path, name, opts \\ []) do
     with {:ok, thread} <- Ecto.UUID.cast(thread),
-         {:ok, kind} <- kind(path),
+         {:ok, kind} <- if(opts[:text], do: text_kind(path), else: kind(path)),
          {:ok, kind, scan, hash} <- screen(kind, path, opts[:sha256]),
+         true <- (!opts[:text] or kind != :binary) || {:error, :unscreened},
          {:ok, dir} <- store_dir(domain, thread),
          file = hash <> "." <> extension(name, kind),
          stored = Path.join(dir, file),
@@ -393,6 +396,11 @@ defmodule Ontic.Attachments do
       {:ok, _not_a_file} -> {:error, :enoent}
       error -> error
     end
+  end
+
+  defp text_kind(path) do
+    with {:ok, %File.Stat{size: size}} <- File.stat(path),
+         do: {:ok, if(size <= @screen_bytes, do: :text, else: :long_text)}
   end
 
   defp text?(bytes), do: String.valid?(bytes) and not String.contains?(bytes, <<0>>)

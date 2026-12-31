@@ -37,7 +37,68 @@ defmodule OnticWeb.AboutSheetTest do
         ]
       })
 
-    %{ref: ref, card: "#decision-ask-" <> ref}
+    %{ref: ref, card: "#decision-ask-" <> ref, ctx: ctx, cwd: cwd}
+  end
+
+  # A decision about notes.md and run.log, and plan.md as an older Ontic wrote it down.
+  defp texts!(ctx, cwd) do
+    unique = Ecto.UUID.generate()
+    File.write!(Path.join(cwd, "notes.md"), "# Notes\n\n**#{unique}**")
+    File.write!(Path.join(cwd, "run.log"), "<b>#{unique}</b>")
+
+    {:ok, %{hold: ref}} =
+      Tools.call(ctx, "decisions.ask", %{
+        "topic" => "The notes",
+        "question" => "Are they right?",
+        "options" => [%{"label" => "Yes"}, %{"label" => "No"}],
+        "about" => ["notes.md", "run.log"]
+      })
+
+    old = %{"kind" => "gone", "name" => "plan.md", "path" => Path.join(cwd, "plan.md")}
+    about!(ref, &(&1 ++ [old]))
+    ref
+  end
+
+  defp about!(ref, change) do
+    hold = Holds.get(ref)
+    payload = Map.update!(hold.payload, "about", change)
+
+    {:ok, _hold} =
+      Ontic.Ledger.transact({:system, :test}, "What an older Ontic wrote", fn _change ->
+        hold |> Ecto.Changeset.change(payload: payload) |> Ontic.Repo.update()
+      end)
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "Markdown opens as prose and a log as written, and an older card's file as it is now",
+       %{conn: conn, ctx: ctx, cwd: cwd} do
+    ref = texts!(ctx, cwd)
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
+    card = open_item(view, "#decision-ask-" <> ref)
+
+    view |> element(card <> "-about-0", "notes.md") |> render_click()
+    assert has_element?(view, "#about-prose-#{ref}-0.md-prose h1", "Notes")
+    refute has_element?(view, "#about-now")
+    assert has_element?(view, "#about-answer", "Are they right?")
+
+    view |> element("#about-next") |> render_click()
+    assert has_element?(view, "pre#about-text-#{ref}-1", "<b>")
+
+    # Its file is not there yet, then it is.
+    view |> element("#about-next") |> render_click()
+    render_async(view)
+
+    assert has_element?(
+             view,
+             "#about-gone",
+             "plan.md cannot be shown here: the file is no longer"
+           )
+
+    File.write!(Path.join(cwd, "plan.md"), "# The plan")
+    view |> element("#about-retry") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#about-prose-#{ref}-2 h1", "The plan")
+    assert has_element?(view, "#about-now", "as it is now")
   end
 
   @tag spec: "ontic.attention.question_shows"
@@ -102,6 +163,7 @@ defmodule OnticWeb.AboutSheetTest do
       "group" => "decide",
       "title" => "Waits",
       "who" => "Chat",
+      "thread" => "triage-pm",
       "detail" => detail,
       "digest" => Remote.digest(detail)
     }
@@ -122,6 +184,14 @@ defmodule OnticWeb.AboutSheetTest do
             %{conn | params: Map.put(conn.query_params, "id", URI.decode(id))}
             |> Plug.Conn.assign(:peer_domains, [:work, :personal])
             |> OperatorController.call(:file)
+
+      %{path_info: ["peer", "v1", "operator", "threads", slug, "holds", ref, "about", n]} = conn ->
+        if status = change.(),
+          do: Plug.Conn.send_resp(conn, status, ""),
+          else:
+            %{conn | params: %{"slug" => slug, "ref" => ref, "n" => n}}
+            |> Plug.Conn.assign(:peer_domains, [:work, :personal])
+            |> OperatorController.call(:thread_hold_about)
 
       conn ->
         Plug.Conn.send_resp(conn, 404, "")
@@ -169,6 +239,48 @@ defmodule OnticWeb.AboutSheetTest do
     assert_receive {:posted, %{"decision" => "decide", "choice" => "Yes"}}
     refute has_element?(view, "#about-sheet")
     assert has_element?(view, "#toast-info-text", "Decision recorded on annex.")
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "texts of a linked machine open too, and an older one says that it cannot send them",
+       %{conn: conn, ctx: ctx, cwd: cwd} do
+    ref = texts!(ctx, cwd)
+    File.write!(Path.join(cwd, "plan.md"), "# Plan #{Ecto.UUID.generate()}")
+    link = start_supervised!({Agent, fn -> nil end})
+    card = annex!(ref, fn -> Agent.get(link, & &1) end)
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    for {n, shown} <- [{0, "#about-prose-#{ref}-0 h1"}, {1, "pre#about-text-#{ref}-1"}] do
+      view |> element(card <> "-about-#{n}") |> render_click()
+      render_async(view)
+      assert has_element?(view, shown)
+    end
+
+    Agent.update(link, fn _status -> 404 end)
+    view |> element(card <> "-about-2") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#about-gone", "annex runs an older Ontic")
+
+    Agent.update(link, fn _status -> nil end)
+    view |> element("#about-retry") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#about-prose-#{ref}-2 h1", "Plan")
+    assert has_element?(view, "#about-now")
+  end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "a file that stays on its machine leads to the thread there",
+       %{conn: conn, ctx: ctx, cwd: cwd} do
+    ref = texts!(ctx, cwd)
+    # As an older Ontic sends it over a link that sees the project only in part.
+    stays = %{"kind" => "gone", "name" => "plan.md", "why" => "it stays on its own machine"}
+    about!(ref, &List.replace_at(&1, 2, stays))
+    card = annex!(ref)
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, card <> "-about-2", "it stays on its own machine")
+    there = card <> "-about-2-there[href='/instances/annex/chat/triage-pm']"
+    assert has_element?(view, there, "Open thread on annex")
   end
 
   @tag spec: "ontic.attention.question_shows"

@@ -347,6 +347,18 @@ defmodule Ontic.Tools.Thread do
     end
   end
 
+  @doc """
+  The text of the file that `given` names for `session`, of at most `most` bytes, by the same
+  rules as show_file, or why not, in words.
+  """
+  @spec text(map(), String.t(), pos_integer()) :: {:ok, String.t()} | {:error, String.t()}
+  def text(session, given, most) do
+    case resolve(given, workdir(session)) do
+      nil -> {:error, "give an absolute path, since this session has no working folder."}
+      path -> with {:ok, _real, content} <- content(path, most), do: {:ok, content}
+    end
+  end
+
   defp picture(path) do
     case Disk.read_bounded(path, Attachments.max_bytes()) do
       {:ok, bytes} ->
@@ -631,15 +643,18 @@ defmodule Ontic.Tools.Thread do
   end
 
   # The file's real path and its lines, once it passes every rule.
-  defp load(path) do
+  defp load(path),
+    do: with({:ok, real, content} <- content(path, @max_bytes), do: {:ok, real, split(content)})
+
+  defp content(path, most) do
     with :ok <- not_secret(path),
          {:ok, real} <- real(path),
          :ok <- not_secret(real),
          {:ok, %File.Stat{type: :regular, size: size}} <- stat(real),
-         :ok <- small(size),
-         {:ok, content} <- read(real),
+         :ok <- small(size, most),
+         {:ok, content} <- read(real, most),
          :ok <- text(content) do
-      {:ok, real, split(content)}
+      {:ok, real, content}
     end
   end
 
@@ -665,14 +680,18 @@ defmodule Ontic.Tools.Thread do
     end
   end
 
-  defp small(size) when size <= @max_bytes, do: :ok
+  defp small(size, most) when size <= most, do: :ok
 
-  defp small(size),
-    do: {:error, "it is #{Float.round(size / 1_000_000, 1)} MB, over the 2 MB Ontic shows."}
+  defp small(size, most),
+    do:
+      {:error,
+       "it is #{Float.round(size / 1_000_000, 1)} MB, over the #{most / 1_000_000} MB Ontic shows here."}
 
-  defp read(path) do
-    case Disk.read(path) do
+  # It can have grown since its size was read.
+  defp read(path, most) do
+    case Disk.read_bounded(path, most) do
       {:ok, content} -> {:ok, content}
+      {:error, :too_large} -> small(most + 1, most)
       {:error, why} -> {:error, disk(why)}
     end
   end
