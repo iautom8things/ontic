@@ -49,6 +49,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   attr :name, :string, required: true
   attr :id, :string, default: nil
   attr :text, :string, required: true
+  attr :class, :string, default: "mb-4 px-1"
 
   @doc "Why a linked machine's rows are not in the lists."
   def linked_note(assigns) do
@@ -56,7 +57,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
     <p
       id={@id || "schedules-linked-" <> @name}
       role="status"
-      class="mb-4 flex items-start gap-2 px-1 text-body-sm text-graphite"
+      class={["flex items-start gap-2 text-body-sm text-graphite", @class]}
     >
       <.icon name="hero-server-stack-mini" class="mt-0.5 size-4 shrink-0" />
       <span class="min-w-0 wrap-anywhere">{@text}</span>

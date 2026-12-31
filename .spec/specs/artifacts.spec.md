@@ -84,6 +84,9 @@ decisions:
 - id: ontic.artifacts.button
   priority: must
   statement: "Closed, the pane is one button with a quiet count when something was made, read off the page and again when a turn makes something, and it holds no row. It sits in a thread's header on the desk and in Session info as Open Artifacts on the phone."
+- id: ontic.artifacts.project_there
+  priority: must
+  statement: "The pane of a project here also lists what linked machines hold of it (`OnticWeb.LinkedArtifacts.of_project/2`), among this machine's rows by time, each with its machine's name. This machine's rows come first onto the page and each other machine's once it answers. It is asked for the project by the slug it has there and for the project's domain alone, so what the link may not see is not there and nothing says so. Search, the provider filter, the preview, Copy and the link to the turn work on both, and the count on the button is of all of them. Until the pane opens a linked machine is asked for its first page only, and the count ends in a plus when more follow there. A machine out of reach, on an older Ontic or late has a line that says why its artifacts are missing."
 - id: ontic.artifacts.drawer
   priority: must
   statement: "Open, `OnticWeb.ArtifactsDrawer` is a wide sheet from the right on the desk, the list beside the preview, and a 92 percent sheet on the phone, where a picked row takes the list's place under a head that goes back to Artifacts and closes the pane. In a thread a picked row opens in the panel on the right when there is room (ontic.web.threads.req.side_panel). In a thread it picks This thread, All for <agent>, and Project for a project thread; it searches as they type and filters by provider, with toggles that wrap onto more rows when narrow. A set search carries its own clear control and Clear filters shows while a search or a provider is set. A pick the search or a filter hides clears its pick and preview. A row shows its title, its provider's mark and word, its time as /artifacts says it, its turn as a link, which outside This thread reads as the agent, Copy and Open in the browser, and opens its own right-click menu. When a title is a file path, the row shows the filename first and its folder beneath it. Search, the tooltip and screen readers keep the full path. A picked HTML page or widget runs in the frame, Markdown reads as prose, a raster image loads asynchronously from `/files/artifacts/:id` inside a bordered well with its dimensions (with browser decode failures turning into `<.failure>` with Retry and Ask Operator, and no raw image bytes held in LiveView assigns), and a Claude or Codex page shows its facts with Open and Copy. The facts say its kind, when it was made, or updated once a later turn or version made it again, and the turn it came from, and never a version number. Claude and Codex sites wear their harness's mark and color in the filter, the rows and the facts. A read that fails draws `<.failure>` with Retry and Ask Operator, and an empty list `<.empty_state>`. A move to another thread closes it. On thread, project and agent pages the shell hosts the sheet and scrim outside the scrolling main column so they cover the rail."
@@ -123,6 +126,7 @@ decisions:
   covers:
     - ontic.artifacts.scopes
     - ontic.artifacts.drawer
+    - ontic.artifacts.project_there
   given:
     - "the Triage PM published a page in each of two threads of Support triage, and the chief of staff one in the same project"
   when:

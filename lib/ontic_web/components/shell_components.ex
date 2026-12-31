@@ -1053,9 +1053,11 @@ defmodule OnticWeb.ShellComponents do
   @spec linked_machines() :: [String.t()]
   def linked_machines, do: for(%{enabled: true, name: name} <- Ontic.Fleet.Store.list(), do: name)
 
-  defp names([one]), do: one
+  @doc "Machines in a sentence: \"annex, birch and cedar\"."
+  @spec names([String.t()]) :: String.t()
+  def names([one]), do: one
 
-  defp names(machines) do
+  def names(machines) do
     {most, [last]} = Enum.split(machines, -1)
     "#{Enum.join(most, ", ")} and #{last}"
   end

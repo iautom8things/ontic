@@ -184,7 +184,7 @@ defmodule Ontic.Fleet.LineTest do
     refute_received {:called, "GET", "/peer/v1/operator/tickets" <> _}
 
     entry!(%{"may_ask_here" => false})
-    assert Tickets.list(annex, :work, %{}) == {:error, Instances.refusal("annex", :ask)}
+    assert Tickets.list(annex, :work, %{}) == {:refused, Instances.refusal("annex", :ask)}
     assert Line.question(:get, "/tickets", %{}) == nil
   end
 

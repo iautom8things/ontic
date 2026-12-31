@@ -6,6 +6,9 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
 
   `Ontic.Fleet.Tickets` reads them, when the tab opens and again when that machine sends
   something new. What stands there stays until the next answer.
+
+  The Board tab of a project that this machine has too draws the same boards below its own
+  (`OnticWeb.ProjectLive.BoardsThere`).
   """
   use OnticWeb, :html
 
@@ -19,48 +22,61 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
 
   def new, do: %{limit: @page, pages: nil}
 
-  def more(socket),
-    do: socket |> update(:board, &%{&1 | limit: &1.limit + @page}) |> read()
+  def more(socket), do: socket |> update(:board, &longer/1) |> read()
+
+  @doc "`board` with room for one more page."
+  @spec longer(map()) :: map()
+  def longer(board), do: %{board | limit: board.limit + @page}
 
   @doc "Reads a page of each board the project has there. `project` must be read before."
   def read(%{assigns: %{instance: name, project: %{"boards" => boards}, board: board}} = socket)
       when is_list(boards) do
-    start_async(socket, :linked_board, fn ->
-      machine = Enum.find(Tickets.machines(), &(&1.name == name))
-
-      for %{"slug" => slug, "name" => title, "domain" => domain} <- boards,
-          domain = domain(domain),
-          do: %{
-            slug: Tickets.slug(name, slug),
-            there: slug,
-            changes?: machine != nil and machine.changes?,
-            name: title,
-            domain: domain,
-            page: page(machine, name, domain, %{"board" => slug, "limit" => board.limit})
-          }
-    end)
+    start_async(socket, :linked_board, fn -> pages(name, boards, board.limit) end)
   end
 
   def read(socket), do: socket
 
+  @doc "A page of each of the `boards` that the machine `name` has for a project."
+  @spec pages(String.t(), [map()], pos_integer()) :: [map()]
+  def pages(name, boards, limit) do
+    machine = Enum.find(Tickets.machines(), &(&1.name == name))
+
+    for %{"slug" => slug, "name" => title, "domain" => domain} <- boards,
+        domain = domain(domain),
+        do: %{
+          slug: Tickets.slug(name, slug),
+          there: slug,
+          changes?: machine != nil and machine.changes?,
+          name: title,
+          domain: domain,
+          page: page(machine, name, domain, %{"board" => slug, "limit" => limit})
+        }
+  end
+
   defp page(nil, name, _domain, _params), do: {:error, Tickets.words(name, :offline)}
   defp page(machine, _name, domain, params), do: Tickets.list(machine, domain, params)
 
-  def answered(%{assigns: %{board: board}} = socket, {:ok, pages}) do
+  def answered(%{assigns: %{board: board}} = socket, {:ok, pages}),
+    do: assign(socket, board: put(board, pages))
+
+  def answered(socket, {:exit, _reason}), do: socket
+
+  @doc "`board` with the `pages` that came. One that failed keeps the tickets it had, one refused does not."
+  @spec put(map(), [map()]) :: map()
+  def put(board, pages) do
     before = Map.new(board.pages || [], &{&1.slug, &1})
 
     pages =
       for %{slug: slug, page: page} = there <- pages do
         case page do
           {:ok, found} -> Map.merge(there, %{found: found, failed: nil})
+          {:refused, why} -> Map.merge(there, %{found: nil, failed: why})
           {:error, why} -> Map.merge(there, %{found: before[slug][:found], failed: why})
         end
       end
 
-    assign(socket, board: %{board | pages: pages})
+    %{board | pages: pages}
   end
-
-  def answered(socket, {:exit, _reason}), do: socket
 
   defp domain("work"), do: :work
   defp domain("personal"), do: :personal
@@ -75,10 +91,32 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
     <section id="project-tickets" class="grid min-w-0 gap-6">
       <LinkedWork.board_actions work={@work} />
       <LinkedWork.silent work={@work} />
+      <.boards board={@board} instance={@instance} work={@work} />
+    </section>
+    """
+  end
+
+  attr :board, :map, required: true
+  attr :instance, :string, required: true
+
+  attr :work, :map, default: nil, doc: "with it each board has Sync and Unlink"
+
+  attr :tag, :boolean,
+    default: false,
+    doc: "each board names its machine, beside boards of another"
+
+  @doc "The boards of one machine, or that it is still asked, or that it has none."
+  def boards(assigns) do
+    ~H"""
+    <div class="grid min-w-0 gap-6">
       <p :if={@board.pages == nil} class="flex items-center gap-2 text-body-sm text-graphite">
         <.spinner size="sm" /> Asking {@instance} for the tickets.
       </p>
-      <.empty_state :if={@board.pages == []} id="linked-board-empty" icon="hero-ticket">
+      <.empty_state
+        :if={@board.pages == []}
+        id={if @tag, do: "linked-board-empty-" <> @instance, else: "linked-board-empty"}
+        icon="hero-ticket"
+      >
         This project has no ticket board on {@instance}.
       </.empty_state>
       <section
@@ -91,6 +129,7 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
             <OnticWeb.Glyphs.kind_glyph kind={:ticket} class="size-4" />
             <span class="wrap-anywhere">{there.name}</span>
           </h2>
+          <.instance_tag :if={@tag} name={@instance} variant={:pill} />
           <span :if={there.found} class="text-meta text-graphite tabular-nums">
             {there.found.total} open, {there.found.closed} closed
           </span>
@@ -111,7 +150,7 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
             >
               Search and filter
             </.button>
-            <LinkedWork.board_buttons work={@work} board={there.there} />
+            <LinkedWork.board_buttons :if={@work} work={@work} board={there.there} />
           </span>
         </div>
         <p :if={there.failed} id={"linked-board-failed-" <> there.slug} class="text-body-sm text-ink">
@@ -138,12 +177,13 @@ defmodule OnticWeb.ProjectLive.LinkedBoard do
           :if={there.found && there.found.total > length(there.found.rows)}
           id={"linked-board-more-" <> there.slug}
           phx-click="more_linked_tickets"
+          phx-value-machine={@instance}
           class="justify-self-start"
         >
           Show more
         </.button>
       </section>
-    </section>
+    </div>
     """
   end
 

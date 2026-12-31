@@ -33,10 +33,15 @@ defmodule OnticWeb.LinkedAsk do
 
   defp silent(%{status: :online} = peer, capability, _what, older) do
     if get_in(peer, [:snapshot, "capabilities", capability]) != true,
-      do: "#{peer.name} runs an older Ontic, so its #{older} are not shown. Update it there."
+      do: older(peer.name, older)
   end
 
   defp silent(%{name: name}, _capability, what, _older), do: away(name, what)
+
+  @doc "That the machine `name` needs an update before its `what` can come."
+  @spec older(String.t(), String.t()) :: String.t()
+  def older(name, what),
+    do: "#{name} runs an older Ontic, so its #{what} are not shown. Update it there."
 
   @doc "That the machine `name` is away, and `what` is missing for it."
   @spec away(String.t(), String.t()) :: String.t()

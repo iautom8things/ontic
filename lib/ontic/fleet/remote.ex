@@ -2256,7 +2256,25 @@ defmodule Ontic.Fleet.Remote do
 
   @doc "Reads a peer's project: `GET /peer/v1/projects/:slug`."
   @spec get_project(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
-  def get_project(instance, slug), do: get(instance, "/peer/v1/projects/" <> URI.encode(slug))
+  def get_project(instance, slug), do: get(instance, project_url(slug))
+
+  @doc "As `get_project/2`, with `{:closed, words}` when that machine shows it to this one no more."
+  @spec open_project(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def open_project(instance, slug) do
+    with {:ok, req} <- Peer.rpc(instance) do
+      asked = Req.get(req, url: project_url(slug))
+
+      case {asked, answer(asked)} do
+        {{:ok, %{status: status}}, {:error, {:refused, words}}} when status in [401, 403] ->
+          {:error, {:closed, words}}
+
+        {_asked, answer} ->
+          answer
+      end
+    end
+  end
+
+  defp project_url(slug), do: "/peer/v1/projects/" <> URI.encode(slug)
 
   @agents "/peer/v1/operator/agents"
   @save_agent_ms to_timeout(second: 15)

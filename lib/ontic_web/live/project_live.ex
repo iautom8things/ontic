@@ -106,6 +106,7 @@ defmodule OnticWeb.ProjectLive do
         peer_leads: [],
         peer_threads: [],
         linked_work: %{workers: [], pr_groups: [], machines: []},
+        boards_there: [],
         set_up_places: %{},
         set_up_online: [],
         set_up_key: nil,
@@ -1295,7 +1296,7 @@ defmodule OnticWeb.ProjectLive do
     do: OnticWeb.ProjectLive.Worktrees.load(socket)
 
   defp load_tab(%{assigns: %{tab: "tickets"}} = socket, _mode),
-    do: OnticWeb.ProjectLive.Tickets.load(socket)
+    do: socket |> OnticWeb.ProjectLive.Tickets.load() |> OnticWeb.ProjectLive.BoardsThere.load()
 
   defp load_tab(%{assigns: %{tab: "accounts"}} = socket, _mode),
     do: OnticWeb.ProjectLive.People.load(socket)
@@ -4567,15 +4568,9 @@ defmodule OnticWeb.ProjectLive do
             >
               <.starter_board starter={@starter} />
             </div>
-            <.not_listed
-              id="project-boards-not-listed"
-              what="Boards"
-              machines={@linked_work.machines}
-              class="mb-3"
-            >
-              <.link navigate={~p"/tickets"} class="underline">Open Tickets</.link>
-            </.not_listed>
+            <OnticWeb.ProjectLive.BoardsThere.line there={@boards_there} />
             <OnticWeb.ProjectLive.Tickets.tab bwt={@bwt} project={@project} />
+            <OnticWeb.ProjectLive.BoardsThere.tab there={@boards_there} />
           <% @tab == "worktrees" -> %>
             <.not_listed
               id="project-worktrees-not-listed"
