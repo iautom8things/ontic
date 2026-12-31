@@ -14,7 +14,8 @@ defmodule OnticWeb.ArtifactsDrawer do
   the phone. Its header picks whose artifacts (this thread's, all of its
   agent's, or the project's), searches as they type and filters by where
   they live. The list comes from `Ontic.Artifacts.list/1`, then the widgets
-  older sessions showed join it (`past_parts/2`). A picked row previews
+  older sessions showed join it (`past_parts/2`), and for a project what each linked machine that
+  has it holds of it (`OnticWeb.LinkedArtifacts.of_project/2`), each machine as it answers. A picked row previews
   beside the list on the desk and in its place on the phone, read off the
   page (`Ontic.Artifacts.preview/2`) and drawn by `OnticWeb.ArtifactComponents`:
   an HTML page or a widget in the one sandboxed frame
@@ -43,9 +44,12 @@ defmodule OnticWeb.ArtifactsDrawer do
       version_count: 1
     ]
 
+  import OnticWeb.Components.ScheduleComponents, only: [linked_note: 1]
+  import OnticWeb.ShellComponents, only: [names: 1]
+
   alias Ontic.{Artifacts, Paths}
   alias Ontic.Projects.Project
-  alias OnticWeb.{ArtifactComponents, DrawerToggle}
+  alias OnticWeb.{ArtifactComponents, DrawerToggle, LinkedArtifacts}
   alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
   alias Phoenix.LiveView.AsyncResult
 
@@ -58,6 +62,8 @@ defmodule OnticWeb.ArtifactsDrawer do
     filter: "all",
     rows: nil,
     older?: false,
+    # Of each linked machine that has the project: `:asking`, nil once it answered, or why not.
+    there: %{},
     shown: @page_rows,
     picked: nil,
     preview: nil,
@@ -161,6 +167,7 @@ defmodule OnticWeb.ArtifactsDrawer do
     Enum.find(scopes, hd(scopes), &(&1.value == socket.assigns.scope)).scope
   end
 
+  # Nobody opened the pane yet, so a linked machine is asked for one page only.
   defp count(socket) do
     if connected?(socket) do
       scope = hd(scopes(socket.assigns.of)).scope
@@ -170,17 +177,19 @@ defmodule OnticWeb.ArtifactsDrawer do
     end
   end
 
-  # The linked machines that have the project too, whose artifacts for it are on /artifacts only.
-  defp machines({:project, project}),
-    do: for({machine, _slug} <- Ontic.Fleet.Remote.places(project), uniq: true, do: machine)
-
-  defp machines(_of), do: []
-
   defp count_of({:linked, of}) do
-    with rows when is_list(rows) <- RemoteArtifacts.list(of), do: length(rows)
+    with rows when is_list(rows) <- RemoteArtifacts.list(of), do: {length(rows), false}
   end
 
-  defp count_of(scope), do: Artifacts.count(scope)
+  defp count_of({:project, project} = scope) do
+    for {name, nil} <- LinkedArtifacts.places(project), reduce: {Artifacts.count(scope), false} do
+      {count, more?} ->
+        {there, more_there?} = LinkedArtifacts.count_of_project(name, project)
+        {count + there, more? or more_there?}
+    end
+  end
+
+  defp count_of(scope), do: {Artifacts.count(scope), false}
 
   defp rows_of({:linked, of}), do: RemoteArtifacts.list(of)
   defp rows_of(scope), do: Artifacts.list(scope)
@@ -316,7 +325,15 @@ defmodule OnticWeb.ArtifactsDrawer do
   # past part intact until :older finishes.
   defp drop_hidden_pick(%{assigns: %{older?: true, picked: "p-" <> _}} = socket), do: socket
 
-  defp drop_hidden_pick(%{assigns: %{rows: %{ok?: true, result: rows}} = assigns} = socket) do
+  # A row of a machine that is still asked may come yet.
+  defp drop_hidden_pick(%{assigns: %{there: there, picked: picked, rows: %{ok?: true}}} = socket)
+       when there != %{} do
+    if there[machine(%{key: picked})] == :asking, do: socket, else: drop_unlisted_pick(socket)
+  end
+
+  defp drop_hidden_pick(socket), do: drop_unlisted_pick(socket)
+
+  defp drop_unlisted_pick(%{assigns: %{rows: %{ok?: true, result: rows}} = assigns} = socket) do
     found = Artifacts.filter(rows, assigns.query, assigns.filter)
 
     if Artifacts.find(found, assigns.picked),
@@ -324,7 +341,7 @@ defmodule OnticWeb.ArtifactsDrawer do
       else: clear_preview(socket)
   end
 
-  defp drop_hidden_pick(socket), do: socket
+  defp drop_unlisted_pick(socket), do: socket
 
   # Reading a page can take seconds, so it never holds this one.
   defp pick(socket, key) do
@@ -364,12 +381,52 @@ defmodule OnticWeb.ArtifactsDrawer do
   end
 
   defp read({:linked, of}, row), do: RemoteArtifacts.preview(of, row)
-  defp read(_of, row), do: Artifacts.preview(row, &Thread.stored_call/2)
+
+  defp read(_of, row) do
+    if machine = machine(row) do
+      case LinkedArtifacts.open(row.key) do
+        {:ok, _row, preview} -> preview
+        {:error, words} -> {:error, words}
+        nil -> {:error, "This is no longer on #{machine}."}
+      end
+    else
+      Artifacts.preview(row, &Thread.stored_call/2)
+    end
+  end
+
+  # The linked machine that a row of a project's list is on. A version names it in its key alone.
+  defp machine(%{key: key}), do: with({name, _sent} <- LinkedArtifacts.split(key), do: name)
+
+  # The own rows are on the page. What a machine in reach sent before stays until it answers again.
+  defp ask_there(%{assigns: %{of: {:project, project}, load_seq: seq, rows: rows}} = socket) do
+    places = LinkedArtifacts.places(project)
+    asked = for {name, nil} <- places, do: name
+    rows = Enum.filter(rows.result, &(machine(&1) in [nil | asked]))
+
+    socket =
+      assign(socket,
+        rows: AsyncResult.ok(rows),
+        there: Map.new(places, fn {name, why} -> {name, why || :asking} end)
+      )
+
+    for {name, nil} <- places, reduce: socket do
+      socket ->
+        start_async(socket, {{:there, name}, seq}, fn ->
+          LinkedArtifacts.of_project(name, project)
+        end)
+    end
+  end
+
+  defp ask_there(socket), do: socket
+
+  defp asking?(there), do: Enum.any?(there, &match?({_name, :asking}, &1))
+
+  defp sort(rows), do: Enum.sort_by(rows, & &1.at, {:desc, DateTime})
 
   # A result for a closed drawer, another scope or another row is dropped.
   @impl Phoenix.LiveComponent
-  def handle_async(:count, {:ok, count}, socket) when is_integer(count) do
-    send_update(DrawerToggle, id: "artifacts-trigger", count: count)
+  def handle_async(:count, {:ok, {count, over?}}, socket) when is_integer(count) do
+    send_update(DrawerToggle, id: "artifacts-trigger", count: count, over?: over?)
     {:noreply, socket}
   end
 
@@ -384,9 +441,19 @@ defmodule OnticWeb.ArtifactsDrawer do
       do: {:noreply, rows_failed(socket, words)}
 
   def handle_async({:rows, seq}, {:ok, {scope, rows}}, %{assigns: %{load_seq: seq}} = socket) do
+    before =
+      case socket.assigns do
+        %{of: {:project, _project}, rows: %{ok?: true, result: known}} ->
+          Enum.filter(known, &machine/1)
+
+        _none ->
+          []
+      end
+
     {:noreply,
      socket
-     |> assign(rows: AsyncResult.ok(rows))
+     |> assign(rows: AsyncResult.ok(sort(rows ++ before)))
+     |> ask_there()
      |> drop_hidden_pick()
      |> renew()
      |> start_async({:older, seq}, fn -> older_of(scope, rows) end)}
@@ -400,11 +467,9 @@ defmodule OnticWeb.ArtifactsDrawer do
         {:ok, older},
         %{assigns: %{load_seq: seq, rows: %{ok?: true, result: rows}}} = socket
       ) do
-    rows = Enum.sort_by(rows ++ older, & &1.at, {:desc, DateTime})
-
     {:noreply,
      socket
-     |> assign(rows: AsyncResult.ok(rows), older?: false)
+     |> assign(rows: AsyncResult.ok(sort(rows ++ older)), older?: false)
      |> drop_hidden_pick()
      |> renew()}
   end
@@ -414,9 +479,29 @@ defmodule OnticWeb.ArtifactsDrawer do
     {:noreply, socket |> assign(older?: false) |> drop_hidden_pick()}
   end
 
-  # A rows or older completion superseded by a newer refresh is ignored.
-  def handle_async({task, _stale_seq}, _result, socket) when task in [:rows, :older],
-    do: {:noreply, socket}
+  def handle_async(
+        {{:there, name}, seq},
+        answer,
+        %{assigns: %{load_seq: seq, rows: %{ok?: true, result: rows}}} = socket
+      ) do
+    {why, sent} =
+      case answer do
+        {:ok, {:ok, sent}} -> {nil, sent}
+        {:ok, {:error, words}} -> {words, []}
+        {:exit, _reason} -> {"#{name} did not answer, so its artifacts are not shown.", []}
+      end
+
+    rows = sort(Enum.reject(rows, &(machine(&1) == name)) ++ sent)
+
+    {:noreply,
+     socket
+     |> assign(rows: AsyncResult.ok(rows), there: Map.put(socket.assigns.there, name, why))
+     |> drop_hidden_pick()
+     |> renew()}
+  end
+
+  # A completion superseded by a newer refresh is ignored.
+  def handle_async({_task, _stale_seq}, _result, socket), do: {:noreply, socket}
 
   def handle_async(:preview, {:ok, {key, result}}, %{assigns: %{picked: key}} = socket) do
     preview =
@@ -478,7 +563,7 @@ defmodule OnticWeb.ArtifactsDrawer do
         all: rows,
         found: found,
         scopes: scopes(assigns.of),
-        machines: machines(assigns.of),
+        asking?: asking?(assigns.there),
         filtered?: assigns.query != "" or assigns.filter != "all",
         # A pick the search or a filter hides leaves the preview with its row.
         row: assigns.picked && Artifacts.find(found, assigns.picked)
@@ -595,15 +680,13 @@ defmodule OnticWeb.ArtifactsDrawer do
           @row && "max-desk:hidden [.o-inspector_&]:hidden"
         ]}
       >
-        <OnticWeb.ShellComponents.not_listed
-          :if={match?({:project, _project}, @of)}
-          id="artifacts-not-listed"
-          what="Artifacts"
-          machines={@machines}
+        <.linked_note
+          :for={{name, "" <> _ = why} <- @there}
+          id={"artifacts-linked-" <> name}
+          name={name}
+          text={why}
           class="px-4 pt-3"
-        >
-          <.link navigate={~p"/artifacts"} class="underline">Open Artifacts</.link>
-        </OnticWeb.ShellComponents.not_listed>
+        />
         <.async_result :if={@rows} assign={@rows}>
           <:loading>
             <p
@@ -629,7 +712,7 @@ defmodule OnticWeb.ArtifactsDrawer do
             </.failure>
           </:failed>
           <.empty_state
-            :if={@found == [] and not (@older? and @all == [])}
+            :if={@found == [] and not ((@older? or @asking?) and @all == [])}
             id="artifacts-empty"
             icon="hero-window"
           >
@@ -657,6 +740,14 @@ defmodule OnticWeb.ArtifactsDrawer do
               Show more
             </.button>
           </div>
+          <p
+            :if={@asking?}
+            id="artifacts-asking"
+            role="status"
+            class="flex items-center gap-2 px-4 py-3 text-meta text-graphite"
+          >
+            <.spinner size="sm" /> Asking {names(for {name, :asking} <- @there, do: name)}
+          </p>
           <p
             :if={@older?}
             id="artifacts-older"
@@ -691,7 +782,7 @@ defmodule OnticWeb.ArtifactsDrawer do
           newer={@newer != nil}
           scope={@scope}
           here={thread?(@of)}
-          linked={if linked?(@of), do: elem(@of, 1).instance}
+          linked={if linked?(@of), do: elem(@of, 1).instance, else: machine(@row)}
           myself={@myself}
         />
       </section>
@@ -750,6 +841,7 @@ defmodule OnticWeb.ArtifactsDrawer do
             <span aria-hidden="true">·</span>
             <.made_at at={@row.at} now={DateTime.utc_now()} />
             <.version_count row={@row} />
+            <.instance_tag :if={@row[:instance]} name={@row.instance} variant={:pill} />
           </span>
         </button>
         <.turn_link

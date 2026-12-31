@@ -48,6 +48,7 @@ surface:
   - "lib/ontic_web/linked_worktrees.ex"
   - "lib/ontic_web/live/project_live/linked_worktrees.ex"
   - "lib/ontic_web/peer/project_controller.ex"
+  - "lib/ontic_web/live/project_live/boards_there.ex"
   - "lib/ontic_web/live/project_live/linked_handover.ex"
   - "lib/ontic_web/live/project_live/truth.ex"
   - "lib/ontic_web/components/project_components.ex"
@@ -225,6 +226,9 @@ decisions:
 - id: ontic.web.project.req.board_tab
   priority: must
   statement: "The project page carries a Board tab (#tab-tickets, ?tab=tickets) right after Overview, and its tab bar scrolls sideways behind an edge fade, with the current tab scrolled into view, when its tabs outgrow 390 px. The tab lists the project's boards (#bwt-board-<slug>) with their counts, Sync, and Unlink on the boards the owner linked; Link board (#bwt-link), a bordered menu of the other listed boards, each with its mark and domain, whose note says work projects only link work boards and names the boards it leaves out; Add <board> for each board `unlisted_for_project/1` finds, picked by index from the server's list; and `OnticWeb.BwWorkbench` over those boards, whose views strip, Recent window, filters with Clear filters (the Board filter a menu that wears each board's mark and domain), rows (#ticket-row-<board>-<id>) and inline detail panel (#ticket-panel) send their events to the component alone. The detail shows the ticket's metadata, description and comments with their ticket ids as links, its comments' authors with their marks, its Blocked by, Blocks and Subtasks rows, each with its status lamp and a chevron, that open in the same panel, Start worker and Open full ticket, and loads a closed ticket's body in start_async, dropping a reply for a ticket no longer open and keeping the loaded body through later refreshes. Overview keeps #add-board, #watch-on-home and #align-card, shows each board as its mark and name, a link to its tickets on /tickets (#project-board-<slug>), beside #project-board-summary-<slug> with its counts, and adds one Open board button (#project-board-view-tickets) to the tab. The page follows bw:tickets and redraws the counts, each board's load state and labels, and the workbench once per 200 ms burst, and a project_boards change on the project's topic reloads it."
+- id: ontic.web.project.req.boards_there
+  priority: must
+  statement: "The Board tab of a project here also has the boards that linked machines have for it (`OnticWeb.ProjectLive.BoardsThere`), below this machine's own and drawn as ontic.web.project.req.linked_board says, each with its machine's name. A line above the own boards leads to them. Each machine that `Ontic.Fleet.Remote.places/2` finds is asked on its own when the tab opens, and again when a machine sends something new, at most once in three seconds. A machine out of reach, on an older Ontic or late has a line that says why its boards are missing, and tickets that came before stay. One that refuses the project or a board has that line too, and what came before goes. A project that is only shared with this machine shows no board there, and nothing says so."
 - id: ontic.web.project.req.fact_authoring_and_autonomy
   priority: must
   statement: "Project pages (`/projects/:slug`) and `/memory` share `OnticWeb.Components.FactAuthorSheet` (`<.sheet width={:panel} detents={[:large]}>`) so the owner can author confirmed facts and decisions directly as `:owner` with an Undo toast, including from Overview (`#project-add-fact`, `#project-add-decision`) and the Decisions tab (`#truth-add-decision` in `OnticWeb.ProjectLive.Truth`). A decision without a topic and a note without a subject are kept as one plain sentence (ontic.ontology.req.remember). `OnticWeb.FactComponents.fact_panel/1` displays a quiet `#fact-session-context` provenance cue showing whether a fact is actively carried into fresh sessions, and `OnticWeb.FactComponents.qualifier_rows/1` capitalizes role values such as `Owner`. Project Overview places `#project-autonomy` prominently above the fact sections with `<.switch>` toggles and optional Slack channel ID and Jira project key allowlists wired to `Ontic.Projects.update_autonomy/2`, showing an `Autonomy active` indicator counting both external write and coordination grants."
@@ -233,6 +237,7 @@ decisions:
 ```spec-scenarios
 - id: ontic.web.project.scn.new_thread
   covers:
+    - ontic.web.project.req.boards_there
     - ontic.web.project.req.threads
     - ontic.web.project.req.linked_page
     - ontic.web.project.req.linked_board

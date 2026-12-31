@@ -14,6 +14,7 @@ defmodule OnticWeb.DrawerToggle do
        assign(socket,
          open: false,
          count: 0,
+         over?: false,
          more: false,
          size: "md",
          look: :icon,
@@ -62,14 +63,16 @@ defmodule OnticWeb.DrawerToggle do
         <.icon_button
           id="artifacts-toggle"
           icon="hero-window"
-          label={if(@count > 0, do: "Artifacts, #{@count}", else: "Artifacts")}
+          label={if(@count > 0, do: "Artifacts, #{number(assigns)}", else: "Artifacts")}
           phx-click={if(@open, do: "close", else: "open")}
           phx-target="#artifacts-drawer"
           aria-controls="artifacts-sheet"
           expanded={@open}
         />
         <span :if={@count > 0} class="pointer-events-none absolute -top-1.5 -right-2 inline-flex">
-          <ShellComponents.badge id="artifacts-count" tone={:quiet}>{@count}</ShellComponents.badge>
+          <ShellComponents.badge id="artifacts-count" tone={:quiet}>
+            {number(assigns)}
+          </ShellComponents.badge>
         </span>
       </span>
       <.button
@@ -93,10 +96,13 @@ defmodule OnticWeb.DrawerToggle do
         <.icon name="hero-window-mini" class="size-4 text-icon" />
         <span class={@quiet && "max-desk:sr-only"}>Artifacts</span>
         <ShellComponents.badge :if={@count > 0} id="artifacts-count" tone={:quiet}>
-          {@count}
+          {number(assigns)}
         </ShellComponents.badge>
       </.button>
     </div>
     """
   end
+
+  # A linked machine counts only its first page, so there may be more.
+  defp number(%{count: count, over?: over?}), do: if(over?, do: "#{count}+", else: count)
 end

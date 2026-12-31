@@ -99,6 +99,7 @@ defmodule Ontic.PhoneProbes do
       "seed-thread-info" => fn -> seed_wave42(tmp) end,
       "seed-linked-projects" => &seed_wave44/0,
       "seed-linked-menu" => &seed_wave45/0,
+      "seed-project-there" => &seed_wave48/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -1870,6 +1871,62 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
+  # Cedar, which sparebox has too, with artifacts and tickets on both.
+  defp seed_wave48 do
+    seed_wave44()
+    project = Ontic.Projects.get_by_slug("cedar", as: :owner)
+
+    for {name, minutes} <- [{"Berth plan for spring", 12}, {"Tide tables", 200}] do
+      at = DateTime.utc_now() |> DateTime.add(-minutes, :minute) |> DateTime.to_iso8601()
+      props = %{"url" => "https://example.com/plans/#{minutes}", "last_published_at" => at}
+
+      {:ok, _node} =
+        Ontic.Ontology.create_node(:owner, %{
+          kind: "artifact",
+          name: name,
+          props: props,
+          domain: :work,
+          project_id: project.id
+        })
+    end
+  end
+
+  defp cedar_tickets(limit) do
+    titles = [
+      "Repair the crane rail",
+      "Order rope and paint",
+      "Move the night rota",
+      "Check berth 4"
+    ]
+
+    rows =
+      for n <- 1..min(limit, 58) do
+        %{
+          "id" => "quay-#{n}",
+          "title" => Enum.at(titles, rem(n - 1, 4)),
+          "status" => if(n == 1, do: "in_progress", else: "open"),
+          "board" => "quay"
+        }
+      end
+
+    board = %{"slug" => "quay", "name" => "quay", "domain" => "work", "state" => "ready"}
+    %{"boards" => [board], "rows" => rows, "total" => 58, "closed" => 212}
+  end
+
+  defp cedar_artifacts do
+    for {n, name, minutes} <- [{1, "Crane inspection", 5}, {2, "Rope order", 90}] do
+      %{
+        "key" => "n-cedar-#{n}",
+        "name" => name,
+        "at" => DateTime.add(DateTime.utc_now(), -minutes, :minute),
+        "provider" => "field_note",
+        "content_type" => "markdown",
+        "domain" => "work",
+        "thread" => %{"path" => "/chat/harbor-desk", "name" => "Harbor desk"}
+      }
+    end
+  end
+
   # Projects of two linked machines: with names, one opened by hand for the link, one that this
   # machine has too, and one on an older Ontic that sends slugs alone.
   defp seed_wave44 do
@@ -2848,7 +2905,24 @@ defmodule Ontic.PhoneProbes do
         Req.Test.json(conn, %{"board" => board, "ticket" => ticket, "blockers" => []})
 
       %{request_path: "/peer/v1/operator/tickets"} = conn ->
-        Req.Test.json(conn, %{"boards" => [], "rows" => [], "total" => 0, "closed" => 0})
+        case Plug.Conn.fetch_query_params(conn).query_params do
+          %{"board" => "quay", "limit" => limit} ->
+            Req.Test.json(conn, limit |> String.to_integer() |> cedar_tickets())
+
+          _other ->
+            Req.Test.json(conn, %{"boards" => [], "rows" => [], "total" => 0, "closed" => 0})
+        end
+
+      %{request_path: "/peer/v1/projects/cedar"} = conn ->
+        board = %{"slug" => "quay", "name" => "quay", "domain" => "work"}
+        project = %{"slug" => "cedar", "name" => "Cedar", "domain" => "work", "workers" => []}
+        Req.Test.json(conn, Map.put(project, "boards", [board]))
+
+      %{path_info: ["peer", "v1", "artifacts", "n-cedar-" <> n]} = conn ->
+        note = "## Crane inspection\n\nThe rail of crane 2 is worn on the north side."
+        row = Enum.at(cedar_artifacts(), String.to_integer(n) - 1)
+        preview = %{"kind" => "markdown", "source" => note}
+        Req.Test.json(conn, %{"row" => row, "preview" => preview})
 
       %{request_path: "/peer/v1/operator/updates"} = conn ->
         Req.Test.json(conn, Store.get("sparebox").snapshot["updates"])
@@ -2863,11 +2937,21 @@ defmodule Ontic.PhoneProbes do
 
         page =
           case params["q"] do
-            "harbor " <> width -> %{"rows" => harbor(width), "next" => nil}
-            "dock log" -> dock(params["cursor"])
+            "harbor " <> width ->
+              %{"rows" => harbor(width), "next" => nil}
+
+            "dock log" ->
+              dock(params["cursor"])
+
             # Its second page is there on the first visit alone.
-            "dock gone " <> _width = q -> dock_once(q, params["cursor"], gone)
-            _other -> %{"rows" => [], "next" => nil}
+            "dock gone " <> _width = q ->
+              dock_once(q, params["cursor"], gone)
+
+            _other when :erlang.map_get("project", params) == "cedar" ->
+              %{"rows" => cedar_artifacts(), "next" => nil}
+
+            _other ->
+              %{"rows" => [], "next" => nil}
           end
 
         Req.Test.json(conn, page)

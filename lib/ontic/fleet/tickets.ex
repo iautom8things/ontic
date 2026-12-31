@@ -89,9 +89,11 @@ defmodule Ontic.Fleet.Tickets do
   @doc """
   A page of the tickets of `domain` on `machine`: `rows` as `Ontic.Bw.Listing` has them, all
   `boards` there, `total`, `closed`, `types` and `labels`. `params` are those of
-  `Ontic.Bw.Linked.answer/3`. An error is one sentence.
+  `Ontic.Bw.Linked.answer/3`. An error is one sentence, and so is `{:refused, why}`: that
+  machine answered that this one may not see them.
   """
-  @spec list(machine(), Bw.Linked.domain(), map()) :: {:ok, map()} | {:error, String.t()}
+  @spec list(machine(), Bw.Linked.domain(), map()) ::
+          {:ok, map()} | {:refused, String.t()} | {:error, String.t()}
   def list(machine, domain, params) do
     params = if params["board"], do: params, else: Map.put(params, "held", Bw.Linked.held(domain))
 
@@ -119,6 +121,7 @@ defmodule Ontic.Fleet.Tickets do
        }}
     else
       {:ok, _unreadable} -> {:error, unreadable(machine.name)}
+      {:refused, why} -> {:refused, why}
       {:error, why} -> {:error, why}
     end
   end
@@ -142,7 +145,7 @@ defmodule Ontic.Fleet.Tickets do
       {:ok, Enum.map(page.rows, & &1.ticket)}
     else
       nil -> {:error, words(name, :offline)}
-      {:error, why} -> {:error, why}
+      {_refused, why} -> {:error, why}
     end
   end
 
@@ -191,6 +194,7 @@ defmodule Ontic.Fleet.Tickets do
            |> answer() do
       changed(done)
     else
+      {:refused, why} -> {:error, {:linked, Answer.named(why, name)}}
       {:error, why} when is_binary(why) -> {:error, {:linked, Answer.named(why, name)}}
       {:error, why} -> {:error, {:linked, unsure(name, why)}}
     end
@@ -218,7 +222,7 @@ defmodule Ontic.Fleet.Tickets do
     Enum.reduce_while(machine.domains, {:ok, nil}, fn domain, none ->
       case ask(machine, domain, kind, %{"board" => board, "id" => id}) do
         {:ok, found} -> if it = read.(domain, found), do: {:halt, {:ok, it}}, else: {:cont, none}
-        {:error, why} -> {:halt, {:error, why}}
+        {_refused, why} -> {:halt, {:error, why}}
       end
     end)
   end
@@ -259,7 +263,7 @@ defmodule Ontic.Fleet.Tickets do
   defp ask(%{name: name, way: :line}, domain, kind, params) do
     case Line.ask(name, domain, {kind, params}, @wait_ms) do
       {:ok, 200, body} -> {:ok, body}
-      {:ok, _status, %{"error" => why}} when is_binary(why) -> {:error, why}
+      {:ok, status, %{"error" => why}} when is_binary(why) -> {said(status), why}
       {:ok, _status, _body} -> {:error, :unreadable}
       {:error, why} -> {:error, why}
     end
@@ -271,7 +275,7 @@ defmodule Ontic.Fleet.Tickets do
   defp answer({:ok, %Req.Response{status: status, body: body} = response}) do
     case {status, decode(body)} do
       {200, %{} = body} -> {:ok, body}
-      {_refused, %{"error" => why}} when is_binary(why) -> {:error, why}
+      {status, %{"error" => why}} when is_binary(why) -> {said(status), why}
       {404, _no_route} -> {:error, :outdated}
       {status, _none} when status in [502, 503] -> {:error, :offline}
       {504, _none} -> {:error, :late}
@@ -282,6 +286,9 @@ defmodule Ontic.Fleet.Tickets do
 
   defp answer({:error, %{reason: :timeout}}), do: {:error, :late}
   defp answer({:error, _dropped}), do: {:error, :offline}
+
+  # What a fault says of itself is no refusal.
+  defp said(status), do: if(status < 500, do: :refused, else: :error)
 
   defp decode(%{} = body), do: body
 
@@ -294,6 +301,7 @@ defmodule Ontic.Fleet.Tickets do
 
   defp worded({:error, why}, name) when is_atom(why), do: {:error, words(name, why)}
   defp worded({:error, why}, name) when is_binary(why), do: {:error, Answer.named(why, name)}
+  defp worded({:refused, why}, name), do: {:refused, Answer.named(why, name)}
   defp worded(answer, _name), do: answer
 
   @doc "Why the boards of the machine `name` are not shown."

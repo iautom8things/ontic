@@ -73,7 +73,6 @@ defmodule OnticWeb.LinkedNotListedTest do
     FleetStub.peer!("annex", %{status: :online, snapshot: %{}})
 
     for {tab, id, what} <- [
-          {"tickets", "boards", "Boards"},
           {"worktrees", "worktrees", "Worktrees"},
           {"truth", "facts", "Facts and decisions"}
         ] do

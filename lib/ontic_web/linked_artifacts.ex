@@ -20,6 +20,8 @@ defmodule OnticWeb.LinkedArtifacts do
 
   @page_rows 48
   @wait_ms 2_500
+  # A project's list has no Show more over the link.
+  @most_pages 20
   @filters ~w(q kind source project agent)a
 
   @type domain :: :work | :personal
@@ -207,6 +209,54 @@ defmodule OnticWeb.LinkedArtifacts do
 
   defp older(name), do: "#{name} runs an older Ontic, so its artifacts are not shown."
   defp away(name), do: "#{name} is out of reach, so its artifacts are not shown."
+
+  @doc """
+  The linked machines that have `project` too and whose link serves its domain, as `machines/1`
+  tells them.
+  """
+  @spec places(Projects.Project.t()) :: [{String.t(), String.t() | nil}]
+  def places(project) do
+    names = for {name, _slug} <- Remote.places(project), do: name
+    Enum.filter(machines({:domain, project.domain}), fn {name, _why} -> name in names end)
+  end
+
+  @doc "All that agents on the machine `name` made for `project`, whatever its slug there."
+  @spec of_project(String.t(), Projects.Project.t()) ::
+          {:ok, [Artifacts.row()]} | {:error, String.t()}
+  def of_project(name, project) do
+    slugs = for {^name, slug} <- Remote.places(project), do: slug
+
+    Enum.reduce_while(slugs, {:ok, []}, fn slug, {:ok, rows} ->
+      case all(name, [project: slug], {:domain, project.domain}, @most_pages) do
+        {:ok, more} -> {:cont, {:ok, rows ++ more}}
+        {:error, words} -> {:halt, {:error, words}}
+      end
+    end)
+  end
+
+  @doc """
+  How many artifacts the machine `name` has for `project` by the first page alone, and whether
+  more follow.
+  """
+  @spec count_of_project(String.t(), Projects.Project.t()) :: {non_neg_integer(), boolean()}
+  def count_of_project(name, project) do
+    for {^name, slug} <- Remote.places(project),
+        {:ok, page} <- [read(name, {:domain, project.domain}, project: slug)],
+        reduce: {0, false} do
+      {count, more?} -> {count + length(page.rows), more? or page.next_cursor != nil}
+    end
+  end
+
+  defp all(name, opts, focus, pages) do
+    with {:ok, %{rows: rows, next_cursor: next}} <- read(name, focus, opts) do
+      if next && pages > 1 do
+        with {:ok, more} <- all(name, Keyword.put(opts, :cursor, next), focus, pages - 1),
+             do: {:ok, rows ++ more}
+      else
+        {:ok, rows}
+      end
+    end
+  end
 
   @doc "A page of what agents on the machine `name` made, or why there is none."
   @spec read(String.t(), Artifacts.focus(), keyword()) :: {:ok, page()} | {:error, String.t()}

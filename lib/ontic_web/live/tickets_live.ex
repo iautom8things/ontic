@@ -909,7 +909,7 @@ defmodule OnticWeb.TicketsLive do
     if length(rows) > offset, do: ask_rest(socket, key, page), else: socket
   end
 
-  defp linked_page(socket, key, was, {:ok, {_offset, _wanted?, {:error, why}}}),
+  defp linked_page(socket, key, was, {:ok, {_offset, _wanted?, {_refused, why}}}),
     do: put_linked(socket, key, failed(was, why))
 
   defp linked_page(socket, {name, _domain} = key, was, {:exit, reason}) do
