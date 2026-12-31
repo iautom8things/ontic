@@ -28,8 +28,12 @@ defmodule Ontic.Memory.Linked do
   @receive_ms 900
   @refused_max 200
 
-  @typedoc "What one linked machine has to say, as sentences of its own."
-  @type block :: %{machine: String.t(), sentences: [String.t()]}
+  @typedoc "What one linked machine has to say, as sentences of its own, and whether it has more."
+  @type block :: %{
+          required(:machine) => String.t(),
+          required(:sentences) => [String.t()],
+          optional(:more) => true
+        }
 
   @doc """
   Runs `search` here and asks the linked machines `question` about `project` at the same
@@ -64,12 +68,14 @@ defmodule Ontic.Memory.Linked do
   end
 
   defp blocks(answers, project) do
-    heard = for {name, [_ | _] = said} <- answers, do: {name, said}
-    held = held(for({_name, said} <- heard, {id, _text} <- said, do: id), project)
+    heard = for {name, {[_ | _] = said, more?}} <- answers, do: {name, said, more?}
+    held = held(for({_name, said, _more?} <- heard, {id, _text} <- said, do: id), project)
 
-    for {name, said} <- heard,
-        [_ | _] = new <- [for({id, text} <- said, id not in held, do: text)],
-        do: %{machine: name, sentences: new}
+    for {name, said, more?} <- heard,
+        [_ | _] = new <- [for({id, text} <- said, id not in held, do: text)] do
+      block = %{machine: name, sentences: new}
+      if more?, do: Map.put(block, :more, true), else: block
+    end
   end
 
   # By id, because a fact whose ref was taken here has another one. An older Ontic
@@ -126,12 +132,15 @@ defmodule Ontic.Memory.Linked do
        when is_list(said) do
     ids = if is_list(answer["ids"]), do: answer["ids"], else: []
 
-    for {text, at} <- said |> Enum.take(@limit) |> Enum.with_index(),
-        is_binary(text),
-        do: {Enum.at(ids, at), text |> plain() |> unnamed() |> short()}
+    said =
+      for {text, at} <- said |> Enum.take(@limit) |> Enum.with_index(),
+          is_binary(text),
+          do: {Enum.at(ids, at), text |> plain() |> unnamed() |> short()}
+
+    {said, answer["more"] == true}
   end
 
-  defp heard({:ok, {:cross_domain, _domain}}), do: []
+  defp heard({:ok, {:cross_domain, _domain}}), do: {[], false}
   defp heard({:ok, {:error, :offline}}), do: "is offline"
   defp heard({:ok, {:error, :outdated}}), do: "runs an older Ontic that cannot be asked"
   defp heard({:ok, :unknown}), do: "was not asked, because this project's repository is not known"
@@ -147,7 +156,7 @@ defmodule Ontic.Memory.Linked do
 
   @typedoc """
   `answered` is false when the search took too long or failed, `match` says whether
-  this machine has the project. `ids` names the fact of each sentence, in their order.
+  this machine has the project, `more` that it knows more than it tells. `ids` names the fact of each sentence, in their order.
   """
   @type answer :: %{String.t() => boolean() | [String.t()]}
 
@@ -182,9 +191,13 @@ defmodule Ontic.Memory.Linked do
          %Project{} = project <- project(params, domain) do
       question = String.slice(question, 0, @question_max)
 
-      case Memory.recall(question, as: {:agent, domain}, project: project, limit: @limit) do
-        {:fits, lines} -> said(true, true, lines)
-        {:near, _lines} -> said(true, true, [])
+      # One more than it tells, to say whether there is more.
+      case Memory.recall(question, as: {:agent, domain}, project: project, limit: @limit + 1) do
+        {:fits, lines} ->
+          true |> said(true, Enum.take(lines, @limit)) |> Map.put("more", length(lines) > @limit)
+
+        {:near, _lines} ->
+          said(true, true, [])
       end
     else
       _no_match -> said(true, false, [])
@@ -230,10 +243,16 @@ defmodule Ontic.Memory.Linked do
     do: Repo.all(from p in Project, where: p.domain == ^domain and is_nil(p.archived_at))
 
   # A ref opens nothing on the machine that asked, so it loses its brackets.
-  defp sentence(line) do
+  defp sentence(line), do: line |> marked() |> short()
+
+  defp marked(line) do
     text = line |> Memory.text() |> plain()
-    short(if line.confirmed?, do: text, else: text <> " Not confirmed.")
+    if line.confirmed?, do: text, else: text <> " Not confirmed."
   end
+
+  @doc "A line whole, as an agent on another machine reads it: without its ref, and whether it is confirmed."
+  @spec told(Memory.line()) :: String.t()
+  def told(line), do: line |> marked() |> unnamed()
 
   defp plain(text), do: String.replace(text, ~r/\[{2}(f-\w+)\]{2}/, "\\1")
 

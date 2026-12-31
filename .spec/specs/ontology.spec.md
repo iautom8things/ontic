@@ -517,7 +517,8 @@ decisions:
     link has that domain. Without a match it says so and searches nothing. It
     answers at most three sentences, only when they fit, each with its ref out of
     brackets and with the words Not confirmed when nobody confirmed it, and names
-    the id of the fact behind each. It writes nothing, ends after one second and then says that it did not answer.
+    the id of the fact behind each. `more` says that it knows more, and an agent reads that
+    with recall and the machine as its instance (ontic.tools.reads_elsewhere). It writes nothing, ends after one second and then says that it did not answer.
 - id: ontic.ontology.req.fact_sync
   priority: must
   statement: >-

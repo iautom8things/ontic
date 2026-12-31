@@ -111,6 +111,13 @@ defmodule Ontic.Memory.LinkedAskTest do
     assert note =~ "Nothing on this machine fits"
   end
 
+  test "a machine that knows more than it tells says so", s do
+    link!([{"annex", [:work]}])
+    more = %{"answered" => true, "match" => true, "sentences" => ["South."], "more" => true}
+    online!("annex", fn _ -> {200, more} end)
+    assert recall(s).linked_machines == [%{machine: "annex", sentences: ["South."], more: true}]
+  end
+
   @tag spec: "ontic.tools.served_refs_recorded"
   test "a ref another machine wrote never counts as a fact read here", s do
     {:ok, %{fact: mine}} = keep(s.birch, "Zebras are striped.")
