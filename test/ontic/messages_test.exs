@@ -396,7 +396,7 @@ defmodule Ontic.MessagesTest do
   end
 
   @tag spec: "ontic.tools.near_names"
-  test "a name that nearly fits goes when only one fits, else the nearest are listed",
+  test "a name that nearly fits gets nothing, and the refusal lists the nearest",
        %{seeded: s} do
     {:ok, fix} = Threads.create(s.triage, %{title: "Fix login on phones"}, by: :owner)
     {:ok, _} = Threads.create(s.triage, %{title: "Nightly report"}, by: :owner)
@@ -405,10 +405,11 @@ defmodule Ontic.MessagesTest do
     work = s.pm |> ToolsHelpers.session!() |> Context.for_session()
 
     for to <- ["login fix", String.slice(fix.id, 0, 30)] do
-      assert {:ok, %{to: %{session: id}, note: note}} = send_to(work, to, "!reply ok")
-      assert Repo.get!(Session, id).thread_id == fix.id
-      assert note == "No one goes by #{to}, so this went to Fix login on phones (#{fix.id})."
+      assert send_to(work, to, "Hello") ==
+               {:error, no_one(to) <> " Nearest: Fix login on phones (#{fix.id})."}
     end
+
+    refute Repo.get_by(Session, thread_id: fix.id)
 
     assert {:error, said} = send_to(work, "nightly", "Hello")
     assert said =~ "Nearest: " and said =~ "Nightly report (" and said =~ "Nightly import ("

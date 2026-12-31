@@ -65,6 +65,7 @@ defmodule Ontic.Holds do
   }
 
   alias Ontic.Holds.{About, Hold, Tickets, Words}
+  alias Ontic.Jobs.HoldDecided
   alias Ontic.Ontology.{DecisionAsk, Impact}
   alias Ontic.OwnServers.Allowances
   alias Ontic.Projects.Project
@@ -1389,9 +1390,26 @@ defmodule Ontic.Holds do
          end,
          {:ok, {_change, hold}} <-
            reach_harness(hold, status, Words.for_agent(note), opts, persist) do
-      after_decision(hold, status, Words.for_agent(note), opts)
-      if status == :approved and not in_notice?(hold), do: tell_note(hold, note)
+      # Outside the transaction, since it starts agents and waits for them. Its job was written
+      # inside, so a stop in between loses nothing.
+      if tell(hold, status, note, opts) == :ok, do: HoldDecided.told(hold.id)
       {:ok, hold}
+    end
+  end
+
+  defp tell(hold, status, note, opts) do
+    told = after_decision(hold, status, Words.for_agent(note), opts)
+    if status == :approved and not in_notice?(hold), do: tell_note(hold, note)
+    if match?({:error, _why}, told), do: told, else: :ok
+  end
+
+  @doc "Tells the agent of hold `id` the decision that it may not have heard (`Ontic.Jobs.HoldDecided`)."
+  @spec tell_again(String.t(), :approved | :denied, String.t() | nil, keyword()) ::
+          :ok | {:error, term()}
+  def tell_again(id, status, note, opts) do
+    case get(id) do
+      %Hold{} = hold -> tell(hold, status, note, opts)
+      nil -> :ok
     end
   end
 
@@ -1662,6 +1680,7 @@ defmodule Ontic.Holds do
       if decided.kind == :cross_domain and status == :approved and opts[:scope] == :session,
         do: Rows.allow_cross_domain!(decided.session_id, target_domain(decided))
 
+      if decided.session_id, do: HoldDecided.enqueue(decided, status, note, opts)
       {:ok, decided}
     end
   end
@@ -2099,10 +2118,13 @@ defmodule Ontic.Holds do
   defp first_run(%Hold{payload: %{"runs" => "command", "routine_id" => id}} = hold, true) do
     by = {:agent, hold.agent_id, hold.session_id}
 
-    case id |> CommandRoutines.get() |> CommandRoutines.run_now(by) do
+    # The approval made the routine, so a run that is there already came from it.
+    case CommandRoutines.runs(id, 1) == [] &&
+           id |> CommandRoutines.get() |> CommandRoutines.run_now(by) do
       {:ok, _run} -> " It is running now, and you get one message when it ends."
       {:error, {:running, _run}} -> " It is running now, on its schedule."
       {:error, {:refused, why}} -> " It could not start now: #{why}"
+      false -> " It was started, and you get one message when it ends."
     end
   end
 
@@ -2193,7 +2215,7 @@ defmodule Ontic.Holds do
   defp deliver(%Hold{session_id: nil}, _text), do: :ok
 
   defp deliver(hold, text) do
-    case Runtime.send_system(hold.session_id, text, "hold decision") do
+    case Runtime.send_system(hold.session_id, text, "hold decision", "hold-decision:" <> hold.id) do
       :ok ->
         :ok
 
