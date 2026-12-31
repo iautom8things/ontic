@@ -9853,6 +9853,8 @@ defmodule OnticWeb.ThreadLive do
   defp on_session(socket, {:helper, info}),
     do: socket |> put_entries([helper_row(info)]) |> put_helpers(info.helper_id)
 
+  defp on_session(socket, {:helper_stopped, id}), do: put_helpers(socket, id)
+
   defp on_session(socket, _other), do: socket
 
   # A message whose text the page got live fades each new block in for as

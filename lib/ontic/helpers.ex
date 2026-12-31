@@ -354,6 +354,8 @@ defmodule Ontic.Helpers do
           {:work_done, %{work_id: work_id(id), status: :cancelled}}
         )
 
+      # No answer says that it is over, so each page of its parent hears it here.
+      told(row.parent_session_id, {:helper_stopped, id})
       if row.council_id, do: council_changed([row], row.council_id)
       :ok
     end)
@@ -2177,10 +2179,12 @@ defmodule Ontic.Helpers do
 
   # The parent's thread draws the line at once; a reload reads it from the
   # message the parent took (OnticWeb.ThreadLive).
-  defp shown(nil, _info), do: :ok
+  defp shown(to, info), do: told(to, {:helper, info})
 
-  defp shown(to, info),
-    do: Phoenix.PubSub.broadcast(Ontic.PubSub, Runtime.topic(to), {:session, to, {:helper, info}})
+  defp told(nil, _event), do: :ok
+
+  defp told(to, event),
+    do: Phoenix.PubSub.broadcast(Ontic.PubSub, Runtime.topic(to), {:session, to, event})
 
   @doc """
   Tells the caller of helper `row`, which owed it an answer and could not
