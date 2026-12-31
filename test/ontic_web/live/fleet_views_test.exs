@@ -12,6 +12,7 @@ defmodule OnticWeb.FleetViewsTest do
   import Phoenix.LiveViewTest
 
   alias Ontic.{FleetStub, Ledger, Repo, ToolsHelpers}
+  alias Ontic.Fleet.Peer
   alias Ontic.Holds.Hold
   alias Ontic.Workers.Worker
 
@@ -694,6 +695,30 @@ defmodule OnticWeb.FleetViewsTest do
     render_async(view)
     refute has_element?(view, "#worker-bw-ev4")
     assert has_element?(view, "#worker-annex--bw-ev4")
+  end
+
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "only a page that shows what a linked worker does has its steps read at once", %{
+    conn: conn
+  } do
+    cached!(:online)
+    FleetStub.serve(&Plug.Conn.send_resp(&1, 503, ""))
+
+    for path <- ["/", "/threads", "/projects"] do
+      {:ok, view, _html} = live(conn, path)
+      render_async(view)
+      refute Peer.looked_at?()
+    end
+
+    {:ok, view, _html} = live(conn, "/workers")
+    assert Peer.looked_at?()
+    GenServer.stop(view.pid)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/bw-ev4")
+    assert Peer.looked_at?()
+    # The page stays and shows another thread.
+    render_patch(view, "/instances/annex/chat/another")
+    refute Peer.looked_at?()
   end
 
   @tag spec: "ontic.web.shell.req.federated_views"

@@ -89,6 +89,7 @@ defmodule OnticWeb.ThreadLive do
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Session, as: LiveSession
   alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Fleet.Peer
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Tickets
   alias Ontic.Threads.{Asked, Child, Provenance}
@@ -418,8 +419,11 @@ defmodule OnticWeb.ThreadLive do
   @impl Phoenix.LiveView
   def handle_params(%{"instance" => instance, "slug" => slug} = params, _uri, socket)
       when socket.assigns.live_action == :remote_show do
+    same? = identity(socket) == {instance, slug}
+    if not same?, do: Peer.look_away()
+
     socket =
-      if identity(socket) == {instance, slug},
+      if same?,
         do: socket,
         else:
           socket
@@ -459,6 +463,8 @@ defmodule OnticWeb.ThreadLive do
   def handle_params(params, uri, socket) do
     place = if socket.assigns.live_action == :home, do: :home, else: params["slug"]
     same? = identity(socket) == {nil, place}
+    # The next thread says so itself when it shows a worker on a linked machine.
+    if not same?, do: Peer.look_away()
     back? = socket.assigns.rejoining? and socket.assigns.showing == nil
     socket = if socket.assigns[:remote], do: cancel_images(socket), else: socket
     socket = Remote.close(socket)

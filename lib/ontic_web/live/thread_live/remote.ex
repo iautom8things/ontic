@@ -114,7 +114,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Agents.{Presence, Rest}
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Remote, as: Fleet
-  alias Ontic.Fleet.{Reach, Store, Tickets}
+  alias Ontic.Fleet.{Peer, Reach, Store, Tickets}
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
@@ -2541,6 +2541,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         _ -> nil
       end
 
+    # The page of a linked worker shows what it does now.
+    if worker && connected?(socket), do: Peer.look()
     put(socket, worker: worker)
   end
 

@@ -100,13 +100,15 @@ defmodule Ontic.Fleet.Peer do
   def artifacts_topic, do: Ontic.Env.test_topic(@artifacts_topic)
 
   @doc """
-  Says that a page is open in the calling process, for as long as it lives. A step of a worker on
-  a linked machine is read at once while one is, and else within 30 s.
+  Says that the calling page shows what a worker on a linked machine does, until `look_away/0` or
+  the end of its process. A step of such a worker is read at once while one does, and else within
+  30 s. So only a page that draws those steps calls it, not every page that is open.
   """
   @spec look() :: :ok
   def look do
-    first? = not looked_at?()
-    :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, looks_topic())
+    lookers = lookers()
+    first? = lookers == []
+    if self() not in lookers, do: :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, looks_topic())
 
     if first?,
       do: for(name <- running(), pid = whereis(name), do: GenServer.cast(pid, :looked))
@@ -114,7 +116,15 @@ defmodule Ontic.Fleet.Peer do
     :ok
   end
 
-  defp looked_at?, do: Registry.lookup(Ontic.PubSub, looks_topic()) != []
+  @doc "Says that the calling page shows no such step any more."
+  @spec look_away() :: :ok
+  def look_away, do: Phoenix.PubSub.unsubscribe(Ontic.PubSub, looks_topic())
+
+  @doc "Whether a page here shows the steps of workers on linked machines now."
+  @spec looked_at?() :: boolean()
+  def looked_at?, do: lookers() != []
+
+  defp lookers, do: for({pid, _} <- Registry.lookup(Ontic.PubSub, looks_topic()), do: pid)
   defp looks_topic, do: Ontic.Env.test_topic(@looks_topic)
 
   @doc "The largest snapshot a peer may send, in bytes."
@@ -316,7 +326,7 @@ defmodule Ontic.Fleet.Peer do
   @impl GenServer
   def handle_cast(:pull_again, state), do: {:noreply, pull_again(state)}
 
-  # A page opened, so what waited is read.
+  # A page that shows steps opened, so what waited is read.
   def handle_cast(:looked, state) do
     if state.steps, do: send(self(), :steps)
     {:noreply, state}
@@ -770,7 +780,7 @@ defmodule Ontic.Fleet.Peer do
 
   ## The snapshot
 
-  # The steps of a worker there alone can wait while nobody looks at a page here.
+  # The steps of a worker there alone can wait while no page here shows them.
   defp changed(state, read) do
     steps? = Enum.all?(for({"invalidate", data} <- read, do: data["step"] == true))
 

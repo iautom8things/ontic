@@ -171,6 +171,15 @@ defmodule Ontic.Fleet.PeerTest do
     assert_receive :snapshot_read
     assert_receive {:fleet_changed, ^name, :snapshot}
 
+    # It shows them no more, and then again.
+    :ok = Agent.get(page, fn _ -> Peer.look_away() end)
+    refute Peer.looked_at?()
+    :ok = Agent.get(page, fn _ -> Peer.look() end)
+    :ok = Agent.get(page, fn _ -> Peer.look() end)
+    :ok = Agent.get(page, fn _ -> Peer.look_away() end)
+    refute Peer.looked_at?()
+    :ok = Agent.get(page, fn _ -> Peer.look() end)
+
     # The last page closed, and the wait ends by itself.
     :ok = Agent.stop(page)
     FleetStub.use_stub!(steps_ms: 20)
