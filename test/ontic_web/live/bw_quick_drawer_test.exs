@@ -113,10 +113,13 @@ defmodule OnticWeb.BwQuickDrawerTest do
     view |> element("#bwq-row-core-cr-1a") |> render_click()
     assert has_element?(view, "#bwq-detail", "Ship the board tab")
     refute has_element?(view, "#bwq-rows")
+    # The browser keeps a sheet with data-back open when it closes.
+    assert has_element?(view, "#bw-quick-drawer[data-back]")
 
     view |> with_target("#bw-quick") |> render_hook("bwq-escape", %{})
     refute has_element?(view, "#bwq-detail")
     assert has_element?(view, "#bwq-rows")
+    refute has_element?(view, "#bw-quick-drawer[data-back]")
 
     view |> with_target("#bw-quick") |> render_hook("bwq-escape", %{})
     refute has_element?(view, "#bw-quick-drawer")

@@ -275,6 +275,7 @@ defmodule OnticWeb.BwWorkbench do
         %{ticket: %{"id" => id, "labels" => []}, blockers: []}
 
     socket
+    |> tell_drawer(true)
     |> assign(
       selected: key,
       detail: %{
@@ -306,7 +307,9 @@ defmodule OnticWeb.BwWorkbench do
         loaded? = ticket["body_loaded?"] != false
 
         socket =
-          assign(socket,
+          socket
+          |> tell_drawer(true)
+          |> assign(
             selected: key,
             detail: %{
               key: key,
@@ -326,7 +329,16 @@ defmodule OnticWeb.BwWorkbench do
     end
   end
 
-  defp close_detail(socket), do: assign(socket, selected: nil, detail: nil)
+  defp close_detail(socket),
+    do: socket |> tell_drawer(false) |> assign(selected: nil, detail: nil)
+
+  # Escape leaves an open ticket before it closes the drawer.
+  defp tell_drawer(socket, ticket?) do
+    if socket.assigns.mode == :drawer,
+      do: send_update(OnticWeb.BwQuickDrawer, id: "bw-quick", ticket?: ticket?)
+
+    socket
+  end
 
   defp put_filter(socket, key, nil), do: update(socket, :filters, &Map.delete(&1, key))
   defp put_filter(socket, key, value), do: update(socket, :filters, &Map.put(&1, key, value))

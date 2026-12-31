@@ -41,6 +41,9 @@ defmodule Ontic.Fleet.Tickets do
           machine: String.t(),
           changes?: boolean(),
           dependencies?: boolean(),
+          syncs?: boolean(),
+          configured?: boolean(),
+          domains: [Bw.Linked.domain()],
           way: way(),
           lead: map() | nil,
           state: String.t()
@@ -180,7 +183,8 @@ defmodule Ontic.Fleet.Tickets do
 
   @doc """
   Makes a change on `board` there as the owner: `kind`, `id` and `params` as
-  `Ontic.Bw.Changes.run/4` takes them, and it answers as that does. It is sent once and never
+  `Ontic.Bw.Changes.run/4` takes them, and it answers as that does. `:sync_board` and
+  `:board_domain` (`params` with `to`) are of the board and take no `id`. It is sent once and never
   again by itself. `{:error, {:linked, sentence}}` says why it was not made, or that nobody
   knows whether it was.
   """
@@ -239,6 +243,10 @@ defmodule Ontic.Fleet.Tickets do
         machine: machine.name,
         changes?: machine.changes?,
         dependencies?: machine.dependencies?,
+        # An older Ontic does not say how the board came there, and takes no change of a board.
+        syncs?: machine.changes? and is_boolean(json["configured"]),
+        configured?: json["configured"] != false,
+        domains: machine.domains,
         way: machine.way,
         lead: json["lead"],
         state: json["state"]
@@ -324,6 +332,17 @@ defmodule Ontic.Fleet.Tickets do
 
   def no_changes(%{machine: name}),
     do: "#{name} runs an older Ontic, which takes no changes from here. Update it there."
+
+  @doc "Why `board` cannot be synced from here, or nil when it can."
+  @spec no_sync(board()) :: String.t() | nil
+  def no_sync(%{syncs?: true}), do: nil
+
+  def no_sync(%{machine: name, way: :direct}),
+    do: "#{name} runs an older Ontic, so sync this board there. Update it to do it from here."
+
+  def no_sync(%{machine: name}),
+    do:
+      "#{name} only connects to this machine and takes no change over that, so sync this board there."
 
   defp unreadable(name), do: "#{name} answered in a way Ontic could not read."
 end

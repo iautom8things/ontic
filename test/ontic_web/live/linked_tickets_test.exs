@@ -49,15 +49,25 @@ defmodule OnticWeb.LinkedTicketsTest do
   @board %{"slug" => "triage", "name" => "triage", "domain" => "work", "state" => "ready"}
   @lead %{"name" => "Triage PM", "slug" => "triage-pm"}
 
+  defp cedar(
+         %{
+           request_path: "/peer/v1/operator/tickets",
+           query_params: %{"domain" => "personal"}
+         } = conn
+       ) do
+    empty = %{"boards" => [], "rows" => [], "total" => 0, "closed" => 0}
+    Req.Test.json(conn, empty)
+  end
+
   defp cedar(%{request_path: "/peer/v1/operator/tickets"} = conn) do
-    %{"domain" => "work", "offset" => from, "limit" => limit} = params = conn.query_params
+    %{"offset" => from, "limit" => limit} = params = conn.query_params
     all = for n <- 120..1//-1, do: row(n, %{"board" => "triage", "blockers" => []})
     # The ticket that is on the board here too.
     all = [row(500, %{"board" => "triage", "blockers" => []}) | all]
     found = Enum.filter(all, &String.contains?(&1["title"], params["q"] || ""))
 
     Req.Test.json(conn, %{
-      "boards" => [Map.put(@board, "lead", @lead)],
+      "boards" => [@board |> Map.put("lead", @lead) |> Map.merge(conn.private[:board] || %{})],
       "rows" => Enum.slice(found, String.to_integer(from), String.to_integer(limit)),
       "total" => length(found),
       "closed" => 4,
@@ -109,6 +119,12 @@ defmodule OnticWeb.LinkedTicketsTest do
       %{"act" => "reopen"} ->
         Req.Test.transport_error(conn, :timeout)
 
+      %{"act" => "sync_board"} ->
+        Req.Test.json(conn, %{})
+
+      %{"act" => "board_domain"} ->
+        conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{"error" => "cedar kept it."})
+
       %{"id" => id} ->
         Req.Test.json(conn, %{"id" => id})
     end
@@ -127,12 +143,13 @@ defmodule OnticWeb.LinkedTicketsTest do
 
   defp cedar(conn), do: Plug.Conn.send_resp(conn, 404, "")
 
-  defp online!(capabilities, workers \\ []),
+  # `board` is what its Ontic says of the board besides.
+  defp online!(capabilities, workers \\ [], board \\ %{}),
     do:
       FleetStub.online!(
         "cedar",
         %{"capabilities" => capabilities, "workers" => workers},
-        &cedar(Plug.Conn.fetch_query_params(&1))
+        &(&1 |> Plug.Conn.fetch_query_params() |> Plug.Conn.put_private(:board, board) |> cedar())
       )
 
   defp count(view),
@@ -449,6 +466,61 @@ defmodule OnticWeb.LinkedTicketsTest do
     end
 
     answer_line(body)
+  end
+
+  describe "a linked board" do
+    @describetag spec: "ontic.web.shell.req.linked_ticket_writes"
+
+    @changes %{"tickets" => true, "ticket_changes" => true}
+
+    defp cedar_board(conn, configured, domains) do
+      online!(@changes, [], if(configured == nil, do: %{}, else: %{"configured" => configured}))
+      Ontic.Fleet.Store.update("cedar", &Map.put(&1, :allowed_domains, domains))
+      {:ok, view, _html} = live(conn, "/tickets?board=cedar--triage")
+      render_async(view)
+      view
+    end
+
+    test "syncs there, alone or picked among all boards", %{conn: conn} do
+      view = cedar_board(conn, true, [:work])
+      view |> element("#sync-ticket-board", "Sync board") |> render_click()
+      render_async(view)
+      assert_received {:change, %{"act" => "sync_board", "board" => "triage", "domain" => "work"}}
+      assert has_element?(view, "#ticket-info-toast", "Board synced.")
+      # A board of the configuration there has its domain there.
+      refute has_element?(view, "#ticket-board-domain")
+
+      {:ok, view, _html} = live(conn, "/tickets")
+      render_async(view)
+      assert has_element?(view, "#sync-ticket-board", "triage on cedar")
+      assert has_element?(view, "#sync-ticket-board", "here")
+    end
+
+    test "that the owner added there changes its domain, over a link for both", %{conn: conn} do
+      # cedar answers for work alone, whatever it is asked.
+      view = cedar_board(conn, false, [:work, :personal])
+      assert has_element?(view, "#ticket-board-domain")
+      move = %{"board" => "cedar--triage", "domain" => "personal"}
+      render_click(view, "domain-ticket-board", move)
+      render_async(view)
+      assert_received {:change, %{"act" => "board_domain", "params" => %{"to" => "personal"}}}
+      assert has_element?(view, "#ticket-write-refused", "cedar kept it.")
+
+      # Over a link for work the board could not come back.
+      Ontic.Fleet.Store.update("cedar", &Map.put(&1, :allowed_domains, [:work]))
+      {:ok, view, _html} = live(conn, "/tickets?board=cedar--triage")
+      render_async(view)
+      assert has_element?(view, "#sync-ticket-board")
+      refute has_element?(view, "#ticket-board-domain")
+    end
+
+    test "of an older Ontic says to sync it there", %{conn: conn} do
+      view = cedar_board(conn, nil, [:work])
+      refute has_element?(view, "#sync-ticket-board")
+      assert has_element?(view, "#ticket-board-no-sync", "cedar runs an older Ontic")
+      render_click(view, "sync-ticket-board", %{"board" => "cedar--triage"})
+      refute_received {:change, _}
+    end
   end
 
   @tag spec: "ontic.web.shell.req.linked_ticket_writes"
