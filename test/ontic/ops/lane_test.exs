@@ -14,19 +14,11 @@ defmodule Ontic.Ops.LaneTest do
   defp set(name, nil), do: System.delete_env(name)
   defp set(name, value), do: System.put_env(name, value)
 
-  # A SQLite build's tests share no database, so their file has no lane or
-  # partition in its name, and its folder has the run's process id.
   @sqlite Application.compile_env(:ontic, :db, :postgres) == :sqlite
 
-  if @sqlite do
-    defp test_db(_name),
-      do: Path.join(System.tmp_dir!(), "test-ontic-#{System.pid()}/sqlite/ontic.db")
-
-    defp pool_size(_n), do: 1
-  else
-    defp test_db(name), do: name
-    defp pool_size(n), do: n
-  end
+  if @sqlite,
+    do: defp(pool_size(_n), do: 1),
+    else: defp(pool_size(n), do: n)
 
   defp read(file, mode),
     do: Config.Reader.read!("config/#{file}.exs", env: mode, target: :host)[:ontic]
@@ -53,20 +45,20 @@ defmodule Ontic.Ops.LaneTest do
     env("ONTIC_LANE", nil)
     env("MIX_TEST_PARTITION", nil)
     env("ONTIC_TEST_POOL_SIZE", nil)
-    assert read("test", :test)[Ontic.Repo][:database] == test_db("ontic_test")
+    assert read("test", :test)[Ontic.Repo][:database] == "ontic_test"
     assert read("dev", :dev)[Ontic.Repo][:database] == "ontic_dev"
     env("MIX_TEST_PARTITION", "3")
-    assert read("test", :test)[Ontic.Repo][:database] == test_db("ontic_test3")
+    assert read("test", :test)[Ontic.Repo][:database] == "ontic_test3"
     env("ONTIC_LANE", "abc_12")
     env("MIX_TEST_PARTITION", nil)
-    assert read("test", :test)[Ontic.Repo][:database] == test_db("ontic_test_abc_12_1")
+    assert read("test", :test)[Ontic.Repo][:database] == "ontic_test_abc_12_1"
     assert read("test", :test)[Ontic.Repo][:pool_size] == pool_size(8)
     env("ONTIC_TEST_POOL_SIZE", "6")
     assert read("test", :test)[Ontic.Repo][:pool_size] == pool_size(6)
 
     for i <- 1..4 do
       env("MIX_TEST_PARTITION", to_string(i))
-      assert read("test", :test)[Ontic.Repo][:database] == test_db("ontic_test_abc_12_#{i}")
+      assert read("test", :test)[Ontic.Repo][:database] == "ontic_test_abc_12_#{i}"
     end
 
     env("MIX_TEST_PARTITION", "5")
@@ -143,6 +135,12 @@ defmodule Ontic.Ops.LaneTest do
     assert_raise RuntimeError, ~r/ONTIC_STAGE_MODE is 1 or quiet/, fn -> boot.("Quiet") end
   end
 
+  # Mix compiles the whole app when a value here is not the one of the last build.
+  test "the compile-time config of tests names nothing of one run" do
+    refute inspect(read("test", :test), limit: :infinity, printable_limit: :infinity) =~
+             Path.basename(Ontic.TestTmp.run_root())
+  end
+
   @tag spec: "ontic.platform.worktree_databases"
   test "a linked worktree gets its own databases and ports, unless a lane or an override names them" do
     for name <- ~w(ONTIC_LANE ONTIC_DEV_DATABASE MIX_TEST_PARTITION PORT AGENT_PORT),
@@ -164,7 +162,8 @@ defmodule Ontic.Ops.LaneTest do
     # A checkout's SQLite file is in its own folder, so its name stays the same.
     file = Path.expand("tmp/ontic_dev.db")
     assert read.(:dev) == {if(@sqlite, do: file, else: "ontic_dev"), 4000, 4001}
-    assert read.(:test) == {nil, nil, 4003}
+    of_run = if @sqlite, do: Path.join(Ontic.TestTmp.run_root(), "sqlite/ontic.db")
+    assert read.(:test) == {of_run, nil, 4003}
 
     File.write!(Path.join(dir, ".git"), "gitdir: #{git}\n")
     assert {database, port, agent_port} = read.(:dev)
@@ -172,7 +171,7 @@ defmodule Ontic.Ops.LaneTest do
 
     if @sqlite do
       assert database == file
-      assert read.(:test) == {nil, nil, 4003}
+      assert read.(:test) == {of_run, nil, 4003}
     else
       assert "ontic_dev_wt" <> <<number::binary-size(9)>> = database
       assert read.(:test) == {"ontic_test_wt" <> number, nil, 4003}
@@ -187,6 +186,6 @@ defmodule Ontic.Ops.LaneTest do
     assert read.(:dev) == {"mine", 4100, 4101}
 
     env("ONTIC_LANE", "abc_12")
-    assert {nil, _, _} = read.(:test)
+    assert {^of_run, _, _} = read.(:test)
   end
 end
