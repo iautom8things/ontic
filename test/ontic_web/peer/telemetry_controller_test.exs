@@ -7,7 +7,7 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
 
   alias Ontic.{Domains, FleetStub, Instances, Projects, ToolsHelpers}
   alias Ontic.Ops.HostTelemetry
-  alias Ontic.Ops.HostTelemetry.Working
+  alias Ontic.Ops.HostTelemetry.{History, Working}
   alias OnticWeb.LinkedTelemetry
 
   setup do
@@ -27,11 +27,11 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
     File.chmod!(path, 0o600)
   end
 
-  defp call(status \\ 200, key \\ "operator") do
+  defp call(status \\ 200, key \\ "operator", query \\ "") do
     build_conn()
     |> put_req_header("x-ontic-peer", "annex")
     |> put_req_header("authorization", "Bearer #{key}")
-    |> dispatch(OnticWeb.AgentEndpoint, :get, "/peer/v1/operator/telemetry")
+    |> dispatch(OnticWeb.AgentEndpoint, :get, "/peer/v1/operator/telemetry" <> query)
     |> json_response(status)
   end
 
@@ -83,6 +83,140 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
     assert %{"working_count" => 2} = call()
   end
 
+  describe "the history" do
+    @describetag spec: "ontic.platform.host_history"
+
+    test "crosses to one that asks for it, with nothing of the other domain's agents", %{
+      pm: pm,
+      triage: triage
+    } do
+      {:ok, shed} = Projects.create(:owner, %{slug: "shed", name: "Shed", domain: :personal})
+
+      session =
+        &ToolsHelpers.session!(pm, Map.merge(%{turn: 0, harness: :claude, kind: :helper}, &1))
+
+      plan = session.(%{project_id: triage.id, domain: :work, title: "Plan check"})
+      seeds = session.(%{project_id: shed.id, domain: :work, title: "Seed list"})
+      at_work!([plan, seeds])
+
+      link!(["work"])
+      refute is_map_key(call(), "history")
+      assert %{"history" => history} = answer = call(200, "operator", "?since=0")
+      assert %{"domains" => ["work"], "names" => [%{"name" => "Plan check"}]} = history
+
+      assert [%{"agents" => [[id, _cpu, 1_073_741_824]]} = column] = history["columns"]
+      assert id == plan.id
+      assert column |> Map.keys() |> Enum.sort() == ~w(agents load slot telemetry)
+      refute inspect(answer) =~ "Seed"
+      refute inspect(answer) =~ seeds.id
+
+      link!(["work", "personal"])
+      assert %{"history" => %{"columns" => [column]}} = call(200, "operator", "?since=0")
+      assert [_, _] = column["agents"]
+
+      assert %{"history" => %{"columns" => [_]}} =
+               call(200, "operator", "?since=#{column["slot"]}")
+
+      refute is_map_key(call(200, "operator", "?since=odd"), "history")
+    end
+
+    test "is the same whether one agent or three are left out", %{pm: pm, triage: triage} do
+      {:ok, shed} = Projects.create(:owner, %{slug: "shed", name: "Shed", domain: :personal})
+
+      session =
+        &ToolsHelpers.session!(pm, %{turn: 0, harness: :claude, kind: :helper, project_id: &1})
+
+      plan = session.(triage.id)
+      [one, two, three] = for _ <- 1..3, do: session.(shed.id)
+      link!(["work"])
+
+      # The time and the load of this machine go on between the two.
+      answer = fn sessions ->
+        at_work!(sessions)
+        answer = call(200, "operator", "?since=0")
+        stop_supervised!(HostTelemetry)
+        assert [%{"agents" => [_plan]}] = answer["history"]["columns"]
+        update_in(answer, ["history", "columns", Access.all()], &Map.drop(&1, ["slot", "load"]))
+      end
+
+      assert answer.([plan, one]) == answer.([plan, one, two, three])
+    end
+
+    test "is on the other side what it was here, but for who may not be known there" do
+      reading =
+        Map.merge(HostTelemetry.unknown(), %{cpu: 0.95, memory_total: 100, memory_free: 40})
+
+      agent =
+        &%{
+          session_id: &1,
+          slug: &1,
+          name: &1,
+          harness: :claude,
+          model: nil,
+          domain: &2,
+          cpu: &3,
+          rss: &4
+        }
+
+      working = [agent.("plan", :work, 0.2, 9), agent.("seeds", :personal, 0.5, 4)]
+      load = %{ratio: 1.5, band: :hot}
+
+      here =
+        History.new()
+        |> History.add(7, reading, working, 1_000, load)
+        |> History.add(8, reading, nil, 1_000, load)
+
+      sent = fn domains, since ->
+        here |> LinkedTelemetry.history_json(domains, since) |> Jason.encode!() |> Jason.decode!()
+      end
+
+      answers = start_supervised!({Agent, fn -> nil end})
+
+      FleetStub.online!("annex", %{}, fn conn ->
+        Req.Test.json(conn, %{"telemetry" => %{}, "history" => Agent.get(answers, & &1)})
+      end)
+
+      ask = fn json, allowed ->
+        Agent.update(answers, fn _before -> json end)
+        Ontic.Fleet.Store.update("annex", &Map.put(&1, :allowed_domains, allowed))
+        {_reading, history} = LinkedTelemetry.read("annex", 0)
+        history
+      end
+
+      both = [:work, :personal]
+      there = ask.(sent.(both, 0), both)
+      assert [%{slot: 8, agents: nil}, %{slot: 7} = column] = there.columns
+      assert column.tones == %{cpu: :stuck, memory: :quiet, disk: :quiet}
+      assert column.agents == Enum.at(here.columns, 1).agents
+      assert there.names == here.names
+
+      work = ask.(sent.([:work], 0), both)
+      assert work.domains == [:work]
+      assert Map.keys(work.names) == ["plan"]
+      assert Map.keys(Enum.at(work.columns, 1).agents) == ["plan"]
+
+      # The side that asks holds the same wall, whatever it was sent.
+      assert ask.(sent.(both, 0), [:work]) == work
+
+      # What is new, or all to one whose slot this clock has not reached.
+      assert [%{"slot" => 8}] = sent.(both, 8)["columns"]
+      assert [_, _] = sent.(both, 99)["columns"]
+
+      # Nonsense is left out alone.
+      odd = %{
+        "columns" => [
+          %{"slot" => 5, "agents" => [["x", 7, "y"], "z"], "load" => "high"},
+          %{"slot" => -1},
+          3
+        ]
+      }
+
+      assert [%{slot: 5, agents: agents, load: nil}] = ask.(odd, both).columns
+      assert agents == %{}
+      assert ask.(nil, both) == nil
+    end
+  end
+
   test "an agent of no domain crosses only over a link that serves both" do
     nobodys = [%{name: "Chief", domain: nil}]
     assert LinkedTelemetry.shared(nobodys, [:work]) == []
@@ -106,7 +240,7 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
         %{"name" => "No harness"},
         "odd"
       ],
-      "working_count" => 4
+      "working_count" => 6
     }
 
     assert LinkedTelemetry.read("annex") == nil
@@ -116,7 +250,7 @@ defmodule OnticWeb.Peer.TelemetryControllerTest do
       Req.Test.json(conn, answer)
     end)
 
-    assert %{cpu: 0.5, cores: 8, memory_total: nil, working: [agent], more: 3} =
+    assert {%{cpu: 0.5, cores: 8, memory_total: nil, working: [agent], more: 2}, nil} =
              LinkedTelemetry.read("annex")
 
     assert %{name: "Plan check", harness: :claude, slug: "plan", cpu: 0.2, rss: 5} = agent

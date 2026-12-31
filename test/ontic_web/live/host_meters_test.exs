@@ -9,6 +9,7 @@ defmodule OnticWeb.HostMetersTest do
 
   alias Ontic.{FleetStub, Instances, ToolsHelpers}
   alias Ontic.Ops.HostTelemetry
+  alias Ontic.Ops.HostTelemetry.History
   alias OnticWeb.MachineStrip
 
   @gib 2 ** 30
@@ -126,6 +127,82 @@ defmodule OnticWeb.HostMetersTest do
     view = page(conn, "/workers")
     assert has_element?(view, "#rail-machines-sheet-annex", "Load average")
     refute has_element?(view, "##{id} [data-meters]")
+  end
+
+  test "a linked machine's own history shows all its agents, and stays when it is out of reach",
+       %{conn: conn} do
+    name = :"meters_#{System.unique_integer([:positive])}"
+    Ontic.TestEnv.put(HostTelemetry, name: name)
+    slot = History.slot(System.os_time(:second)) - 12
+    working = for n <- 1..7, do: agent("Agent#{n}", %{cpu: 0.7 - n / 10})
+
+    history =
+      History.new()
+      |> History.add(slot, reading(%{cpu: 0.8}), working, 5_000, %{ratio: 0.9, band: :warm})
+
+    answer = {reading(%{working: []}), history}
+    options = [name: name, poll: false, read: %{ask: fn "annex", _since -> answer end}]
+    start_supervised!({HostTelemetry, options})
+
+    snapshot = %{
+      "capabilities" => %{"telemetry" => true},
+      "telemetry" => HostTelemetry.to_json(reading())
+    }
+
+    FleetStub.online!("annex", snapshot)
+
+    {:ok, view, _html} = live_isolated(conn, OnticWeb.HostMetersTest.Away)
+    look(view, "thread-meters")
+    HostTelemetry.tick()
+
+    Ontic.RuntimeCase.eventually(
+      fn -> HostTelemetry.linked_history("annex").columns != [] end,
+      1_000
+    )
+
+    tell(view, "annex", elem(answer, 0))
+    assert has_element?(view, "#thread-meters [data-part=cpu] [data-figure]", "80%")
+    assert has_element?(view, "#thread-meters-more", "Show 4 more")
+
+    seen = DateTime.add(DateTime.utc_now(), -180)
+    Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline, last_seen_at: seen})
+    send(view.pid, :away)
+
+    assert has_element?(
+             view,
+             "#thread-meters-look[data-off] [data-pressure]",
+             ~r/Offline\s+for 3 min/
+           )
+
+    at = Ontic.Stamp.clock(seen)
+    assert has_element?(view, "#thread-meters", "Last heard at #{at}. The figures are from then.")
+    assert has_element?(view, "#thread-meters-working", "Agent1")
+    assert_push_event(view, "machine:thread-meters", %{off: true, heard: ^slot})
+  end
+
+  defmodule Away do
+    use OnticWeb, :live_view
+
+    def mount(_params, _session, socket), do: {:ok, assign(socket, away?: false)}
+    def handle_info(:away, socket), do: {:noreply, assign(socket, away?: true)}
+
+    def handle_info({:host_telemetry_changed, machine, reading}, socket) do
+      OnticWeb.HostMeters.reload(self(), machine, reading)
+      {:noreply, socket}
+    end
+
+    def render(assigns) do
+      ~H"""
+      <.live_component
+        module={OnticWeb.HostMeters}
+        id={OnticWeb.HostMeters.id("thread", "annex")}
+        dom_id="thread-meters"
+        machine="annex"
+        section
+        away?={@away?}
+      />
+      """
+    end
   end
 
   test "under a focus on one domain the other one's agents are not named", %{conn: conn} do
