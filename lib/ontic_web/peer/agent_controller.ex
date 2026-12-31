@@ -376,7 +376,7 @@ defmodule OnticWeb.Peer.AgentController do
   # An older Ontic has no such route, so a tool that is not known here answers as it does.
   def tool(conn, %{"tool" => tool} = params) do
     if tool in ForLink.tools() do
-      opts = [work_only: domain(conn) == :work, link: Scope.one(conn)]
+      opts = [work_only: domain(conn) == :work, link: Scope.one(conn), whole?: whole?(conn)]
       reply(conn, ForLink.read(tool, Map.delete(params, "tool"), DateTime.utc_now(), opts))
     else
       conn |> put_status(404) |> json(%{error: "This Ontic does not read #{tool} for you."})
@@ -387,7 +387,8 @@ defmodule OnticWeb.Peer.AgentController do
   def act(conn, %{"tool" => tool} = params) do
     args = if is_map(params["args"]), do: params["args"], else: %{}
     link = Scope.one(conn)
-    opts = [work_only: domain(conn) == :work, link: link, request: params["request"]]
+    seen = [work_only: domain(conn) == :work, link: link, whole?: whole?(conn)]
+    opts = [{:request, params["request"]} | seen]
 
     cond do
       tool not in ForLink.Acts.tools() ->
@@ -401,6 +402,9 @@ defmodule OnticWeb.Peer.AgentController do
         reply(conn, Once.run(conn.assigns.peer_name, params["request"], act))
     end
   end
+
+  # Whether the link gets all of the projects that the owner opened to it.
+  defp whole?(conn), do: match?({:opened, _only}, Scope.wide_reach(conn))
 
   def open_thread(
         %{assigns: %{peer_scope: :agent_personal}} = conn,

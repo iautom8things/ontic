@@ -16,7 +16,7 @@ defmodule OnticWeb.Peer.ProtocolTest do
   # What a link may do and how this machine is set up. These are no question of its release.
   @kept ~w(backfill_harnesses chief_here eval_changes eval_runs eval_sweeps fact_sync harnesses
            machine_check mcpd_cards memory_kinds memory_things mounts operator profiles settings
-           setup_pages shared_starts skills updates worker_cap)
+           setup_pages shared_starts shared_tickets skills updates worker_cap)
 
   # What a release can do, from before there was a number. They leave, and none joins them.
   @leaving ~w(approval_notes artifacts backfill_sessions backfill_tail boards card_asks clear_stale

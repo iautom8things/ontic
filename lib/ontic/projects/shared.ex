@@ -23,7 +23,7 @@ defmodule Ontic.Projects.Shared do
   alias Ontic.Agents.Agent
   alias Ontic.{Autonomy, Bw, Paths, Repo, Threads}
   alias Ontic.Ops.Disk
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{BoardLinks, Project}
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.{Tickets, Worker}
@@ -51,10 +51,7 @@ defmodule Ontic.Projects.Shared do
   def with_link(nil), do: %__MODULE__{projects: %{}, closed: [], strange: [], left: [], led: []}
 
   def with_link(only) do
-    {opened, closed} =
-      from(p in Project, where: p.domain != ^only)
-      |> Repo.all()
-      |> Enum.split_with(&Autonomy.linked_messages?/1)
+    {opened, closed} = others(only)
 
     if opened == [] do
       with_link(nil)
@@ -73,6 +70,13 @@ defmodule Ontic.Projects.Shared do
         led: for({id, _led} <- led, do: id)
       }
     end
+  end
+
+  # The projects of the other domain that the owner opened, and those that stay closed.
+  defp others(only) do
+    from(p in Project, where: p.domain != ^only)
+    |> Repo.all()
+    |> Enum.split_with(&Autonomy.linked_messages?/1)
   end
 
   # What was in a project that is neither of the link's domain nor opened, or led one.
@@ -215,6 +219,42 @@ defmodule Ontic.Projects.Shared do
 
   defp inside?(path, folders),
     do: Enum.any?(folders, &(path == &1 or String.starts_with?(path, &1 <> "/")))
+
+  @doc """
+  The ticket boards that a link for `only` may see of each opened project, by the project's id. One
+  of the other domain that a closed project has too, or whose workers go to one, stays closed.
+  """
+  @spec boards(:work | :personal) :: %{String.t() => [BoardLinks.board()]}
+  def boards(only) do
+    {opened, closed} = others(only)
+    ids = Enum.map(closed, & &1.id)
+
+    # The closed ones are read only when there is a board to ask about.
+    with [_ | _] = found <-
+           for(
+             {project, boards} <- Enum.zip(opened, BoardLinks.for_projects(opened)),
+             board <- boards,
+             do: {project.id, board}
+           ) do
+      theirs =
+        for boards <- BoardLinks.for_projects(closed), board <- boards, into: MapSet.new() do
+          board.path
+        end
+
+      for {id, %{path: path} = board} <- found,
+          board.domain == only or (path not in theirs and not closed_board?(path, ids)),
+          reduce: %{} do
+        by_project -> Map.update(by_project, id, [board], &(&1 ++ [board]))
+      end
+    else
+      [] -> %{}
+    end
+  end
+
+  defp closed_board?(path, closed) do
+    project = Tickets.board_project(path)
+    project != nil and project.id in closed
+  end
 
   @doc "The conversation that leads the opened `project`, or nil when it is also of a closed one."
   @spec lead(t(), Project.t()) :: Ontic.Projects.Lead.chat() | nil

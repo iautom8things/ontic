@@ -109,8 +109,11 @@ defmodule OnticWeb.LinkedProjects do
   defp named(%{slug: slug, name: name, domain: domain}),
     do: %{"slug" => slug, "name" => name, "domain" => domain}
 
-  # Its tickets are not part of what an opened project gives yet.
-  defp boards(_project, {:opened, _only}), do: []
+  # Which boards an opened project has is set up on this machine alone, so none has Unlink.
+  defp boards(project, {:opened, only}) do
+    for board <- only |> Shared.boards() |> Map.get(project.id, []),
+        do: %{board | explicit?: false}
+  end
 
   defp boards(project, domains),
     do: for(board <- BoardLinks.for_project(project), board.domain in domains, do: board)

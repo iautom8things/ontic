@@ -686,9 +686,9 @@ defmodule OnticWeb.ProjectLive.Linked do
   def page_body(assigns) do
     {active, ended} = assigns.workers
     # An older Ontic does not say which boards the project has, so it gets no Board tab.
-    # A project that is only shared with this machine shows none here, also when it is as a whole.
+    # A project that is only shared with this machine shows none here, unless it is as a whole.
     project = assigns.project || %{}
-    board? = is_list(project["boards"]) and project["shared"] != true
+    board? = is_list(project["boards"]) and LinkedProjects.whole?(project)
     # The same holds for the Handover tab, which a project without a handover has nowhere.
     handover? = (assigns.project || %{})["handover"] == true
 

@@ -192,9 +192,9 @@ defmodule OnticWeb.LinkedProjectFactsTest do
     view = open!(c.conn, @page)
     assert has_element?(view, "#linked-facts", "The crane is red")
     assert has_element?(view, "#project-threads-archived")
-    for tab <- ~w(truth timeline), do: assert(has_element?(view, "#tab-#{tab}"), tab)
+    for tab <- ~w(truth timeline tickets), do: assert(has_element?(view, "#tab-#{tab}"), tab)
 
-    for id <- ~w(tab-tickets tab-worktrees tab-accounts tab-backfill remote-edit-project
+    for id <- ~w(tab-worktrees tab-accounts tab-backfill remote-edit-project
                  remote-head-restore remote-menu-restore remote-menu-upload),
         do: refute(has_element?(view, "#" <> id), id)
   end

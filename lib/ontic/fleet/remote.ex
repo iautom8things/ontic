@@ -1259,8 +1259,9 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
+  # No thread moves to a project that its machine only opened to this one.
   defp projects(peer, %{"leads" => projects}) when is_list(projects),
-    do: for(%{} = entry <- projects, do: project_fields(peer, entry))
+    do: for(%{} = entry <- projects, entry["shared"] != true, do: project_fields(peer, entry))
 
   defp projects(_peer, _older), do: nil
 

@@ -518,6 +518,8 @@ defmodule OnticWeb.Peer.ReadController do
         "shared_files" => true,
         # Whether the owner and agents there start threads in the projects opened to this link.
         "shared_starts" => shared? == :full and opened.projects != %{},
+        # Whether the owner there reads and changes the tickets of those projects.
+        "shared_tickets" => shared? == :full and opened.projects != %{},
         "fact_sync" => FactSync.on?(),
         # Whether the reading machine may approve and run them.
         "updates" => may_update?,
@@ -2431,10 +2433,11 @@ defmodule OnticWeb.Peer.ReadController do
     end
   end
 
-  # The page there has its facts, decisions and timeline too.
-  defp whole_project(project, {:opened, _only}),
+  # The page there has its tickets, facts, decisions and timeline too.
+  defp whole_project(project, {:opened, only}),
     do: %{
       "whole" => true,
+      "boards" => only |> Shared.boards() |> Map.get(project.id, []) |> Enum.map(&board_json/1),
       "description" => project.description,
       "archived" => project.archived_at != nil
     }
@@ -2445,8 +2448,11 @@ defmodule OnticWeb.Peer.ReadController do
   defp project_boards(project, domains) do
     for %{domain: domain} = board <- Ontic.Projects.BoardLinks.for_project(project),
         domain in domains,
-        do: %{"slug" => board.slug, "name" => board.name, "domain" => domain}
+        do: board_json(board)
   end
+
+  defp board_json(%{slug: slug, name: name, domain: domain}),
+    do: %{"slug" => slug, "name" => name, "domain" => domain}
 
   def messages(conn, params) do
     domains = Enum.uniq(conn.assigns[:peer_domains] || [])

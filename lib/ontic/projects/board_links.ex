@@ -33,16 +33,26 @@ defmodule Ontic.Projects.BoardLinks do
   `explicit?`. A project with no candidate path reads no board list.
   """
   @spec for_project(Project.t()) :: [board()]
-  def for_project(%Project{} = project) do
-    explicit = explicit_paths(project)
-    paths = Enum.uniq(explicit ++ detected_paths(project))
+  def for_project(%Project{} = project), do: hd(for_projects([project]))
 
-    if paths == [] do
-      []
-    else
-      by_path = Map.new(listed(), &{&1.path, &1})
+  @doc "`for_project/1` of each of the `projects`, in their order, with one read for all."
+  @spec for_projects([Project.t()]) :: [[board()]]
+  def for_projects(projects) do
+    explicit = explicit_paths(projects)
 
-      for path <- paths, board = by_path[path], do: Map.put(board, :explicit?, path in explicit)
+    paths =
+      for project <- projects do
+        linked = Map.get(explicit, project.id, [])
+        {linked, Enum.uniq(linked ++ detected_paths(project))}
+      end
+
+    by_path =
+      if Enum.all?(paths, &match?({_linked, []}, &1)),
+        do: %{},
+        else: Map.new(listed(), &{&1.path, &1})
+
+    for {linked, all} <- paths do
+      for path <- all, board = by_path[path], do: Map.put(board, :explicit?, path in linked)
     end
   end
 
@@ -167,16 +177,17 @@ defmodule Ontic.Projects.BoardLinks do
     |> unwrap()
   end
 
-  defp explicit_paths(%Project{id: id}) when is_binary(id) do
+  defp explicit_paths(projects) do
+    ids = for %{id: "" <> _ = id} <- projects, do: id
+
     Repo.all(
       from l in BoardLink,
-        where: l.project_id == ^id and is_nil(l.unlinked_at),
+        where: l.project_id in ^ids and is_nil(l.unlinked_at),
         order_by: [asc: l.inserted_at],
-        select: l.board_path
+        select: {l.project_id, l.board_path}
     )
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
-
-  defp explicit_paths(_project), do: []
 
   defp detected_paths(%Project{} = project) do
     workdir = if absolute?(project.workdir), do: [Path.expand(project.workdir)], else: []

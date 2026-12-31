@@ -27,7 +27,7 @@ defmodule Ontic.Tools.ForLink.Acts do
     seen = ForLink.seen(opts)
 
     with {:ok, board} <- board(tool, args, seen),
-         do: Tools.Bw.change(tool, actor, board, args, seen.scope)
+         do: Tools.Bw.change(tool, actor, board, args, ForLink.board_scope(board, seen))
   end
 
   def run("helpers.ask", args, actor, opts), do: Guest.ask(actor, opts[:request], args)

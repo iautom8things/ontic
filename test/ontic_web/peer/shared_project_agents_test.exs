@@ -488,4 +488,69 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     assert Repo.all(Row) == []
     assert %{"session_id" => _} = deliver(c.pm.slug) |> json_response(200)
   end
+
+  defmodule Boards do
+    # A bw that answers with a ticket of the board's name.
+    @behaviour Ontic.Bw
+
+    @impl Ontic.Bw
+    def run(["-C", path, act | _args]) do
+      ticket = %{"id" => Path.basename(path) <> "-1", "title" => "A ticket", "status" => "open"}
+      {:ok, Jason.encode!(if(act in ~w(list history), do: [ticket], else: ticket))}
+    end
+
+    @impl Ontic.Bw
+    def url(_path, _id), do: :bare
+  end
+
+  @tag spec: "ontic.tools.acts_elsewhere"
+  test "tickets of the opened project are read and written at full, a closed one's never", c do
+    dir = Ontic.TestTmp.dir!("shared-boards-of-agents")
+
+    [beds, nibs, shed] =
+      for name <- ~w(beds nibs shed), do: Ontic.TestTmp.board!(Path.join(dir, name))
+
+    boards = for board <- [beds, nibs, shed], do: {board, :personal}
+    Ontic.ToolsHelpers.put_env(Ontic.Bw, boards: boards, impl: Boards)
+
+    for {project, board} <- [
+          {c.opened, beds},
+          {c.opened, shed},
+          {c.closed, nibs},
+          {c.closed, shed}
+        ],
+        do: {:ok, _link} = Projects.BoardLinks.link(project, board)
+
+    tool = &call(:get, "/tools/" <> &1, &2)
+
+    create = fn board ->
+      args = %{"board" => board, "title" => "Trim the hedge"}
+      params = %{"request" => Ecto.UUID.generate(), "args" => args}
+      call(:post, "/tools/bw.create", params)
+    end
+
+    link!(%{shared_projects: "full", may_start_here: true})
+    assert %{"boards" => [^beds]} = json_response(tool.("bw.list", %{}), 200)
+    assert %{"tickets" => [_one]} = json_response(tool.("bw.list", %{"board" => beds}), 200)
+    show = &tool.("bw.show", %{"board" => &1, "id" => &2})
+    assert %{"ticket" => %{"id" => "beds-1"}} = json_response(show.(beds, "beds-1"), 200)
+    assert %{"ticket" => %{"id" => "beds-1"}} = json_response(create.(beds), 200)
+
+    for closed <- [nibs, shed] do
+      none = json_response(show.("no-such", "a-1"), 422)["error"]
+      said = json_response(show.(closed, "a-1"), 422)["error"]
+      assert said == String.replace(none, "no-such", closed)
+      assert create.(closed).status == 422
+    end
+
+    link!(%{shared_projects: "files", may_start_here: true})
+    assert %{"boards" => []} = json_response(tool.("bw.list", %{}), 200)
+    assert show.(beds, "beds-1").status == 422
+    assert create.(beds).status == 422
+  end
+
+  defp link!(more) do
+    entry = Map.merge(%{name: "annex", ssh_target: "me@annex", allowed_domains: ["work"]}, more)
+    File.write!(Ontic.Instances.peers_path(), Jason.encode!([entry]))
+  end
 end
