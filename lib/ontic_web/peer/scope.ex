@@ -949,15 +949,7 @@ defmodule OnticWeb.Peer.Scope do
   @spec flow?(reach(), Run.t()) :: boolean()
   def flow?(nil, _run), do: true
 
-  # A flow of an opened project, which a session of one asked for.
-  def flow?({:opened, only}, %Run{} = run) do
-    shared = Shared.with_link(only)
-
-    flow?(only, run) or
-      (Shared.open?(shared, :project, run.project_id) and
-         (is_nil(run.parent_session_id) or Shared.open?(shared, :session, run.parent_session_id)) and
-         (is_nil(run.parent_thread_id) or Shared.open?(shared, :thread, run.parent_thread_id)))
-  end
+  def flow?({:opened, _only} = reach, %Run{} = run), do: known(:flow, [run], reach) != []
 
   def flow?(only, %Run{} = run) do
     own = if run.project_id, do: project_domain(run.project_id), else: run.domain
@@ -1002,7 +994,33 @@ defmodule OnticWeb.Peer.Scope do
   """
   @spec known(:session | :thread | :worker | :flow, [struct()], reach()) :: [struct()]
   def known(_kind, things, nil), do: things
-  def known(:flow, flows, reach), do: Enum.filter(flows, &flow?(reach, &1))
+
+  # A flow of an opened project, which a session of one asked for.
+  def known(:flow, flows, {:opened, only}) do
+    shared = Shared.with_link(only)
+
+    open =
+      for {kind, field} <- [
+            project: :project_id,
+            session: :parent_session_id,
+            thread: :parent_thread_id
+          ] do
+        ids = for flow <- flows, "" <> _ = id <- [Map.fetch!(flow, field)], do: id
+        {field, Shared.open(shared, kind, ids)}
+      end
+
+    of_opened? = fn flow ->
+      flow.project_id != nil and
+        Enum.all?(open, fn {field, ids} ->
+          id = Map.fetch!(flow, field)
+          id == nil or id in ids
+        end)
+    end
+
+    Enum.filter(flows, &(of_opened?.(&1) or flow?(only, &1)))
+  end
+
+  def known(:flow, flows, only), do: Enum.filter(flows, &flow?(only, &1))
 
   def known(kind, things, {:opened, only}) do
     own = kind |> known(things, only) |> MapSet.new(& &1.id)

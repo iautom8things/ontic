@@ -480,6 +480,32 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       refute answer.resp_body =~ "uill"
     end
 
+    test "Lineage asks about all helpers and flows at once, however many they are", c do
+      flow! = fn n ->
+        Repo.insert!(%Ontic.Flows.Run{
+          title: "Flow #{n}",
+          project_id: c.opened.id,
+          domain: :personal,
+          mode: :parallel,
+          status: :completed,
+          parent_session_id: c.asker.id,
+          parent_thread_id: c.thread.id,
+          finished_at: DateTime.utc_now()
+        })
+      end
+
+      add = fn range -> for n <- range, do: {helper!(c, "Helper #{n}", c.opened), flow!.(n)} end
+      total = fn -> call(:get, thread_path(c.thread.id, "/lineage")) |> json_response(200) end
+      add.(1..2)
+      assert total.()["total"] == 4
+      {_answer, few} = queries(total)
+      add.(3..12)
+      {answer, many} = queries(total)
+      # Lineage reads in this process here, so the numbers hold its queries.
+      assert few > 30
+      assert {answer["total"], many} == {24, few}
+    end
+
     test "Lineage names the thread that opened this one, never one of a closed project", c do
       parent = fn thread ->
         call(:get, thread_path(thread.id, "/lineage")) |> json_response(200) |> Map.get("parent")

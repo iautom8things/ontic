@@ -274,27 +274,65 @@ defmodule Ontic.Projects.Shared do
   end
 
   # A session is open with the thread, the worker or the chat it is of, a helper's with the one
-  # that asked for it.
+  # that asked for it. Whatever they are of is read together, however many they are.
   defp holds(shared, :session, ids) do
-    for session <- Repo.all(from s in Session, where: s.id in ^ids),
-        session.project_id not in shared.closed and session.agent_id not in shared.strange,
-        of(shared, session),
-        do: session.id
+    sessions = with_askers(ids)
+    places = for {_id, session} <- sessions, {_kind, _id} = place <- [place(session)], do: place
+
+    open =
+      for {kind, places} <- Enum.group_by(places, &elem(&1, 0), &elem(&1, 1)),
+          kind != :session,
+          into: %{},
+          do: {kind, open(shared, kind, places)}
+
+    Enum.filter(ids, &holds?(shared, sessions, open, &1))
   end
 
-  defp of(shared, %Session{kind: kind, parent_session_id: "" <> _ = id})
+  defp holds?(shared, sessions, open, id) do
+    # Each is asked once on the way up, so a line that leads back to itself ends.
+    case Map.pop(sessions, id) do
+      {nil, _sessions} ->
+        false
+
+      {session, sessions} ->
+        session.project_id not in shared.closed and session.agent_id not in shared.strange and
+          case place(session) do
+            {:session, asker} -> holds?(shared, sessions, open, asker)
+            {kind, place} -> place in open[kind]
+            nil -> false
+          end
+    end
+  end
+
+  # Those sessions and the ones that asked for them, up to the first that nobody asked for.
+  defp with_askers(ids, known \\ %{})
+  defp with_askers([], known), do: known
+
+  defp with_askers(ids, known) do
+    found = Repo.all(from s in Session, where: s.id in ^ids)
+    known = Enum.into(found, known, &{&1.id, &1})
+
+    askers =
+      for session <- found,
+          {:session, id} <- [place(session)],
+          not is_map_key(known, id),
+          uniq: true,
+          do: id
+
+    with_askers(askers, known)
+  end
+
+  defp place(%Session{kind: kind, parent_session_id: "" <> _ = id})
        when kind in [:helper, :side_chat],
-       do: open?(shared, :session, id)
+       do: {:session, id}
 
-  defp of(shared, %Session{thread_id: "" <> _ = id}), do: open?(shared, :thread, id)
+  defp place(%Session{thread_id: "" <> _ = id}), do: {:thread, id}
+  defp place(%Session{kind: :worker, ticket_ref: "" <> _ = ref}), do: {:worker, ref}
 
-  defp of(shared, %Session{kind: :worker, ticket_ref: "" <> _ = ref}),
-    do: open?(shared, :worker, ref)
+  defp place(%Session{kind: :chat, agent_id: "" <> _ = id, project_id: "" <> _}),
+    do: {:agent, id}
 
-  defp of(shared, %Session{kind: :chat, agent_id: id, project_id: "" <> _}),
-    do: open?(shared, :agent, id)
-
-  defp of(_shared, _session), do: false
+  defp place(_session), do: nil
 
   # Where a conversation from another machine or from the disk was before, nothing here tells.
   defp closed(shared) do
