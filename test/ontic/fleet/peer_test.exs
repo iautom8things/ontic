@@ -131,6 +131,53 @@ defmodule Ontic.Fleet.PeerTest do
     assert [_] = Store.get(name).snapshot["waiting"]
   end
 
+  @tag spec: "ontic.access.req.peer_snapshot_reads"
+  test "a step of a worker there is read at once while a page is open, and else waits", %{
+    name: name
+  } do
+    FleetStub.use_stub!(steps_ms: 60_000)
+    FleetStub.peer!(name)
+    test = self()
+
+    FleetStub.serve(fn conn ->
+      send(test, :snapshot_read)
+      FleetStub.snapshot_json(conn)
+    end)
+
+    pid = start!(name)
+    assert_receive {:events_opened, gen}
+    assert_receive :snapshot_read
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    step = ~s(event: invalidate\ndata: {"step":true}\n\n)
+    change = "event: invalidate\ndata: {}\n\n"
+
+    send(pid, {:fleet_stream, gen, step})
+    send(pid, {:fleet_stream, gen, step})
+    refute_receive :snapshot_read, 50
+
+    # Anything else brings the steps along, also in the same piece of the stream.
+    send(pid, {:fleet_stream, gen, step <> change})
+    assert_receive :snapshot_read
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    assert :sys.get_state(pid).steps == nil
+
+    # A page that opens gets what waited, and from then on each step.
+    send(pid, {:fleet_stream, gen, step})
+    refute_receive :snapshot_read, 50
+    page = start_supervised!({Agent, fn -> Ontic.Env.adopt_callers([test]) && Peer.look() end})
+    assert_receive :snapshot_read
+    assert_receive {:fleet_changed, ^name, :snapshot}
+    send(pid, {:fleet_stream, gen, step})
+    assert_receive :snapshot_read
+    assert_receive {:fleet_changed, ^name, :snapshot}
+
+    # The last page closed, and the wait ends by itself.
+    :ok = Agent.stop(page)
+    FleetStub.use_stub!(steps_ms: 20)
+    send(pid, {:fleet_stream, gen, step})
+    assert_receive :snapshot_read
+  end
+
   @tag spec: "ontic.platform.fleet_peer"
   test "it tells the pages when artifacts there changed, and after each time its stream opens", %{
     name: name

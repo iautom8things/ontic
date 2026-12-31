@@ -55,12 +55,14 @@ defmodule Ontic.Fleet.Peer do
 
   @topic "fleet"
   @artifacts_topic "fleet:artifacts"
+  @looks_topic "fleet:looks"
   @backoff [2_000, 5_000, 15_000, 30_000, 60_000]
   @grace_ms to_timeout(second: 30)
   # Two heartbeats of 15 s that did not come, and 5 s for a slow line.
   @silent_ms to_timeout(second: 35)
   @seen_every_ms to_timeout(minute: 5)
   @pull_again_ms to_timeout(minute: 1)
+  @steps_ms to_timeout(second: 30)
   @max_answers 8
   @answer_ms to_timeout(second: 30)
   # A pause between two tries to connect, and the time a slow snapshot may take.
@@ -84,6 +86,24 @@ defmodule Ontic.Fleet.Peer do
   """
   @spec artifacts_topic() :: String.t()
   def artifacts_topic, do: Ontic.Env.test_topic(@artifacts_topic)
+
+  @doc """
+  Says that a page is open in the calling process, for as long as it lives. A step of a worker on
+  a linked machine is read at once while one is, and else within 30 s.
+  """
+  @spec look() :: :ok
+  def look do
+    first? = not looked_at?()
+    :ok = Phoenix.PubSub.subscribe(Ontic.PubSub, looks_topic())
+
+    if first?,
+      do: for(name <- running(), pid = whereis(name), do: GenServer.cast(pid, :looked))
+
+    :ok
+  end
+
+  defp looked_at?, do: Registry.lookup(Ontic.PubSub, looks_topic()) != []
+  defp looks_topic, do: Ontic.Env.test_topic(@looks_topic)
 
   @doc "The largest snapshot a peer may send, in bytes."
   @spec snapshot_max() :: pos_integer()
@@ -240,6 +260,8 @@ defmodule Ontic.Fleet.Peer do
       listener: nil,
       buffer: "",
       fetch: nil,
+      # The timer of a read for steps alone, while nobody looks.
+      steps: nil,
       # The last snapshot as it came, with its tag. What the store has can carry the owner's
       # taps already.
       last: nil,
@@ -278,6 +300,12 @@ defmodule Ontic.Fleet.Peer do
 
   @impl GenServer
   def handle_cast(:pull_again, state), do: {:noreply, pull_again(state)}
+
+  # A page opened, so what waited is read.
+  def handle_cast(:looked, state) do
+    if state.steps, do: send(self(), :steps)
+    {:noreply, state}
+  end
 
   def handle_cast(:retry, state) do
     state = state |> cancel(:timer) |> cancel(:grace)
@@ -328,12 +356,19 @@ defmodule Ontic.Fleet.Peer do
     cond do
       "ready" in events -> {:noreply, state |> cancel(:timer) |> fetch()}
       # After a read that failed the next one waits its turn, whatever changes there.
-      "invalidate" in events and state.timer == nil -> {:noreply, fetch(state)}
+      "invalidate" in events and state.timer == nil -> {:noreply, changed(state, read)}
       true -> {:noreply, state}
     end
   end
 
   def handle_info({:fleet_stream, _old_gen, _data}, state), do: {:noreply, state}
+
+  def handle_info(:steps, %{steps: nil} = state), do: {:noreply, state}
+
+  def handle_info(:steps, %{timer: timer, handle: handle} = state) do
+    state = %{state | steps: nil}
+    {:noreply, if(timer == nil and handle != nil, do: fetch(state), else: state)}
+  end
 
   def handle_info({ref, result}, %{fetch: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
@@ -626,7 +661,19 @@ defmodule Ontic.Fleet.Peer do
 
   ## The snapshot
 
+  # The steps of a worker there alone can wait while nobody looks at a page here.
+  defp changed(state, read) do
+    steps? = Enum.all?(for({"invalidate", data} <- read, do: data["step"] == true))
+
+    cond do
+      not steps? or looked_at?() -> fetch(state)
+      state.steps -> state
+      true -> %{state | steps: Process.send_after(self(), :steps, cfg(:steps_ms, @steps_ms))}
+    end
+  end
+
   defp fetch(%{fetch: nil} = state) do
+    state = cancel(state, :steps)
     req = request(state, :rpc)
     etag = with {etag, _snapshot} <- state.last, do: etag
     %{rest: rest, name: name} = state
