@@ -93,7 +93,7 @@ defmodule Ontic.Events.Along do
     Repo.all(
       from s in Subscription,
         where: s.target_type == :thread and s.target_id == ^id and s.status in ^@open,
-        order_by: [s.inserted_at, s.id],
+        order_by: s.inserted_at,
         preload: :source
     )
   end
