@@ -1,0 +1,173 @@
+defmodule OnticWeb.Peer.ProjectControllerTest do
+  # What a linked machine reads of a project here beside its workers, and what its owner may do.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_platform
+  @moduletag spec: "ontic.web.project.req.linked_project_work"
+
+  alias Ontic.Bw.Store
+  alias Ontic.{FleetStub, Instances, Projects, Repo, ToolsHelpers}
+  alias Ontic.Projects.BoardLinks
+  alias Ontic.Workers.{Commitment, Promise, Proposal}
+
+  setup do
+    ToolsHelpers.clean_secrets(%{})
+    ToolsHelpers.seed!()
+    FleetStub.use_stub!()
+    FleetStub.write_key!("annex", "operator", :operator)
+    root = "/linked-work/#{System.unique_integer([:positive])}"
+
+    for {name, domain} <- [quay: :work, crane: :work, diary: :personal],
+        do: :ok = Store.put_for_test(%{path: "#{root}/#{name}", domain: domain}, [])
+
+    link!(["work"])
+    %{root: root, work: project!(:work, root <> "/quay"), own: project!(:personal, root)}
+  end
+
+  defp project!(domain, workdir) do
+    n = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Projects.create(:owner, %{name: "Harbour #{n}", domain: domain, workdir: workdir})
+
+    {:ok, _pm} = Projects.Lead.ensure(:owner, project)
+    Repo.reload!(project)
+  end
+
+  defp link!(domains) do
+    path = Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+    File.write!(path, Jason.encode!([entry]))
+    File.chmod!(path, 0o600)
+  end
+
+  defp call(method, slug, params \\ %{}, status \\ 200) do
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer operator")
+    |> dispatch(
+      OnticWeb.AgentEndpoint,
+      method,
+      "/peer/v1/operator/projects/#{slug}/work",
+      params
+    )
+    |> json_response(status)
+  end
+
+  defp tap(project, act, id, status \\ 200),
+    do: call(:post, project.slug, %{"act" => act, "id" => id}, status)
+
+  defp promise!(project) do
+    Repo.insert!(%Promise{
+      project_id: project.id,
+      agent_id: project.lead_agent_id,
+      domain: project.domain,
+      summary: "Look at the tide table",
+      wake_trigger: :manual,
+      status: :open
+    })
+  end
+
+  test "it reads the commitments, the proposals and the boards the link serves", c do
+    promise = promise!(c.work)
+
+    proposal =
+      Repo.insert!(%Proposal{
+        project_id: c.work.id,
+        lead_id: c.work.lead_agent_id,
+        session_id: Ecto.UUID.generate(),
+        turn: 1,
+        source: "/chat/harbour-pm",
+        board: c.root <> "/quay",
+        ticket: "qy-9",
+        fingerprint: <<1>>,
+        revision: 0,
+        title: "Paint the crane",
+        outcome: "The crane is red"
+      })
+
+    assert %{
+             "commitments" => [%{"summary" => "Look at the tide table", "kind" => "promise"}],
+             "proposals" => [%{"ticket" => "qy-9", "thread" => "harbour-pm"} = sent],
+             "boards" => [%{"name" => "quay", "linked" => false}],
+             "linkable" => linkable,
+             "watcher" => "agent:" <> _lead
+           } = answer = call(:get, c.work.slug)
+
+    assert sent["id"] == proposal.id
+    assert hd(answer["commitments"])["id"] == promise.id
+    assert "crane" in Enum.map(linkable, & &1["name"])
+    refute Jason.encode!(answer) =~ "diary"
+    refute Jason.encode!(answer) =~ c.root
+  end
+
+  test "a project of the other domain reads as one that is not here", c do
+    promise = promise!(c.own)
+    said = fn slug -> :get |> call(slug, %{}, 404) |> inspect() |> String.replace(slug, "it") end
+    assert said.(c.own.slug) == said.("nothing-here")
+    tap(c.own, "done", promise.id, 404)
+    assert Repo.reload!(promise).status == :open
+
+    # A personal project can have work boards, which a personal link does not serve.
+    {:ok, _} = BoardLinks.link(c.own, c.root <> "/quay", by: :owner)
+    link!(["personal"])
+    assert %{"boards" => [], "linkable" => linkable} = call(:get, c.own.slug)
+    assert "diary" in Enum.map(linkable, & &1["name"])
+    refute "crane" in Enum.map(linkable, & &1["name"])
+
+    assert %{"error" => "That board is not there any more."} =
+             tap(c.own, "unlink_board", "quay", 422)
+
+    link!(["work", "personal"])
+    assert %{"boards" => [%{"name" => "quay", "linked" => true}]} = call(:get, c.own.slug)
+  end
+
+  test "the owner links and unlinks a board, and settles a commitment", c do
+    slug = Enum.find(call(:get, c.work.slug)["linkable"], &(&1["name"] == "crane"))["slug"]
+    assert tap(c.work, "link_board", slug) == %{"said" => "Linked crane."}
+
+    assert [%{"name" => "crane", "linked" => true}, %{"name" => "quay"}] =
+             call(:get, c.work.slug)["boards"]
+
+    assert tap(c.work, "unlink_board", slug) == %{"said" => "Unlinked crane."}
+    # quay is in the project's folder, so nobody linked it by hand.
+    tap(c.work, "unlink_board", "quay", 422)
+    assert [%{"name" => "quay"}] = call(:get, c.work.slug)["boards"]
+
+    promise = promise!(c.work)
+    assert tap(c.work, "done", promise.id) == %{"said" => "Marked done."}
+    assert Repo.reload!(promise).status == :done
+    assert %{"error" => "That is no longer open."} = tap(c.work, "done", promise.id, 422)
+
+    # One of another project stays as it is.
+    other = promise!(project!(:work, c.root))
+    tap(c.work, "done", other.id, 422)
+    assert Repo.reload!(other).status == :open
+    tap(c.work, "launch", other.id, 422)
+  end
+
+  test "Undo holds a ticket that the owner had accepted", c do
+    row =
+      Repo.insert!(%Commitment{
+        project_id: c.work.id,
+        owner_id: c.work.lead_agent_id,
+        board: c.root <> "/quay",
+        ticket: "qy-4",
+        revision: 1,
+        instruction: "accept",
+        outcome: "Ship it",
+        source: "/chat/harbour-pm",
+        request_id: "req-1",
+        quote: "Start qy-4",
+        approved: true,
+        dispatch_after: DateTime.add(DateTime.utc_now(), 60)
+      })
+
+    assert [%{"ticket" => "qy-4", "undoable?" => true}] = call(:get, c.work.slug)["commitments"]
+    tap(c.own, "undo", row.id, 404)
+    assert %{"said" => _receipt} = tap(c.work, "undo", row.id)
+    # A held ticket is no open commitment, here as there.
+    assert call(:get, c.work.slug)["commitments"] == []
+  end
+end

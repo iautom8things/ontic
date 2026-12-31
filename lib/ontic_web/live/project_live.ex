@@ -61,7 +61,7 @@ defmodule OnticWeb.ProjectLive do
   alias Ontic.Ontology.Resolver
   alias Ontic.Repos.Domain
 
-  alias Ontic.Workers.Tickets
+  alias Ontic.Workers.{Commitment, Tickets}
   alias OnticWeb.{FactComponents, Glyphs}
   alias OnticWeb.Components.FactAuthorSheet
 
@@ -2851,6 +2851,24 @@ defmodule OnticWeb.ProjectLive do
       {:error, _reason} ->
         {:noreply, put_flash(socket, :error, "Could not save that decision. Try again.")}
     end
+  end
+
+  def handle_event("pm-undo", %{"id" => id}, socket) do
+    socket =
+      case Commitment.undo(socket.assigns.project, id) do
+        {:ok, row} ->
+          Commitment.broadcast(row.project_id)
+          put_flash(socket, :info, Commitment.receipt(row))
+
+        _changed ->
+          put_flash(
+            socket,
+            :error,
+            "The instruction changed. Check the ticket before trying again."
+          )
+      end
+
+    {:noreply, load_tab_with_stats(socket, :reload)}
   end
 
   def handle_event("retry_commitment", %{"id" => id}, socket) do

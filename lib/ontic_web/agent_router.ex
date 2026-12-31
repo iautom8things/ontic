@@ -334,6 +334,14 @@ defmodule OnticWeb.AgentRouter do
     get "/:key/thumb", ArtifactsController, :thumb, log: false
   end
 
+  # The commitments and boards of a project here, for its page on another machine.
+  scope "/peer/v1/operator/projects/:slug/work", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", ProjectController, :work, log: false
+    post "/", ProjectController, :act, log: false
+  end
+
   # The owner's handover steps of a project here from another machine. The questions stay
   # out of the request log.
   scope "/peer/v1/operator/projects/:slug/handover", OnticWeb.Peer do

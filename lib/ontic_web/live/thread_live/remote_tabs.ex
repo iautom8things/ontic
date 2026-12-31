@@ -276,6 +276,14 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
 
   defp checkpoint_json(_none, _focus), do: nil
 
+  @doc "Commitments (`OnticWeb.ThreadGuard`) for a machine that may see `focus`."
+  @spec commitments_json([map()], DomainFocus.focus()) :: [map()]
+  def commitments_json(rows, focus), do: rows_json(rows, @commitment, focus)
+
+  @doc "The commitments that a linked machine sent."
+  @spec commitments(term()) :: [map()]
+  def commitments(json), do: rows(json, @commitment)
+
   defp rows_json(rows, fields, :all), do: Enum.map(rows, &Map.take(&1, fields))
 
   # A row is its project's before it is its login's.

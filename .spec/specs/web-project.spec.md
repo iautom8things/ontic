@@ -43,6 +43,9 @@ surface:
   - "lib/ontic_web/live/project_live/machines.ex"
   - "lib/ontic_web/live/project_live/tabs.ex"
   - "lib/ontic_web/live/project_live/linked_board.ex"
+  - "lib/ontic_web/live/project_live/linked_work.ex"
+  - "lib/ontic_web/linked_projects.ex"
+  - "lib/ontic_web/peer/project_controller.ex"
   - "lib/ontic_web/live/project_live/linked_handover.ex"
   - "lib/ontic_web/live/project_live/truth.ex"
   - "lib/ontic_web/components/project_components.ex"
@@ -193,6 +196,9 @@ decisions:
 - id: ontic.web.project.req.linked_board
   priority: must
   statement: "The Board tab of a project on a linked machine (`OnticWeb.ProjectLive.LinkedBoard`) lists the open tickets of the boards that machine has for the project, 50 at a time with Show more, each board with how many are open and closed. GET /peer/v1/projects/:slug names those boards, only the ones of domains the key serves, and `Ontic.Fleet.Tickets` reads their tickets (ontic.web.shell.req.linked_tickets) when the tab opens and again when the machine sends something new. A ticket opens its page here at /tickets/<machine>--<board>/<id>, and Search and filter opens the board on /tickets. A machine that does not answer keeps the tickets as they last were, with one sentence that says why. A project with no board there says so, and a machine that does not name the boards has no such tab."
+- id: ontic.web.project.req.linked_project_work
+  priority: must
+  statement: "Beside workers and tickets, the Work and Board tabs of a project on a linked machine have what they have on that machine (`OnticWeb.ProjectLive.LinkedWork`), drawn by the same parts. Work lists the pull requests it watches for the project from its last snapshot, and Watch PR starts a watch there that wakes the PM. It lists the open commitments with Undo, Retry and Mark done, the PM's proposals, and the watches and routines, which come from ontic.web.shell.req.linked_schedules. Each board has New ticket, Sync, and Unlink when the owner linked it by hand, and above them stand Link board and Add for a board in the project's folder. GET and POST /peer/v1/operator/projects/:slug/work (`OnticWeb.LinkedProjects`) answer and act for a project of a domain the link serves. Another project reads as one that is not here, and a board of another domain is left out with no word about it. A tap is sent once, and a second one meanwhile does nothing. A machine out of reach keeps what it said last. What a machine does not show any more leaves the page. An older Ontic there is named in one sentence and the rest of the page works. A project that is only shared (ontic.access.req.shared_project) shows and asks nothing of this."
 - id: ontic.web.project.req.linked_handover
   priority: must
   statement: "The Handover tab of a project on a linked machine (`OnticWeb.ProjectLive.LinkedHandover`) does the owner's steps there: the questions, the archive from the .jsonl files in Downloads there, approving the proposed sources, and the acceptance runs. `Ontic.Fleet.Handover` reads them when the tab opens and sends one step per click to /peer/v1/operator/projects/:slug/handover (`OnticWeb.Peer.HandoverController`), which takes the operator key, refuses a domain the link does not serve, does what the tab there does, starts the backfill when nothing is missing and answers the new state. It imports only files Downloads lists there, by name, and sends no path. The questions stay out of the request log. A step that is refused or gets no answer says why, and what was typed stays. Step 6, Acceptance, is there when that machine sends its runs (`OnticWeb.ProjectLive.Acceptance.report/1`, worded there as on its own tab, without the rehearsal): a row per harness with Run, Retry or Run again, its answers with their text and what they cite, and Wrong and Right for each, which marks only an answer of that project. An answer the harness gives no text for in 4 seconds reads as still being read. While a run asks its questions the tab reads again every 10 seconds, and that read holds no button back. Step 5, Review what it added, is there when that machine sends the digest of its backfill (`OnticWeb.ProjectLive.Handover.report/1`): its counts by state and by source, at most 8 sources named, the merges it proposes and what it left out, as on that machine's own tab but as plain text. It says the digest's card on Home has the thumbs up, or that they gave it, and before the backfill is done that the digest comes later. The backfill and its merges stay on that machine, and so do the review and the acceptance run of an older Ontic, and the tab says so. ?tab=handover opens this page also when this machine has the project too. GET /peer/v1/projects/:slug says whether the project has a handover, and without that word there is no such tab."
@@ -222,6 +228,7 @@ decisions:
     - ontic.web.project.req.threads
     - ontic.web.project.req.linked_page
     - ontic.web.project.req.linked_board
+    - ontic.web.project.req.linked_project_work
     - ontic.web.project.req.linked_handover
   given:
     - "Support triage with its PM and no project thread"

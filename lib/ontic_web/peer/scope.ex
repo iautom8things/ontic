@@ -57,7 +57,8 @@ defmodule OnticWeb.Peer.Scope do
     EventsController,
     FactsController,
     HandoverController,
-    MemoryController
+    MemoryController,
+    ProjectController
   }
 
   alias OnticWeb.Peer.{
@@ -177,6 +178,8 @@ defmodule OnticWeb.Peer.Scope do
     {TicketsController, :show} => :narrowed,
     {TicketsController, :history} => :narrowed,
     {TicketsController, :change} => :narrowed,
+    {ProjectController, :work} => :narrowed,
+    {ProjectController, :act} => :narrowed,
     {HandoverController, :show} => :narrowed,
     {HandoverController, :create} => :narrowed,
     {BackfillController, :sessions} => :narrowed,
