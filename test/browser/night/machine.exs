@@ -756,6 +756,20 @@ for {days, turns} <- [{8, ground}, {7, []}, {6, upper}, {4, attic}],
 lamps = if name == "laptop", do: "Count the lamps here", else: "Count the lamps there"
 Seed.past!(payments, lamps, 9, ground ++ upper ++ attic, root)
 
+# Long enough for a row of quick swipes that goes on while its older messages load.
+diary = if name == "laptop", do: "Read the yard diary", else: "Read the pier diary"
+
+days =
+  for n <- 1..60,
+      do:
+        {"What came in on day #{n}?",
+         for(
+           k <- 1..4,
+           do: String.duplicate("Crate #{k} of day #{n} is counted and stands in its row. ", 20)
+         )}
+
+Seed.past!(payments, diary, 9, days, root)
+
 if name == "laptop" do
   key =
     {"What makes the key stable?",

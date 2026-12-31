@@ -5326,7 +5326,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               </.empty_state>
               <%!-- Always here, so nothing beside #entries comes or goes. LiveView would then take
               #entries out and put it back, and the words they selected would be lost. --%>
-              <div id="thread-earlier">
+              <div id="thread-earlier" class="sticky bottom-1/2">
                 <.failure
                   :if={earlier_failed?(@remote)}
                   id="earlier-failure"

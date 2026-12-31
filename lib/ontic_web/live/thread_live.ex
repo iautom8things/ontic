@@ -12767,8 +12767,9 @@ defmodule OnticWeb.ThreadLive do
                 </:retry>
               </.failure>
               <%!-- Always here, so nothing beside #entries comes or goes. LiveView would then take
-              #entries out and put it back, and the words they selected would be lost. --%>
-              <div id="thread-earlier">
+              #entries out and put it back, and the words they selected would be lost. It sticks
+              in view when a swipe gets ahead of the messages that load. --%>
+              <div id="thread-earlier" class="sticky bottom-1/2">
                 <.failure :if={@earlier_failure} id="earlier-failure" failure={@earlier_failure}>
                   Could not load earlier messages.
                   <:retry>
@@ -13240,6 +13241,9 @@ defmodule OnticWeb.ThreadLive do
         // long after their last move up, so a page they do not scroll reads nothing.
         const EARLIER_PX = 4200
         const UPWARD_MS = 1000
+        // Blank room over the first row while older messages are still to come. What loads in a
+        // swipe takes its place, so a row of swipes meets no top before the page stands.
+        const ROOM_PX = 200000
         // They still scroll this long after the last scroll event, since a busy page sends them
         // late. The page stands once it has not moved for STAND_MS, which is longer than the pauses
         // between the last pixels of a flick. A finger or a click stops the page, so two frames tell.
@@ -13299,6 +13303,7 @@ defmodule OnticWeb.ThreadLive do
             this.rowSizes = new ResizeObserver(() => this.holdAbove())
             this.owed = 0
             this.finger = 0
+            this.swipedAt = 0
             this.earlierIO = typeof IntersectionObserver !== "undefined"
               ? new IntersectionObserver(entries => this.onEarlierIntersect(entries), {
                   root: s === document.scrollingElement ? null : s,
@@ -13343,8 +13348,14 @@ defmodule OnticWeb.ThreadLive do
             }
             const scroll = () => {
               if (this.owed && s.scrollTop <= 0) this.payShift()
+              this.bounds()
               const down = s.scrollTop > this.last
               const up = s.scrollTop < this.last
+              // A flick runs on long after the finger left, and it still wants the page before.
+              if ((up || down) && this.swiping()) {
+                this.swipedAt = Date.now()
+                if (up) this.upwardAt = this.swipedAt
+              }
               const size = s.scrollHeight + " " + s.clientHeight
               // At the end the browser pulls a page that got shorter in. `last` keeps the place
               // from before for changed(). The page's own moves leave `last` at the new place.
@@ -13381,10 +13392,12 @@ defmodule OnticWeb.ThreadLive do
               this.paused = null
               this.release()
               this.upwardAt = this.pushedAt = Date.now()
+              if (!this.owed && this.blank(this.lead) !== this.above()) this.awaitStand()
               this.readEarlier()
             }
             const wheel = e => {
               if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX) || this.aside(e.target)) return
+              this.swipedAt = Date.now()
               if (e.deltaY < 0) upward()
               else this.downward()
             }
@@ -13399,6 +13412,7 @@ defmodule OnticWeb.ThreadLive do
               const dy = t.clientY - from.y
               if (Math.abs(dy) <= 4 || Math.abs(dy) <= Math.abs(t.clientX - from.x)) return
               this.touch = {x: t.clientX, y: t.clientY}
+              this.swipedAt = Date.now()
               if (dy > 0) upward()
               else this.downward()
             }
@@ -13526,7 +13540,7 @@ defmodule OnticWeb.ThreadLive do
           // Rows that leave at the top pull the end up. The page can be as tall as before again
           // once the browser tells of it, and that is no scroll of the reader's.
           pulledIn() {
-            const from = this.preUpdate?.scrollTop
+            const from = this.preUpdate?.at
             if (this.follows() && from === this.last && this.scroller.scrollTop < from) this.last = this.scroller.scrollTop
           },
           // At the end of a thread a patch keeps the end in view. On Home
@@ -13563,7 +13577,8 @@ defmodule OnticWeb.ThreadLive do
               colWidth: this.col?.offsetWidth || 0,
               anchor: this.follows() && this.place !== "/" ? null : this.visibleAnchor(),
               edge: this.edge(),
-              scrollTop: this.scroller.scrollTop + this.owed,
+              at: this.scroller.scrollTop,
+              scrollTop: Math.max(0, this.scroller.scrollTop + this.owed - this.blank(this.lead)),
               centered: this.el.dataset.centered === "true"
             }
           },
@@ -13709,15 +13724,45 @@ defmodule OnticWeb.ThreadLive do
           // then blank space over the first row or under the last one makes up the rest.
           move(delta) {
             const s = this.scroller, blank = this.blank(this.lead)
-            const to = s.scrollTop - blank + delta, lead = this.place === "/" ? 0 : Math.max(0, -to)
+            const to = s.scrollTop - blank + delta, lead = this.place === "/" ? 0 : Math.max(this.above(), -to)
             if (this.lead && lead !== blank) this.lead.style.height = lead + "px"
             this.room(to + lead)
             if (Math.abs(to + lead - s.scrollTop) > 0.5) s.scrollTop = to + lead
             this.last = s.scrollTop
           },
-          // Their own way to the end needs no blank space.
+          // Their own way to the end needs no blank space but the room for older messages.
           close() {
-            for (const space of [this.spacer, this.lead]) if (space) space.style.height = "0px"
+            if (this.spacer) this.spacer.style.height = "0px"
+            this.makeRoom()
+          },
+          // The room over the first row: none at the start of the thread, where nothing scrolls, or
+          // in a picture of the whole page (assets/js/page_snap.js).
+          above() {
+            const s = this.scroller
+            return this.place !== "/" && document.documentElement.dataset.snapping !== "full" && this.el.querySelector("#show-earlier, #retry-earlier") &&
+              s.scrollHeight - this.blank(this.lead) > s.clientHeight ? ROOM_PX : 0
+          },
+          makeRoom() {
+            const s = this.scroller, room = this.above(), more = room - this.blank(this.lead)
+            if (!this.lead || !more) return
+            const top = s.scrollTop
+            this.lead.style.height = room + "px"
+            s.scrollTop = top + more
+            this.last = s.scrollTop
+          },
+          // Wheel or finger still move the page.
+          swiping() {
+            return this.finger > Date.now() || Date.now() - this.swipedAt < MOVING_MS
+          },
+          // They can get ahead of the messages that load, into the room. A swipe runs on there and
+          // once it stands the first row comes to them. Any other way there ends at that row, and so
+          // does a swipe at the start of the thread.
+          bounds(stands = false) {
+            const blank = this.blank(this.lead), over = blank - this.scroller.scrollTop - this.owed
+            if (blank < ROOM_PX || over <= 0) return
+            if (this.above() && over < this.readingHeight()) return
+            if (this.above() && !stands && this.swiping()) return this.awaitStand()
+            this.payShift(over)
           },
           // A page that got shorter keeps blank space under its last row, so the browser does not
           // pull the text down. What comes in uses it up.
@@ -13752,17 +13797,20 @@ defmodule OnticWeb.ThreadLive do
             clearTimeout(this.standTimer)
             // The frame after the timer has the newest place, also when the browser was busy.
             this.standTimer = setTimeout(() => requestAnimationFrame(() => {
-              if (!this.owed || this.gone) return
-              if (s.scrollTop === top && this.finger < Date.now()) this.payShift()
-              else this.awaitStand()
+              if (this.gone) return
+              if (s.scrollTop !== top || this.finger > Date.now()) return this.awaitStand()
+              this.payShift()
+              if (this.blank(this.lead) !== this.above()) this.move(0)
+              this.bounds(true)
             }), ms)
           },
-          payShift() {
+          // `over` is how far into the room they are when the first row comes to them.
+          payShift(over = 0) {
             clearTimeout(this.standTimer)
-            if (!this.owed) return
-            const px = this.owed
+            if (!this.owed && !over) return
+            const px = this.owed + over
+            if (this.owed) this.js().removeAttribute(this.col, "style")
             this.owed = 0
-            this.js().removeAttribute(this.col, "style")
             this.move(px)
           },
           markEarlierBusy(btn) {
@@ -13941,6 +13989,7 @@ defmodule OnticWeb.ThreadLive do
               const now = this.readAhead && this.preUpdate?.anchor
               this.readAhead = false
               this.restore(now || this.earlierAnchor || this.preUpdate?.anchor)
+              this.bounds()
               this.earlierAnchor = null
               this.earlier = revision
               this.drawPill()
@@ -14167,7 +14216,7 @@ defmodule OnticWeb.ThreadLive do
             this.payShift()
             const s = this.scroller, row = this.savedRow(saved)
             if (row) s.scrollTop += (row.getBoundingClientRect().top - this.edge()) - (saved.offsetTop || 0)
-            else s.scrollTop = Math.min(saved.scrollTop || 0, Math.max(0, s.scrollHeight - s.clientHeight))
+            else s.scrollTop = Math.min((saved.scrollTop || 0) + this.blank(this.lead), Math.max(0, s.scrollHeight - s.clientHeight))
             this.last = s.scrollTop
             this.colAnchor = this.visibleAnchor()
           },
@@ -14207,9 +14256,9 @@ defmodule OnticWeb.ThreadLive do
           },
           landTop() {
             this.payShift()
+            this.makeRoom()
             const s = this.scroller
-            s.scrollTop = 0
-            this.last = 0
+            s.scrollTop = this.last = this.blank(this.lead)
             this.drawPill(true)
           },
           later(fun) {
@@ -14530,7 +14579,8 @@ defmodule OnticWeb.ThreadLive do
               this.maxTimer = setTimeout(() => this.settle(), 1500)
               s.scrollTo({top: end, behavior: "smooth"})
             } else {
-              s.scrollTop = end
+              this.makeRoom()
+              s.scrollTop = this.end()
               this.last = s.scrollTop
             }
           },
