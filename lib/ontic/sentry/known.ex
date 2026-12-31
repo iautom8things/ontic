@@ -50,6 +50,22 @@ defmodule Ontic.Sentry.Known do
           %{exception_type: String.t() | nil, file: String.t() | nil}
   def names(root, type, file), do: %{exception_type: type(root, type), file: file(root, file)}
 
+  @doc """
+  The `version` of a release without the `name@` that Sentry puts before it, when the repo at `root`
+  has a tag of that name, also with a v. Else nil: a version without a tag proves nothing.
+  """
+  @spec release(Path.t(), String.t()) :: String.t() | nil
+  def release(root, version) do
+    version = version |> String.split("@") |> List.last()
+
+    if version =~ ~r/\A[A-Za-z0-9][A-Za-z0-9._+-]{0,99}\z/ and
+         Enum.any?([version, "v" <> version], &tag?(root, &1)),
+       do: version
+  end
+
+  defp tag?(root, tag),
+    do: match?({:ok, _}, git(root, ["show-ref", "--verify", "--quiet", "refs/tags/" <> tag]))
+
   defp type(_root, type) when type in @common, do: type
 
   defp type(root, type) when is_binary(type) do

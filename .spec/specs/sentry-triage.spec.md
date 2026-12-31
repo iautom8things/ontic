@@ -15,6 +15,13 @@ surface:
   - lib/ontic/sentry/state.ex
   - lib/ontic/sentry/observe.ex
   - lib/ontic/sentry/known.ex
+  - lib/ontic/sentry/facts.ex
+  - lib/ontic/sentry/days.ex
+  - lib/ontic/sentry/effects.ex
+  - lib/ontic/sentry/clock.ex
+  - lib/ontic/sentry/ask.ex
+  - lib/ontic/jobs/sentry_names.ex
+  - lib/ontic/jobs/sentry_clock.ex
   - lib/ontic/sentry/claim.ex
   - lib/ontic/sentry/setup.ex
 decisions:
@@ -28,13 +35,28 @@ decisions:
   statement: "A link (`sentry_project_links`) ties one Sentry project in one environment to a project of Ontic. A Sentry project has at most one link that has not ended. An issue has one row for each link (`sentry_incidents`), with a number that counts up in the link and never a second one, however often it comes back. A question to the PM is a row too (`sentry_asks`). A ticket belongs to one row at most. The rows are kept for good, also when the link ends. The title of an issue is in none of them."
 - id: ontic.sentry.states
   priority: must
-  statement: "`Ontic.Sentry.State` is pure: a row, an input with its time and the link's settings give changes and what to do, or nothing. A row begins as new, or as came back when Sentry says so. It opens when its issue is new since the baseline or came back, and has 3 events or 2 users, or is fatal. Then it is asked, being fixed, deployed and watched, and it closes after 24 quiet hours that were watched without a break, or as noise or by hand. What comes back after its close begins a new episode, and the old one stays in its history. Each change leaves a line in the row's log, of which the newest 100 stay."
+  statement: "`Ontic.Sentry.State` is pure: a row, an input with its time and the link's settings give changes and what to do, or nothing. A row begins as new, or as came back when Sentry says so. It opens when its issue is new since the baseline or came back, and has 3 events or 2 users, or is fatal. Then it is asked, being fixed, deployed and watched, and it closes after 24 quiet hours that were watched without a break, or as noise or by hand. What comes back after its close begins a new episode, and the old one stays in its history. Each change leaves a line in the row's log, of which the newest 100 stay. A deadline that passed while the machine slept gets an hour, and no pause or quiet time moves. When the shadow ends, what it wrote is taken back out of every row. An open question of it begins as new when its issue had an event in the last 24 hours, and is closed as shadow when not. No ticket of the shadow stays wished for."
 - id: ontic.sentry.observe
   priority: must
   statement: "`Observe.take/4` saves the states of a page in the transaction that notes them as taken, so none is lost and none counts twice. One that is not whole, such as an issue without its times or with a count that is no number, is left out and logged, and the rest of the page counts. The first state of a watch is its baseline: what was there opens no row, and nothing later moves it, also when the machine slept meanwhile. A project without an issue has an empty baseline, and its first issue is new. A time that nobody read is noted as a gap, and quiet time counts from anew. Every write goes through `Ontic.Sentry.write/3` under the link's lock. It changes nothing unless this machine is the link's Home under the number the caller has, and the link is neither paused nor ended. So an old copy of the database on another machine writes nothing."
 - id: ontic.sentry.known
   priority: must
-  statement: "A type or file that Sentry names can be made up by whoever sends the error. `Known.names/3` lets a type through only when the default branch of the project's repo has it as a whole word or it is on a short list of the languages' own, and a file only when exactly one file of the repo ends in the same two or more parts. It answers the repo's own path. Everything else is left out."
+  statement: "A type or file that Sentry names can be made up by whoever sends the error. `Known.names/3` lets a type through only when the default branch of the project's repo has it as a whole word or it is on a short list of the languages' own, and a file only when exactly one file of the repo ends in the same two or more parts. It answers the repo's own path. Everything else is left out. `Ontic.Jobs.SentryNames` looks after the row is saved, since git may take a while, and writes nothing on a later episode. Without the repo on this machine the names stay out. A release is named only when the repo has its tag. No error or log line repeats a name that was not found."
+- id: ontic.sentry.facts
+  priority: must
+  statement: "`Facts.get/2` looks up what Ontic knows around the incidents of a link: the 30 open and 30 newest merged pull requests in one request to GitHub, the tickets that carry the marker line of an issue in one list of the board, the workers here and those that a linked machine shows of the same board, and the newest release that ran. So many incidents cost as much as one. It takes 20 seconds at most and is kept for five minutes. A lookup that fails is named and never reads as nothing found. Titles and branches of pull requests are searched for short ids and not kept."
+- id: ontic.sentry.effects
+  priority: must
+  statement: "What a change of an incident brings along is written in the transaction of the change. A ticket that several incidents share is wished closed only when all of them are, and open again when one comes back. An incident that closes without a ticket wants none. In shadow the row only says what its ticket would be."
+- id: ontic.sentry.clock
+  priority: must
+  statement: "Each link has at most one waiting job, at the next time something is due, and none when nothing is. The sweep makes a lost one again. It asks Sentry nothing. One question holds at most 12 incidents, fatal ones first, then by users and events. Urgent ones go out at most every 10 minutes and others by the link's setting, 30 minutes at first, and neither waits for the other. An incident with a live worker is not asked about. No answer brings one reminder, and then a ticket. When a time passed more than 30 minutes ago the machine slept, and each deadline gets an hour. In shadow the same rows are written, each question void from the start, and nothing is sent. In the first 24 hours after the shadow at most 5 questions that are not urgent go out."
+- id: ontic.sentry.question
+  priority: must
+  statement: "`Ask.text/2` writes the question from its saved row alone: each incident with its number, short id, type and file when they are known, counts, address and what Ontic found for it, then the answers there are. A title is nowhere, a pull request goes by its number, and an address that is not an issue on the host of the login is left out. A lookup that failed is a line, and then nothing is told as not found."
+- id: ontic.sentry.days
+  priority: must
+  statement: "A link counts its states, questions, reminders, tickets and issues below the floor for each day in UTC, and a login the requests of its regular reads and the pauses Sentry asked for. An issue below the floor counts once a day. Thirty days are kept, as numbers without a title or a short id. `Sentry.tally/2` says in one sentence what the last three days came to a day."
 - id: ontic.sentry.claim
   priority: must
   statement: "Each Sentry organization has one claims board, a work board with a Git remote, with one ticket for each Sentry project. Its comments name the machine and the number of each ownership, and lines are only added. `Claim.take/4` syncs, reads who holds it, adds its line, syncs and reads again. When another line is there now it takes its own back. So two machines at the same moment are at most one owner, whatever login, project or board each has. A board without a remote or that does not answer gives no claim. Closing the ticket by hand frees nothing. A stop writes how many rows there are and their digest, and frees the place for the same machine with the same rows alone. Another machine, or an old copy of the rows, is refused. A claim of this machine with a number above that of its link is left from a setup that was cut off. The next setup here gives it back and goes on, and no other machine can."
@@ -53,6 +75,11 @@ decisions:
     - ontic.sentry.states
     - ontic.sentry.observe
     - ontic.sentry.known
+    - ontic.sentry.facts
+    - ontic.sentry.effects
+    - ontic.sentry.clock
+    - ontic.sentry.question
+    - ontic.sentry.days
     - ontic.sentry.claim
     - ontic.sentry.setup
     - ontic.sentry.subscribed

@@ -468,6 +468,17 @@ defmodule Ontic.Events.SentryStatesTest do
       end
     end
 
+    @tag spec: "ontic.sentry.days"
+    test "the login counts what it asked Sentry on the day", ctx do
+      ask([place()])
+      # The check of a new wish comes once and is not one of them.
+      reads()
+      read(ctx.source, [issue(1, @at)])
+      asked = length(reads())
+      assert asked > 0
+      assert [%{"requests" => ^asked, "pauses" => 0}] = Map.values(Repo.reload!(ctx.source).days)
+    end
+
     @tag spec: "ontic.events.sentry_states"
     test "what came in the hours after an empty read is told, however old", ctx do
       ask([place()])

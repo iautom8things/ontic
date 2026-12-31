@@ -151,6 +151,62 @@ defmodule Ontic.PrWatcher.GitHub do
     end
   end
 
+  @typedoc "A pull request with the files it touches, at most 50. `merge` is its commit once merged."
+  @type pull :: %{
+          number: pos_integer(),
+          state: :open | :merged,
+          title: String.t(),
+          branch: String.t(),
+          files: [String.t()],
+          merge: String.t() | nil,
+          merged_at: String.t() | nil
+        }
+
+  @pull "number title headRefName mergedAt mergeCommit { oid } files(first: 50) { nodes { path } }"
+
+  @doc """
+  The 30 newest open pull requests of `slug` and the 30 merged last, read with `token` in one
+  request. Whoever can open one chooses its title and its branch, so they are data.
+  """
+  @spec pulls(String.t(), String.t()) ::
+          {:ok, [pull()]} | {:error, :sso | :unauthorized | {:transient, term()}}
+  def pulls(slug, token) do
+    [owner, name] = String.split(slug, "/", parts: 2)
+    newest = "first: 30, orderBy: {field: UPDATED_AT, direction: DESC}"
+
+    query = """
+    query Pulls($owner: String!, $name: String!) {
+      repository(owner: $owner, name: $name) {
+        open: pullRequests(states: OPEN, #{newest}) { nodes { #{@pull} } }
+        merged: pullRequests(states: MERGED, #{newest}) { nodes { #{@pull} } }
+      }
+    }
+    """
+
+    with {:ok, body} <- post(query, %{owner: owner, name: name}, token) do
+      case get_in(body, ["data", "repository"]) do
+        %{"open" => %{"nodes" => open}, "merged" => %{"nodes" => merged}}
+        when is_list(open) and is_list(merged) ->
+          {:ok, for(p <- open, do: pull(p, :open)) ++ for(p <- merged, do: pull(p, :merged))}
+
+        _none ->
+          {:error, {:transient, {:graphql, error_types(body["errors"] || [])}}}
+      end
+    end
+  end
+
+  defp pull(node, state) do
+    %{
+      number: node["number"],
+      state: state,
+      title: node["title"] || "",
+      branch: node["headRefName"] || "",
+      files: for(%{"path" => path} <- get_in(node, ["files", "nodes"]) || [], do: path),
+      merge: get_in(node, ["mergeCommit", "oid"]),
+      merged_at: node["mergedAt"]
+    }
+  end
+
   @doc "Whether GitHub calls the repo `slug` private, read with `token`."
   @spec private?(String.t(), String.t()) ::
           {:ok, boolean()} | {:error, :sso | :unauthorized | {:transient, term()}}

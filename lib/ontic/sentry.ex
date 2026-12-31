@@ -10,8 +10,9 @@ defmodule Ontic.Sentry do
   import Ecto.Query
 
   alias Ontic.{Instances, Repo}
-  alias Ontic.Events.Subscription
-  alias Ontic.Sentry.{Incident, Link, State}
+  alias Ontic.Events.{Source, Subscription}
+  alias Ontic.Jobs.SentryClock
+  alias Ontic.Sentry.{Days, Effects, Incident, Link, State}
 
   @doc """
   Runs `fun` with the link in one transaction, under the link's lock, when this machine is its Home
@@ -82,6 +83,47 @@ defmodule Ontic.Sentry do
   def settings(link) do
     Map.new(State.defaults(), fn {key, default} ->
       {key, Map.get(link.settings, to_string(key), default)}
+    end)
+  end
+
+  @doc "Changes the counts of the link's days by `fun`, inside `write/3`."
+  @spec count!(Link.t(), (Days.t() -> Days.t())) :: :ok
+  def count!(%Link{id: id}, fun) do
+    same = from l in Link, where: l.id == ^id
+    days = Repo.one!(from l in same, select: l.days)
+    {1, _} = Repo.update_all(same, set: [days: fun.(days)])
+    :ok
+  end
+
+  @doc "What the watch did a day in its last three days, in one sentence."
+  @spec tally(Link.t(), DateTime.t()) :: String.t()
+  def tally(link, at \\ DateTime.utc_now()) do
+    Days.words(link.days, Repo.get!(Source, link.source_id), link.inserted_at, at)
+  end
+
+  @doc """
+  Ends the shadow of a watch: from `at` on its questions count. What it only wrote down before did
+  not happen. An incident with an event in the last day begins as new, with its real history, and
+  an older one is closed.
+  """
+  @spec activate(String.t(), pos_integer(), DateTime.t()) ::
+          {:ok, :active | :not_in_shadow} | {:error, :not_home}
+  def activate(link_id, home_gen, at \\ DateTime.utc_now()) do
+    write(link_id, home_gen, fn
+      %Link{status: :shadow} = link ->
+        begun = %{status: :active, active_at: at, next_ask_at: at, urgent_ask_at: at}
+        link = Repo.update!(Ecto.Changeset.change(link, begun))
+
+        rows = Repo.all(from i in Incident, where: i.link_id == ^link.id)
+
+        for row <- rows,
+            do: Effects.put!(link, row.id, move!(link, row, {:activated, %{at: at}}), at)
+
+        SentryClock.set!(link)
+        :active
+
+      _link ->
+        :not_in_shadow
     end)
   end
 

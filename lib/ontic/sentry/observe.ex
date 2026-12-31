@@ -10,10 +10,13 @@ defmodule Ontic.Sentry.Observe do
 
   alias Ontic.{Repo, Sentry}
   alias Ontic.Events.Sentry.Places
-  alias Ontic.Sentry.{Incident, Link, Place, State}
+  alias Ontic.Jobs.{SentryClock, SentryNames}
+  alias Ontic.Sentry.{Days, Effects, Incident, Link, Place, State}
 
   # What both databases and JSON keep exactly.
   @most 9_007_199_254_740_991
+  # How things stand comes every ten minutes, so this long without it somebody slept.
+  @away_minutes 30
 
   @doc """
   Saves what `states` change for the link, as of `at`, and answers for each incident what is to do
@@ -38,8 +41,36 @@ defmodule Ontic.Sentry.Observe do
           {link, todo ++ more}
         end)
 
-      Repo.update!(Ecto.Changeset.change(link, taken(link, place)))
+      link = Repo.update!(Ecto.Changeset.change(link, taken(link, place)))
+      count!(link, place, taken, at)
+      for {id, effects} <- todo, do: Effects.put!(link, id, effects, at)
+      SentryClock.set!(link)
       for {id, [_ | _] = effects} <- todo, do: {id, effects}
+    end)
+  end
+
+  defp count!(_link, _place, [], _at), do: :ok
+
+  defp count!(link, place, taken, at) do
+    issues = for %{"kind" => "issue.state", "facts" => facts} <- taken, do: facts
+    ids = for facts <- issues, do: facts["id"]
+
+    known =
+      Repo.all(
+        from i in Incident,
+          where: i.link_id == ^link.id and i.sentry_issue_id in ^ids,
+          select: i.sentry_issue_id
+      )
+
+    settings = Sentry.settings(link)
+
+    small =
+      for facts <- issues,
+          facts["id"] not in known and State.small?(place, facts, settings),
+          do: facts["id"]
+
+    Sentry.count!(link, fn days ->
+      days |> Days.add(at, %{"states" => length(taken)}) |> Days.small(at, small, known)
     end)
   end
 
@@ -98,6 +129,8 @@ defmodule Ontic.Sentry.Observe do
     before = link.last_state_at
     gap? = before != nil and since != nil and DateTime.after?(since, before)
     gap = if gap?, do: %{gap_since: before}, else: %{}
+    away? = before != nil and DateTime.diff(at, before, :minute) > @away_minutes
+    gap = if away?, do: Map.put(gap, :away_since, link.away_since || before), else: gap
 
     link =
       Repo.update!(
@@ -127,6 +160,7 @@ defmodule Ontic.Sentry.Observe do
         {fields, effects} = State.open(place, facts, at, settings)
         n = link.last_n + 1
         row = Repo.insert!(struct!(%Incident{link_id: link.id, n: n}, fields))
+        SentryNames.look!(link, row, facts)
         {Repo.update!(Ecto.Changeset.change(link, last_n: n)), [{row.id, effects}]}
 
       true ->

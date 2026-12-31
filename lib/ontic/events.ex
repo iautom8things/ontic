@@ -1482,15 +1482,33 @@ defmodule Ontic.Events do
   end
 
   defp one_page(provider, account, wanted, source, _wishing),
-    do: provider.read(account, wanted, source.cursor)
+    do: counted(source, account, &provider.read(&1, wanted, source.cursor))
+
+  # How often Sentry was asked decides what a watch may cost (ontic.sentry.days).
+  defp counted(%{provider: "sentry"} = source, account, fun) do
+    {answer, {requests, pauses}} = Ontic.Events.Mcpd.counted(account, fun)
+
+    if requests > 0 do
+      same = from s in Source, where: s.id == ^source.id
+      days = Repo.one(from s in same, select: s.days) || %{}
+      counts = %{"requests" => requests, "pauses" => pauses}
+      Repo.update_all(same, set: [days: Sentry.Days.add(days, DateTime.utc_now(), counts)])
+    end
+
+    answer
+  end
+
+  defp counted(_source, account, fun), do: fun.(account)
 
   @doc "A page of the login of `source` here, for the machine that keeps it (`Ontic.Events.Home`)."
   @spec ask_page(Source.t(), Ontic.Events.Provider.account(), [Filter.t()], map()) ::
           {:ok, Ontic.Events.Provider.page()}
           | {:error | :sign_in, String.t()}
           | {:wait, pos_integer(), String.t()}
-  def ask_page(source, account, wanted, cursor),
-    do: Map.fetch!(providers(), source.provider).read(account, wanted, cursor)
+  def ask_page(source, account, wanted, cursor) do
+    provider = Map.fetch!(providers(), source.provider)
+    counted(source, account, &provider.read(&1, wanted, cursor))
+  end
 
   @doc "`cursor` without what only the login that got it can go on from."
   @spec restart(Source.t(), map()) :: map()
