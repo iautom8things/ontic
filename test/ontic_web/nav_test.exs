@@ -55,7 +55,7 @@ defmodule OnticWeb.NavTest do
   defp via_selector(via) do
     case String.split(via, ":", parts: 2) do
       [id] -> "#" <> id
-      [prefix, _param] -> "a[id^='#{prefix}']"
+      [prefix, _param] -> "a[id^='#{prefix}'], button[id^='#{prefix}']"
     end
   end
 
@@ -126,13 +126,30 @@ defmodule OnticWeb.NavTest do
       })
 
     # An experiment gives /evals its #experiment- link, and its pair the page's own.
-    pages = %{"/evals/:id" => "/evals/#{experiment!().id}"}
+    # The linked machine answers with the same one.
+    id = experiment!().id
+
+    pages = %{
+      "/evals/:id" => "/evals/#{id}",
+      "/instances/:instance/evals" => "/instances/annex/evals",
+      "/instances/:instance/evals/:id" => "/instances/annex/evals/#{id}"
+    }
 
     # A peer's snapshot gives the rail its #peer-project- link, /threads its
     # live agent's #peer-thread- link and /workers its worker's
     # #peer-session-row- link.
     Ontic.FleetStub.use_stub!()
-    Ontic.FleetStub.peer!("annex", %{status: :online, snapshot: Ontic.FleetStub.snapshot()})
+    snapshot = Map.put(Ontic.FleetStub.snapshot(), "capabilities", %{"experiments" => true})
+
+    Ontic.FleetStub.online!("annex", snapshot, fn
+      %{request_path: "/peer/v1/operator/experiments"} = conn ->
+        params = Plug.Conn.fetch_query_params(conn).query_params
+        {:ok, page} = OnticWeb.LinkedEvals.answer(params, [:work, :personal])
+        Req.Test.json(conn, page)
+
+      conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+    end)
 
     Store.put_for_test(%{path: "/nav-test", domain: :personal}, [
       %{"id" => "nav-123.1", "title" => "Route coverage ticket", "status" => "open"}
@@ -167,6 +184,9 @@ defmodule OnticWeb.NavTest do
                "/evals/sweeps/:agent",
                "/instances",
                "/instances/:instance/chat/:slug",
+               "/instances/:instance/evals",
+               "/instances/:instance/evals/:id",
+               "/instances/:instance/evals/:id/:task/:n",
                "/instances/:instance/projects/:slug",
                "/instances/:instance/sessions/:id",
                "/look",

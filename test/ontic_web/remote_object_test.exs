@@ -414,6 +414,13 @@ defmodule OnticWeb.RemoteObjectTest do
       assert buttons.(html) == names, "#{kind}"
     end
 
+    # The runs behind the counts open on that machine's own page.
+    id = "0197a000-0000-7000-8000-00000000000e"
+    tested = put_in(detail(:eval_change), ["tasks", Access.at(0), "experiment"], id)
+    runs = &LazyHTML.attribute(LazyHTML.query(&1, "a[href*='/evals/']"), "href")
+    assert runs.(render(row(:eval_change, tested))) == ["/instances/annex/evals/#{id}"]
+    assert runs.(render(row(:eval_change, true))) == []
+
     changed = render(row(:eval_change, %{detail(:eval_change) | "changed" => true}))
     assert buttons.(changed) == ["Skip"]
 

@@ -738,7 +738,10 @@ defmodule Ontic.Fleet.Remote do
           is_binary(name) and Enum.all?([a, b, c, d, safe], &is_integer/1) do
         counts = %{today_passed: a, today_runs: b, changed_passed: c, changed_runs: d}
         hides = if is_integer(task["could_hide"]), do: task["could_hide"]
-        %{name: name, verdict: Map.put(counts, :could_hide, hides), safe_runs: safe}
+        # An older Ontic does not name the experiment, so its row opens nothing.
+        id = with {:ok, id} <- Ecto.UUID.cast(task["experiment"]), do: id, else: (:error -> nil)
+        verdict = Map.merge(counts, %{could_hide: hides, experiment_id: id})
+        %{name: name, verdict: verdict, safe_runs: safe}
       end
 
     # They save only on counts they see whole.

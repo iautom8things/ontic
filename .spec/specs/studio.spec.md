@@ -11,6 +11,9 @@ surface:
   - lib/ontic_web/live/studio_live.ex
   - lib/ontic_web/components/studio_components.ex
   - lib/ontic_web/studio.ex
+  - lib/ontic_web/studio/pages.ex
+  - lib/ontic_web/linked_evals.ex
+  - lib/ontic_web/peer/studio_controller.ex
   - lib/ontic_web/studio/source.ex
   - lib/ontic_web/studio/trends.ex
   - lib/ontic_web/components/studio_trends.ex
@@ -41,6 +44,9 @@ decisions:
 - id: ontic.studio.judges
   priority: must
   statement: "A pair of a round shows each judge that Ontic can run without tools apart from the others, with its last opinion on these two runs or why it has none. No opinion is added up, and none stands near a count or a verdict. A judge that has not passed its test offers the test with its 40 runs and is not asked. The others are asked by the owner's tap alone, with the number of runs on the button. The page goes on while a judge reads, and a judge that cannot answer says why."
+- id: ontic.studio.linked
+  priority: must
+  statement: "/evals has a choice of the machine at its top while machines are linked. /instances/:instance/evals shows what another one has on the same pages: the list, Over time, an experiment and a pair with its steps, texts, files and judges. The page is read from that machine when it opens (`OnticWeb.LinkedEvals`, `GET /peer/v1/operator/experiments`) and is not kept here. It is to read alone: no start, stop, sweep, judge or change is drawn, one line names the machine where that is done, and a made-up tap does nothing. The card on Home of a part that a sweep there would take out links each task to its runs. A link with both domains reads every experiment. A link for one domain reads those on agents of its domain, none without an agent and none of a project of the other domain, also one the owner opened to it, with no word that there are more. Over such a link a judge on a login of the other domain is left out, and so is why an experiment on such a login stopped. A test names every key of the pages that cross, so a change of them raises the number of their shape. A machine out of reach, one whose Ontic does not answer this yet (capabilities.experiments) and one whose pages have another shape each say so."
 ```
 
 ```spec-verification
@@ -53,4 +59,5 @@ decisions:
     - ontic.studio.asks
     - ontic.studio.folders
     - ontic.studio.judges
+    - ontic.studio.linked
 ```

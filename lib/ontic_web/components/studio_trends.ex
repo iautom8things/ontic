@@ -18,6 +18,7 @@ defmodule OnticWeb.StudioTrends do
 
   attr :id, :string, required: true
   attr :trend, :map, required: true, doc: "`t:OnticWeb.Studio.Trends.trend/0`"
+  attr :base, :string, default: "/evals", doc: "the address its experiments stand under"
 
   def trend(assigns) do
     all = points(assigns.trend.points)
@@ -89,7 +90,7 @@ defmodule OnticWeb.StudioTrends do
             </svg>
             <ol class="absolute inset-0 grid" style={@columns}>
               <li :for={point <- @points} class="relative rounded-sm hover:bg-hover">
-                <.point point={point} left?={point.x < 50} />
+                <.point point={point} left?={point.x < 50} base={@base} />
               </li>
             </ol>
           </div>
@@ -130,13 +131,14 @@ defmodule OnticWeb.StudioTrends do
         <summary class="cursor-pointer text-ink-2 hover:text-ink">
           Show as a table{if @earlier > 0, do: ", with #{@earlier} earlier"}
         </summary>
-        <.numbers points={@all} />
+        <.numbers points={@all} base={@base} />
       </details>
     </section>
     """
   end
 
   attr :point, :map, required: true
+  attr :base, :string, required: true
 
   attr :left?, :boolean,
     required: true,
@@ -146,7 +148,7 @@ defmodule OnticWeb.StudioTrends do
   defp point(assigns) do
     ~H"""
     <.link
-      navigate={~p"/evals/#{@point.id}"}
+      navigate={"#{@base}/#{@point.id}"}
       aria-label={"#{@point.day}, #{said(@point)}, #{@point.model}, version #{@point.version}"}
       class="group absolute inset-0 rounded-sm"
     >
@@ -210,6 +212,7 @@ defmodule OnticWeb.StudioTrends do
   end
 
   attr :points, :list, required: true
+  attr :base, :string, required: true
 
   defp numbers(assigns) do
     # A task that never changed needs no column.
@@ -237,7 +240,7 @@ defmodule OnticWeb.StudioTrends do
         <tbody>
           <tr :for={point <- Enum.reverse(@points)} class="border-b border-line align-top text-ink-2">
             <td class="py-1.5 pr-3 whitespace-nowrap">
-              <.link navigate={~p"/evals/#{point.id}"} class="font-semibold text-ink underline">
+              <.link navigate={"#{@base}/#{point.id}"} class="font-semibold text-ink underline">
                 {point.day}
               </.link>
             </td>

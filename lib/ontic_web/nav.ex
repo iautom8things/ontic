@@ -422,6 +422,22 @@ defmodule OnticWeb.Nav do
       from: "/workers",
       via: "peer-session-row-:key"
     },
+    # The experiments of another machine, to read (ontic.studio.linked).
+    "/instances/:instance/evals" => %{
+      place: :evals,
+      from: "/evals",
+      via: "studio-machine-:instance"
+    },
+    "/instances/:instance/evals/:id" => %{
+      place: :evals,
+      from: "/instances/:instance/evals",
+      via: "experiment-:id"
+    },
+    "/instances/:instance/evals/:id/:task/:n" => %{
+      place: :evals,
+      from: "/instances/:instance/evals/:id",
+      via: "matrix-first-:n"
+    },
     "/settings/services" => %{place: :settings, via: "settings-nav-services"},
     "/schedules/commands/:id" => %{place: :schedules, via: "command-open-:id"},
     "/tickets/new" => %{place: :tickets, via: "new-ticket"},

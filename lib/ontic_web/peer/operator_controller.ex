@@ -2356,6 +2356,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
           %{
             "name" => task.name,
+            "experiment" => v.experiment_id,
             "counts" => counts,
             "safe" => task.safe_runs,
             "could_hide" => hides

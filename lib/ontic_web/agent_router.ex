@@ -283,6 +283,14 @@ defmodule OnticWeb.AgentRouter do
     post "/", MemoryController, :act, log: false
   end
 
+  # The experiments here, to read on another machine (ontic.studio.linked). They hold what
+  # agents did, so they stay out of the request log.
+  scope "/peer/v1/operator/experiments", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", StudioController, :show, log: false
+  end
+
   # What sessions here spent, for the owner's Usage page on another machine
   # (ontic.web.shell.req.linked_usage).
   scope "/peer/v1/operator/usage", OnticWeb.Peer do
