@@ -105,6 +105,7 @@ defmodule Ontic.PhoneProbes do
       "seed-answered-there" => &seed_wave52/0,
       "seed-worktrees-there" => &seed_wave51/0,
       "seed-import-there" => &seed_wave53/0,
+      "seed-backfill-there" => &seed_wave54/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -2106,6 +2107,92 @@ defmodule Ontic.PhoneProbes do
     changed("sparebox")
   end
 
+  defp seed_wave54 do
+    seed_wave44()
+    Store.update("sparebox", &put_in(&1, [:snapshot, "capabilities", "project_backfill"], true))
+    changed("sparebox")
+  end
+
+  # The backfill of Cedar there is done, with one part that failed and pairs to merge.
+  defp cedar_backfill(said \\ nil) do
+    at = &DateTime.add(DateTime.utc_now(), &1, :minute)
+
+    source = fn name, chunks, failed ->
+      %{
+        "source" => name,
+        "chunks" => chunks,
+        "done" => chunks - failed,
+        "failed" => failed,
+        "candidates" => 14 * chunks,
+        "facts" => 11 * chunks
+      }
+    end
+
+    pairs = [
+      {"node", "ana", "Ana Ruiz", "A. Ruiz", "Same kind, 93% alike"},
+      {"fact", "gate", "The gate opens at 7", "The gate opens at seven", "note, 91% alike"}
+    ]
+
+    %{
+      "now" => DateTime.utc_now(),
+      "handover" => false,
+      "from" => nil,
+      "login" => "Claude work",
+      "run" => %{
+        "id" => "run-1",
+        "status" => "done",
+        "updated_at" => at.(-50),
+        "started_at" => at.(-90),
+        "finished_at" => at.(-50),
+        "sources" => [
+          source.("archive", 12, 0),
+          source.("slack", 2, 0),
+          source.("artifacts", 1, 1)
+        ],
+        "failed" => [
+          %{
+            "chunk" => "part-1",
+            "source" => "artifacts",
+            "n" => 0,
+            "target" => "quay-papers",
+            "reason" => "The folder could not be read",
+            "at" => at.(-52)
+          }
+        ],
+        "facts" => 154,
+        "secrets" => 1,
+        "queued_behind" => [],
+        "merge_stopped" => false
+      },
+      "pending" => %{"files" => 0, "sources" => 0, "read" => 2},
+      "digest" => %{
+        "item" => "digest-1",
+        "facts" => 154,
+        "secrets" => 1,
+        "coverage" => %{"done" => 12, "total" => 12},
+        "states" => %{"unreviewed" => 149, "conflict" => 5},
+        "source_count" => 3,
+        "sources" => [
+          %{"id" => "s1", "label" => "#quay-rota", "count" => 61},
+          %{"id" => "s2", "label" => "#harbor-store", "count" => 22}
+        ],
+        "merges" =>
+          for {kind, id, a, b, why} <- pairs, said == nil or id != "ana" do
+            %{
+              "kind" => kind,
+              "a_id" => id,
+              "b_id" => id <> "-2",
+              "a" => a,
+              "b" => b,
+              "why" => why
+            }
+          end,
+        "settled_at" => nil
+      },
+      "said" => said
+    }
+  end
+
   defp cedar_worktrees do
     tree = %{
       "sha" => "3f9c2ab",
@@ -3255,6 +3342,13 @@ defmodule Ontic.PhoneProbes do
         Req.Test.json(conn, %{
           "refused" => "quay-rope-order holds changes that no commit has."
         })
+
+      %{method: "GET", request_path: "/peer/v1/operator/projects/cedar/backfill"} = conn ->
+        Req.Test.json(conn, cedar_backfill())
+
+      %{method: "POST", request_path: "/peer/v1/operator/projects/cedar/backfill"} = conn ->
+        text = "Merged A. Ruiz into Ana Ruiz. Undo makes them two again and puts 6 facts back."
+        Req.Test.json(conn, cedar_backfill(%{"text" => text, "undo" => "undo-1"}))
 
       %{request_path: "/peer/v1/projects/cedar"} = conn ->
         board = %{"slug" => "quay", "name" => "quay", "domain" => "work"}

@@ -3,7 +3,8 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
   The Handover tab of a project on a linked machine (ontic.web.project.req.linked_handover):
   the owner's questions, the archive from Downloads there and the list of sources, as on that
   machine's own tab, the digest of what the backfill added, then the acceptance runs and the
-  owner's Right or Wrong for each answer. The backfill and the merges it proposes stay there.
+  owner's Right or Wrong for each answer. `OnticWeb.ProjectLive.LinkedBackfill` draws the run and its
+  digest, and for an older Ontic there this tab shows the digest alone.
 
   `Ontic.Fleet.Handover` reads them when the tab opens and does one step per click. What was
   typed stays until that machine has saved it. While a run asks its questions the tab reads
@@ -20,7 +21,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
 
   alias Ontic.Evals.Run
   alias Ontic.Fleet
-  alias OnticWeb.ProjectLive.Acceptance
+  alias OnticWeb.ProjectLive.{Acceptance, LinkedBackfill}
   alias OnticWeb.ThreadComponents
   alias OnticWeb.ThreadLive.Remote
 
@@ -171,7 +172,11 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
     do: update(socket, :handover, &Map.merge(&1, Map.new(changes)))
 
   attr :handover, :map, required: true
+  attr :backfill, :map, required: true, doc: "`OnticWeb.ProjectLive.LinkedBackfill`"
   attr :instance, :string, required: true
+  attr :name, :string, required: true
+  attr :slug, :string, required: true
+  attr :lead, :map, default: nil
 
   def tab(%{handover: %{found: nil}} = assigns) do
     ~H"""
@@ -215,6 +220,7 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
     ~H"""
     <div class="mx-auto w-full max-w-(--o-layout-object)">
       <.failed :if={@handover.failed} why={@handover.failed} />
+      <LinkedBackfill.failed :if={@backfill.failed} why={@backfill.failed} />
       <ol id="handover" class="flex flex-col gap-3">
         <.hs_step
           id="hs-questions"
@@ -335,7 +341,20 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
           </:foot>
         </.hs_step>
 
-        <.digest :if={@digest?} digest={@digest} target={@step == "digest"} />
+        <LinkedBackfill.steps
+          :if={@backfill.found}
+          backfill={@backfill}
+          instance={@instance}
+          name={@name}
+          slug={@slug}
+          lead={@lead}
+          target={@step}
+        />
+        <.digest
+          :if={@digest? and !@backfill.found}
+          digest={@digest}
+          target={@step == "digest"}
+        />
 
         <.acceptance
           :if={is_map(@acceptance)}
@@ -346,17 +365,18 @@ defmodule OnticWeb.ProjectLive.LinkedHandover do
         />
       </ol>
       <p id="linked-handover-rest" class="mt-3 text-meta text-graphite">
-        {there(@digest?, is_map(@acceptance))} on this project's page on {@instance}.
+        {there(@backfill.found != nil, @digest?, is_map(@acceptance))} on this project's page on {@instance}.
       </p>
     </div>
     """
   end
 
   # What only that machine's own page has. An older Ontic there sends less.
-  defp there(true, true), do: "The backfill and its merges are"
-  defp there(true, false), do: "The backfill, its merges and the acceptance run are"
-  defp there(false, true), do: "The backfill and its review are"
-  defp there(false, false), do: "The backfill, its review and the acceptance run are"
+  defp there(true, _digest, _acceptance), do: "The questions Ontic missed are"
+  defp there(false, true, true), do: "The backfill and its merges are"
+  defp there(false, true, false), do: "The backfill, its merges and the acceptance run are"
+  defp there(false, false, true), do: "The backfill and its review are"
+  defp there(false, false, false), do: "The backfill, its review and the acceptance run are"
 
   attr :digest, :any, required: true
   attr :target, :boolean, required: true

@@ -41,6 +41,7 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias OnticWeb.ProjectLive.{
     Facts,
     LinkedAccounts,
+    LinkedBackfill,
     LinkedBoard,
     LinkedHandover,
     LinkedSources,
@@ -57,12 +58,14 @@ defmodule OnticWeb.ProjectLive.Linked do
   alias OnticWeb.{LinkedProjects, WorkerCards}
 
   @read_again_ms 3_000
+  @backfill_events LinkedBackfill.events()
   @ended ~w(merged stopped ended)
   @ended_shown 5
 
-  # The handover belongs to the project there, also when this machine has the project too.
-  def mount(%{"instance" => instance, "slug" => slug, "tab" => "handover"}, socket),
-    do: open(instance, slug, socket)
+  # The handover and the backfill belong to the project there, also when this machine has the project too.
+  def mount(%{"instance" => instance, "slug" => slug, "tab" => tab}, socket)
+      when tab in ~w(handover backfill),
+      do: open(instance, slug, socket)
 
   def mount(%{"instance" => instance, "slug" => slug}, socket) do
     case here([{instance, slug}]) do
@@ -82,6 +85,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        tab: "overview",
        board: LinkedBoard.new(),
        handover: LinkedHandover.new(),
+       backfill: LinkedBackfill.new(),
        work: LinkedWork.new(),
        worktrees: LinkedWorktrees.new(),
        accounts: LinkedAccounts.new(),
@@ -149,7 +153,7 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def pick_tab(socket, params) do
     tab =
-      if params["tab"] in ~w(work tickets truth timeline handover worktrees accounts),
+      if params["tab"] in ~w(work tickets truth timeline handover backfill worktrees accounts),
         do: params["tab"],
         else: "overview"
 
@@ -169,17 +173,29 @@ defmodule OnticWeb.ProjectLive.Linked do
     |> read_tab()
   end
 
-  defp read_tab(%{assigns: %{tab: "worktrees"}} = socket), do: LinkedWorktrees.news(socket)
-  defp read_tab(%{assigns: %{tab: "accounts"}} = socket), do: LinkedAccounts.read(socket)
-  defp read_tab(%{assigns: %{tab: "timeline"}} = socket), do: LinkedTimeline.read(socket)
+  # A link to one of these two tabs can come from a page that does not know which of them the
+  # project there has.
+  defp read_tab(%{assigns: %{tab: tab, project: %{"handover" => handover?}}} = socket)
+       when tab in ~w(handover backfill) and is_boolean(handover?) do
+    socket
+    |> assign(tab: if(handover?, do: "handover", else: "backfill"))
+    |> read_shown()
+  end
 
-  defp read_tab(%{assigns: %{tab: "overview"}} = socket),
+  defp read_tab(socket), do: read_shown(socket)
+
+  defp read_shown(%{assigns: %{tab: "worktrees"}} = socket), do: LinkedWorktrees.news(socket)
+  defp read_shown(%{assigns: %{tab: "accounts"}} = socket), do: LinkedAccounts.read(socket)
+  defp read_shown(%{assigns: %{tab: "timeline"}} = socket), do: LinkedTimeline.read(socket)
+  defp read_shown(%{assigns: %{tab: "backfill"}} = socket), do: LinkedBackfill.read(socket)
+
+  defp read_shown(%{assigns: %{tab: "overview"}} = socket),
     do: socket |> glyphs() |> read_archived() |> LinkedSources.read()
 
-  defp read_tab(%{assigns: %{tab: "truth"}} = socket),
+  defp read_shown(%{assigns: %{tab: "truth"}} = socket),
     do: socket |> glyphs() |> LinkedTruth.read()
 
-  defp read_tab(socket), do: socket |> read_work() |> read_board() |> read_handover()
+  defp read_shown(socket), do: socket |> read_work() |> read_board() |> read_handover()
 
   # What the kinds of facts look like, as this machine has them.
   defp glyphs(%{assigns: %{glyphs: none}} = socket) when none == %{},
@@ -214,6 +230,7 @@ defmodule OnticWeb.ProjectLive.Linked do
         do: LinkedHandover.watch(socket),
         else: LinkedHandover.read(socket)
       )
+      |> LinkedBackfill.read()
 
   defp read_handover(socket), do: socket
 
@@ -346,6 +363,9 @@ defmodule OnticWeb.ProjectLive.Linked do
        Remote.create_thread(instance, :all, %{project: slug, domain: domain})
      end)}
   end
+
+  def handle_event(event, params, socket) when event in @backfill_events,
+    do: {:noreply, LinkedBackfill.handle_event(event, params, socket)}
 
   def handle_event(event, params, socket)
       when event in ~w(questions-change save-questions pick-downloads refresh-downloads import hs-approve
@@ -499,6 +519,12 @@ defmodule OnticWeb.ProjectLive.Linked do
   def handle_async(:linked_handover, answer, socket),
     do: {:noreply, LinkedHandover.answered(socket, answer)}
 
+  def handle_async(:linked_backfill, answer, socket),
+    do: {:noreply, LinkedBackfill.answered(socket, answer)}
+
+  def handle_async(:linked_backfill_estimate, answer, socket),
+    do: {:noreply, LinkedBackfill.estimated(socket, answer)}
+
   def handle_async(:linked_board, answer, socket),
     do: {:noreply, LinkedBoard.answered(socket, answer)}
 
@@ -512,6 +538,7 @@ defmodule OnticWeb.ProjectLive.Linked do
        project: nil,
        board: LinkedBoard.new(),
        handover: LinkedHandover.new(),
+       backfill: LinkedBackfill.new(),
        work: LinkedWork.new(),
        worktrees: LinkedWorktrees.new(),
        accounts: LinkedAccounts.new(),
@@ -574,6 +601,12 @@ defmodule OnticWeb.ProjectLive.Linked do
 
   def handle_info(:read_linked_handover, socket),
     do: {:noreply, LinkedHandover.read_again(socket)}
+
+  def handle_info(:read_linked_backfill, socket),
+    do: {:noreply, LinkedBackfill.read_again(socket)}
+
+  def handle_info({:linked_backfill_toast, id}, socket),
+    do: {:noreply, LinkedBackfill.toast_expired(socket, id)}
 
   def handle_info({:read_linked_worktrees, _name, kind}, socket),
     do: {:noreply, LinkedWorktrees.read_again(socket, kind)}
@@ -642,6 +675,8 @@ defmodule OnticWeb.ProjectLive.Linked do
       "truth" => own?,
       "timeline" => own?,
       "handover" => handover?,
+      # An older Ontic sends no backfill, and one with a handover has it on that tab.
+      "backfill" => own? and not handover? and OnticWeb.LinkedBackfill.sends?(assigns.instance),
       "worktrees" => own?,
       "accounts" => own?
     }
@@ -853,7 +888,24 @@ defmodule OnticWeb.ProjectLive.Linked do
         instance={@instance}
         slug={@slug}
       />
-      <LinkedHandover.tab :if={@tab == "handover"} handover={@handover} instance={@instance} />
+      <LinkedHandover.tab
+        :if={@tab == "handover"}
+        handover={@handover}
+        backfill={@backfill}
+        instance={@instance}
+        name={@name}
+        slug={@slug}
+        lead={@lead}
+      />
+      <LinkedBackfill.tab
+        :if={@tab == "backfill"}
+        backfill={@backfill}
+        target={@handover.step}
+        instance={@instance}
+        name={@name}
+        slug={@slug}
+        lead={@lead}
+      />
       <LinkedTimeline.tab
         :if={@tab == "timeline"}
         timeline={@timeline}
@@ -1018,6 +1070,7 @@ defmodule OnticWeb.ProjectLive.Linked do
       {"timeline", "Timeline", "hero-clock-mini", base <> "?tab=timeline"},
       {"worktrees", "Worktrees", "hero-share-mini", base <> "?tab=worktrees"},
       {"accounts", "Accounts", "hero-user-group-mini", base <> "?tab=accounts"},
+      {"backfill", "Backfill", "hero-arrow-down-tray-mini", base <> "?tab=backfill"},
       {"handover", "Handover", "hero-arrows-right-left-mini", base <> "?tab=handover"}
     ]
     |> Enum.filter(fn {tab, _label, _icon, _path} -> Map.get(shown?, tab, true) end)

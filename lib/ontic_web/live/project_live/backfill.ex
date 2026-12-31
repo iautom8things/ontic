@@ -158,27 +158,30 @@ defmodule OnticWeb.ProjectLive.Backfill do
     end
   end
 
-  defp estimate(
-         %{assigns: %{hs_run: %{run: nil}, bf_archive: archive, project: project}} = socket
-       ) do
+  defp estimate(%{assigns: %{hs_run: %{run: nil}, bf_archive: archive}} = socket) do
     sources = length(draft_sources(socket.assigns.hs_list))
 
     case archive do
       nil ->
-        assign(socket, bf_estimate: %{sessions: 0, records: 0, chunks: 0, sources: sources})
+        assign(socket, bf_estimate: count(nil, sources))
 
       archive ->
         socket
         |> assign(bf_estimate: :loading)
-        |> start_async({:backfill_tab, :estimate}, fn -> count(project, archive, sources) end)
+        |> start_async({:backfill_tab, :estimate}, fn -> count(archive, sources) end)
     end
   end
 
   defp estimate(socket), do: assign(socket, bf_estimate: nil)
 
-  # The chunks the start job will make: one file at a time by the token
-  # budget, as `Ontic.Backfill.begin/1` reads them.
-  defp count(_project, archive, sources) do
+  @doc """
+  What a first run would read: the sessions of `archive` and `sources` sources, with the chunks the
+  start job will make, one file at a time by the token budget as `Ontic.Backfill.begin/1` reads them.
+  """
+  @spec count(map() | nil, non_neg_integer()) :: map()
+  def count(nil, sources), do: %{sessions: 0, records: 0, chunks: 0, sources: sources}
+
+  def count(archive, sources) do
     chunks =
       archive.files
       |> Enum.map(fn file ->
@@ -384,35 +387,44 @@ defmodule OnticWeb.ProjectLive.Backfill do
     refresh? =
       params["refresh_sources"] == "true" or match?(%{check?: true}, socket.assigns.bf_pending)
 
-    with :ok <- approve_waiting(project),
-         {:ok, _run} <- Backfill.continue(project, refresh_sources: refresh?) do
-      {:noreply, reload(socket)}
-    else
-      {:error, why} when is_binary(why) ->
-        {:noreply, put_flash(socket, :error, why)}
-
-      {:error, why} ->
-        {:noreply, socket |> put_flash(:error, Backfill.continue_message(why)) |> reload()}
-    end
+    {:noreply, socket |> told(go_on(project, refresh?)) |> reload()}
   end
 
-  def handle_event("bf-start", _params, %{assigns: %{project: project}} = socket) do
-    with :ok <- approve_waiting(project),
-         {:ok, _run} <- Backfill.start(project, now: true) do
-      {:noreply, reload(socket)}
-    else
-      {:error, :no_claude} ->
-        {:noreply, put_flash(socket, :error, HandoverTab.no_claude())}
-
-      {:error, why} when is_binary(why) ->
-        {:noreply, put_flash(socket, :error, why)}
-
-      {:error, _why} ->
-        {:noreply, put_flash(socket, :error, "The backfill did not start. Try again.")}
-    end
-  end
+  def handle_event("bf-start", _params, %{assigns: %{project: project}} = socket),
+    do: {:noreply, socket |> told(start(project)) |> reload()}
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp told(socket, :ok), do: socket
+  defp told(socket, {:error, why}), do: put_flash(socket, :error, why)
+
+  @doc "Start backfill: approves the waiting list and starts the run, or says why it did not start."
+  @spec start(Ontic.Projects.Project.t()) :: :ok | {:error, String.t()}
+  def start(project) do
+    with :ok <- approve_waiting(project),
+         {:ok, _run} <- Backfill.start(project, now: true) do
+      :ok
+    else
+      {:error, :no_claude} -> {:error, HandoverTab.no_claude()}
+      {:error, why} when is_binary(why) -> {:error, why}
+      {:error, _why} -> {:error, "The backfill did not start. Try again."}
+    end
+  end
+
+  @doc """
+  The next pass: approves the waiting list and reads what is new, with `refresh?` also what the
+  sources it read before added since.
+  """
+  @spec go_on(Ontic.Projects.Project.t(), boolean()) :: :ok | {:error, String.t()}
+  def go_on(project, refresh?) do
+    with :ok <- approve_waiting(project),
+         {:ok, _run} <- Backfill.continue(project, refresh_sources: refresh?) do
+      :ok
+    else
+      {:error, why} when is_binary(why) -> {:error, why}
+      {:error, why} -> {:error, Backfill.continue_message(why)}
+    end
+  end
 
   defp attach_discovered_session(session, project) do
     opts =
@@ -564,10 +576,13 @@ defmodule OnticWeb.ProjectLive.Backfill do
   defp word(:work), do: "a work"
   defp word(:personal), do: "a personal"
 
-  # A board's domain: the bw board list's, else the repo catalog's, else
-  # the domain rules' for that folder, which call an unknown folder
-  # personal. A work project takes only a board known to be work.
-  defp board_domain(path) do
+  @doc """
+  A board's domain: the bw board list's, else the repo catalog's, else
+  the domain rules' for that folder, which call an unknown folder
+  personal. A work project takes only a board known to be work.
+  """
+  @spec board_domain(Path.t()) :: :work | :personal
+  def board_domain(path) do
     boards = Boards.entries()
 
     case Enum.find(boards, &(Path.expand(&1.path) == path)) do
@@ -889,7 +904,8 @@ defmodule OnticWeb.ProjectLive.Backfill do
           pending={@pending}
           now={@now}
         />
-        <.digest_step
+        <HandoverTab.digest_step
+          n={4}
           digest={@digest}
           stats={@stats}
           base={@base}
@@ -1501,8 +1517,12 @@ defmodule OnticWeb.ProjectLive.Backfill do
   attr :no_board, :any, required: true
   attr :pending, :map, default: nil
   attr :now, DateTime, required: true
+  attr :n, :integer, default: 3
+  attr :there, :string, default: nil, doc: "the linked machine that has the project"
+  attr :login, :string, default: nil, doc: "the login the run reads with there"
 
-  defp run_step(assigns) do
+  @doc "The Backfill step, also of a project on a linked machine."
+  def run_step(assigns) do
     # Start approves a waiting list, so a proposed one is enough to start.
     missing =
       case {Map.get(assigns.run, :missing, []), draft_sources(assigns.list)} do
@@ -1524,7 +1544,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
     ~H"""
     <.hs_step
       id="hs-backfill"
-      n={3}
+      n={@n}
       title="Backfill"
       state={
         case @status do
@@ -1586,13 +1606,18 @@ defmodule OnticWeb.ProjectLive.Backfill do
       </:receipt>
       <%= cond do %>
         <% @status == nil -> %>
-          <.estimate_line estimate={@estimate} missing={@missing} project={@project} />
+          <.estimate_line
+            estimate={@estimate}
+            missing={@missing}
+            project={@project}
+            login={@login}
+          />
         <% @status == :starting and not @stalled -> %>
           <p id="backfill-reading" class="text-body-sm text-ink-2">
             Reading the sessions ({size(@run.reading.bytes)}). You can close this page, and the backfill keeps going.
           </p>
         <% @status in [:starting, :start_failed] -> %>
-          <.failure id="backfill-error" failure={start_failure(@project, @run)}>
+          <.failure id="backfill-error" there={@there} failure={start_failure(@project, @run)}>
             The backfill did not start. {start_reason(@run)}
             <:retry>
               <.button id="bf-start" size="sm" phx-click="bf-start">
@@ -1601,10 +1626,15 @@ defmodule OnticWeb.ProjectLive.Backfill do
             </:retry>
           </.failure>
         <% true -> %>
-          <.merge_failure :if={@run.merge_stopped} project={@project} run={@run} />
+          <.merge_failure
+            :if={@run.merge_stopped}
+            project={@project}
+            run={@run}
+            there={@there}
+          />
           <.queued_line run={@run} />
           <p :if={@status == :waiting} id="backfill-waiting" class="mb-3 text-body-sm text-ink-2">
-            {Backfill.profile_label(@project)} has hit its usage limit. The backfill resumes on its own {Stamp.at(
+            {@login || Backfill.profile_label(@project)} has hit its usage limit. The backfill resumes on its own {Stamp.at(
               @run.wait_until,
               @now
             )}.
@@ -1617,6 +1647,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
             no_board={@no_board}
             sources={draft_sources(@list)}
             archive="Sessions"
+            there={@there}
           />
           <p
             :if={@status in [:running, :merging] and not @run.merge_stopped}
@@ -1669,6 +1700,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
   attr :estimate, :any, required: true
   attr :missing, :list, required: true
   attr :project, :map, required: true
+  attr :login, :string, default: nil
 
   defp estimate_line(assigns) do
     ~H"""
@@ -1686,7 +1718,7 @@ defmodule OnticWeb.ProjectLive.Backfill do
           It will read {reads(@estimate)}.
         </p>
         <p :if={@estimate.chunks > big_run()} id="bf-big" class="mt-1.5 text-meta text-turn-ink">
-          That is a large run, so it may wait for {Backfill.profile_label(@project)}'s usage to reset.
+          That is a large run, so it may wait for {@login || Backfill.profile_label(@project)}'s usage to reset.
         </p>
         <p class="mt-1.5 text-meta text-graphite">
           Nothing starts until you press Start backfill. While it runs, the sessions and sources are fixed.
@@ -1740,78 +1772,5 @@ defmodule OnticWeb.ProjectLive.Backfill do
       records: [{"project", project.slug}, {"backfill run", run.id}],
       modules: ["Ontic.Backfill", "Ontic.Jobs.Backfill.Start", "Ontic.Backfill.Reader"]
     }
-  end
-
-  attr :digest, :any, required: true
-  attr :stats, :map, required: true
-  attr :base, :string, required: true
-  attr :pm, :any, required: true
-  attr :target, :boolean, required: true
-
-  defp digest_step(assigns) do
-    assigns =
-      assign(assigns,
-        open?: match?(%{item: %Pending.Item{status: :open}}, assigns.digest),
-        settled:
-          match?(%{item: %Pending.Item{status: :settled}}, assigns.digest) && assigns.digest.item
-      )
-
-    ~H"""
-    <.hs_step
-      id="hs-digest"
-      n={4}
-      title="Review what it added"
-      state={
-        cond do
-          @open? -> :call
-          @settled -> :done
-          true -> :waiting
-        end
-      }
-      target={@target}
-    >
-      <:lamp>
-        <.hs_lamp
-          id="hs-digest-lamp"
-          lamp={
-            cond do
-              @open? -> :your_call
-              @settled -> {:done, Stamp.stamp(@settled.settled_at)}
-              true -> {:quiet, "Not yet"}
-            end
-          }
-        />
-      </:lamp>
-      <:receipt :if={@settled}>
-        <p id="digest-settled">You gave it a thumbs up.</p>
-      </:receipt>
-      <%= if @digest do %>
-        <.digest_body base={@base} stats={@stats} digest={@digest} />
-      <% else %>
-        <p class="text-body-sm text-graphite">The digest shows here when the backfill is done.</p>
-      <% end %>
-      <:foot :if={@open?}>
-        <.button
-          :if={@pm}
-          id="ask-pm-digest"
-          aria-label={"Ask #{@pm.name} about the digest"}
-          intent={:tertiary}
-          navigate={@pm.path}
-        >
-          Ask {@pm.name}
-        </.button>
-        <.button
-          id="digest-thumbs-up"
-          aria-label="Thumbs up on the digest"
-          intent={:irreversible}
-          phx-click="hs-thumbs-up"
-          phx-value-item={@digest.item.id}
-          class="ml-auto"
-        >
-          <.icon name="hero-hand-thumb-up-mini" class="size-4" /> Thumbs up
-        </.button>
-      </:foot>
-    </.hs_step>
-    """
   end
 end
