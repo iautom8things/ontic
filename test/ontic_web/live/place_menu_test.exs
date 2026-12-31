@@ -257,4 +257,31 @@ defmodule OnticWeb.PlaceMenuTest do
              has_element?(view, "#place-gone[href='/instances/annex/chat/#{leave.move}']")
            end)
   end
+
+  # A page that reads the thread before the commit sees the old state, and hears nothing more.
+  @tag spec: "ontic.web.threads.req.place_button"
+  test "the page hears that the thread went on only once that is saved", %{
+    conn: conn,
+    thread: thread
+  } do
+    id = start!(thread, "hello")
+    await_status(id, :idle)
+    leave = %{move: Ontic.Jobs.ThreadAway.id(), instance: "annex", project: "Payroll"}
+    {:ok, left} = Ontic.Threads.Away.leave(Threads.get(thread.id), leave)
+    view = page(conn, thread)
+    assert has_element?(view, "#composer-place-line", "Moves to Payroll on annex.")
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Threads.topic(thread.id))
+
+    {:ok, _} =
+      Ontic.Repo.transact(fn ->
+        {:ok, gone} = Ontic.Threads.Away.gone(left, leave.move, leave.move)
+        # The page is done with all it heard by now.
+        :sys.get_state(view.pid)
+        refute_received {:thread_tucked, _id}
+        {:ok, gone}
+      end)
+
+    assert_received {:thread_tucked, _id}
+    assert has_element?(view, "#place-gone[href='/instances/annex/chat/#{leave.move}']")
+  end
 end
