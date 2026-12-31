@@ -1221,6 +1221,16 @@ defmodule Ontic.Tools.RemoteWorkersTest do
                Tool.call(tool, Map.put(more, "ticket_ref", there), ctx)
     end
 
+    # A personal worker there reads to a work session as one that is not there.
+    hidden = Map.put(row, "domain", "personal")
+    FleetStub.peer!("annex", %{snapshot: Map.put(knows, "workers", [hidden])})
+
+    for {tool, more} <- calls do
+      unknown = Ecto.UUID.generate()
+      ask = &Tool.call(tool, Map.put(more, "ticket_ref", &1), ctx)
+      assert inspect(ask.(there)) == String.replace(inspect(ask.(unknown)), unknown, there)
+    end
+
     refute_received {:peer_request, _}
   end
 

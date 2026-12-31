@@ -275,6 +275,10 @@ defmodule Ontic.Workers do
   def finds_by_session?(name),
     do: name |> Ontic.Fleet.Store.get() |> Ontic.Fleet.Remote.worker_sessions?()
 
+  @doc "The linked machine that runs the worker with the session `id`, and that worker, or nil."
+  @spec with_session_there(String.t(), boolean()) :: {String.t(), map()} | nil
+  defdelegate with_session_there(id, work?), to: Ontic.Fleet.Remote, as: :worker_with_session
+
   @doc "Whether the linked machine `name` can begin a worker at a named branch, as `starts_once?/1` says it."
   @spec starts_from?(String.t()) :: boolean() | nil
   def starts_from?(name),

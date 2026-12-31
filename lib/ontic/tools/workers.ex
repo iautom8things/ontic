@@ -21,7 +21,7 @@ defmodule Ontic.Tools.Workers do
   alias Ontic.{Messages, Repo, Workers}
   alias Ontic.Context.LinkedBrief
   alias Ontic.Domains.Crossing
-  alias Ontic.Fleet.{AgentRpc, Remote, RemoteNotify, Scheduler, Starters}
+  alias Ontic.Fleet.{AgentRpc, RemoteNotify, Scheduler, Starters}
   alias Ontic.Fleet.Scheduler.Picks
   alias Ontic.Harness.Models
   alias Ontic.Messages.OneDomain
@@ -340,7 +340,7 @@ defmodule Ontic.Tools.Workers do
   # by this chat on a linked machine.
   defp elsewhere(tool, args, ctx) do
     ref = optional(args, "ticket_ref")
-    peer = ref && (with_session(ref) || linked(ref, ctx.session))
+    peer = ref && (with_session(ref, ctx) || linked(ref, ctx.session))
 
     case peer && remote(tool, args, ctx, peer) do
       nil -> local(tool, args, ctx)
@@ -349,11 +349,12 @@ defmodule Ontic.Tools.Workers do
     end
   end
 
-  defp with_session(ref) do
-    with true <- session_id?(ref),
-         {name, _worker} <- Remote.worker_with_session(ref),
-         do: name,
-         else: (_none -> nil)
+  defp with_session(ref, ctx) do
+    with {name, _worker} <- run_of(ref, ctx), do: name
+  end
+
+  defp run_of(ref, ctx) do
+    if session_id?(ref), do: Workers.with_session_there(ref, Context.work?(ctx))
   end
 
   defp linked(ref, session) do
@@ -510,10 +511,14 @@ defmodule Ontic.Tools.Workers do
     {_method, _path, %{"ticket_ref" => ref, "text" => text}, _carried} = request
     name = peer.name
 
-    case session_id?(ref) && Remote.worker_with_session(ref) do
-      false -> Messages.send(ctx, "#{name}/#{ref}", text, "messages.send")
-      {^name, worker} -> Messages.send(ctx, "#{name}/#{worker["ref"]}", text, "messages.send")
-      _none -> {:error, "#{ref} has no worker."}
+    case run_of(ref, ctx) do
+      {^name, worker} ->
+        Messages.send(ctx, "#{name}/#{worker["ref"]}", text, "messages.send")
+
+      _none ->
+        if session_id?(ref),
+          do: {:error, "#{ref} has no worker."},
+          else: Messages.send(ctx, "#{name}/#{ref}", text, "messages.send")
     end
   end
 
@@ -551,7 +556,7 @@ defmodule Ontic.Tools.Workers do
   end
 
   defp followed(answer, "workers.stop", peer, %{"ticket_ref" => named}, ctx) do
-    {ref, run} = run_there(named, peer.name)
+    {ref, run} = run_there(named, peer.name, ctx)
 
     if RemoteNotify.no_answer?(answer) and
          RemoteNotify.keep_stop(peer.name, ref, ctx.session, run) do
@@ -570,8 +575,8 @@ defmodule Ontic.Tools.Workers do
   defp followed(answer, _tool, _peer, _params, _ctx), do: answer
 
   # The ticket of a session there and the starts of its run, as that machine last said.
-  defp run_there(named, name) do
-    case session_id?(named) && Remote.worker_with_session(named) do
+  defp run_there(named, name, ctx) do
+    case run_of(named, ctx) do
       {^name, worker} -> {worker["ref"], List.wrap(worker["start_ids"])}
       _ticket_or_unknown -> {named, nil}
     end

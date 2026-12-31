@@ -365,17 +365,21 @@ defmodule Ontic.Fleet.Remote do
   def worker_sessions?(%{snapshot: %{}}), do: false
   def worker_sessions?(_peer), do: nil
 
-  @doc "The linked machine whose snapshot lists a worker with the session `id`, with that worker."
-  @spec worker_with_session(String.t()) :: {String.t(), map()} | nil
-  def worker_with_session(id) do
-    Enum.find_value(Ontic.Fleet.Store.list(), fn %{name: name, snapshot: snapshot} ->
+  @doc """
+  The linked machine whose snapshot lists a worker with the session `id`, with that worker.
+  With `work?` a personal worker reads as none, unless the owner opened its project to this machine.
+  """
+  @spec worker_with_session(String.t(), boolean()) :: {String.t(), map()} | nil
+  def worker_with_session(id, work?) do
+    Enum.find_value(Store.list(), fn %{name: name, snapshot: snapshot} = peer ->
       worker =
         Enum.find(
           List.wrap(snapshot && snapshot["workers"]),
           &(&1["session_id"] == id and is_binary(&1["ref"]))
         )
 
-      worker && {name, worker}
+      if worker && not (work? and worker["shared"] != true and domain(peer, worker) == :personal),
+        do: {name, worker}
     end)
   end
 
