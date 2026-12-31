@@ -136,7 +136,7 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
       read = ask(:get, %{}, key)
       assert read.status in [401, 403]
       refute read.resp_body =~ "acme"
-      if key == "operator", do: assert(json_response(read, 403) == @outside)
+      if key == "operator" and domains, do: assert(json_response(read, 403) == @outside)
 
       for {params, seen, done?} <- taps do
         conn = ask(:post, Map.put(params, "seen", seen), key)

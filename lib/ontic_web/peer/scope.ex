@@ -5,8 +5,9 @@ defmodule OnticWeb.Peer.Scope do
 
   A machine whose link names one domain gets the things of that domain alone. The domain of a
   thing is its project's, and only without a project its login's. Ontic's own agents and what
-  they do have none, and what has none is not shared. A machine with both domains passes, and so
-  does one that peers.json does not list.
+  they do have none, and what has none is not shared. A machine with both domains passes. One
+  whose link has no domain, since peers.json does not list it, gets `:open`, `:snapshot` and the
+  owner's one update, and nothing else (`without_domain?/2`).
 
   `@rules` names what each route is about. A route without a rule is refused for such a machine,
   so a new one shares nothing until somebody wrote down what it shares:
@@ -15,6 +16,8 @@ defmodule OnticWeb.Peer.Scope do
       thing, which this module looks up.
     * `:card_asks` and `:draft_text` name a card, and take only one of the link's own domain.
     * `:narrowed` answers by `peer_domains` in its own controller, as a list does.
+    * `:snapshot` does so too, and has an answer for a link with no domain, which says that this
+      machine is there.
     * `:open` carries nothing of a domain, or only what is meant for that machine.
     * `:update` restarts the whole machine, so it is for a link that serves all this one holds
       (`updates?/1`). The owner's one update of all machines passes over every link.
@@ -79,8 +82,8 @@ defmodule OnticWeb.Peer.Scope do
   @outside "Nothing by that name is shared with your machine."
 
   @rules %{
-    {ReadController, :snapshot} => :narrowed,
-    {ReadController, :rest} => :narrowed,
+    {ReadController, :snapshot} => :snapshot,
+    {ReadController, :rest} => :snapshot,
     {ReadController, :events} => :open,
     {ReadController, :project} => :narrowed,
     {SessionController, :show} => :session,
@@ -148,7 +151,7 @@ defmodule OnticWeb.Peer.Scope do
     {ArtifactsController, :image} => :narrowed,
     {ArtifactsController, :thumb} => :narrowed,
     {MoveController, :conversation} => :thread,
-    {MoveController, :keep} => :open,
+    {MoveController, :keep} => :narrowed,
     {MoveController, :arrive} => :narrowed,
     {EditController, :wake_on} => :narrowed,
     {EditController, :cancel_flow} => :narrowed,
@@ -351,12 +354,35 @@ defmodule OnticWeb.Peer.Scope do
 
   @impl Plug
   def call(conn, _opts) do
-    if domain = one(conn), do: pass(conn, domain), else: conn
-  end
-
-  defp pass(conn, domain) do
     rule = with {controller, action} <- route(conn), do: rule(controller, action)
 
+    case Enum.uniq(conn.assigns.peer_domains) do
+      [] ->
+        if without_domain?(rule, conn.params), do: conn, else: refuse(conn, 403, nothing(conn))
+
+      [domain] ->
+        pass(conn, rule, domain)
+
+      _both ->
+        conn
+    end
+  end
+
+  # What a link with no domain is for: the messages, answers and files that are meant for that
+  # machine, a sign that this one is there, and the update of all machines, which passes over
+  # every link. No controller is asked about the rest, since `one/1` is nil for such a link as it
+  # is for one with both domains.
+  defp without_domain?(rule, _params) when rule in [:open, :snapshot], do: true
+  defp without_domain?(:update, params), do: params["ask"] == "update"
+  defp without_domain?(_rule, _params), do: false
+
+  defp nothing(conn) do
+    here = Instances.name()
+
+    "#{here} shows #{conn.assigns.peer_name} nothing, since no domain is ticked for it. The owner can link it on #{here}."
+  end
+
+  defp pass(conn, rule, domain) do
     case check(rule, conn.params, domain, conn) do
       :ok -> conn
       :opened -> assign(conn, :opened, true)
@@ -378,7 +404,7 @@ defmodule OnticWeb.Peer.Scope do
     end
   end
 
-  defp check(rule, _params, _domain, _conn) when rule in [:open, :narrowed], do: :ok
+  defp check(rule, _params, _domain, _conn) when rule in [:open, :narrowed, :snapshot], do: :ok
 
   # A thread of an opened project passes for what `@opened` names. Its page is there, so what
   # stays closed says where to do it.

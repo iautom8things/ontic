@@ -79,6 +79,15 @@ defmodule Ontic.FleetStub do
     File.write!(path, key)
   end
 
+  @doc "Lists `name` alone in this test's peers.json, so its link has `domains`."
+  def link!(name, domains \\ [:work, :personal]) do
+    path = Ontic.Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+    entry = %{name: name, ssh_target: "me@" <> name, ssh_key_path: "/k", allowed_domains: domains}
+    File.write!(path, Jason.encode!([entry]))
+    File.chmod!(path, 0o600)
+  end
+
   @doc """
   Stubs Ontic.Req: `snapshot` answers GET /peer/v1/snapshot (a conn
   function), and GET /peer/v1/events says ready and stays open. The test

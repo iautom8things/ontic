@@ -795,6 +795,9 @@ defmodule OnticWeb.HomeTest do
     Attention.refresh()
     key = Ecto.UUID.generate()
     Ontic.FleetStub.write_key!("homebox", key)
+    Ontic.FleetStub.link!("homebox")
+    peers = Ontic.Instances.peers_path()
+    on_exit(fn -> File.rm!(peers) end)
 
     decide = fn id, decision ->
       row = Enum.find(Attention.state().flagged, &(&1.data.ticket.id == id))
@@ -1382,6 +1385,7 @@ defmodule OnticWeb.HomeTest do
     test "a linked machine approves only the version it drew, and none it cannot name", %{s: s} do
       Ontic.FleetStub.use_stub!()
       Ontic.FleetStub.write_key!("homebox", "operator-key")
+      Ontic.FleetStub.link!("homebox")
       hold = withdrawing!(session!(s.pm, %{turn: 2}))
       {:ok, _} = Draft.revise(hold.ref, "ontic-user", 0, %{"body" => "Changed."})
 

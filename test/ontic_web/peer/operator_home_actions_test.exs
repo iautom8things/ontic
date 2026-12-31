@@ -34,6 +34,7 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
   setup do
     FleetStub.use_stub!()
     FleetStub.write_key!("homebox", "operator-key")
+    FleetStub.link!("homebox")
     :ok
   end
 
@@ -200,10 +201,8 @@ defmodule OnticWeb.Peer.OperatorHomeActionsTest do
     # A machine that the links do not list has no domain.
     File.rm!(Ontic.Instances.peers_path())
     snapshot = ReadController.build_snapshot(DateTime.utc_now(), :all, :none)
-    row = linked_row(item_id, snapshot)
+    assert linked_row(item_id, snapshot) == nil
     refute Jason.encode!(snapshot) =~ "Keep it here"
-    assert row.data.blind?
-    assert Remote.offered(row) == []
 
     for decision <- ~w(approve settle) do
       assert json_response(send_decision("proposal", id, body(id, decision)), 403)

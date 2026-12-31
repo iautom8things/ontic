@@ -441,7 +441,7 @@ defmodule OnticWeb.Peer.OperatorController do
     with %{} = seen <- Wish.read(params),
          :ok <- Everywhere.take(from, seen, operator(conn).actor) do
       Logger.info("peer #{from} asked for the update to #{seen.version}")
-      json(conn, ReadController.updates_json(Scope.one(conn)))
+      json(conn, ReadController.updates_json(conn.assigns.peer_domains))
     else
       nil -> reply(conn, 422, %{error: "Name the build and its release files."})
       {:error, reason} -> reply(conn, 409, %{error: UpdateComponents.problem(reason)})

@@ -423,8 +423,8 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     node = node!("Work report", [c.work.session])
     assert call("", %{}, "agent_work").status == 403
     File.write!(Instances.peers_path(), "[]")
-    assert list() == %{"rows" => [], "next" => nil}
-    assert call("/n-" <> node.id).status == 404
+    assert call("").status == 403
+    assert call("/n-" <> node.id).status == 403
     assert Repo.reload!(node)
   end
 end

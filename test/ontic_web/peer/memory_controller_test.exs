@@ -125,8 +125,8 @@ defmodule OnticWeb.Peer.MemoryControllerTest do
     assert ask(:post, taps, "agent_work").status in [401, 403]
 
     link!(nil)
-    assert listed() == %{"rows" => [], "next" => nil}
-    assert c.ours |> press("confirm") |> json_response(422) == @gone
+    assert :get |> ask(%{}) |> json_response(403)
+    assert c.ours |> press("confirm") |> json_response(403)
     assert Repo.get(Fact, c.ours.id).review == :unreviewed
   end
 

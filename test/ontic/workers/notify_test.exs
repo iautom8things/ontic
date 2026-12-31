@@ -149,6 +149,7 @@ defmodule Ontic.Workers.NotifyTest do
     Ontic.FleetStub.use_stub!()
     Ontic.FleetStub.write_key!("annex", "operator-key")
     Ontic.FleetStub.write_key!("annex", "work-key", :agent_work)
+    Ontic.FleetStub.link!("annex")
     id = launched!(bearer, "bw-3m8", %{"notify" => true})
     assert eventually(fn -> length(notices(pm)) == 1 end)
 
