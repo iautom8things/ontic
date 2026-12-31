@@ -152,6 +152,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemotePullRequests,
     RemoteTabs,
     RemoteUsage,
+    TakenBack,
     Thread
   }
 
@@ -2204,6 +2205,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   @spec close(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def close(%{assigns: %{remote: %{} = remote}} = socket) do
     stop_stream(remote)
+    for {_kind, id} <- remote.taking, do: TakenBack.alone(remote.key, id)
     Kept.unsubscribe({remote.instance, remote.slug})
     if remote.retry, do: Process.cancel_timer(remote.retry)
     link_strip(socket, nil)
@@ -4877,11 +4879,15 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{instance: instance, slug: slug, key: key} = socket.assigns.remote
 
     ask = fn -> Fleet.thread_action(instance, slug, action, body) end
+    if action == :cancel, do: watch_words(socket, body["message_id"], ask)
 
     start_async(socket, {:remote, action, {key, body["message_id"]}}, fn ->
       if action == :cancel, do: insist(ask), else: ask.()
     end)
   end
+
+  defp watch_words(%{assigns: %{remote: %{instance: instance, slug: slug}}}, id, ask),
+    do: TakenBack.watch({instance, slug}, id, ask, List.last(backoff()))
 
   # The words left that machine's queue even when its answer got lost, so the page asks for
   # them again. It answers the same tap the same way for 10 minutes.
@@ -4928,12 +4934,33 @@ defmodule OnticWeb.ThreadLive.Remote do
     %{instance: instance, slug: slug, key: key} = socket.assigns.remote
 
     ask = fn -> Fleet.thread_act(instance, slug, name, body) end
+    if name == "take_back" and tag, do: watch_words(socket, tag, ask)
 
     start_async(socket, {:remote, :act, {key, name, tag}}, fn ->
       # Without a ref an older Ontic there would take the next message back too.
       if name == "take_back" and tag, do: insist(ask), else: ask.()
     end)
   end
+
+  @doc """
+  Says that the page has the answer to a Cancel or an Edit, before it draws it. A thread that is
+  still open asks once more when its machine is back, so nothing else asks meanwhile.
+  """
+  @spec words_heard(term(), term(), Phoenix.LiveView.Socket.t()) :: :ok
+  def words_heard({:remote, :cancel, {key, mid}}, result, socket),
+    do: words_heard(key, mid, result, socket)
+
+  def words_heard({:remote, :act, {key, "take_back", "" <> _ = ref}}, result, socket),
+    do: words_heard(key, ref, result, socket)
+
+  def words_heard(_other, _result, _socket), do: :ok
+
+  defp words_heard(key, id, {:ok, {:error, reason}}, %{assigns: %{remote: remote}})
+       when reason in @away,
+       do: if(match?(%{key: ^key}, remote), do: :ok, else: TakenBack.alone(key, id))
+
+  defp words_heard(key, id, {:exit, _reason}, _socket), do: TakenBack.alone(key, id)
+  defp words_heard(key, id, _answer, _socket), do: TakenBack.heard(key, id)
 
   @doc """
   Handles the answer of a call the remote thread's page made. Its name holds the key of the

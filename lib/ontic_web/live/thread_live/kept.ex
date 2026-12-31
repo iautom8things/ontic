@@ -48,7 +48,8 @@ defmodule OnticWeb.ThreadLive.Kept do
   @doc """
   Keeps the message for `place` and answers the bubble that shows it. `opens: true` says that
   it is the first one of a new thread, which goes out at once. `at` is when it was written,
-  for one that was tried first: it goes before those written after it.
+  for one that was tried first: it goes before those written after it. `closed: words` says why
+  it never goes out, and its bubble holds the text until the owner takes it.
   """
   @spec keep(place(), String.t(), String.t(), [map()], keyword()) :: map()
   def keep(place, message_id, text, attachments \\ [], opts \\ []) do
@@ -66,7 +67,14 @@ defmodule OnticWeb.ThreadLive.Kept do
         "opens" => opts[:opens] == true,
         "written" => DateTime.to_iso8601(opts[:at] || DateTime.utc_now())
       }
-      |> new(if opts[:opens], do: [], else: [schedule_in: @soon])
+      |> Map.merge(if opts[:closed], do: %{"closed" => opts[:closed]}, else: %{})
+      |> new(
+        cond do
+          opts[:closed] -> [schedule_in: @closed]
+          opts[:opens] -> []
+          true -> [schedule_in: @soon]
+        end
+      )
       |> Oban.insert!()
 
     entry = entry(job, refused_ahead(place))

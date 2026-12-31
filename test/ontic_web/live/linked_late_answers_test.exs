@@ -230,6 +230,67 @@ defmodule OnticWeb.LinkedLateAnswersTest do
     assert_push_event(view, "composer:restore", %{text: "Edit me"})
   end
 
+  # The page is gone, as when the owner opens Settings.
+  defp leave(view) do
+    ref = Process.monitor(view.pid)
+    Process.flag(:trap_exit, true)
+    Process.exit(view.pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, _pid, :killed}
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "words taken back wait in their thread when the page is gone before the answer", %{
+    conn: conn
+  } do
+    annex!()
+    :ok = Kept.subscribe({"annex", "triage-pm"})
+
+    # Cancel by the message, Option Up by the tap. annex did not answer the page at all, or it
+    # was out of reach for a while.
+    for {event, params, call, away} <- [
+          {"cancel_queued", %{"message_id" => "m-9"}, "cancel", 0},
+          {"pull_latest_queued", %{}, "take_back", 2}
+        ] do
+      view = open!(conn)
+      render_hook(view, event, params)
+      assert_receive {:held, ^call, _lost}
+      assert_receive {:asked, ^call, asked}
+      leave(view)
+
+      for n <- 0..away do
+        assert_receive {:held, ^call, again}, 1_000
+        assert_receive {:asked, ^call, ^asked}
+        answer = %{"outcome" => "cancelled", "message_id" => "m-9", "text" => "Edit me"}
+        send(again, if(n < away, do: {:answer, :timeout}, else: {:answer, 200, answer}))
+      end
+
+      assert_receive {:kept, _place, {:said, %{message_id: mid, kept: words}}}, 1_000
+      assert words == "Not sent. You took it back."
+
+      # They stand in the thread, go nowhere, and come into the field on a tap.
+      view = open!(conn)
+      assert has_element?(view, "#entry-you-#{mid}", "Edit me")
+      run_jobs()
+      refute_received {:held, "send", _call}
+      render_hook(view, "cancel_queued", %{"message_id" => mid})
+      assert_push_event(view, "composer:restore", %{text: "Edit me"})
+      assert kept("triage-pm") == []
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.linked_late_answers"
+  test "words that a page has do not wait in the thread too", %{conn: conn} do
+    annex!()
+    view = open!(conn)
+    render_hook(view, "cancel_queued", %{"message_id" => "m-9"})
+    assert_receive {:held, "cancel", call}
+    answer(view, call, {:answer, 200, %{"outcome" => "cancelled", "text" => "Edit me"}})
+    assert_push_event(view, "composer:restore", %{text: "Edit me"})
+    leave(view)
+    refute_receive {:held, "cancel", _again}, 100
+    assert kept("triage-pm") == []
+  end
+
   # Each job once, newest first, so only the jobs themselves can keep the order.
   defp run_jobs do
     for job <- Enum.sort_by(all_enqueued(worker: Kept), & &1.id, :desc) do
