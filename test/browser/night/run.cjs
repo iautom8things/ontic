@@ -455,6 +455,22 @@ async function restarts({page, go, fromEnd, inView}, there, path_) {
     await page.screenshot({path: path.join(proof, "restart" + path_.replace(/\W+/g, "-") + n + ".png")})
   }
 }
+// Where the watched part stands at each paint. An IntersectionObserver measures after the
+// observers that correct the place.
+const track = part => part.evaluate(el => {
+  window.stood_ = []
+  const turn = window.turn_ = {}
+  const look = () => {
+    if (window.turn_ !== turn) return
+    const observer = new IntersectionObserver(([seen]) => {
+      observer.disconnect()
+      if (window.turn_ === turn && el.isConnected) stood_.push(seen.boundingClientRect.top)
+    })
+    observer.observe(el)
+    requestAnimationFrame(look)
+  }
+  look()
+})
 
 const checks = [
   {name: "palette opens a thread by its exact name", async run({page, go, palette, key, composer}) {
@@ -1959,22 +1975,6 @@ const checks = [
     must(Math.abs(left) <= 2, "After the dock came and went the text stands " + left + " px off")
   }},
   {name: "answering a decision moves nothing they look at", async run({page, go, open, ask, other, composer, fromEnd}) {
-    // Where the watched part stands at each paint. An IntersectionObserver measures after the
-    // observers that correct the place.
-    const watch = part => part.evaluate(el => {
-      window.stood_ = []
-      const turn = window.turn_ = {}
-      const look = () => {
-        if (window.turn_ !== turn) return
-        const observer = new IntersectionObserver(([seen]) => {
-          observer.disconnect()
-          if (window.turn_ === turn && el.isConnected) stood_.push(seen.boundingClientRect.top)
-        })
-        observer.observe(el)
-        requestAnimationFrame(look)
-      }
-      look()
-    })
     const still = async what => {
       const {most, frames} = await page.evaluate(() => ({
         frames: stood_.length,
@@ -2033,7 +2033,7 @@ const checks = [
           }
           await wait(500)
           // A linked thread drops the line once it is answered, so there the next one is watched.
-          await watch(linked && n < 2 ? card(n + 1) : card(n))
+          await track(linked && n < 2 ? card(n + 1) : card(n))
           await wait(200)
           const box = await choice.boundingBox()
           await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
@@ -2046,7 +2046,7 @@ const checks = [
           if (linked && n === 2) {
             await until(async () => !await card(n).count(), at + "the answered line stays", 15000)
             await still(at + "with the last answer the text moved")
-            await watch(await under())
+            await track(await under())
           }
           if (width < 600) await shut()
         }
@@ -2177,6 +2177,9 @@ const checks = [
     // One turn of the wheel. As it starts to move the page, a row above gets 320 px taller. Resolves
     // in the middle of it, with the row they read, so what comes next meets a running scroll.
     const ride = async by => {
+      // The page still pays in what older messages took. That move is not the wheel's.
+      await page.waitForFunction(() => !document.querySelector("#thread-col").style.marginTop)
+      await wait(100)
       const changed = page.evaluate(() => new Promise((resolve, reject) => {
         const main = document.querySelector("#main"), edge = document.querySelector("#thread-top").getBoundingClientRect().bottom
         const rows = [...document.querySelectorAll("#entries > *")]
@@ -4075,6 +4078,36 @@ const checks = [
   }},
   {name: "stuck row shows its name and state whole on the phone", size: "phone", async run(hands) {
     await stuckRows(hands, "/threads", "phone")
+  }},
+  // The answer starts the session again, and the page reads all of the thread anew for it.
+  {name: "an answer that wakes a session leaves the line they pressed", async run({page, go, ask}) {
+    const title = "Load test that ended", {thread} = await ask({long: title}), wrong = []
+    await wait(1500)
+    for (const [round, up] of [[1, 0], [2, 160]]) {
+      await ask({end: title})
+      for (const topic of ["Crane", "Harbour"])
+        await ask({ask: title, topic: topic + " " + round, question: "Who looks after it from May?"})
+      await go("/chat/" + thread)
+      const line = page.locator("#thread-body [data-pill='Decide Crane " + round + "']")
+      await line.waitFor({timeout: 20000})
+      await wait(1500)
+      if (up) {
+        await page.mouse.move(700, 400)
+        await page.mouse.wheel(0, -up)
+        await wait(1000)
+      }
+      const seq = () => page.evaluate(() => document.querySelector("[data-history-seq]").dataset.historySeq), before = await seq()
+      await track(line)
+      await line.locator("button").click()
+      const card = page.locator("#thread-workbench[data-state=open] .o-workbench-item:not([hidden])", {hasText: "Crane " + round})
+      await card.getByRole("button", {name: "One day", exact: true}).click()
+      await until(async () => await seq() !== before, "Round " + round + ": the thread was not read anew", 30000)
+      await wait(4000)
+      const {most, frames} = await page.evaluate(() => ({frames: stood_.length, most: Math.max(...stood_.map(top => Math.abs(top - stood_[0])))}))
+      if (frames < 10 || most > 1) wrong.push("round " + round + ": " + Math.round(most) + " px in " + frames + " paints")
+      await page.screenshot({path: path.join(proof, "woken-" + round + ".png")})
+    }
+    must(!wrong.length, "The line they pressed moved, " + wrong.join(", "))
   }},
   // The last ones, since a restart also stops what the other checks left running. After the first
   // the page is back before its session is, and that one answers nobody for longer than a page waits.
