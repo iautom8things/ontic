@@ -28,7 +28,9 @@ defmodule OnticWeb.SchedulesLive do
 
   import Ecto.Query, only: [from: 2]
 
-  import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
+  import OnticWeb.ShellComponents,
+    only: [linked_machines: 0, not_listed: 1, page: 1, page_head: 1]
+
   import OnticWeb.AskPage, only: [page_ask_button: 1]
   import OnticWeb.Components.EventComponents, only: [watches_tabs: 1]
   import OnticWeb.Components.ScheduleComponents
@@ -1857,6 +1859,12 @@ defmodule OnticWeb.SchedulesLive do
               >
                 <.maintenance_row :for={row <- page.maintenance} row={row} now={@now} />
               </ul>
+              <.not_listed
+                id="maintenance-not-listed"
+                what="Maintenance jobs"
+                machines={linked_machines()}
+                class="px-1"
+              />
             </section>
           </.row_menus>
         </.async_result>

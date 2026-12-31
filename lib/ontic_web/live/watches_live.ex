@@ -12,7 +12,9 @@ defmodule OnticWeb.WatchesLive do
   """
   use OnticWeb, :live_view
 
-  import OnticWeb.ShellComponents, only: [page: 1, page_head: 1]
+  import OnticWeb.ShellComponents,
+    only: [linked_machines: 0, not_listed: 1, page: 1, page_head: 1]
+
   import OnticWeb.AskPage, only: [page_ask_button: 1]
   import OnticWeb.Components.EventComponents
 
@@ -437,6 +439,12 @@ defmodule OnticWeb.WatchesLive do
           :if={@shown?}
           tab={:subscriptions}
           count={Events.used?() && @page.ok? && @page.result.count}
+        />
+        <.not_listed
+          id="watches-not-listed"
+          what="Subscriptions"
+          machines={linked_machines()}
+          class="mb-3"
         />
         <.async_result :let={page} assign={@page}>
           <:loading>

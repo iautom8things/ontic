@@ -15,7 +15,9 @@ defmodule OnticWeb.MemoryLive do
   import Ontic.Repo.Dialect, only: [matches: 2]
   import OnticWeb.FactComponents
   import OnticWeb.ProjectComponents, only: [day: 1]
-  import OnticWeb.ShellComponents, only: [badge: 1, lamp: 1, page: 1, page_head: 1]
+
+  import OnticWeb.ShellComponents,
+    only: [badge: 1, lamp: 1, linked_machines: 0, not_listed: 1, page: 1, page_head: 1]
 
   alias Ontic.{
     Attention,
@@ -1925,6 +1927,13 @@ defmodule OnticWeb.MemoryLive do
             </.button>
           </:actions>
         </.page_head>
+
+        <.not_listed
+          id="memory-not-listed"
+          what="Facts, decisions and people kept only"
+          machines={linked_machines()}
+          class="mb-3"
+        />
 
         <div class="mb-4 flex flex-wrap items-center gap-3">
           <.segmented

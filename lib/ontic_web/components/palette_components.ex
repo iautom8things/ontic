@@ -1502,6 +1502,13 @@ defmodule OnticWeb.PaletteComponents do
         >
           {@searched_note}
         </p>
+        <OnticWeb.ShellComponents.not_listed
+          :if={@query not in [nil, ""] and !@searching}
+          id="palette-not-listed"
+          what="Agents, tickets, facts, sessions, skills and MCP servers"
+          machines={OnticWeb.ShellComponents.linked_machines()}
+          class="px-2 py-1"
+        />
         <div
           :if={@missing}
           id="palette-missing"

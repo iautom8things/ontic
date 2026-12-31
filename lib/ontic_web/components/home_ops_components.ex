@@ -69,7 +69,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
             navigate="/schedules"
             class="inline-flex min-h-(--o-hit) shrink-0 items-center gap-1.5 rounded-sm whitespace-nowrap text-graphite transition-colors duration-(--o-dur-fast) hover:text-ink hover:underline desk:min-h-(--o-control-sm)"
           >
-            <span>{watches_armed(@ops.active_watches.count)}</span>
+            <span>{watches_armed(@ops.active_watches.count)}{here(tl(@ops.hosts) != [])}</span>
             <span
               :if={@ops.active_watches.next_wake_at}
               id="live-ops-next-wake"
@@ -139,7 +139,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
             </span>
           </.link>
           <.link id="live-ops-watches" navigate="/schedules" class={counter_link_class()}>
-            <span>Active watches</span>
+            <span>Active watches{here(tl(@ops.hosts) != [])}</span>
             <.badge tone={:quiet}>{@ops.active_watches.count}</.badge>
             <span
               :if={@ops.active_watches.next_wake_at}
@@ -256,6 +256,8 @@ defmodule OnticWeb.Components.HomeOpsComponents do
     default: nil,
     doc: "the buttons that stand whatever their count, while an answered card keeps its place"
 
+  attr :linked?, :boolean, default: false, doc: "whether rows of linked machines wait too"
+
   def batch_triage_controls(assigns) do
     %{thumbs_up_count: thumbs, ack_count: ack, stale_count: stale} = assigns
 
@@ -285,7 +287,8 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         intent={:secondary}
         phx-click="att_batch_thumbs"
       >
-        <.icon name="hero-hand-thumb-up-mini" class="size-4" /> Thumbs up all {@thumbs_up_count}
+        <.icon name="hero-hand-thumb-up-mini" class="size-4" />
+        Thumbs up all {@thumbs_up_count}{here(@linked?)}
       </.button>
       <.button
         :if={:ack in @shown}
@@ -296,7 +299,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         intent={:tertiary}
         phx-click="att_batch_ack"
       >
-        <.icon name="hero-check-mini" class="size-4" /> Mark {@ack_count} handled
+        <.icon name="hero-check-mini" class="size-4" /> Mark {@ack_count} handled{here(@linked?)}
       </.button>
       <.button
         :if={@show_stale? and :stale in @shown}
@@ -307,11 +310,16 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         intent={:tertiary}
         phx-click="att_batch_stale"
       >
-        Clear {@stale_count} stale
+        Clear {@stale_count} stale{here(@linked?)}
       </.button>
     </div>
     """
   end
+
+  @doc "What a count of this machine alone ends with while linked machines stand beside it."
+  @spec here(boolean()) :: String.t()
+  def here(true), do: " here"
+  def here(false), do: ""
 
   defp watches_armed(1), do: "1 watch armed"
   defp watches_armed(n), do: "#{n} watches armed"

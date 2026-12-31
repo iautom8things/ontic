@@ -25,7 +25,9 @@ defmodule OnticWeb.SessionsLive do
   import Ontic.Repo.Dialect, only: [boolean: 1]
   import Ontic.Compat.LegacyOwner, only: [ended_by_owner?: 1]
   import OnticWeb.SessionComponents, only: [reasons: 0, session_row: 1]
-  import OnticWeb.ShellComponents, only: [focus_note: 1, page_head: 1, settings_page: 1]
+
+  import OnticWeb.ShellComponents,
+    only: [focus_note: 1, linked_machines: 0, not_listed: 1, page_head: 1, settings_page: 1]
 
   alias Ontic.{Agents, ExternalSessions, Projects, Repo, Stamp, Workers}
   alias Ontic.Ontology.JSON
@@ -806,6 +808,12 @@ defmodule OnticWeb.SessionsLive do
             </.button>
           </:actions>
         </.page_head>
+        <.not_listed
+          id="sessions-not-listed"
+          what="Sessions"
+          machines={linked_machines()}
+          class="mb-3"
+        />
         <.focus_note id="sessions-focus" focus={@domain_focus} class="mb-3" />
 
         <.filter_bar

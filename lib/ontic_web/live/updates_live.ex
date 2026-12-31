@@ -1,6 +1,9 @@
 defmodule OnticWeb.UpdatesLive do
   use OnticWeb, :live_view
-  import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, lamp: 1]
+
+  import OnticWeb.ShellComponents,
+    only: [lamp: 1, linked_machines: 0, not_listed: 1, page_head: 1, settings_page: 1]
+
   require Logger
   alias Ontic.{Stamp, Updates}
   alias Ontic.Updates.Nightlies
@@ -107,6 +110,14 @@ defmodule OnticWeb.UpdatesLive do
     >
       <.settings_page id="updates-page" active={@nav_active}>
         <.page_head crumbs={@crumbs} show_current_crumb={false} />
+        <.not_listed
+          id="updates-not-listed"
+          what="Updates"
+          machines={linked_machines()}
+          class="mb-4"
+        >
+          <.link navigate={~p"/instances?tab=machines"} class="underline">Open Instances</.link>
+        </.not_listed>
         <div class="grid min-w-0 max-w-(--o-layout-object) gap-5">
           <section
             :if={@machine_update}

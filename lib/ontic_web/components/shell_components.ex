@@ -1024,14 +1024,20 @@ defmodule OnticWeb.ShellComponents do
   attr :id, :string, required: true
   attr :what, :string, required: true, doc: ~s(the rows, as a sentence starts: "Agents")
   attr :machines, :list, required: true, doc: "the names of the linked machines"
+  attr :class, :string, default: nil
+  slot :inner_block, doc: "a link to the page that has them"
 
   def not_listed(assigns) do
     ~H"""
-    <p :if={@machines != []} id={@id} class="text-meta text-graphite">
-      {@what} on {names(@machines)} are not listed here.
+    <p :if={@machines != []} id={@id} class={["text-meta text-graphite", @class]}>
+      {@what} on {names(@machines)} are not listed here. {render_slot(@inner_block)}
     </p>
     """
   end
+
+  @doc "The names of the linked machines that are switched on, for `not_listed/1`."
+  @spec linked_machines() :: [String.t()]
+  def linked_machines, do: for(%{enabled: true, name: name} <- Ontic.Fleet.Store.list(), do: name)
 
   defp names([one]), do: one
 

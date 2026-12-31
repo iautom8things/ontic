@@ -3141,7 +3141,7 @@ defmodule OnticWeb.ThreadLive.Home do
           <.row_context id="waiting-ctx" ctx={@ctx} close="home_ctx_close" />
           <div :if={@lead.backlog} id="home-backlog-row" class="flex flex-wrap items-center gap-3">
             <p id="home-backlog" class="text-body text-ink">
-              {@lead.backlog.n} items have waited more than 3 days: {ThreadComponents.kinds_line(
+              {@lead.backlog.n} items{HomeOpsComponents.here(linked_rows?(@attention))} have waited more than 3 days: {ThreadComponents.kinds_line(
                 @lead.backlog.by_kind
               )}.
             </p>
@@ -3153,7 +3153,7 @@ defmodule OnticWeb.ThreadLive.Home do
               intent={:secondary}
               phx-click="att_batch_stale"
             >
-              Clear {@batch_stale_count} stale
+              Clear {@batch_stale_count} stale{HomeOpsComponents.here(linked_rows?(@attention))}
             </.button>
           </div>
           <%!-- A lamp opens its source's sheet: a popover under the lamp on the
@@ -3256,6 +3256,9 @@ defmodule OnticWeb.ThreadLive.Home do
     """
   end
 
+  # The batch buttons and the backlog count this machine's rows alone.
+  defp linked_rows?(attention), do: Enum.any?(attention.rows, &(&1.source == :peer))
+
   attr :groups, :list, required: true
   attr :waiting_stream, :any, default: nil
   attr :group_by, :atom, default: :action
@@ -3319,6 +3322,7 @@ defmodule OnticWeb.ThreadLive.Home do
         stale_count={@batch_stale_count}
         show_stale?={@show_stale_in_index?}
         kept={@batch_kept}
+        linked?={linked_rows?(@attention)}
       />
       <.row_menus id="waiting-menus" rows="#waiting-index > [id^=waiting-row-]">
         <script :type={Phoenix.LiveView.ColocatedHook} name=".RemoteDecision">

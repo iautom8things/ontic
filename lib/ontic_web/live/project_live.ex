@@ -34,7 +34,7 @@ defmodule OnticWeb.ProjectLive do
   import OnticWeb.FactComponents
 
   import OnticWeb.ShellComponents,
-    only: [badge: 1, lamp: 1, page: 1, page_head: 1]
+    only: [badge: 1, lamp: 1, not_listed: 1, page: 1, page_head: 1]
 
   alias Ontic.{
     Agents,
@@ -4542,8 +4542,22 @@ defmodule OnticWeb.ProjectLive do
             >
               <.starter_board starter={@starter} />
             </div>
+            <.not_listed
+              id="project-boards-not-listed"
+              what="Boards"
+              machines={@linked_work.machines}
+              class="mb-3"
+            >
+              <.link navigate={~p"/tickets"} class="underline">Open Tickets</.link>
+            </.not_listed>
             <OnticWeb.ProjectLive.Tickets.tab bwt={@bwt} project={@project} />
           <% @tab == "worktrees" -> %>
+            <.not_listed
+              id="project-worktrees-not-listed"
+              what="Worktrees"
+              machines={@linked_work.machines}
+              class="mb-3"
+            />
             <OnticWeb.ProjectLive.Worktrees.tab wt={@wt} project={@project} lead={@lead} />
           <% @tab == "accounts" -> %>
             <OnticWeb.ProjectLive.People.tab ppl={@ppl} project={@project} />
@@ -4602,6 +4616,14 @@ defmodule OnticWeb.ProjectLive do
               target={@hs_target}
             />
           <% true -> %>
+            <%!-- With the sync on, the line about the facts in the head says how they stand. --%>
+            <.not_listed
+              :if={!FactSync.on?()}
+              id="project-facts-not-listed"
+              what="Facts and decisions"
+              machines={@linked_work.machines}
+              class="mb-3"
+            />
             <.project_columns single={@reviewing? and is_nil(@panel)}>
               <%= cond do %>
                 <% @tab == "truth" and not is_nil(@truth) -> %>
