@@ -88,11 +88,19 @@ defmodule OnticWeb.CommandRoutineLive do
 
   # The log stands apart from the page, so a new line sends nothing but that line.
   @impl Phoenix.LiveView
-  # What a linked machine showed before stays, with the reason why it is not new.
+  # What a linked machine that is away showed before stays, with the reason why it is not new.
   def handle_async(:page, {:ok, {:error, why}}, socket),
     do:
       {:noreply,
        socket |> assign(note: why, loaded?: true, now: DateTime.utc_now()) |> look_later()}
+
+  # It has none for this link, or not any more, so its script and its log leave the page.
+  def handle_async(:page, {:ok, {:gone, why}}, socket),
+    do:
+      {:noreply,
+       socket
+       |> assign(page: nil, tail: nil, note: why, loaded?: true, failed: nil)
+       |> look_later()}
 
   def handle_async(:page, {:ok, read}, socket) do
     {page, tail} = read || {nil, nil}
@@ -107,6 +115,9 @@ defmodule OnticWeb.CommandRoutineLive do
 
   def handle_async(:page, {:exit, reason}, socket),
     do: {:noreply, socket |> assign(failed: reason, now: DateTime.utc_now()) |> look_later()}
+
+  def handle_async(:log, {:ok, {:gone, _why}} = gone, socket),
+    do: handle_async(:page, gone, socket)
 
   # The next read asks again.
   def handle_async(:log, {:ok, none}, socket) when none == nil or elem(none, 0) == :error,

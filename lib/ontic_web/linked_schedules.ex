@@ -416,23 +416,28 @@ defmodule OnticWeb.LinkedSchedules do
   @spec routine(String.t(), String.t()) ::
           {:ok, %{prompt: String.t() | nil, runs: [Schedules.Run.t()]}} | {:error, String.t()}
   def routine(name, id) do
-    with {:ok, body} <- detail(name, "/routines/#{id}", []) do
-      runs = for run <- List.wrap(body["runs"]), do: struct_of(%Schedules.Run{}, run, @history)
+    case detail(name, "routines", id, []) do
+      {:ok, body} ->
+        runs = for run <- List.wrap(body["runs"]), do: struct_of(%Schedules.Run{}, run, @history)
+        {:ok, %{prompt: if(is_binary(body["prompt"]), do: body["prompt"]), runs: whole(runs)}}
 
-      {:ok, %{prompt: if(is_binary(body["prompt"]), do: body["prompt"]), runs: whole(runs)}}
+      {_error_or_gone, why} ->
+        {:error, why}
     end
   end
 
   @doc """
   The page of the command `id` on the machine `name`, as `OnticWeb.CommandPage.read/3` answers one
-  of this machine, or why there is none.
+  of this machine. `gone` says that the machine has none for this link, so what was shown of it has
+  to go, and `error` that it could not be asked now.
   """
   @spec command(String.t(), String.t(), String.t() | nil, boolean()) ::
-          {CommandPage.page(), Ontic.CommandRoutines.Log.tail() | nil} | {:error, String.t()}
+          {CommandPage.page(), Ontic.CommandRoutines.Log.tail() | nil}
+          | {:gone | :error, String.t()}
   def command(name, id, run, earlier?) do
     params = [{:earlier, earlier?} | if(run, do: [run: run], else: [])]
 
-    with {:ok, body} <- detail(name, "/commands/#{id}", params),
+    with {:ok, body} <- detail(name, "commands", id, params),
          %{allowed_domains: domains} <- Store.get(name),
          %{domain: domain, script: "" <> _} = routine <-
            struct_of(%Routine{}, body["routine"] || %{}, @command_page),
@@ -456,8 +461,9 @@ defmodule OnticWeb.LinkedSchedules do
          updating?: body["updating"] == true
        }, log(body["log"])}
     else
-      {:error, _why} = error -> error
-      _not_whole -> {:error, "It answered in a way Ontic could not read."}
+      {kind, why} when kind in [:gone, :error] -> {kind, why}
+      # The link does not serve its domain here, or not any more.
+      _other_domain -> {:gone, "That is not there any more."}
     end
   end
 
@@ -476,16 +482,19 @@ defmodule OnticWeb.LinkedSchedules do
     }
   end
 
-  defp detail(name, path, params) do
+  # The id can come from the address of a page.
+  defp detail(name, kind, id, params) do
     what = "prompts, run histories and logs"
-    silent = Map.new(LinkedAsk.machines("schedule_details", what, what))
+    path = "#{@path}/#{kind}/#{URI.encode(id, &URI.char_unreserved?/1)}"
 
-    with nil <- Map.get(silent, name, LinkedAsk.away(name, what)),
-         {:ok, body} <- LinkedAsk.get(name, @path <> path, params) do
+    with %{^name => nil} <- Map.new(LinkedAsk.machines("schedule_details", what, what)),
+         {:ok, body} <- LinkedAsk.get(name, path, params) do
       {:ok, body}
     else
+      %{^name => why} -> {:error, why}
+      %{} -> {:gone, LinkedAsk.away(name, what)}
+      {:error, {:refused, why}} -> {:gone, why}
       {:error, why} -> {:error, LinkedAsk.unread(name, why, what)}
-      why -> {:error, why}
     end
   end
 

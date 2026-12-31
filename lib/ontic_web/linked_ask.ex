@@ -9,7 +9,12 @@ defmodule OnticWeb.LinkedAsk do
   @wait_ms to_timeout(second: 5)
   @long_ms to_timeout(second: 20)
 
-  @type refusal :: {:error, String.t() | :late | :offline}
+  @typedoc """
+  Why there is no answer: the machine is `:late` or `:offline`, it `refused` in words of its own, or
+  a sentence on what went wrong with it.
+  """
+  @type why :: :late | :offline | {:refused, String.t()} | String.t()
+  @type refusal :: {:error, why()}
 
   @doc """
   Every linked machine, with nil when it answers questions about `capability` now, else why not.
@@ -68,8 +73,8 @@ defmodule OnticWeb.LinkedAsk do
       {200, %{} = body} ->
         {:ok, body}
 
-      {_refused, %{"error" => why}} when is_binary(why) ->
-        {:error, Answer.named(why, elem(Answer.from(response), 0))}
+      {status, %{"error" => why}} when is_binary(why) and status < 500 ->
+        {:error, {:refused, Answer.named(why, elem(Answer.from(response), 0))}}
 
       {status, _none} when status >= 500 ->
         {:error, Answer.words(response)}
@@ -92,13 +97,15 @@ defmodule OnticWeb.LinkedAsk do
   end
 
   @doc "The refusal of a read as a sentence. `what` is missing without it."
-  @spec unread(String.t(), String.t() | :late | :offline, String.t()) :: String.t()
+  @spec unread(String.t(), why(), String.t()) :: String.t()
+  def unread(_name, {:refused, why}, _what), do: why
   def unread(_name, why, _what) when is_binary(why), do: why
   def unread(name, :late, _what), do: "#{name} did not answer in time."
   def unread(name, :offline, what), do: away(name, what)
 
   @doc "The refusal of a tap as a sentence. After a late answer nobody knows if it was done."
-  @spec undone(String.t(), String.t() | :late | :offline) :: String.t()
+  @spec undone(String.t(), why()) :: String.t()
+  def undone(_name, {:refused, why}), do: why
   def undone(_name, why) when is_binary(why), do: why
 
   def undone(name, :late),

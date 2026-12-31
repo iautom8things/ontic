@@ -83,6 +83,7 @@ defmodule OnticWeb.LinkedCommandTest do
 
         case Agent.get(answer, & &1) do
           %{} = page -> Req.Test.json(conn, page)
+          status when is_integer(status) -> Plug.Conn.send_resp(conn, status, "")
           why -> conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{error: why})
         end
 
@@ -178,6 +179,24 @@ defmodule OnticWeb.LinkedCommandTest do
     assert_receive {:tapped, _stop}
     render_async(view)
     assert has_element?(view, "#command-toast", "That is not there any more.")
+  end
+
+  test "one that is gone there leaves the page, and a machine that only fails keeps it", ctx do
+    answer = annex!(page(%{}))
+    view = open(ctx.conn)
+    Agent.update(answer, fn _page -> 500 end)
+    send(view.pid, :look)
+    render_async(view)
+    assert has_element?(view, "#command-note")
+    assert has_element?(view, "#command-log-" <> @run, "two")
+
+    # Also what a link hears whose access ended.
+    Agent.update(answer, fn _page -> "That is not there any more." end)
+    send(view.pid, :look)
+    render_async(view)
+    assert has_element?(view, "#command-note", "That is not there any more.")
+    refute has_element?(view, "[id^=command-log-]")
+    refute render(view) =~ "make test"
   end
 
   test "one of a domain the link does not serve here stays out", %{conn: conn} do
