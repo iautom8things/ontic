@@ -167,9 +167,11 @@ defmodule OnticWeb.AgentHostTest do
   end
 
   test "New thread waits a short time only", c do
-    annex!(fn conn ->
-      Process.sleep(300)
-      there(conn)
+    # annex takes the question and never answers it.
+    annex!(fn _conn ->
+      receive do
+        :never -> :ok
+      end
     end)
 
     assert Host.start(c.keeper, nil, 50) == {:here, "annex did not answer in time."}
