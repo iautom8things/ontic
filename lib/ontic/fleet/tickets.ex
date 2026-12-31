@@ -65,6 +65,8 @@ defmodule Ontic.Fleet.Tickets do
   defp takes?(peer, capability),
     do: way(peer) == :direct and get_in(peer, [:snapshot, "capabilities", capability]) == true
 
+  defp way(%{line: true} = peer), do: if(Line.open?(peer.name), do: :line, else: :offline)
+
   defp way(%{enabled: true, status: :online} = peer) do
     if get_in(peer, [:snapshot, "capabilities", "tickets"]) == true, do: :direct, else: :outdated
   end

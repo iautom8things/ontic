@@ -60,7 +60,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   alias Ontic.{Attention, HostCatalog, Instances, Projects, PrWatcher, Repo, Workers, Worktrees}
   alias Ontic.Agents.{Agent, Icon, Presence}
-  alias Ontic.Fleet.{FactSync, Line, Outbox, Peer, Remote, SnapshotRest, Store}
+  alias Ontic.Fleet.{FactSync, Line, Manager, Outbox, Peer, Remote, SnapshotRest, Store}
   alias Ontic.Flows.{Gist, Run, Step}
   alias Ontic.Harness.Models
   alias Ontic.Holds.Hold
@@ -1869,8 +1869,9 @@ defmodule OnticWeb.Peer.ReadController do
         peer = conn.assigns.peer_name
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
         retry = unless gone, do: schedule_outbox_retry(nil, Outbox.next_retry_at(peer))
-        :ok = Line.open(peer, asks(params["asks"]), params["operator"])
-        stream_changed(peer)
+        # A stream that comes over the reader's own answers no questions.
+        line? = params["line"] == "1"
+        unless line?, do: line_opened(peer, params)
 
         conn =
           stream(conn, %{
@@ -1889,13 +1890,23 @@ defmodule OnticWeb.Peer.ReadController do
             facts: nil
           })
 
-        Line.close(peer)
-        stream_changed(peer)
+        unless line? do
+          Line.close(peer)
+          stream_changed(peer)
+        end
+
         conn
 
       {:error, _closed} ->
         conn
     end
+  end
+
+  defp line_opened(peer, params) do
+    asks = asks(params["asks"])
+    :ok = Line.open(peer, asks, params["operator"])
+    Manager.line_opened(peer, asks)
+    stream_changed(peer)
   end
 
   # The pages here say whether a machine that only connects to this one does so now. Nothing
@@ -1982,6 +1993,10 @@ defmodule OnticWeb.Peer.ReadController do
       # A question of an agent here to the reading machine (`Ontic.Fleet.Line`).
       {:line_question, text} ->
         send_event(conn, "event: ask\ndata: #{text}\n\n", timers)
+
+      # A request of a page here to that machine (`Ontic.Fleet.Transport.Line`).
+      {:line_request, text} ->
+        send_event(conn, "event: request\ndata: #{text}\n\n", timers)
 
       {:outbox_retry, peer, %DateTime{} = at} when peer == timers.peer ->
         retry = schedule_outbox_retry(timers.outbox_retry, at)

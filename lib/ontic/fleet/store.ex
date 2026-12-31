@@ -43,6 +43,8 @@ defmodule Ontic.Fleet.Store do
           required(:status) => status(),
           required(:last_seen_at) => DateTime.t() | nil,
           optional(:may_call_here) => boolean(),
+          optional(:they_connect) => boolean(),
+          optional(:line) => boolean(),
           optional(:instance_id) => Ecto.UUID.t() | nil,
           optional(:snapshot) => map() | nil,
           optional(:put_away) => Ontic.Fleet.Remote.kept_lists() | nil,
@@ -136,7 +138,33 @@ defmodule Ontic.Fleet.Store do
     peer
     |> Map.merge(Map.take(old, @live))
     |> Map.put(:last_seen_at, latest(peer.last_seen_at, old[:last_seen_at]))
+    |> keep_line(old)
   end
+
+  defp keep_line(%{they_connect: true} = peer, %{line: true}), do: on_line(peer, true)
+  defp keep_line(peer, _old), do: peer
+
+  @doc """
+  Whether this machine opens the link to `peer` itself. One that is read over the stream it
+  holds open here counts as online too, but it fetches its messages, syncs facts and updates
+  from its own side, so what starts those here asks this first.
+  """
+  @spec opens?(peer()) :: boolean()
+  def opens?(peer), do: peer.enabled and peer[:line] != true
+
+  @doc """
+  `peer`, which only connects to this machine, as one that answers requests over the stream it
+  holds open here (`Ontic.Fleet.Transport.Line`), or as one that does not. While it answers it
+  counts as on, so the pages treat it as every linked machine.
+  """
+  @spec on_line(peer(), boolean()) :: peer()
+  def on_line(peer, true), do: Map.merge(peer, %{enabled: true, line: true})
+
+  def on_line(%{line: true} = peer, false),
+    do:
+      Map.merge(peer, %{enabled: false, line: false, status: :offline, snapshot: nil, error: nil})
+
+  def on_line(peer, false), do: peer
 
   defp latest(nil, b), do: b
   defp latest(a, nil), do: a

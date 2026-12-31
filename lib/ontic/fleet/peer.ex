@@ -41,7 +41,12 @@ defmodule Ontic.Fleet.Peer do
   write here (`Ontic.Instances.may_write_here?/1`) it pulls nothing.
 
   A peer that cannot open a connection here asks over the stream instead, with an `ask`
-  event. `Ontic.Fleet.Line` checks and reads, and the answer goes back on this channel.
+  event. `Ontic.Fleet.Line` checks and reads, and the answer goes back on this channel. The
+  requests of its owner come as `request` events (`Ontic.Fleet.LineRequest`).
+
+  A machine that this one cannot connect to is read over the stream it holds open here
+  (`Ontic.Fleet.Transport.Line`), by the same process. That machine fetches its messages and
+  runs the sync of facts and leads itself, so none of that starts here.
   """
   use GenServer
 
@@ -49,9 +54,11 @@ defmodule Ontic.Fleet.Peer do
 
   require Logger
 
-  alias Ontic.Fleet.{Answer, FactSync, Line, Outbox, Remote, SnapshotRest, Store, Transport}
+  alias Ontic.Fleet.{Answer, FactSync, Line, LineRequest, Outbox, Remote, SnapshotRest, Store}
+  alias Ontic.Fleet.Transport
   alias Ontic.Projects.{Instance, LeadPin}
   alias Ontic.Repo
+  alias OnticWeb.Peer.LineRoutes
 
   @topic "fleet"
   @artifacts_topic "fleet:artifacts"
@@ -64,6 +71,9 @@ defmodule Ontic.Fleet.Peer do
   @pull_again_ms to_timeout(minute: 1)
   @steps_ms to_timeout(second: 30)
   @max_answers 8
+  # Requests of the other machine's pages. A live thread holds its place while it is open, so
+  # those cannot take the places of the reads.
+  @max_requests %{read: 16, stream: 32}
   @answer_ms to_timeout(second: 30)
   # A pause between two tries to connect, and the time a slow snapshot may take.
   @away_s 180
@@ -282,6 +292,7 @@ defmodule Ontic.Fleet.Peer do
       drain: nil,
       drain_more: [],
       answers: [],
+      requests: %{},
       pins: nil,
       pins_sent: %{},
       drain_timer: nil,
@@ -308,7 +319,9 @@ defmodule Ontic.Fleet.Peer do
   end
 
   def handle_cast(:retry, state) do
-    state = state |> cancel(:timer) |> cancel(:grace)
+    state = cancel(state, :timer)
+    # A line comes back with a retry and can drop again before it was read once.
+    state = if line?(state), do: state, else: cancel(state, :grace)
     connect(%{state | attempt: 0})
   end
 
@@ -341,6 +354,7 @@ defmodule Ontic.Fleet.Peer do
     events = Enum.map(read, &elem(&1, 0))
     state = %{state | buffer: rest, heard_at: DateTime.utc_now()}
     state = for {"ask", question} <- read, reduce: state, do: (state -> answer(state, question))
+    state = for {"request", asked} <- read, reduce: state, do: (state -> serve(state, asked))
     state = for {"database", data} <- read, reduce: state, do: (state -> database(state, data))
 
     state =
@@ -348,8 +362,8 @@ defmodule Ontic.Fleet.Peer do
 
     if "artifacts" in events, do: artifacts_changed(state)
     state = for {"load", load} <- read, reduce: state, do: (state -> load(state, load))
-    if "facts" in events, do: FactSync.told(state.name)
-    if "ready" in events, do: FactSync.opened(state.name)
+    if "facts" in events and not line?(state), do: FactSync.told(state.name)
+    if "ready" in events and not line?(state), do: FactSync.opened(state.name)
     # Whatever changed before the stream opened went unheard. The snapshot comes first.
     state = %{state | artifacts?: state.artifacts? or "ready" in events}
 
@@ -431,7 +445,13 @@ defmodule Ontic.Fleet.Peer do
   end
 
   def handle_info({:EXIT, pid, _why}, state),
-    do: {:noreply, %{state | answers: List.delete(state.answers, pid)}}
+    do:
+      {:noreply,
+       %{
+         state
+         | answers: List.delete(state.answers, pid),
+           requests: Map.delete(state.requests, pid)
+       }}
 
   def handle_info(message, %{handle: handle} = state) when handle != nil do
     case state.transport.handle_message(handle, message) do
@@ -466,6 +486,8 @@ defmodule Ontic.Fleet.Peer do
 
     case Store.get(state.name) do
       %{enabled: true} = peer ->
+        state = %{state | transport: transport(peer)}
+
         with {:ok, key} <- read_key(state.name),
              {:ok, handle} <- state.transport.open(peer, state.gen) do
           state = %{state | handle: handle, key: key}
@@ -478,6 +500,11 @@ defmodule Ontic.Fleet.Peer do
         {:stop, :normal, state}
     end
   end
+
+  defp transport(%{line: true}), do: Transport.Line
+  defp transport(_peer), do: Transport.impl()
+
+  defp line?(state), do: state.transport == Transport.Line
 
   defp read_key(name) do
     case File.read(key_path(name)) do
@@ -545,7 +572,7 @@ defmodule Ontic.Fleet.Peer do
     if state.listener, do: Process.unlink(state.listener) && Process.exit(state.listener, :kill)
     if state.fetch, do: Task.shutdown(state.fetch, :brutal_kill)
     # Their answers have no way back.
-    for pid <- state.answers, do: Process.exit(pid, :kill)
+    for pid <- state.answers ++ Map.keys(state.requests), do: Process.exit(pid, :kill)
     if state.handle, do: state.transport.close(state.handle)
     # Wait briefly for an in-flight outbox drain to finish its DB queries cleanly
     # instead of killing it mid-checkout (which also kills the test sandbox owner).
@@ -561,6 +588,7 @@ defmodule Ontic.Fleet.Peer do
         handle: nil,
         again?: false,
         answers: [],
+        requests: %{},
         pins: nil
     }
   end
@@ -569,14 +597,14 @@ defmodule Ontic.Fleet.Peer do
 
   defp start_listener(state) do
     req = request(state, :stream)
-    operator = operator_here(state.name)
+    params = events_params(state)
     owner = self()
     gen = state.gen
     callers = [owner | Process.get(:"$callers", [])]
 
     spawn_link(fn ->
       Process.put(:"$callers", callers)
-      listen(req, owner, gen, operator)
+      listen(req, owner, gen, params)
     end)
   end
 
@@ -591,7 +619,20 @@ defmodule Ontic.Fleet.Peer do
       nil
   end
 
-  defp listen(req, owner, gen, operator) do
+  # That machine asks nothing over a stream that comes over its own.
+  defp events_params(state) do
+    if line?(state),
+      do: [load: 1, line: 1],
+      else: [load: 1, asks: asks(state.name), operator: operator_here(state.name)]
+  end
+
+  # With "May connect here" off the owner's pages there reach nothing here, so no group is named.
+  defp asks(name) do
+    groups = if Ontic.Instances.may_call_here?(name), do: LineRoutes.groups(), else: []
+    Enum.join(Line.kinds() ++ groups, ",")
+  end
+
+  defp listen(req, owner, gen, params) do
     into = fn {:data, data}, acc ->
       send(owner, {:fleet_stream, gen, data})
       {:cont, acc}
@@ -601,7 +642,7 @@ defmodule Ontic.Fleet.Peer do
 
     opts = [
       url: "/peer/v1/events",
-      params: [asks: Enum.join(Line.kinds(), ","), load: 1, operator: operator],
+      params: params,
       into: into,
       receive_timeout: silent_ms
     ]
@@ -632,6 +673,35 @@ defmodule Ontic.Fleet.Peer do
   end
 
   defp answer(state, _unreadable), do: state
+
+  # A request of its owner. A process of its own runs it, and past the limit it hears so at once.
+  defp serve(state, %{"id" => id, "path" => path} = asked)
+       when is_binary(id) and is_binary(path) do
+    kind = if String.ends_with?(path, ["/stream", "/events"]), do: :stream, else: :read
+    running = Enum.count(state.requests, fn {_pid, other} -> other == kind end)
+    %{name: name} = state
+    req = request(state, :rpc)
+    callers = [self() | Process.get(:"$callers", [])]
+
+    pid =
+      spawn_link(fn ->
+        Process.put(:"$callers", callers)
+
+        if running < @max_requests[kind],
+          do: LineRequest.run(req, name, asked),
+          else:
+            LineRequest.refuse(
+              req,
+              asked,
+              503,
+              "#{Ontic.Instances.name()} is busy. Try again in a moment."
+            )
+      end)
+
+    %{state | requests: Map.put(state.requests, pid, kind)}
+  end
+
+  defp serve(state, _unreadable), do: state
 
   defp send_answer(state, id, read) do
     req = request(state, :rpc)
@@ -883,7 +953,7 @@ defmodule Ontic.Fleet.Peer do
   # Which machine leads each project. It can call the other machine, which this process may
   # not do itself, and the next snapshot starts it again.
   defp agree(%{pins: nil} = state, snapshot) do
-    if LeadPin.sync?(snapshot) do
+    if not line?(state) and LeadPin.sync?(snapshot) do
       %{name: name, pins_sent: sent} = state
       %{state | pins: Task.async(fn -> LeadPin.sync(name, sent) end)}
     else
@@ -927,6 +997,7 @@ defmodule Ontic.Fleet.Peer do
 
   # One drain at a time: a push or pull asked for while one runs goes after it.
   defp drain(%{handle: nil} = state, _kind), do: state
+  defp drain(%{transport: Transport.Line} = state, _kind), do: state
 
   defp drain(%{drain: nil} = state, kind) do
     name = state.name
@@ -1022,8 +1093,8 @@ defmodule Ontic.Fleet.Peer do
         {"x-ontic-peer", Ontic.Instances.name()}
       ]
     ]
-    |> Keyword.merge(state.transport.req_options(state.handle, kind))
     |> Keyword.merge(Ontic.Env.get(:req_options, []))
+    |> Keyword.merge(state.transport.req_options(state.handle, kind))
     |> Req.new()
     |> Req.Request.put_private(:ontic_fleet, {self(), state.gen})
     |> Answer.to(state.name)

@@ -3,6 +3,7 @@
 //
 // A check with `known` fails today, and says why. It does not fail the night. Once it passes,
 // the table says so, and whoever fixed it takes `known` out.
+// NIGHT_LINE=laptop runs them with a laptop that cannot connect to the other machine.
 // ONTIC_BROWSER=webkit runs them in the engine of Safari and the Mac app.
 const webkit = process.env.ONTIC_BROWSER === "webkit"
 const engine = require("playwright")[process.env.ONTIC_BROWSER || "chromium"]
@@ -64,6 +65,7 @@ function machine(dir, name, ports, other) {
         MISE_DATA_DIR: process.env.MISE_DATA_DIR || path.join(os.homedir(), ".local/share/mise"),
         ONTIC_DB: "sqlite",
         MIX_ENV: "test",
+        NIGHT_LINE: process.env.NIGHT_LINE || "",
         ...more
       }
     })

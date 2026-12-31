@@ -65,6 +65,7 @@ defmodule Ontic.Fleet.FactSync.Exchange do
           | {:error, :skipped | :busy | :no_backup | String.t()}
   def run(name, settled \\ %{}) do
     with %{status: :online} = peer <- Store.get(name),
+         true <- Store.opens?(peer),
          true <- FactSync.takes?(peer),
          [_ | _] = domains <- FactSync.domains(name) do
       here = domains |> both(name) |> Match.here()

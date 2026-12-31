@@ -1218,17 +1218,16 @@ end
 
 # Linked only now: a machine makes no PM for a project once it knows the other one's, and here
 # each has its own.
+# The one that NIGHT_LINE names cannot connect to the other, and reads it over the connection
+# that the other one opens.
+way =
+  if System.get_env("NIGHT_LINE") == name,
+    do: %{enabled: false, they_connect: true},
+    else: %{ssh_target: "me@" <> other, remote_port: other_port, ssh_key_path: "/dev/null"}
+
 File.write!(
   Path.join(dirs.config, "peers.json"),
-  Jason.encode!([
-    %{
-      name: other,
-      ssh_target: "me@" <> other,
-      remote_port: other_port,
-      ssh_key_path: "/dev/null",
-      allowed_domains: ["work", "personal"]
-    }
-  ])
+  Jason.encode!([Map.merge(way, %{name: other, allowed_domains: ["work", "personal"]})])
 )
 
 serve.()

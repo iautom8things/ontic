@@ -743,7 +743,9 @@ defmodule Ontic.Updates.Everywhere do
         else: []
 
     linked =
-      for peer <- Store.list(), peer.name != me, status = Remote.updates(peer) do
+      for peer <- Store.list(),
+          peer.name != me and Store.opens?(peer),
+          status = Remote.updates(peer) do
         %{
           name: peer.name,
           peer: peer.name,

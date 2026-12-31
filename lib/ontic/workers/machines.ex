@@ -41,6 +41,8 @@ defmodule Ontic.Workers.Machines do
           [Scheduler.machine()]
   def linked(domain, from \\ :agent, begins \\ nil, effort \\ nil) do
     for %{enabled: true, status: :online} = peer <- Store.list(),
+        # It takes no start over the stream it holds open here.
+        Store.opens?(peer),
         domain in peer.allowed_domains,
         answers_place?(peer, from),
         begins == nil or Remote.start_branch?(peer) == true,

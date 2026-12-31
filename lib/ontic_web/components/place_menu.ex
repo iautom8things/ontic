@@ -285,7 +285,7 @@ defmodule OnticWeb.PlaceMenu do
 
     peers =
       for peer <- Store.list(),
-          peer.enabled,
+          Store.opens?(peer),
           do: %{name: peer.name, reached?: not Fleet.down?(peer)}
 
     Enum.sort_by([here | peers], &(&1.name != own))

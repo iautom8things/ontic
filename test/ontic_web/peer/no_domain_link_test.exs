@@ -14,7 +14,7 @@ defmodule OnticWeb.Peer.NoDomainLinkTest do
   alias OnticWeb.Peer.Scope
 
   # What stays open for such a machine. A route that joins these carries nothing of this one's.
-  @open ~w(answers/:id events outbox/ack outbox/file outbox/pending)
+  @open ~w(answers/:id events line/:id outbox/ack outbox/file outbox/pending)
 
   setup do
     FleetStub.use_stub!(heartbeat_ms: 60_000)
