@@ -59,22 +59,9 @@ config :ontic, OnticWeb.Endpoint,
 # In test we don't send emails
 config :ontic, Ontic.Mailer, adapter: Swoosh.Adapters.Test
 
-# Every root sits in one tmp dir per test run, named with the OS pid, so two
-# runs never share a root and none touches the real home.
-# Keep scratch files outside the protected /tmp/ontic-* Fleet socket prefix.
-test_root = Path.join(System.tmp_dir!(), "test-ontic-#{System.pid()}")
-
+# The folders of a test run are in runtime.exs. Their names differ with each run, and a value here
+# that does so makes Mix compile the whole app again.
 config :ontic, Ontic.Runtime.SessionTmp, root: System.tmp_dir!()
-
-config :ontic, Ontic.Paths,
-  lib: Path.join(test_root, "lib"),
-  state: Path.join(test_root, "state"),
-  config: Path.join(test_root, "config"),
-  logs: Path.join(test_root, "logs"),
-  downloads: Path.join(test_root, "downloads"),
-  vault: Path.join(test_root, "vault")
-
-config :ontic, Ontic.ExternalSessions, home: Path.join(test_root, "home")
 
 # No test waits for a scan of the repos, which finds none here.
 config :ontic, OnticWeb.LinkedRepos, scan_ms: 0
@@ -144,9 +131,6 @@ config :ontic, Ontic.Runtime.Profiles, check_installed: false
 # A test never asks this machine's own CLIs who is signed in.
 config :ontic, Ontic.HostCatalog.Accounts, ask: false
 
-# Nor does a scan read this machine's own settings.
-config :ontic, Ontic.HostCatalog.Transcripts, home: Path.join(test_root, "home")
-
 # The profiles watcher, the mcpd poller and Recovery stay off.
 config :ontic, :start_background, false
 
@@ -199,7 +183,6 @@ config :ontic, :save_sent_layers, false
 # A SQLite build's tests each get a file of their own there (Ontic.TestPool).
 if Ontic.MixProject.db() == :sqlite do
   config :ontic, Ontic.Repo,
-    database: Path.join(test_root, "sqlite/ontic.db"),
     pool: Ontic.TestPool,
     pool_size: 1
 end

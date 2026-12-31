@@ -54,6 +54,28 @@ if config_env() == :dev do
     http: [port: String.to_integer(System.get_env("PORT", "#{worktree.port}"))]
 end
 
+# Every root sits in one tmp dir per test run, named with the OS pid, so two
+# runs never share a root and none touches the real home.
+# Keep scratch files outside the protected /tmp/ontic-* Fleet socket prefix.
+if config_env() == :test do
+  test_root = Path.join(System.tmp_dir!(), "test-ontic-#{System.pid()}")
+
+  config :ontic, Ontic.Paths,
+    lib: Path.join(test_root, "lib"),
+    state: Path.join(test_root, "state"),
+    config: Path.join(test_root, "config"),
+    logs: Path.join(test_root, "logs"),
+    downloads: Path.join(test_root, "downloads"),
+    vault: Path.join(test_root, "vault")
+
+  config :ontic, Ontic.ExternalSessions, home: Path.join(test_root, "home")
+
+  # Nor does a scan read this machine's own settings.
+  config :ontic, Ontic.HostCatalog.Transcripts, home: Path.join(test_root, "home")
+
+  if sqlite?, do: config(:ontic, Ontic.Repo, database: Path.join(test_root, "sqlite/ontic.db"))
+end
+
 if config_env() == :test and worktree.db != "" and !System.get_env("ONTIC_LANE") and !sqlite? do
   config :ontic, Ontic.Repo,
     database: "ontic_test#{worktree.db}#{System.get_env("MIX_TEST_PARTITION")}"

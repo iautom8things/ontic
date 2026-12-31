@@ -44,7 +44,7 @@ jobs:
           go-version: "1.26.0"
           cache: false
       - run: mix deps.get --check-locked
-      - run: mix compile --warnings-as-errors
+      - run: .github/compile.sh
       # Some tests write to a real board. The cache carries bw to the shards.
       - name: Build the pinned Beadwork
         run: mix run --no-start -e 'Ontic.Bw.Distribution.build!("_build/beadwork")'
@@ -145,7 +145,7 @@ jobs:
           go-version: "1.26.0"
           cache: false
       - run: mix deps.get --check-locked
-      - run: mix compile --warnings-as-errors
+      - run: .github/compile.sh
       - run: mix run --no-start -e 'Ontic.Bw.Distribution.build!("_build/beadwork")'
 
   # The tests a SQLite build passes so far, with no database server. Its steps
