@@ -808,12 +808,19 @@ defmodule OnticWeb.ThreadLiveTest do
     id
   end
 
-  # What the traced page sent its browser since the last look.
+  # What the traced page sent its browser since the last look. A trace can come later than an
+  # answer of the page itself.
   defp sent_diffs(pid) do
+    ref = :erlang.trace_delivered(pid)
+    assert_receive {:trace_delivered, ^pid, ^ref}, 5_000
+    drain_diffs(pid)
+  end
+
+  defp drain_diffs(pid) do
     receive do
       {:trace, ^pid, :send, %Phoenix.Socket.Message{event: "diff"} = message, _to} ->
         {:socket_push, :text, wire} = Phoenix.Socket.V2.JSONSerializer.encode!(message)
-        [IO.iodata_to_binary(wire) | sent_diffs(pid)]
+        [IO.iodata_to_binary(wire) | drain_diffs(pid)]
     after
       0 -> []
     end

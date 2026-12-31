@@ -408,7 +408,8 @@ defmodule Ontic.Fleet.LineRequestTest do
 
   test "a machine that is connected already is read as soon as its link is written here" do
     connect!()
-    assert %{enabled: true} = Store.get("laptop")
+    # The stream is open a moment before the store says so.
+    assert eventually(fn -> match?(%{enabled: true}, Store.get("laptop")) end)
     # As the entry stands right after the owner saved it.
     Store.put(%{Store.get("laptop") | enabled: false, line: false})
     sup = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
