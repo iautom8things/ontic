@@ -67,13 +67,17 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
       "session" => %{
         "started_at" => session.started_at,
         "previous" => previous(session, only),
-        "continued" => ThreadComponents.continued?(session),
+        "continued" => continued?(session, only),
         "no_plan" => if(session.plan_tool == false, do: session.binary_version),
         "words" => ThreadComponents.usage_line(session),
         "usage" => session.usage && Map.take(session.usage, @usage)
       }
     }
   end
+
+  # A link with both domains sees them all, so they are read on the tap alone.
+  defp continued?(session, only),
+    do: ThreadComponents.continued?(session) and (only == nil or counted(session, only) != nil)
 
   defp previous(%{handoff_from_id: nil}, _only), do: nil
   defp previous(%{handoff_from_id: id}, only), do: if(Scope.session?(only, id), do: id)
@@ -99,13 +103,24 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
 
   defp skills_json(_thread, _session, _only), do: nil
 
-  @doc "The usage of the whole thread up to `session`, for the act `whole_usage`."
-  @spec whole_json(Session.t() | nil) :: map() | nil
-  def whole_json(nil), do: nil
+  @doc """
+  The usage of the whole thread up to `session`, for the act `whole_usage` of a link that serves
+  `only` one domain or both for nil. Nil when the link may not see each session it counts.
+  """
+  @spec whole_json(Session.t() | nil, atom()) :: map() | nil
+  def whole_json(nil, _only), do: nil
 
-  def whole_json(%Session{} = session) do
-    %{usage: usage, sessions: sessions} = Thread.whole_usage(session)
-    %{"usage" => usage, "sessions" => sessions}
+  def whole_json(%Session{} = session, only) do
+    with [_ | _] = sessions <- counted(session, only) do
+      %{usage: usage, sessions: count} = Thread.sum_usage(sessions)
+      %{"usage" => usage, "sessions" => count}
+    end
+  end
+
+  defp counted(session, only) do
+    sessions = Thread.usage_chain(session)
+    seen? = only == nil or length(Scope.of_domain(sessions, only)) == length(sessions)
+    if seen?, do: sessions
   end
 
   # Read again each time, since the agent can be saved while a page follows the thread.

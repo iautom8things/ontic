@@ -2341,7 +2341,11 @@ defmodule OnticWeb.ThreadLive.Thread do
   same keys a session's own `usage` holds, and how many sessions it spans.
   """
   @spec whole_usage(Session.t()) :: %{usage: map(), sessions: pos_integer()}
-  def whole_usage(%Session{id: id}) do
+  def whole_usage(%Session{} = session), do: session |> usage_chain() |> sum_usage()
+
+  @doc "The sessions whose usage `whole_usage/1` sums, `session` among them."
+  @spec usage_chain(Session.t()) :: [Session.t()]
+  def usage_chain(%Session{id: id}) do
     seed = from s in Session, where: s.id == ^id, select: s
 
     earlier =
@@ -2353,12 +2357,16 @@ defmodule OnticWeb.ThreadLive.Thread do
                c.kind != "helper"),
         select: p
 
-    usages =
-      from(c in {"usage_chain", Session}, select: c.usage)
-      |> recursive_ctes(true)
-      |> with_cte("usage_chain", as: ^union(seed, ^earlier))
-      |> Repo.all()
+    from(c in {"usage_chain", Session}, select: c)
+    |> recursive_ctes(true)
+    |> with_cte("usage_chain", as: ^union(seed, ^earlier))
+    |> Repo.all()
+  end
 
+  @doc "The usage of `sessions` together, and how many they are."
+  @spec sum_usage([Session.t()]) :: %{usage: map(), sessions: pos_integer()}
+  def sum_usage(sessions) do
+    usages = Enum.map(sessions, & &1.usage)
     keys = ~w(input cache_read cache_write output cost_usd)
 
     usage =

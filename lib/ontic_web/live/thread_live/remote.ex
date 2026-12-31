@@ -2371,7 +2371,8 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> put(cursor: nil, search: nil, side: nil)
      |> put(health: nil, commands: [], mcp_refreshing: false)
      |> put(whole_usage: nil, watches: nil, picker: nil)
-     |> put(thread: Map.put(remote.thread, :switch, nil))
+     |> put(thread: Map.merge(remote.thread, %{switch: nil, record: nil, cwd: nil, project: nil}))
+     |> put(projects: nil)
      |> put_slash()
      |> put(newer: nil, newer_loading: false)
      |> put(status: nil, presence: :off, live: nil, work: [], waits: [], ended: nil, info: false)
@@ -5567,7 +5568,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_async({:remote, :act, {_key, "projects", _}}, result, socket) do
     # A machine on an older Ontic shows no picker.
     picker =
-      with {:ok, {:ok, %{"projects" => projects} = json}} <- result do
+      with false <- socket.assigns.remote.closed,
+           {:ok, {:ok, %{"projects" => projects} = json}} <- result do
         projects =
           for p <- projects,
               do: %{id: p["id"], name: p["name"], domain: atom(p["domain"], [:work, :personal])}

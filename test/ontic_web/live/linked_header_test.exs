@@ -107,11 +107,23 @@ defmodule OnticWeb.LinkedHeaderTest do
       Agents.update(:owner, c.s.pm, %{skills: ["triage"]}, c.s.pm.version)
 
     thread = Thread.load("triage-pm")
-    annex!(thread, %{"health" => RemoteHealth.json(thread, c.session, nil)})
-    {view, send!} = open!(c.conn)
+    id = Ecto.UUID.generate()
+    record = %{"id" => id, "title" => "Pump", "description" => "Mind the pump by the pond."}
 
+    annex!(thread, %{
+      "thread" =>
+        thread
+        |> Remote.thread_json(nil)
+        |> Map.merge(%{"record" => record, "cwd" => "/srv/pond"}),
+      "health" => RemoteHealth.json(thread, c.session, nil)
+    })
+
+    {view, send!} = open!(c.conn)
     render_click(view, "info")
     render_async(view)
+    assert has_element?(view, "#session-info-description", "Mind the pump")
+    assert has_element?(view, "#session-info-folder")
+    assert has_element?(view, "#thread-project")
     assert has_element?(view, "#session-info-back")
     assert has_element?(view, "#session-info-state", "Started ")
 
@@ -136,6 +148,10 @@ defmodule OnticWeb.LinkedHeaderTest do
     refute html =~ "412k"
     refute html =~ "Look at the pump"
     refute has_element?(view, "#session-info-skills")
+    refute has_element?(view, "#session-info-description")
+    refute has_element?(view, "#session-info-folder")
+    refute has_element?(view, "#thread-project")
+    refute html =~ "/srv/pond"
   end
 
   test "the menus name every login there, with its models and what it has left", c do
@@ -182,12 +198,35 @@ defmodule OnticWeb.LinkedHeaderTest do
              "claude:personal"
 
     home = ToolsHelpers.env_project!()
-    earlier = ToolsHelpers.session!(c.s.pm, %{status: :ended, project_id: home.id})
+    before = DateTime.add(DateTime.utc_now(), -1, :day)
+
+    earlier =
+      ToolsHelpers.session!(c.s.pm, %{
+        status: :ended,
+        project_id: home.id,
+        started_at: before,
+        inserted_at: before
+      })
+
     session = Repo.update!(Ecto.Changeset.change(c.session, handoff_from_id: earlier.id))
 
     previous = &RemoteHealth.json(c.thread, session, &1)["session"]["previous"]
     assert previous.(nil) == earlier.id
     assert previous.(:work) == nil
+
+    # Whole thread would add the tokens of the hidden one, so there is no button for it.
+    continued = &RemoteHealth.json(c.thread, session, &1)["session"]["continued"]
+    assert continued.(nil)
+    refute continued.(:work)
+    assert {:ok, %{"sessions" => 2}} = Act.run(c.thread, "whole_usage", %{}, [:work, :personal])
+    assert {:error, _none} = Act.run(c.thread, "whole_usage", %{}, [:work])
+    assert {:error, _none} = Act.run(c.thread, "whole_usage", %{}, [])
+
+    annex!(c.thread, %{"health" => RemoteHealth.json(c.thread, session, :work)})
+    {view, _send} = open!(c.conn)
+    render_click(view, "info")
+    assert has_element?(view, "#session-info-usage-line", "412k in")
+    refute has_element?(view, "#session-info-whole")
   end
 
   test "an Ontic that sends no logins yet has its own rows in the same menu", c do

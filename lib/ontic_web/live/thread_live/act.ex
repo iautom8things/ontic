@@ -263,9 +263,11 @@ defmodule OnticWeb.ThreadLive.Act do
   end
 
   # The usage of the whole thread, which Session info asks for on a tap.
-  def run(thread, "whole_usage", _params, _domains) do
-    case thread |> Remote.session(live(thread)) |> RemoteHealth.whole_json() do
-      nil -> {:error, "This thread has no session yet."}
+  def run(thread, "whole_usage", _params, domains) do
+    only = if is_list(domains), do: one(Enum.uniq(domains))
+
+    case thread |> Remote.session(live(thread)) |> RemoteHealth.whole_json(only) do
+      nil -> {:error, "There is no usage of the whole thread to show."}
       whole -> {:ok, whole}
     end
   end
@@ -595,6 +597,11 @@ defmodule OnticWeb.ThreadLive.Act do
 
   defp live(%Thread{key: {:session, id}}), do: if(Runtime.live?({:session, id}), do: id)
   defp live(%Thread{key: key}), do: Runtime.lookup(key)
+
+  # The one domain of a link, nil for one with both. A link that has none sees nothing.
+  defp one([]), do: :none
+  defp one([only]), do: only
+  defp one(_both), do: nil
 
   defp queued(id, pick) do
     rows = for row <- Inbox.waiting(id), row.by == :owner, is_binary(row.text), do: row.message_id

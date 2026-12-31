@@ -653,10 +653,10 @@ defmodule OnticWeb.Components.ThreadContextComponents do
   defp scope_label(list) when is_list(list), do: Enum.join(list, ", ")
   defp scope_label(_), do: nil
 
-  # A linked thread's project can be on this machine too, whose own page does more.
-  defp settings_link(instance, %{project: %{slug: "" <> _ = slug} = project}) do
-    here? = instance == nil or project[:here?] == true
-    href = if here?, do: "/projects/#{slug}", else: Remote.project_path(instance, slug)
+  # What a linked thread's agent may do stands on its own machine, also where this one has the
+  # project too.
+  defp settings_link(instance, %{project: %{slug: "" <> _ = slug}}) do
+    href = if instance, do: Remote.project_path(instance, slug), else: "/projects/#{slug}"
     %{label: "Project settings", href: href}
   end
 
