@@ -49,6 +49,7 @@ defmodule OnticWeb.SchedulesLive do
     CadenceForm,
     CommandSheet,
     DomainFocus,
+    LinkedScheduleEdits,
     LinkedSchedules,
     Nav,
     WakePlaces
@@ -68,13 +69,16 @@ defmodule OnticWeb.SchedulesLive do
 
   # A linked machine says nothing when a routine changes there, so an open page asks again.
   @ask_again_ms 30_000
+  # Sooner while a run goes on there, since its line and its end show here.
+  @ask_going_ms 5_000
   # What a tap started there shows soon after.
   @look_again_ms 3_000
 
-  # What a linked machine's row does here. Edit and Delete stay on its machine.
+  # What a linked machine's row does here.
   @linked_events ~w(run_now toggle set_enabled run_command stop_command toggle_command
-                    enable_command keep_watch stop_watch stop_pr_watch)
-  @own_picks ["Edit schedule", "Delete schedule", "Stop and delete", "Copy command"]
+                    enable_command keep_watch stop_watch stop_pr_watch delete delete_command)
+  # The script does not come with a row. Its page has it.
+  @own_picks ["Copy command"]
 
   @starters [
     %{
@@ -115,6 +119,7 @@ defmodule OnticWeb.SchedulesLive do
         page: AsyncResult.loading()
       )
       |> put_private(:schedules_taps, MapSet.new())
+      |> put_private(:schedules_look, nil)
       |> put_private(:schedules_ctx_data, @empty_context)
       |> put_private(:schedules_refresh_timer, nil)
       |> put_private(:schedules_skip_broadcast, nil)
@@ -202,9 +207,21 @@ defmodule OnticWeb.SchedulesLive do
       routines: Enum.flat_map(rows, & &1.routines),
       watches: Enum.flat_map(rows, & &1.watches),
       prs: if(linked == %{}, do: [], else: LinkedSchedules.prs()),
+      maintenance: Enum.flat_map(rows, &(&1.maintenance || [])),
       subscriptions: Enum.flat_map(rows, & &1.subscriptions)
     }
   end
+
+  # The machines whose nightly jobs are not on the page: an older Ontic, or one that is away.
+  defp jobless(linked),
+    do:
+      for(
+        name <- linked_machines(),
+        !match?(%{rows: %{maintenance: [_ | _]}}, linked[name]),
+        do: name
+      )
+
+  defp going?(rows), do: Enum.any?(rows.routines, &match?(%{run: %Run{finished_at: nil}}, &1))
 
   defp linked_notes(linked),
     do: for({name, %{note: note}} when note != nil <- linked, do: {name, note})
@@ -217,6 +234,7 @@ defmodule OnticWeb.SchedulesLive do
           id: {name, id},
           name: title,
           instance: name,
+          remote_id: id,
           prompt: nil,
           runs: nil,
           note: nil
@@ -230,6 +248,30 @@ defmodule OnticWeb.SchedulesLive do
       _own ->
         {:cont, socket}
     end
+  end
+
+  # The form needs what that machine holds and offers, so it opens once both are here.
+  defp linked_event(event, params, socket) when event in ["edit", "edit_command"] do
+    case linked_row(event, params, socket.private.schedules_ctx_data) do
+      %{instance: name, remote_id: id} = row ->
+        {:halt,
+         socket
+         |> assign(ctx: nil, toast: nil)
+         |> start_async({:edit_there, name}, fn -> read_there(linked_kind(row), name, id) end)}
+
+      _own ->
+        {:cont, socket}
+    end
+  end
+
+  # Delete stands in the form too, whose id is the one there.
+  defp linked_event(
+         "delete",
+         %{"id" => id},
+         %{assigns: %{sheet: %{at: %{name: name}, id: id}}} = socket
+       ) do
+    row = %{instance: name, remote_id: id, schedule: socket.assigns.sheet.base}
+    {:halt, socket |> assign(sheet: nil) |> tap(row, "delete", %{})}
   end
 
   # A tap on a linked machine's row goes there, once until it answers.
@@ -278,7 +320,7 @@ defmodule OnticWeb.SchedulesLive do
          {:error, {:refused, why}} -> {:error, why}
          {:error, reason} -> {:error, OnticWeb.WorkerCards.peer_error(reason, name)}
        end
-     end, "Stopped watching on #{name}."}
+     end, command_toast("Stopped watching on #{name}.")}
   end
 
   defp linked_ask(event, %{remote_id: id, instance: name} = row, params) do
@@ -290,7 +332,33 @@ defmodule OnticWeb.SchedulesLive do
         Map.take(params, ["run"])
       )
 
-    {fn -> LinkedSchedules.act(row, ask) end, String.replace(said, "%", name)}
+    said = String.replace(said, "%", name)
+
+    toast =
+      if action == "delete",
+        do: %{command_toast(said) | undo: undo_there(name, ask)},
+        else: command_toast(said)
+
+    {fn -> LinkedSchedules.act(row, ask) end, toast}
+  end
+
+  defp undo_there(name, %{"kind" => kind, "id" => id}),
+    do: {"undo_delete_there", %{machine: name, kind: kind, id: id}}
+
+  defp read_there("routine", name, id) do
+    with {:ok, choices} <- LinkedScheduleEdits.choices(name),
+         {:ok, %{schedule: schedule}} <- LinkedSchedules.routine(name, id),
+         do: {:ok, choices, %{schedule | id: id}, nil}
+  end
+
+  defp read_there("command", name, id) do
+    with {:ok, %{why_not: nil} = choices} <- LinkedScheduleEdits.choices(name),
+         {%{routine: routine, run: run}, _log} <- LinkedSchedules.command(name, id, nil, false) do
+      {:ok, choices, routine, run}
+    else
+      {:ok, %{why_not: why}} -> {:error, why}
+      {_error_or_gone, why} -> {:error, why}
+    end
   end
 
   defp linked_kind(%{schedule: _}), do: "routine"
@@ -299,6 +367,9 @@ defmodule OnticWeb.SchedulesLive do
 
   defp linked_action(event, row, _params) when event in ["run_now", "run_command"],
     do: {"run", "Started #{routine(row).name} on %."}
+
+  defp linked_action(event, row, _params) when event in ["delete", "delete_command"],
+    do: {"delete", "Deleted #{routine(row).name} on %."}
 
   defp linked_action("stop_command", row, _params),
     do: {"stop", "Asked #{row.command.name} on % to stop."}
@@ -314,7 +385,7 @@ defmodule OnticWeb.SchedulesLive do
 
   ## Reading the page
 
-  @no_rows %{routines: [], watches: [], prs: [], subscriptions: []}
+  @no_rows %{routines: [], watches: [], prs: [], maintenance: [], subscriptions: []}
 
   @doc false
   def read(focus, watch_page \\ 1, filters \\ %{}, pr_page \\ 1, linked \\ @no_rows) do
@@ -337,6 +408,7 @@ defmodule OnticWeb.SchedulesLive do
       if subscriptions || linked.subscriptions != [],
         do: (subscriptions || []) ++ linked.subscriptions
 
+    jobs_there = linked.maintenance
     linked = as_here(linked, agents, projects)
 
     # What the focus and the domain leave names the projects to pick from.
@@ -378,7 +450,7 @@ defmodule OnticWeb.SchedulesLive do
       pr_total: pr_total,
       pr_page: pr_page_num,
       pr_pages: pr_pages,
-      maintenance: maintenance
+      maintenance: maintenance ++ jobs_there
     }
   end
 
@@ -792,7 +864,8 @@ defmodule OnticWeb.SchedulesLive do
             {:exit, _why} -> %{was | rows: nil, note: "Ontic could not read #{name}."}
           end
 
-        {:noreply, socket |> assign(linked: %{linked | name => now}) |> load()}
+        {:noreply,
+         socket |> assign(linked: %{linked | name => now}) |> look_while_going(now.rows) |> load()}
 
       _gone ->
         {:noreply, socket}
@@ -813,10 +886,93 @@ defmodule OnticWeb.SchedulesLive do
   # They closed it, or opened another one meanwhile.
   def handle_async({:history, _id}, _result, socket), do: {:noreply, socket}
 
+  # They can have opened another form since, and what they typed in it stays.
+  def handle_async({:edit_there, _name}, _late, %{assigns: assigns} = socket)
+      when assigns.sheet != nil or assigns.command_sheet != nil,
+      do: {:noreply, socket}
+
+  def handle_async({:edit_there, name}, result, socket) do
+    socket =
+      case result do
+        {:ok, {:ok, choices, %Schedule{} = schedule, _run}} ->
+          open_sheet(socket, schedule.id, draft(schedule, socket), at: choices, base: schedule)
+
+        {:ok, {:ok, choices, %Routine{} = routine, run}} ->
+          open_command(socket, routine, nil, at: choices, running?: run != nil and Run.open?(run))
+
+        {:ok, {:error, why}} ->
+          assign(socket, toast: command_toast(why, kind: :error))
+
+        {:exit, _why} ->
+          assign(socket, toast: command_toast("Ontic could not ask #{name}.", kind: :error))
+      end
+
+    {:noreply, socket}
+  end
+
+  # They can have picked another machine, switched to a command or closed the form since.
+  def handle_async(
+        {:choices, name},
+        result,
+        %{assigns: %{sheet: %{id: nil, machine: name}}} = socket
+      ) do
+    case result do
+      {:ok, {:ok, choices}} ->
+        {:noreply, socket |> update(:sheet, &%{&1 | note: nil}) |> move_to(choices)}
+
+      {:ok, {:error, why}} ->
+        {:noreply, update(socket, :sheet, &%{&1 | note: why})}
+
+      {:exit, _why} ->
+        {:noreply, update(socket, :sheet, &%{&1 | note: "Ontic could not ask #{name}."})}
+    end
+  end
+
+  def handle_async({:choices, _name}, _result, socket), do: {:noreply, socket}
+
+  # Only the form that saved closes. They can have opened another one since.
+  def handle_async({:save_there, name, form}, {:ok, {:ok, %{name: title}}}, socket) do
+    sheet = socket.assigns.sheet
+
+    {:noreply,
+     socket
+     |> assign(sheet: if(sheet && sheet.ref != form, do: sheet))
+     |> assign(toast: command_toast("Saved #{title} on #{name}."))
+     |> ask_linked(:all)}
+  end
+
+  def handle_async(
+        {:save_there, name, form},
+        result,
+        %{assigns: %{sheet: %{ref: form}}} = socket
+      ) do
+    socket = update(socket, :sheet, &%{&1 | saving?: false})
+
+    case result do
+      {:ok, {:refused, {:secret, field, text}}} ->
+        {:noreply, update(socket, :sheet, &%{&1 | found: {field, text}})}
+
+      {:ok, {:refused, {:fields, errors}}} ->
+        {:noreply, update(socket, :sheet, &with_errors(&1, errors))}
+
+      {:ok, {_refused_or_error, why}} when is_binary(why) ->
+        {:noreply, update(socket, :sheet, &%{&1 | refusal: why})}
+
+      {:ok, {:refused, {:refused, why}}} ->
+        {:noreply, update(socket, :sheet, &%{&1 | refusal: why})}
+
+      {:exit, _why} ->
+        {:noreply, update(socket, :sheet, &%{&1 | refusal: "That did not reach #{name}."})}
+    end
+  end
+
+  def handle_async({:save_there, name, _form}, _result, socket),
+    do: {:noreply, assign(socket, toast: command_toast("#{name} did not save it.", kind: :error))}
+
   def handle_async({:linked_tap, name, id, said}, result, socket) do
     toast =
       case result do
-        {:ok, :ok} -> command_toast(said)
+        {:ok, :ok} -> said
         {:ok, {:error, why}} -> command_toast(why, kind: :error)
         {:exit, _why} -> command_toast("Ontic could not ask #{name}.", kind: :error)
       end
@@ -828,6 +984,18 @@ defmodule OnticWeb.SchedulesLive do
      |> tap_answered(id)
      |> assign(toast: toast)
      |> ask_linked(:all)}
+  end
+
+  # One timer at a time, whatever the number of machines.
+  defp look_while_going(socket, rows) do
+    if rows != nil and going?(rows) and socket.private.schedules_look == nil,
+      do:
+        put_private(
+          socket,
+          :schedules_look,
+          Process.send_after(self(), :look_while_going, @ask_going_ms)
+        ),
+      else: socket
   end
 
   defp replace_rows(socket, rows) do
@@ -897,13 +1065,18 @@ defmodule OnticWeb.SchedulesLive do
     end
   end
 
+  def handle_event("validate", %{"schedule" => %{"machine" => name} = params}, socket)
+      when name != socket.assigns.sheet.machine,
+      do: {:noreply, socket |> redraft(params, :keep) |> pick_machine(name)}
+
   def handle_event("validate", %{"schedule" => params}, socket),
     do: {:noreply, redraft(socket, params, :validate)}
 
   # Switching keeps the name and the time. A routine that exists keeps its kind.
   def handle_event("pick_kind", %{"kind" => "command"}, %{assigns: %{sheet: %{id: nil}}} = socket) do
     kept = Map.take(socket.assigns.sheet.params, ["name" | CadenceForm.keys()])
-    {:noreply, open_command(socket, nil, kept, "schedule-sheet")}
+    at = socket.assigns.sheet.at
+    {:noreply, open_command(socket, nil, kept, stand_in: "schedule-sheet", at: at)}
   end
 
   def handle_event("pick_kind", _params, socket), do: {:noreply, socket}
@@ -946,6 +1119,17 @@ defmodule OnticWeb.SchedulesLive do
   def handle_event("undo_delete", %{"id" => id}, socket) do
     _ = Schedules.restore(id)
     {:noreply, socket |> assign(toast: nil) |> mark_self_mutation({:schedules, id}) |> load()}
+  end
+
+  def handle_event("undo_delete_there", %{"machine" => name, "kind" => kind, "id" => id}, socket) do
+    ask = %{"kind" => kind, "id" => id, "action" => "restore"}
+
+    {:noreply,
+     socket
+     |> assign(toast: nil)
+     |> start_async({:linked_tap, name, id, nil}, fn ->
+       LinkedSchedules.act(%{instance: name}, ask)
+     end)}
   end
 
   def handle_event("dismiss_toast", _params, socket), do: {:noreply, assign(socket, toast: nil)}
@@ -1094,6 +1278,9 @@ defmodule OnticWeb.SchedulesLive do
 
   def handle_info(:look_linked_again, socket), do: {:noreply, ask_linked(socket, :all)}
 
+  def handle_info(:look_while_going, socket),
+    do: {:noreply, socket |> put_private(:schedules_look, nil) |> ask_linked(:all)}
+
   def handle_info({:schedules, id}, socket) do
     socket =
       case socket.assigns.history do
@@ -1239,33 +1426,89 @@ defmodule OnticWeb.SchedulesLive do
       "delivery" => params["delivery"]
     }
 
-  # `stand_in` is the sheet a new one takes the place of, so the drawer stays still.
-  defp open_sheet(socket, id, params, stand_in \\ nil) do
-    sheet = %{id: id, params: params, agents: agents(socket), form: nil, preview: nil}
-    sheet = Map.merge(sheet, %{refusal: nil, found: nil, action: nil, unused: %{}})
-    sheet = Map.put(sheet, :stand_in, stand_in)
+  # `stand_in` is the sheet a new one takes the place of, so the drawer stays still. `at` is what a
+  # linked machine offers (`LinkedScheduleEdits.choices/1`) for a routine there, which is `base`.
+  defp open_sheet(socket, id, params, opts \\ []) do
+    at = opts[:at]
+
+    sheet = %{
+      ref: make_ref(),
+      id: id,
+      params: params,
+      agents: if(at, do: at.agents, else: agents(socket)),
+      form: nil,
+      preview: nil,
+      refusal: nil,
+      found: nil,
+      action: nil,
+      unused: %{},
+      stand_in: opts[:stand_in],
+      at: at,
+      base: opts[:base] || %Schedule{},
+      machine: if(at, do: at.name, else: ""),
+      machines: if(id, do: [], else: LinkedScheduleEdits.machines()),
+      note: nil,
+      saving?: false
+    }
+
     socket |> assign(sheet: sheet) |> redraft(%{}, :keep)
+  end
+
+  defp pick_machine(socket, "") do
+    socket
+    |> update(:sheet, &%{&1 | machine: "", at: nil, note: nil, agents: agents(socket)})
+    |> redraft(%{"agent_id" => loaded(socket) && loaded(socket).default_agent}, :keep)
+  end
+
+  # Until it answers there is no agent to pick.
+  defp pick_machine(socket, name) do
+    at = %{name: name, agents: []}
+
+    socket
+    |> update(:sheet, &%{&1 | machine: name, at: at, note: nil, agents: []})
+    |> redraft(%{"agent_id" => ""}, :keep)
+    |> start_async({:choices, name}, fn -> LinkedScheduleEdits.choices(name) end)
+  end
+
+  defp move_to(socket, choices) do
+    socket
+    |> update(:sheet, &%{&1 | at: choices, agents: choices.agents})
+    |> redraft(%{"agent_id" => choices.default || ""}, :keep)
   end
 
   defp agents(socket),
     do: (loaded(socket) && loaded(socket).agents) || agent_views(Schedules.agents())
 
-  defp open_command(socket, routine, draft \\ nil, stand_in \\ nil) do
+  defp open_command(socket, routine, draft \\ nil, opts \\ []) do
     assign(socket,
       sheet: nil,
       command_sheet: %{
         routine: routine,
         draft: draft,
         agents: agents(socket),
-        stand_in: stand_in
+        stand_in: opts[:stand_in],
+        at: opts[:at],
+        running?: opts[:running?] == true
       }
     )
   end
 
   defp after_command_sheet(socket, :closed), do: socket
 
-  defp after_command_sheet(socket, {:to_prompt, kept}),
-    do: open_sheet(socket, nil, Map.merge(draft(nil, socket), kept), "command-form-sheet")
+  defp after_command_sheet(socket, {:to_prompt, kept, at}) do
+    draft = Map.merge(draft(nil, socket), kept)
+    draft = if at, do: %{draft | "agent_id" => at.default || ""}, else: draft
+    open_sheet(socket, nil, draft, stand_in: "command-form-sheet", at: at)
+  end
+
+  defp after_command_sheet(socket, {:deleted_there, name, routine}) do
+    undo = undo_there(name, %{"kind" => "command", "id" => routine.id})
+    toast = %{command_toast("Deleted #{routine.name} on #{name}.") | undo: undo}
+    socket |> assign(toast: toast) |> ask_linked(:all)
+  end
+
+  defp after_command_sheet(socket, {:saved_there, _name, words}),
+    do: socket |> assign(toast: command_toast(words)) |> ask_linked(:all)
 
   defp after_command_sheet(socket, {:deleted, routine}),
     do: assign(socket, toast: deleted_toast("undo_delete_command", routine))
@@ -1353,12 +1596,17 @@ defmodule OnticWeb.SchedulesLive do
       )
 
     now = DateTime.utc_now()
-    base = (sheet.id && Schedules.get(sheet.id)) || %Schedule{}
+
+    base =
+      if sheet.at, do: sheet.base, else: (sheet.id && Schedules.get(sheet.id)) || %Schedule{}
 
     changeset = %{Schedules.change(base, Map.merge(attrs(params), unused)) | action: action}
+    # This machine does not know the agents of a linked one, which looks at them itself.
+    changeset = if sheet.at, do: without_error(changeset, :agent_id), else: changeset
 
     refusal =
-      case Schedules.agent(params["agent_id"]) && Schedules.place(params["agent_id"]) do
+      case sheet.at == nil && Schedules.agent(params["agent_id"]) &&
+             Schedules.place(params["agent_id"]) do
         {:error, {:refused, text}} -> text
         _ok -> nil
       end
@@ -1375,6 +1623,41 @@ defmodule OnticWeb.SchedulesLive do
           found: if(params == sheet.params, do: sheet.found)
       }
     )
+  end
+
+  defp without_error(changeset, field),
+    do: %{changeset | errors: Keyword.delete(changeset.errors, field)}
+
+  defp with_errors(%{form: %{source: changeset}} = sheet, errors) do
+    changeset =
+      Enum.reduce(errors, %{changeset | errors: []}, fn {field, text}, acc ->
+        Ecto.Changeset.add_error(acc, field, text)
+      end)
+
+    %{
+      sheet
+      | form: to_form(%{changeset | action: :save}, as: "schedule"),
+        refusal: if(text = errors[:agent_id], do: text)
+    }
+  end
+
+  defp save(%{assigns: %{sheet: %{saving?: true}}} = socket, _opts), do: socket
+
+  # Only what they changed goes there, so nothing that changed meanwhile is undone.
+  defp save(%{assigns: %{sheet: %{at: %{name: name}} = sheet}} = socket, opts) do
+    attrs = attrs(sheet.params)
+    was = if sheet.id, do: attrs(draft(sheet.base, socket)), else: %{}
+    changed = Map.reject(attrs, fn {field, value} -> sheet.id != nil and was[field] == value end)
+
+    if attrs["agent_id"] in [nil, ""] do
+      update(socket, :sheet, &%{&1 | refusal: "Pick the agent on #{name} that gets it."})
+    else
+      socket
+      |> update(:sheet, &%{&1 | saving?: true, refusal: nil, found: nil})
+      |> start_async({:save_there, name, sheet.ref}, fn ->
+        LinkedScheduleEdits.save(name, "routine", {sheet.id, changed}, opts)
+      end)
+    end
   end
 
   defp save(socket, opts) do
@@ -1911,7 +2194,7 @@ defmodule OnticWeb.SchedulesLive do
               <.not_listed
                 id="maintenance-not-listed"
                 what="Maintenance jobs"
-                machines={linked_machines()}
+                machines={jobless(@linked)}
                 class="px-1"
               />
             </section>
@@ -1929,6 +2212,8 @@ defmodule OnticWeb.SchedulesLive do
         draft={@command_sheet.draft}
         agents={@command_sheet.agents}
         stand_in={@command_sheet.stand_in}
+        at={@command_sheet.at}
+        running?={@command_sheet.running?}
         focus={@domain_focus}
       />
       <.history_sheet :if={@history} history={@history} now={@now} />

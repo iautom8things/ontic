@@ -137,9 +137,9 @@ defmodule Ontic.Schedules do
   def change(%Schedule{} = schedule, attrs) do
     schedule
     |> Ecto.Changeset.cast(attrs, [:name, :prompt, :agent_id, :cron, :delivery])
-    |> Ecto.Changeset.update_change(:name, &String.trim/1)
-    |> Ecto.Changeset.update_change(:prompt, &String.trim/1)
-    |> Ecto.Changeset.update_change(:cron, &Cadence.normalize/1)
+    |> Ecto.Changeset.update_change(:name, &(&1 && String.trim(&1)))
+    |> Ecto.Changeset.update_change(:prompt, &(&1 && String.trim(&1)))
+    |> Ecto.Changeset.update_change(:cron, &(&1 && Cadence.normalize(&1)))
     |> Ecto.Changeset.validate_required([:name], message: "Name the routine.")
     |> Ecto.Changeset.validate_required([:prompt], message: "Write what the agent should do.")
     |> Ecto.Changeset.validate_required([:agent_id], message: "Pick an agent.")

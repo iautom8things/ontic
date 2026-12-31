@@ -87,6 +87,14 @@ defmodule OnticWeb.LinkedCommandTest do
           why -> conn |> Plug.Conn.put_status(422) |> Req.Test.json(%{error: why})
         end
 
+      %{method: "GET", request_path: "/peer/v1/operator/schedules/choices"} = conn ->
+        Req.Test.json(conn, %{
+          agents: [],
+          default: nil,
+          why_not: opts[:why_not],
+          both_domains: false
+        })
+
       %{method: "POST", request_path: "/peer/v1/operator/schedules"} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         send(test, {:tapped, Jason.decode!(body)})
@@ -124,13 +132,33 @@ defmodule OnticWeb.LinkedCommandTest do
     assert has_element?(view, "#command-run-" <> @old <> "[href='#{@path}?run=#{@old}']")
     assert has_element?(view, "#command-run-thread[href='/instances/annex/chat/#{@thread}']")
 
-    # The file is on that machine, and so is Edit.
+    # The file is on that machine.
     refute has_element?(view, "#command-log-#{@run}-copy-path")
-    refute has_element?(view, "#command-edit")
 
     view |> element("#command-run-" <> @old) |> render_click()
     render_async(view)
     assert_receive {:asked, %{"run" => @old, "earlier" => "false"}}
+  end
+
+  @tag spec: "ontic.web.shell.req.diagnose_thread"
+  test "a command that fails there leads to the Operator of that machine", %{conn: conn} do
+    at = DateTime.utc_now()
+
+    failed =
+      page(%{outcome: "exited", exit_code: 2, finished_at: at, last_line: "2 tests failed"})
+
+    failed = put_in(failed, [:routine, :failing_since], at)
+    said = %{"schedule_details" => true, "diagnose" => true, "operator" => "operator"}
+    annex!(failed)
+    view = open(conn)
+    assert has_element?(view, "#command-failing", "Failing since")
+    refute has_element?(view, "#command-failing-diagnose")
+
+    Ontic.Fleet.Store.update("annex", &put_in(&1.snapshot["capabilities"], said))
+    view = open(conn)
+
+    assert {:error, {:live_redirect, %{to: "/instances/annex/chat/operator?diagnose=" <> _}}} =
+             view |> element("#command-failing-diagnose") |> render_click()
   end
 
   test "a log that grows is read again, and earlier lines are asked for", %{conn: conn} do
@@ -211,5 +239,58 @@ defmodule OnticWeb.LinkedCommandTest do
 
     path = "/instances/nowhere/schedules/commands/" <> @command
     assert conn |> open(path) |> has_element?("#command-note", "nowhere is out of reach")
+  end
+
+  describe "Edit" do
+    @describetag spec: "ontic.web.shell.req.linked_schedule_edits"
+    @edits %{"schedule_details" => true, "schedule_edits" => true}
+
+    test "sends only what changed, and says that values stay there", %{conn: conn} do
+      saved = %{"id" => @command, "name" => "Nightly tests", "enabled" => true}
+      annex!(page(%{}), capabilities: @edits, reply: {200, %{"saved" => saved}})
+      view = open(conn)
+      view |> element("#command-edit") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#command-there", "It runs on annex")
+      assert has_element?(view, "#command-environment-there", "Values stay on annex")
+      refute has_element?(view, "#command-test-run")
+
+      # A known name alone is fine. The folder crossed as its name and stays as it is.
+      fields = %{"script" => "make all", "environment" => "CI\nNEW=3"}
+      view |> element("#command-form") |> render_change(%{"command" => fields})
+      refute has_element?(view, "#command-form", "NAME=value on line")
+      view |> element("#command-form") |> render_submit(%{"command" => fields})
+
+      assert_receive {:tapped,
+                      %{"action" => "save", "kind" => "command", "id" => @command} = sent}
+
+      assert sent["attrs"] == fields
+      render_async(view)
+      assert has_element?(view, "#command-toast", "On annex: Saved.")
+    end
+
+    test "Delete goes there and can be undone", %{conn: conn} do
+      annex!(page(%{}), capabilities: @edits)
+      view = open(conn)
+      view |> element("#command-edit") |> render_click()
+      render_async(view)
+      view |> element("#command-delete") |> render_click()
+      assert_receive {:tapped, %{"action" => "delete", "id" => @command}}
+      render_async(view)
+      assert has_element?(view, "#command-toast", "Deleted Nightly tests on annex.")
+      render_click(view, "undo_delete_there", %{})
+      assert_receive {:tapped, %{"action" => "restore"}}
+      render_async(view)
+    end
+
+    test "a link that may start no work there says so in place of the form", %{conn: conn} do
+      why = "annex lets homebox start no work there."
+      annex!(page(%{}), capabilities: @edits, why_not: why)
+      view = open(conn)
+      view |> element("#command-edit") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#command-toast", why)
+      refute has_element?(view, "#command-form")
+    end
   end
 end

@@ -21,7 +21,7 @@ defmodule OnticWeb.CommandRoutineLive do
   alias Ontic.CommandRoutines.{Limits, Routine, Run}
   alias Ontic.Fleet.Remote
   alias Ontic.Schedules.Cadence
-  alias OnticWeb.{CommandPage, CommandSheet, LinkedSchedules}
+  alias OnticWeb.{CommandPage, CommandSheet, LinkedScheduleEdits, LinkedSchedules}
 
   @tick_ms 60_000
   # A linked machine tells nothing by itself, so the page asks again, often while a run goes on.
@@ -123,6 +123,22 @@ defmodule OnticWeb.CommandRoutineLive do
   def handle_async(:log, {:ok, none}, socket) when none == nil or elem(none, 0) == :error,
     do: {:noreply, socket}
 
+  def handle_async(:edit_there, answer, %{assigns: %{page: page}} = socket) do
+    case answer do
+      {:ok, {:ok, %{why_not: nil} = choices}} when page != nil ->
+        {:noreply, assign(socket, editing: %{agents: [], at: choices}, toast: nil)}
+
+      {:ok, {:ok, %{why_not: "" <> _ = why}}} ->
+        {:noreply, say(socket, why, :error)}
+
+      {:ok, {:error, why}} ->
+        {:noreply, say(socket, why, :error)}
+
+      _gone_or_exit ->
+        {:noreply, socket}
+    end
+  end
+
   def handle_async({:tapped, event, said}, answer, socket) do
     socket = assign(socket, tapping?: false)
 
@@ -207,6 +223,16 @@ defmodule OnticWeb.CommandRoutineLive do
   def handle_info({:command_sheet, {:deleted, _routine}}, socket),
     do: {:noreply, socket |> assign(editing: nil) |> load()}
 
+  def handle_info({:command_sheet, {:saved_there, _name, words}}, socket),
+    do: {:noreply, socket |> assign(editing: nil) |> say(words) |> load()}
+
+  # The next read says that it is gone, and the toast has the way back.
+  def handle_info({:command_sheet, {:deleted_there, name, routine}}, socket) do
+    undo = {"undo_delete_there", %{}}
+    toast = %{text: "Deleted #{routine.name} on #{name}.", kind: :info, undo: undo}
+    {:noreply, socket |> assign(editing: nil, toast: toast) |> load()}
+  end
+
   def handle_info({:command_sheet, _closed}, socket),
     do: {:noreply, assign(socket, editing: nil)}
 
@@ -237,6 +263,20 @@ defmodule OnticWeb.CommandRoutineLive do
   def handle_event(event, _params, %{assigns: %{instance: "" <> _}} = socket)
       when event in ~w(run_now stop toggle send_again),
       do: {:noreply, tap_there(event, socket)}
+
+  def handle_event("undo_delete_there", _params, %{assigns: %{instance: name, id: id}} = socket) do
+    ask = %{"kind" => "command", "id" => id, "action" => "restore"}
+
+    {:noreply,
+     socket
+     |> assign(toast: nil)
+     |> start_async({:tapped, "restore", nil}, fn ->
+       LinkedSchedules.act(%{instance: name}, ask)
+     end)}
+  end
+
+  def handle_event("edit", _params, %{assigns: %{instance: "" <> _ = name}} = socket),
+    do: {:noreply, start_async(socket, :edit_there, fn -> LinkedScheduleEdits.choices(name) end)}
 
   def handle_event("run_now", _params, socket) do
     with %{routine: routine} = page <- socket.assigns.page do
@@ -279,7 +319,7 @@ defmodule OnticWeb.CommandRoutineLive do
   end
 
   def handle_event("edit", _params, socket),
-    do: {:noreply, assign(socket, editing: %{agents: Schedules.agents()})}
+    do: {:noreply, assign(socket, editing: %{agents: Schedules.agents(), at: nil})}
 
   def handle_event("restore", _params, socket) do
     _ = CommandRoutines.restore(socket.assigns.id)
@@ -333,7 +373,7 @@ defmodule OnticWeb.CommandRoutineLive do
     do: push_patch(socket, to: base || "/schedules/commands/" <> id)
 
   defp say(socket, text, kind \\ :info),
-    do: assign(socket, toast: text && %{text: text, kind: kind})
+    do: assign(socket, toast: text && %{text: text, kind: kind, undo: nil})
 
   defp started_words(page) do
     if agent = page.people[page.routine.agent_id],
@@ -462,11 +502,20 @@ defmodule OnticWeb.CommandRoutineLive do
         routine={@page.routine}
         draft={%{}}
         agents={@editing.agents}
+        at={@editing.at}
+        running?={open_run(@page) != nil}
         focus={@domain_focus}
       />
 
       <:toast>
-        <.toast :if={@toast} id="command-toast" kind={@toast.kind} dismiss="dismiss_toast">
+        <.toast
+          :if={@toast}
+          id="command-toast"
+          kind={@toast.kind}
+          undo={@toast.undo && elem(@toast.undo, 0)}
+          undo_value={%{}}
+          dismiss="dismiss_toast"
+        >
           {@toast.text}
         </.toast>
       </:toast>
@@ -522,7 +571,6 @@ defmodule OnticWeb.CommandRoutineLive do
       </:description>
       <:actions :if={!@r.deleted_at}>
         <.button
-          :if={!@instance}
           intent={:tertiary}
           id="command-edit"
           type="button"
@@ -610,22 +658,12 @@ defmodule OnticWeb.CommandRoutineLive do
 
   attr :instance, :string, required: true
 
-  # Ask Operator reads the records of this machine, so a linked one's failure stands alone.
   defp failing(assigns) do
     ~H"""
-    <p
-      :if={@instance}
-      id="command-failing"
-      class="mb-5 rounded-xl border border-line bg-raised px-4 py-3 text-body-sm"
-    >
-      <.lamp kind="stuck" variant={:text} class="min-w-0 shrink! whitespace-normal!">
-        {failing_words(@page.routine, @now)}
-      </.lamp>
-    </p>
     <.failure
-      :if={!@instance}
       id="command-failing"
       failure={run_failure(broken(@page))}
+      there={@instance}
       class="mb-5 rounded-xl border border-line bg-raised px-4 py-3"
     >
       {failing_words(@page.routine, @now)}
@@ -771,7 +809,7 @@ defmodule OnticWeb.CommandRoutineLive do
   attr :instance, :string, required: true
 
   defp run_head(assigns) do
-    %{page: %{run: run} = page, instance: instance} = assigns
+    %{page: %{run: run} = page} = assigns
     state = Run.state(run)
 
     assigns =
@@ -780,7 +818,7 @@ defmodule OnticWeb.CommandRoutineLive do
         failed?: state == :failed,
         # The strip above the runs offers it for the newest failure.
         diagnose?:
-          instance == nil and state in [:failed, :timed_out] and
+          state in [:failed, :timed_out] and
             (page.routine.failing_since == nil or broken(page).id != run.id)
       )
 
@@ -821,7 +859,12 @@ defmodule OnticWeb.CommandRoutineLive do
             else: "were"} skipped while it ran.
         </p>
       </div>
-      <.diagnose :if={@diagnose?} id="command-run-diagnose" failure={run_failure(@run)} />
+      <.diagnose
+        :if={@diagnose?}
+        id="command-run-diagnose"
+        failure={run_failure(@run)}
+        there={@instance}
+      />
     </div>
     """
   end

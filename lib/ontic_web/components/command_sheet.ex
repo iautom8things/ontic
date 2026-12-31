@@ -7,8 +7,14 @@ defmodule OnticWeb.CommandSheet do
   `agents`, `focus` and, when it takes the place of another sheet, that one's id
   as `stand_in`. It passes what it hears from `Ontic.CommandRoutines.topic/0` to
   `hear/1`. The component answers with
-  `{:command_sheet, :closed | {:to_prompt, params} | {:saved, routine} | {:deleted, routine}}`,
+  `{:command_sheet, :closed | {:to_prompt, params, at} | {:saved, routine} | {:deleted, routine}}`,
   where the params are the name and the time, which a switch to a prompt keeps.
+
+  With `at`, what a linked machine offers (`OnticWeb.LinkedScheduleEdits.choices/1`), the command
+  is one there. It is saved and deleted over the link, and the answer is
+  `{:saved_there, machine, words}` or `{:deleted_there, machine, routine}`. Its environment holds
+  names alone, since the values stay on that machine, and it has no Test here. A new command can
+  move between the machines in the form.
 
   Test runs the draft as it stands, saved or not, and shows how it went above the
   buttons, so the command and its error are on the screen together. The finished
@@ -24,6 +30,7 @@ defmodule OnticWeb.CommandSheet do
     only: [
       agent_pick: 1,
       delivery_pick: 1,
+      machine_pick: 1,
       secret_note: 1,
       sheet_head: 1,
       what_runs: 1,
@@ -35,7 +42,7 @@ defmodule OnticWeb.CommandSheet do
   alias Ontic.{Activity, Agents, CommandRoutines, Paths, Stamp}
   alias Ontic.CommandRoutines.{Environment, Limits, Log, Routine, Run, Tell}
   alias Ontic.Ops.Disk
-  alias OnticWeb.{CadenceForm, DomainFocus}
+  alias OnticWeb.{CadenceForm, DomainFocus, LinkedScheduleEdits, LinkedSchedules}
 
   @id "command-sheet"
   @new_cron "30 8 * * 1-5"
@@ -129,11 +136,16 @@ defmodule OnticWeb.CommandSheet do
   @impl Phoenix.LiveComponent
   def update(%{heard: message}, socket), do: {:ok, heard(socket, message)}
 
-  def update(assigns, %{assigns: %{params: _open}} = socket),
-    do: {:ok, assign(socket, agents: views(assigns.agents), focus: assigns.focus)}
+  def update(assigns, %{assigns: %{params: _open}} = socket) do
+    here = views(assigns.agents)
+    agents = if socket.assigns.at, do: socket.assigns.agents, else: here
+    {:ok, assign(socket, here: here, agents: agents, focus: assigns.focus)}
+  end
 
   def update(assigns, socket) do
     routine = assigns.routine
+    at = assigns[:at]
+    here = views(assigns.agents)
     params = params(routine || %Routine{cron: @new_cron}) |> Map.merge(assigns[:draft] || %{})
 
     {:ok,
@@ -141,14 +153,20 @@ defmodule OnticWeb.CommandSheet do
      |> assign(
        id: assigns.id,
        routine: routine,
-       agents: views(assigns.agents),
+       at: at,
+       machine: if(at, do: at.name, else: ""),
+       machines: if(routine, do: [], else: LinkedScheduleEdits.machines()),
+       note: nil,
+       saving?: false,
+       here: here,
+       agents: if(at, do: at.agents, else: here),
        focus: assigns.focus,
        stand_in: assigns[:stand_in],
        saved_script: (routine && routine.script) || "",
        named?: params["name"] != "",
-       both_domains?: CommandRoutines.place(nil, nil) == {:error, :pick_domain},
-       running?: running?(routine),
-       starts_with: Environment.base(),
+       both_domains?: both_domains?(at),
+       running?: if(at, do: assigns[:running?] == true, else: running?(routine)),
+       starts_with: if(at, do: [], else: Environment.base()),
        params: params,
        action: nil,
        unused: %{},
@@ -167,6 +185,9 @@ defmodule OnticWeb.CommandSheet do
      |> check_folder()
      |> redraft(%{}, :keep)}
   end
+
+  defp both_domains?(nil), do: CommandRoutines.place(nil, nil) == {:error, :pick_domain}
+  defp both_domains?(at), do: at.both_domains?
 
   defp params(%Routine{} = routine) do
     Map.merge(CadenceForm.params(routine.cron), %{
@@ -224,6 +245,10 @@ defmodule OnticWeb.CommandSheet do
   ## Edit
 
   @impl Phoenix.LiveComponent
+  def handle_event("validate", %{"command" => %{"machine" => name} = changes}, socket)
+      when name != socket.assigns.machine,
+      do: {:noreply, socket |> redraft(changes, :keep) |> pick_machine(name)}
+
   def handle_event("validate", %{"command" => changes} = event, socket) do
     socket =
       if event["_target"] == ["command", "name"],
@@ -237,7 +262,7 @@ defmodule OnticWeb.CommandSheet do
     kept = Map.take(socket.assigns.params, ["name" | CadenceForm.keys()])
     kept = if kept["preset"] == "started", do: Map.delete(kept, "preset"), else: kept
     kept = if socket.assigns.named?, do: kept, else: Map.delete(kept, "name")
-    {:noreply, socket |> stop_test() |> tell({:to_prompt, kept})}
+    {:noreply, socket |> stop_test() |> tell({:to_prompt, kept, socket.assigns.at})}
   end
 
   def handle_event("pick_kind", _params, socket), do: {:noreply, socket}
@@ -261,6 +286,20 @@ defmodule OnticWeb.CommandSheet do
 
   def handle_event("save_anyway", _params, socket),
     do: {:noreply, save(socket, allow_secret: true)}
+
+  def handle_event("delete", _params, %{assigns: %{saving?: true}} = socket),
+    do: {:noreply, socket}
+
+  def handle_event("delete", _params, %{assigns: %{at: %{name: name}, routine: routine}} = socket) do
+    ask = %{"kind" => "command", "id" => routine.id, "action" => "delete"}
+
+    {:noreply,
+     socket
+     |> assign(saving?: true, refusal: nil)
+     |> start_async({:delete_there, name}, fn ->
+       LinkedSchedules.act(%{instance: name}, ask)
+     end)}
+  end
 
   def handle_event("delete", _params, %{assigns: %{routine: %Routine{} = routine}} = socket) do
     {:ok, routine} = CommandRoutines.delete(routine)
@@ -315,6 +354,90 @@ defmodule OnticWeb.CommandSheet do
 
   def handle_async(:folder, {:exit, _reason}, socket), do: {:noreply, socket}
 
+  # They can have picked another machine since.
+  def handle_async({:choices, name}, result, %{assigns: %{machine: name}} = socket) do
+    case result do
+      {:ok, {:ok, choices}} -> {:noreply, move_to(socket, choices)}
+      {:ok, {:error, why}} -> {:noreply, assign(socket, note: why)}
+      {:exit, _why} -> {:noreply, assign(socket, note: "Ontic could not ask #{name}.")}
+    end
+  end
+
+  def handle_async({:choices, _name}, _result, socket), do: {:noreply, socket}
+
+  def handle_async({:save_there, name}, result, socket) do
+    socket = assign(socket, saving?: false)
+
+    case result do
+      {:ok, {:ok, saved}} ->
+        words = "On #{name}: " <> saved_words(saved, socket.assigns.running? && %Run{})
+        {:noreply, tell(socket, {:saved_there, name, words})}
+
+      {:ok, {:refused, {:fields, errors}}} ->
+        {:noreply, refuse(socket, with_errors(socket.assigns.form.source, errors))}
+
+      {:ok, {:refused, reason}} ->
+        {:noreply, refuse(socket, reason)}
+
+      {:ok, {:error, why}} ->
+        {:noreply, refuse(socket, {:refused, why})}
+
+      {:exit, _why} ->
+        {:noreply, refuse(socket, {:refused, "That did not reach #{name}."})}
+    end
+  end
+
+  def handle_async({:delete_there, name}, result, socket) do
+    case result do
+      {:ok, :ok} ->
+        {:noreply, tell(socket, {:deleted_there, name, socket.assigns.routine})}
+
+      {:ok, {:error, why}} ->
+        {:noreply, socket |> assign(saving?: false) |> refuse({:refused, why})}
+
+      {:exit, _why} ->
+        why = "That did not reach #{name}."
+        {:noreply, socket |> assign(saving?: false) |> refuse({:refused, why})}
+    end
+  end
+
+  defp with_errors(changeset, errors) do
+    Enum.reduce(errors, %{changeset | errors: []}, fn {field, text}, changeset ->
+      Ecto.Changeset.add_error(changeset, field, text)
+    end)
+  end
+
+  ## The machine
+
+  defp pick_machine(socket, "") do
+    socket
+    |> assign(machine: "", at: nil, note: nil, agents: socket.assigns.here, saving?: false)
+    |> assign(both_domains?: both_domains?(nil), starts_with: Environment.base(), folder: nil)
+    |> redraft(%{"agent_id" => ""}, :keep)
+    |> refuse_agent()
+    |> check_folder()
+  end
+
+  # Until it answers, nobody but the owner can be picked and nothing can be saved.
+  defp pick_machine(socket, name) do
+    at = %{name: name, agents: [], both_domains?: false, why_not: nil}
+
+    socket
+    |> stop_test()
+    |> assign(test: nil, saving?: true)
+    |> assign(machine: name, at: at, note: nil, agents: [], refusal: nil)
+    |> assign(both_domains?: false, starts_with: [], folder: nil)
+    |> redraft(%{"agent_id" => ""}, :keep)
+    |> start_async({:choices, name}, fn -> LinkedScheduleEdits.choices(name) end)
+  end
+
+  defp move_to(socket, choices) do
+    socket
+    |> assign(at: choices, agents: choices.agents, saving?: false)
+    |> assign(both_domains?: choices.both_domains?)
+    |> redraft(%{}, :keep)
+  end
+
   defp tell(socket, message) do
     send(self(), {:command_sheet, message})
     socket
@@ -361,8 +484,23 @@ defmodule OnticWeb.CommandSheet do
   defp outdated(%{run: run} = test), do: if(Run.state(run) != :ok, do: test)
   defp outdated(_refused), do: nil
 
-  defp change(assigns, routine),
+  defp change(%{at: nil} = assigns, routine),
     do: CommandRoutines.change(routine || %Routine{}, Map.merge(attrs(assigns), assigns.unused))
+
+  # A linked machine looks at its own agents, and has the value of a name that stands alone.
+  defp change(assigns, routine) do
+    attrs = assigns |> attrs() |> Map.delete("agent_id")
+    attrs = Map.put(attrs, "environment", with_values(attrs["environment"], routine))
+    CommandRoutines.change(routine || %Routine{}, Map.merge(attrs, assigns.unused))
+  end
+
+  defp with_values(text, routine) do
+    known = String.split((routine && routine.environment) || "", "\n", trim: true)
+
+    text
+    |> String.split(["\r\n", "\n"])
+    |> Enum.map_join("\n", &if(&1 in known, do: &1 <> "=kept", else: &1))
+  end
 
   # What the context takes. A routine an agent hears counts as that agent does.
   defp attrs(%{params: params} = assigns) do
@@ -381,6 +519,9 @@ defmodule OnticWeb.CommandSheet do
   defp dirty?(%{params: params, saved_script: saved}),
     do: String.replace(params["script"], "\r\n", "\n") != saved
 
+  defp refuse_agent(%{assigns: %{at: %{} = at}} = socket),
+    do: assign(socket, refusal: at.why_not)
+
   defp refuse_agent(%{assigns: %{params: %{"agent_id" => ""}}} = socket),
     do: assign(socket, refusal: nil)
 
@@ -393,6 +534,8 @@ defmodule OnticWeb.CommandSheet do
 
   # The disk is asked beside the form, since a folder on a sleeping volume can take
   # seconds to answer.
+  defp check_folder(%{assigns: %{at: %{}}} = socket), do: socket
+
   defp check_folder(
          %{assigns: %{params: %{"folder" => folder}, folder: {folder, _found}}} = socket
        ),
@@ -410,6 +553,29 @@ defmodule OnticWeb.CommandSheet do
         {:error, reason} when reason in [:enoent, :enotdir] -> :missing
         {:error, _no_answer} -> nil
       end
+    end)
+  end
+
+  defp save(%{assigns: %{saving?: true}} = socket, _opts), do: socket
+
+  defp save(%{assigns: %{at: %{why_not: "" <> _ = why}}} = socket, _opts),
+    do: refuse(socket, {:refused, why})
+
+  # Only what they changed goes there. So the folder and the environment, which can cross
+  # shortened, stay as they are unless somebody types in them.
+  defp save(%{assigns: %{at: %{name: name}, routine: routine} = assigns} = socket, opts) do
+    attrs = attrs(assigns)
+    was = if routine, do: attrs(%{assigns | params: params(routine)}), else: %{}
+
+    changed =
+      Map.reject(attrs, fn {field, value} ->
+        routine != nil and String.replace(value || "", "\r\n", "\n") == (was[field] || "")
+      end)
+
+    socket
+    |> assign(saving?: true, refusal: nil, secret: nil)
+    |> start_async({:save_there, name}, fn ->
+      LinkedScheduleEdits.save(name, "command", {routine && routine.id, changed}, opts)
     end)
   end
 
@@ -542,6 +708,18 @@ defmodule OnticWeb.CommandSheet do
             >
             </span>
 
+            <.machine_pick
+              :if={!@routine}
+              id="command"
+              value={@machine}
+              machines={@machines}
+              note={@note}
+            />
+            <p :if={@routine && @at} id="command-there" class="text-meta text-ink-2">
+              It runs on {@at.name}, in that machine's time. Test works in the Ontic there. Here, save it
+              and use Run now.
+            </p>
+
             <.what_runs
               id="command-kind"
               value="command"
@@ -635,6 +813,7 @@ defmodule OnticWeb.CommandSheet do
                   folder_missing={match?({_folder, :missing}, @folder)}
                   secret={@secret}
                   starts_with={@starts_with}
+                  there={@at && @at.name}
                   domain={domain?(assigns)}
                   target={@myself}
                 />
@@ -648,7 +827,7 @@ defmodule OnticWeb.CommandSheet do
           <div id="command-foot" class="shrink-0 border-t border-line">
             <.leave_note :if={@leaving?} target={@myself} />
             <.test_tray
-              :if={!@leaving? && !@blank?}
+              :if={!@leaving? && !@blank? && !@at}
               test={@test}
               agent={@agent}
               target={@myself}
@@ -677,6 +856,7 @@ defmodule OnticWeb.CommandSheet do
                 Cancel
               </.button>
               <.button
+                :if={!@at}
                 id="command-test-run"
                 type="button"
                 phx-click="test"
@@ -686,7 +866,13 @@ defmodule OnticWeb.CommandSheet do
               >
                 Test
               </.button>
-              <.button id="command-save" type="submit" intent={:primary} phx-disable-with="Saving">
+              <.button
+                id="command-save"
+                type="submit"
+                intent={:primary}
+                phx-disable-with="Saving"
+                disabled={@saving?}
+              >
                 Save schedule
               </.button>
             </footer>
@@ -770,6 +956,7 @@ defmodule OnticWeb.CommandSheet do
   attr :folder_missing, :boolean, required: true
   attr :secret, :any, required: true
   attr :starts_with, :list, required: true
+  attr :there, :string, required: true, doc: "the linked machine it runs on, or nil"
   attr :domain, :boolean, required: true, doc: "whether the owner says what it counts as"
   attr :target, :any, required: true
 
@@ -804,8 +991,11 @@ defmodule OnticWeb.CommandSheet do
         <p class="text-meta text-graphite">
           One NAME=value per line. $HOME and $PATH work, everything else is taken as written. Keep passwords out.
         </p>
+        <p :if={@there} id="command-environment-there" class="text-meta text-graphite">
+          Values stay on {@there}. A name that stands alone here keeps its value.
+        </p>
         <.secret_note id="command" field={:environment} found={@secret} target={@target} />
-        <.fold id="command-starts-with" label="What it starts with">
+        <.fold :if={@starts_with != []} id="command-starts-with" label="What it starts with">
           <dl class="grid gap-1 rounded-md bg-well px-3 py-2 font-mono text-code text-ink">
             <div :for={{name, value} <- @starts_with} class="min-w-0">
               <dt class="text-graphite">{name}</dt>
@@ -823,7 +1013,7 @@ defmodule OnticWeb.CommandSheet do
           autocomplete="off"
         />
         <p class="text-meta text-graphite">
-          {limit_help(@params["time_limit_minutes"])}Counts only while this machine is awake.
+          {limit_help(@params["time_limit_minutes"])}Counts only while {@there || "this machine"} is awake.
         </p>
       </div>
       <div class="grid items-start gap-x-3 gap-y-4 desk:grid-cols-2">

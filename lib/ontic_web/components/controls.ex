@@ -106,11 +106,13 @@ defmodule OnticWeb.Components.Controls do
   `:error`, `:at`, `:records` and `:modules` (`Ontic.Diagnose`).
   A failure object that draws its own message and Retry puts `diagnose/1`
   beside them instead. With `linked`, another machine did not answer: nothing
-  here broke, so it carries no red and no Ask Operator.
+  here broke, so it carries no red and no Ask Operator. With `there`, it broke on that
+  linked machine (`diagnose/1`).
   """
   attr :id, :string, required: true
   attr :failure, :map, required: true
   attr :linked, :boolean, default: false
+  attr :there, :string, default: nil
   attr :class, :any, default: nil
   slot :inner_block, required: true
   slot :title
@@ -149,6 +151,7 @@ defmodule OnticWeb.Components.Controls do
           :if={!@linked}
           id={@id <> "-diagnose"}
           failure={@failure}
+          there={@there}
           intent={if(@retry == [], do: :secondary, else: :tertiary)}
         />
       </div>
@@ -161,18 +164,27 @@ defmodule OnticWeb.Components.Controls do
   opens its thread with the agent already working
   (ontic.web.shell.req.diagnose_thread). The button carries the failure
   signed, so the page that drew it is the only author of what the agent
-  reads; `OnticWeb.Live.Diagnose` takes the click on any page.
+  reads; `OnticWeb.Live.Diagnose` takes the click on any page. What failed
+  on the linked machine `there` goes to the Operator of that machine, and
+  one that takes no failure from here gets no button.
   """
   attr :id, :string, required: true
   attr :failure, :map, required: true
+  attr :there, :string, default: nil
   attr :intent, :atom, default: :secondary, doc: ":tertiary beside a Retry, which leads"
   attr :class, :any, default: nil
 
   def diagnose(assigns) do
-    assigns = assign(assigns, :token, OnticWeb.Live.Diagnose.sign(assigns.failure))
+    %{failure: failure, there: there} = assigns
+    failure = if there, do: Map.put(failure, :there, there), else: failure
+
+    assigns = assign(assigns, :token, OnticWeb.Live.Diagnose.sign(failure))
+    asked? = there == nil or Ontic.Operator.asked_from_here?(there)
+    assigns = assign(assigns, :asked?, asked?)
 
     ~H"""
     <.button
+      :if={@asked?}
       id={@id}
       type="button"
       size="sm"

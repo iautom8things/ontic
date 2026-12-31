@@ -157,7 +157,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   One routine: its agent's mark, its name with Edit, its domain under All,
   its switch, the cadence and where it lands, its last run and its next.
   `routine` is `%{schedule:, agent:, last:, domain:}`, and one of a linked machine
-  names it as `instance`. Such a row has no Edit.
+  names it as `instance`.
   """
   attr :routine, :map, required: true
   attr :focus, :atom, required: true
@@ -183,7 +183,6 @@ defmodule OnticWeb.Components.ScheduleComponents do
                 {@s.name}
               </span>
               <.icon_button
-                :if={!@instance}
                 id={"routine-edit-" <> @s.id}
                 icon="hero-pencil-mini"
                 size="xs"
@@ -230,7 +229,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
             run={@routine.last}
             now={@now}
             instance={@instance}
-            diagnose={!@instance}
+            schedule={@routine[:remote_id]}
           />
           <:timing>
             <.cadence cron={@s.cron} />
@@ -324,7 +323,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   the routine, its newest run, its last runs, the last line of an open run's
   log, and the names of the agent that hears it (nil for the owner) and of the
   one that paused it. One of a linked machine names it as `instance` and has its
-  `remote_id`: its name opens its page over the link, and Edit and Diagnose are there.
+  `remote_id`: its name opens its page over the link, and Diagnose is there.
   """
   attr :command, :map, required: true
   attr :focus, :atom, required: true
@@ -363,7 +362,6 @@ defmodule OnticWeb.Components.ScheduleComponents do
                 {@r.name}
               </.link>
               <.icon_button
-                :if={!@instance}
                 id={"command-edit-" <> @r.id}
                 icon="hero-pencil-mini"
                 size="xs"
@@ -422,7 +420,8 @@ defmodule OnticWeb.Components.ScheduleComponents do
         </.row_details>
         <span class={[
           "flex flex-wrap items-center gap-2",
-          (not @failed? or @instance) && "desk:hidden"
+          (not @failed? or (@instance && not Ontic.Operator.asked_from_here?(@instance))) &&
+            "desk:hidden"
         ]}>
           <.run_or_stop
             place="phone-"
@@ -432,15 +431,22 @@ defmodule OnticWeb.Components.ScheduleComponents do
             class="desk:hidden"
           />
           <.diagnose
-            :if={@failed? && !@instance}
+            :if={@failed?}
             id={"command-diagnose-" <> @r.id}
-            failure={CommandComponents.run_failure(@run)}
+            failure={command_failure(@command, @run)}
+            there={@instance}
           />
         </span>
       </div>
     </li>
     """
   end
+
+  # A run of a linked machine's row says neither whose it is nor its name.
+  defp command_failure(%{instance: _, remote_id: id, command: %{name: name}}, run),
+    do: CommandComponents.run_failure(%{run | routine_id: id, name: name})
+
+  defp command_failure(_here, run), do: CommandComponents.run_failure(run)
 
   @doc "The page of a linked machine's command, or nil for one of this machine."
   @spec linked_path(map()) :: String.t() | nil
@@ -489,6 +495,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
   attr :run, :map, required: true
   attr :now, DateTime, required: true
   attr :diagnose, :boolean, default: true
+  attr :schedule, :string, default: nil, doc: "its id there, which a linked run does not say"
   attr :at, :boolean, default: true, doc: "says when inside the lamp"
   attr :instance, :string, default: nil, doc: "the linked machine it ran on"
 
@@ -511,7 +518,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
     <span id={@id} class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
       <.lamp data-ink-fact kind="stuck" variant={:text}>Failed{when_words(@at, @run, @now)}</.lamp>
       <span class="text-ink">{@run.error}</span>
-      <.diagnose :if={@diagnose} id={@id <> "-diagnose"} failure={run_failure(@run)} />
+      <.diagnose
+        :if={@diagnose}
+        id={@id <> "-diagnose"}
+        failure={run_failure(@run, @schedule)}
+        there={@instance}
+      />
     </span>
     """
   end
@@ -535,15 +547,16 @@ defmodule OnticWeb.Components.ScheduleComponents do
   defp skip_words(@missed_before, instance), do: skip_words(@missed, instance)
   defp skip_words(@missed, nil), do: @missed <> "."
   defp skip_words(@missed, instance), do: "Missed while #{instance} was off."
-  defp skip_words(rule, nil), do: rule <> " Edit the routine to pick another agent."
-  defp skip_words(rule, instance), do: "#{rule} Edit the routine on #{instance}."
 
-  defp run_failure(run) do
+  defp skip_words(rule, _instance),
+    do: String.trim_trailing(rule, ".") <> ". Edit the routine to pick another agent."
+
+  defp run_failure(run, schedule) do
     Diagnose.failure(
       what: "Sending a routine's prompt",
       error: run.error,
       at: run.started_at,
-      records: [{"schedule", run.schedule_id}, {"schedule run", run.id}],
+      records: [{"schedule", schedule || run.schedule_id}, {"schedule run", run.id}],
       modules: ["Ontic.Jobs.ScheduleTick", "Ontic.Watches.Deliver", "Ontic.Schedules"],
       page: "/schedules"
     )
@@ -1029,15 +1042,24 @@ defmodule OnticWeb.Components.ScheduleComponents do
 
   ## Maintenance
 
-  @doc "One line of Ontic's own nightly work: its name, cadence and last result."
+  @doc """
+  One line of Ontic's own nightly work: its name, cadence and last result. One of a linked machine
+  names it as `instance`, and its key there as `job`.
+  """
   attr :row, :map, required: true
   attr :now, DateTime, required: true
 
   def maintenance_row(assigns) do
+    row = assigns.row
+    assigns = assign(assigns, instance: row[:instance], job: row[:job] || row.key)
+
     ~H"""
     <li id={"maintenance-" <> @row.key} class="grid grid-cols-1 gap-1 py-3 desk:px-4">
       <div class="flex flex-col gap-x-3 desk:flex-row desk:items-baseline desk:justify-between">
-        <span class="font-semibold text-ink">{@row.name}</span>
+        <span class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span class="font-semibold text-ink">{@row.name}</span>
+          <.instance_tag :if={@instance} name={@instance} variant={:pill} whole />
+        </span>
         <span class="text-meta font-semibold text-graphite tabular-nums desk:text-right">
           {Ontic.Schedules.cadence(@row.cron)}
         </span>
@@ -1052,13 +1074,14 @@ defmodule OnticWeb.Components.ScheduleComponents do
             <.diagnose
               id={"maintenance-" <> @row.key <> "-diagnose"}
               failure={maintenance_failure(@row)}
+              there={@instance}
             />
           </span>
         <% _none -> %>
-          <span :if={@row.key == "protocol"} class="text-body-sm text-ink-2">
+          <span :if={@job == "protocol"} class="text-body-sm text-ink-2">
             Not checked since Ontic started
           </span>
-          <span :if={@row.key == "backup"} class="text-body-sm text-ink-2">No backup yet</span>
+          <span :if={@job == "backup"} class="text-body-sm text-ink-2">No backup yet</span>
       <% end %>
     </li>
     """
@@ -1095,6 +1118,40 @@ defmodule OnticWeb.Components.ScheduleComponents do
         class="-my-2 -mr-2"
       />
     </header>
+    """
+  end
+
+  @doc """
+  The machine a new routine runs on, in the form under `id`, whose change carries `machine`, "" for
+  this one. It draws nothing without a linked machine. One where nothing can be written now has its
+  sentence below, and `note` says why the picked one offers nothing.
+  """
+  attr :id, :string, required: true
+  attr :value, :string, required: true
+  attr :machines, :list, required: true, doc: "`OnticWeb.LinkedScheduleEdits.machines/0`"
+  attr :note, :string, default: nil
+
+  def machine_pick(assigns) do
+    ~H"""
+    <div :if={@machines != []} class="grid min-w-0 gap-1.5">
+      <.picker
+        id={@id <> "-machine"}
+        name={@id <> "[machine]"}
+        value={@value}
+        label="Machine"
+        options={[
+          {"This one, #{Ontic.Instances.name()}", ""}
+          | for({name, nil} <- @machines, do: {name, name})
+        ]}
+        class={nil}
+      />
+      <p
+        :for={why <- for({_name, "" <> _ = why} <- @machines, do: why) ++ List.wrap(@note)}
+        class="text-meta text-graphite wrap-anywhere"
+      >
+        {why}
+      </p>
+    </div>
     """
   end
 
@@ -1370,6 +1427,17 @@ defmodule OnticWeb.Components.ScheduleComponents do
           <input type="hidden" name="schedule[agent_id]" value={@params["agent_id"]} />
           <input type="hidden" name="schedule[delivery]" value={@params["delivery"]} />
 
+          <.machine_pick
+            :if={!@sheet.id}
+            id="schedule"
+            value={@sheet.machine}
+            machines={@sheet.machines}
+            note={@sheet.note}
+          />
+          <p :if={@sheet.id && @sheet.at} id="schedule-there" class="text-meta text-ink-2">
+            It runs on {@sheet.at.name}, in that machine's time.
+          </p>
+
           <.what_runs id="schedule-kind" value="prompt" fixed={@sheet.id != nil} />
 
           <div class="grid">
@@ -1386,7 +1454,7 @@ defmodule OnticWeb.Components.ScheduleComponents do
               value={@params["agent_id"]}
             />
             <.runs_on
-              :if={@agent}
+              :if={@agent[:version]}
               id="schedule-agent-runs-on"
               harness={@agent.version.harness}
               model={@agent.version.model}
@@ -1440,7 +1508,13 @@ defmodule OnticWeb.Components.ScheduleComponents do
           <.button id="schedule-cancel" type="button" intent={:tertiary} phx-click="close_sheet">
             Cancel
           </.button>
-          <.button id="schedule-save" type="submit" intent={:primary} phx-disable-with="Saving">
+          <.button
+            id="schedule-save"
+            type="submit"
+            intent={:primary}
+            phx-disable-with="Saving"
+            disabled={@sheet.saving?}
+          >
             Save schedule
           </.button>
         </footer>
@@ -1575,8 +1649,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
                   else: "On schedule"}
               </span>
             </div>
-            <div :if={run.status == :failed and !@history[:instance]}>
-              <.diagnose id={"run-diagnose-" <> run.id} failure={run_failure(run)} />
+            <div :if={run.status == :failed}>
+              <.diagnose
+                id={"run-diagnose-" <> run.id}
+                failure={run_failure(run, @history[:remote_id])}
+                there={@history[:instance]}
+              />
             </div>
           </li>
         </ul>
