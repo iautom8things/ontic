@@ -295,6 +295,13 @@ defmodule OnticWeb.AgentRouter do
 
   # The facts here for the owner's Memory page on another machine
   # (ontic.web.shell.req.linked_memory). They stay out of the request log.
+  scope "/peer/v1/operator/search", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    # What they search for stays out of the request log too.
+    get "/", SearchController, :index, log: false
+  end
+
   scope "/peer/v1/operator/memory", OnticWeb.Peer do
     pipe_through :peer_operator
 

@@ -49,18 +49,6 @@ defmodule OnticWeb.LinkedNotListedTest do
     end
   end
 
-  test "the search says it under its results", %{conn: conn} do
-    FleetStub.peer!("cedar", %{status: :online, snapshot: FleetStub.snapshot()})
-    view = open(conn, "/agents")
-    render_click(view, "palette-search", %{"q" => "triage"})
-    render_async(view)
-
-    line =
-      "Agents, tickets, facts and sessions on cedar are not listed here."
-
-    assert has_element?(view, "#palette-not-listed", line)
-  end
-
   test "a project's tabs name the machines that have it, and no other", %{conn: conn} do
     repo = "owner/tree-#{System.unique_integer([:positive])}"
     {:ok, project} = Projects.create(:owner, %{name: "Orchard", domain: :work, repo_key: repo})

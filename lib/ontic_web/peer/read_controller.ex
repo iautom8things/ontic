@@ -335,6 +335,8 @@ defmodule OnticWeb.Peer.ReadController do
       "capabilities" => %{
         "schedules" => true,
         "memory" => true,
+        # Whether it finds agents, tickets, facts and sessions for the reading machine.
+        "search" => true,
         "experiments" => true,
         "schedule_details" => true,
         "schedule_edits" => true,

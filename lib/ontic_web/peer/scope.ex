@@ -74,7 +74,7 @@ defmodule OnticWeb.Peer.Scope do
   }
 
   alias OnticWeb.Peer.{RowController, SchedulesController, SessionController, SettingsController}
-  alias OnticWeb.Peer.StudioController
+  alias OnticWeb.Peer.{SearchController, StudioController}
   alias OnticWeb.Peer.{ThreadFilesController, ThreadTabsController, TicketsController}
 
   alias OnticWeb.Peer.{
@@ -223,6 +223,7 @@ defmodule OnticWeb.Peer.Scope do
     {FactsController, :fetch} => :narrowed,
     {FactsController, :push} => :narrowed,
     {FactsController, :things} => :narrowed,
+    {SearchController, :index} => :narrowed,
     {MemoryController, :index} => :narrowed,
     {MemoryController, :act} => :narrowed,
     {StudioController, :show} => :narrowed
