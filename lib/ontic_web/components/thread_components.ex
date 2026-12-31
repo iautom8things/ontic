@@ -7763,7 +7763,7 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   @doc """
-  The helpers a thread of the linked machine `instance` asked, from
+  The helpers that a thread of the linked machine `instance` waits on, from
   `OnticWeb.ThreadLive.RemoteActivity.asked/1`. Each opens its own thread there.
   """
   attr :instance, :string, required: true
@@ -7774,12 +7774,12 @@ defmodule OnticWeb.ThreadComponents do
     ~H"""
     <section :if={@helpers != []} id="linked-helpers" class="grid min-w-0 grid-cols-1 gap-1">
       <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-        Helpers
+        Running helpers
         <OnticWeb.ShellComponents.badge tone={:quiet}>
           {length(@helpers)}
         </OnticWeb.ShellComponents.badge>
         <.button
-          :if={@stop_all && Enum.count(@helpers, &(&1.state == :running)) > 1}
+          :if={@stop_all && match?([_, _ | _], @helpers)}
           id="linked-helpers-stop"
           type="button"
           size="xs"
@@ -7802,14 +7802,20 @@ defmodule OnticWeb.ThreadComponents do
               <span class="truncate text-caption text-graphite">
                 {helper.title && "#{helper.label} · "}{helper.council &&
                   "Council: #{helper.council} · "}
-                <.helper_state helper={helper} />
+                <span class="font-semibold text-live-ink">
+                  {Presence.word(:working)}
+                  <.clock
+                    :if={helper.since}
+                    id={"linked-helper-clock-" <> helper.id}
+                    since={helper.since}
+                  />
+                </span>
               </span>
             </span>
             <.harness_mark :if={helper.harness} harness={helper.harness} />
             <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 text-icon" />
           </.link>
           <.icon_button
-            :if={helper.state == :running}
             id={"linked-helper-stop-" <> helper.id}
             icon="hero-stop-micro"
             label={"Stop " <> (helper.title || helper.label)}
@@ -7821,30 +7827,6 @@ defmodule OnticWeb.ThreadComponents do
         </div>
       </div>
     </section>
-    """
-  end
-
-  attr :helper, :map, required: true
-
-  defp helper_state(%{helper: %{state: :running, since: %DateTime{}}} = assigns) do
-    ~H"""
-    <span class="font-semibold text-live-ink">
-      {Presence.word(:working)}
-      <.clock
-        id={"linked-helper-clock-" <> @helper.id}
-        since={@helper.since}
-      />
-    </span>
-    """
-  end
-
-  defp helper_state(%{helper: %{state: :running}} = assigns), do: ~H"{Presence.word(:working)}"
-
-  defp helper_state(assigns) do
-    ~H"""
-    {if @helper.state == :failed, do: "Ended without an answer", else: "Answered"}<span :if={
-      @helper.ended_at
-    }>, {Stamp.stamp(@helper.ended_at)}</span>
     """
   end
 

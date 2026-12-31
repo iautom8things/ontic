@@ -1573,27 +1573,30 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   @tag spec: "ontic.web.threads.req.remote_activity"
-  test "Activity lists the helpers of annex's thread, with and without a turn", %{conn: conn} do
-    [running, answered, failed] = for _ <- 1..3, do: Ecto.UUID.generate()
+  test "Activity lists the running helpers of annex's thread, with and without a turn", %{
+    conn: conn
+  } do
+    [running, answered, seat] = for _ <- 1..3, do: Ecto.UUID.generate()
     now = DateTime.to_iso8601(DateTime.utc_now())
 
     helpers = [
       %{
         "id" => running,
+        "title" => "Check the rounding",
         "label" => "Claude Opus",
         "harness" => "claude",
         "state" => "running",
         "since" => now
       },
       %{
+        # An older Ontic sends those that answered too.
         "id" => answered,
-        "title" => "Check the rounding",
         "label" => "Claude Opus",
         "state" => "answered",
         "ended_at" => now
       },
-      %{"id" => failed, "label" => "Codex", "council" => "Which ledger?", "state" => "failed"},
-      %{"id" => "../x", "label" => "Not an id"}
+      %{"id" => seat, "label" => "Codex", "council" => "Which ledger?", "state" => "running"},
+      %{"id" => "../x", "label" => "Not an id", "state" => "running"}
     ]
 
     turn = %{"id" => "run-a-0", "done" => true, "calls" => [], "subagents" => [], "sources" => []}
@@ -1621,14 +1624,13 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
       assert has_element?(
                view,
-               "#linked-helper-#{answered}[href='/instances/annex/chat/#{answered}']",
+               "#linked-helper-#{running}[href='/instances/annex/chat/#{running}']",
                "Check the rounding"
              )
 
-      assert has_element?(view, "#linked-helper-#{answered}", "Answered")
       assert has_element?(view, "#linked-helper-#{running}", "Working")
-      assert has_element?(view, "#linked-helper-#{failed}", "Council: Which ledger?")
-      assert has_element?(view, "#linked-helper-#{failed}", "Ended without an answer")
+      assert has_element?(view, "#linked-helper-#{seat}", "Council: Which ledger?")
+      refute has_element?(view, "#linked-helper-#{answered}")
       refute has_element?(view, "#linked-helpers", "Not an id")
     end
   end

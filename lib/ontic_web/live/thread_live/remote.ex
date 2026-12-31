@@ -4532,7 +4532,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     activity.state == :none or match?(%{done?: false}, activity.run) or runs_on?(activity.run) or
       activity[:news] == true or
       (activity.asked in ["latest", "overview"] and status in [:running, :waiting]) or
-      Enum.any?(activity.helpers || [], &(&1.state == :running))
+      activity.helpers not in [nil, []]
   end
 
   # A read that comes sooner takes the place of a later one.
@@ -8079,6 +8079,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :links, :map, required: true
   attr :domain_focus, :any, required: true
 
+  # A council member stands in its council's card once the page drew that.
+  defp listed(%{activity: %{helpers: helpers}, councils: cards}),
+    do: Enum.reject(helpers || [], &Map.has_key?(cards, &1.council_id))
+
   # The thread's work without a turn, as `ThreadTrustComponents.inspector_work/1` has it.
   defp remote_activity(%{remote: %{activity: %{asked: "overview"} = activity} = remote} = assigns) do
     councils =
@@ -8090,7 +8094,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         plan: plan(remote),
         councils: Enum.sort_by(councils, & &1.council_id),
         work: Enum.filter(remote.work, &(&1.status == :running)),
-        helpers: activity.helpers || [],
+        helpers: listed(remote),
         evidence: activity.run && activity_path(remote, "latest"),
         artifacts?: "artifacts" in (remote.thread[:takes] || [])
       )
@@ -8233,7 +8237,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         <.started_row count={@remote.counts.active} />
         <.linked_helpers
           instance={@remote.instance}
-          helpers={@remote.activity.helpers || []}
+          helpers={listed(@remote)}
           stop_all={"stop_started" in (@remote.thread[:takes] || [])}
         />
       </div>

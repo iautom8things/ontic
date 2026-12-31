@@ -477,12 +477,23 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
     work: work,
     shared: shared
   } do
+    # A helper owes its answer while its watcher runs, and only such a one is named.
+    owes = fn helper ->
+      key = Ontic.Helpers.Watcher.key(helper.id)
+      {:ok, _} = Registry.register(Ontic.Runtime.Registry, key, nil)
+      helper
+    end
+
+    owes.(work.helper)
+
     crossed =
-      session!(work.agent, %{
-        kind: :helper,
-        parent_session_id: work.session.id,
-        project_id: shared.project.id
-      })
+      owes.(
+        session!(work.agent, %{
+          kind: :helper,
+          parent_session_id: work.session.id,
+          project_id: shared.project.id
+        })
+      )
 
     asked = fn thread ->
       {200, body} = ask(:get, "/peer/v1/operator/threads/#{thread.id}/activity", %{})
@@ -497,20 +508,22 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
 
     for _ <- 1..200,
         do:
-          session!(work.agent, %{
-            kind: :helper,
-            parent_session_id: work.session.id,
-            project_id: shared.project.id,
-            turn: 0
-          })
+          owes.(
+            session!(work.agent, %{
+              kind: :helper,
+              parent_session_id: work.session.id,
+              project_id: shared.project.id,
+              turn: 0
+            })
+          )
 
     assert queries(fn -> asked.(work.thread) end) == few
     assert asked.(work.thread) == [work.helper.id]
 
     allow!(["work", "personal"])
     rows = asked.(work.thread)
-    assert length(rows) == 20
-    refute crossed.id in rows
+    assert length(rows) == 202
+    assert crossed.id in rows
   end
 
   # The queries this process runs in `run`.

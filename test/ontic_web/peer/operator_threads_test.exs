@@ -215,65 +215,46 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   end
 
   @tag spec: "ontic.web.threads.req.remote_activity"
-  test "activity names the helpers a thread asked, by title and model alone", %{s: s} do
-    asker = session!(s.pm, %{status: :ended, end_reason: :idle})
-    at = ~U[2026-12-09 08:00:00.000000Z]
+  test "activity names the running helpers a thread asked, by title and model alone", %{s: s} do
+    asker = session!(s.pm, %{status: :idle})
+    other = session!(Agents.get("helper"), %{status: :idle})
 
+    # One owes its answer while its watcher runs.
     helper = fn attrs ->
-      session!(
-        Agents.get("helper"),
-        Map.merge(%{kind: :helper, parent_session_id: asker.id, status: :ended, turn: 0}, attrs)
-      )
+      base = %{kind: :helper, parent_session_id: asker.id, status: :running}
+      row = session!(Agents.get("helper"), Map.merge(base, attrs))
+      watched = Ontic.Helpers.Watcher.key(row.id)
+      {:ok, _} = Registry.register(Ontic.Runtime.Registry, watched, nil)
+      row
     end
 
-    answered = helper.(%{title: "Check the rounding", end_reason: :finished, ended_at: at})
-    failed = helper.(%{end_reason: :crashed, council_topic: "Which ledger?"})
-    other = session!(Agents.get("helper"), %{status: :ended, end_reason: :idle})
+    first = helper.(%{title: "Check the rounding", inserted_at: ~U[2026-12-09 08:00:00.000000Z]})
+
+    seat =
+      helper.(%{council_topic: "Which ledger?", inserted_at: ~U[2026-12-09 08:01:00.000000Z]})
+
     helper.(%{parent_session_id: other.id, title: "Asked by another thread"})
+
+    session!(Agents.get("helper"), %{
+      kind: :helper,
+      parent_session_id: asker.id,
+      title: "It answered",
+      status: :ended,
+      end_reason: :finished
+    })
 
     path = "/peer/v1/operator/threads/triage-pm/activity"
     grant!([:personal])
     assert call("operator-key", :get, path).status == 403
 
     grant!([:work, :personal])
-    %{"helpers" => rows} = call("operator-key", :get, path) |> json_response(200)
-    assert Enum.sort(Enum.map(rows, & &1["id"])) == Enum.sort([answered.id, failed.id])
+    %{"helpers" => [newest, oldest]} = call("operator-key", :get, path) |> json_response(200)
+    assert {newest["id"], newest["council"]} == {seat.id, "Which ledger?"}
+    assert %{"title" => "Check the rounding", "state" => "running"} = oldest
+    assert oldest["id"] == first.id
 
-    row = Enum.find(rows, &(&1["id"] == answered.id))
-
-    assert %{"title" => "Check the rounding", "state" => "answered", "ended_at" => "2026" <> _} =
-             row
-
-    assert Enum.sort(Map.keys(row)) ==
-             ~w(council ended_at harness id label since state title)
-
-    assert %{"state" => "failed", "council" => "Which ledger?"} =
-             Enum.find(rows, &(&1["id"] == failed.id))
-  end
-
-  @tag spec: "ontic.web.threads.req.remote_activity"
-  test "activity names a helper that still works before twenty newer ones", %{s: s} do
-    grant!([:work, :personal])
-    asker = session!(s.pm, %{status: :idle})
-    helper = Agents.get("helper")
-
-    [first | rest] =
-      for n <- 1..23 do
-        at = DateTime.add(~U[2026-12-09 08:00:00.000000Z], n, :minute)
-        ended = if n == 1, do: %{status: :running}, else: %{status: :ended, end_reason: :finished}
-
-        attrs = %{kind: :helper, parent_session_id: asker.id, title: "Part #{n}", inserted_at: at}
-        session!(helper, Map.merge(attrs, ended))
-      end
-
-    # It owes its answer while its watcher runs.
-    {:ok, _} = Registry.register(Ontic.Runtime.Registry, Ontic.Helpers.Watcher.key(first.id), nil)
-    path = "/peer/v1/operator/threads/triage-pm/activity"
-    %{"helpers" => rows} = call("operator-key", :get, path) |> json_response(200)
-
-    newest = rest |> Enum.take(-20) |> Enum.reverse()
-    assert Enum.map(rows, & &1["id"]) == Enum.map(newest ++ [first], & &1.id)
-    assert Enum.find(rows, &(&1["id"] == first.id))["state"] == "running"
+    assert Enum.sort(Map.keys(oldest)) ==
+             ~w(council council_id harness id label since state title)
   end
 
   @tag spec: "ontic.web.threads.req.linked_started"
