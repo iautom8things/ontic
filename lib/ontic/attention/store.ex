@@ -10,7 +10,7 @@ defmodule Ontic.Attention.Store do
   check time, so "checked N min ago" keeps growing while it fails
   (ontic.attention.checked_age). A check that answered in part, as bw does
   when one board fails, keeps what answered with its time and reads
-  `{:partial, message}` (ontic.attention.one_board_fails).
+  `{:partial, message}` (ontic.attention.one_board_fails). `since` is when it last began to fail.
 
   The items live in memory only, in this process's ETS table, never in the
   database (ontic.decision.pointers_not_copies). Any process reads them
@@ -28,6 +28,7 @@ defmodule Ontic.Attention.Store do
   @type source :: %{
           items: [map()],
           checked_at: DateTime.t() | nil,
+          since: DateTime.t() | nil,
           next_retry_at: DateTime.t() | nil,
           retry_seconds: non_neg_integer(),
           status: :never | :ok | {:failing, String.t()} | {:partial, String.t()}
@@ -103,7 +104,14 @@ defmodule Ontic.Attention.Store do
   end
 
   defp empty do
-    %{items: [], checked_at: nil, status: :never, next_retry_at: nil, retry_seconds: 0}
+    %{
+      items: [],
+      checked_at: nil,
+      since: nil,
+      status: :never,
+      next_retry_at: nil,
+      retry_seconds: 0
+    }
   end
 
   @impl GenServer
@@ -122,7 +130,13 @@ defmodule Ontic.Attention.Store do
           %{empty() | items: items, checked_at: now, status: :ok}
 
         {:partial, items, message} ->
-          %{empty() | items: items, checked_at: now, status: {:partial, message}}
+          %{
+            empty()
+            | items: items,
+              checked_at: now,
+              since: before.since || now,
+              status: {:partial, message}
+          }
 
         {:error, message} ->
           retry_seconds =
@@ -131,6 +145,7 @@ defmodule Ontic.Attention.Store do
           %{
             before
             | status: {:failing, message},
+              since: before.since || now,
               next_retry_at: DateTime.add(now, retry_seconds, :second),
               retry_seconds: retry_seconds
           }

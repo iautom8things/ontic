@@ -717,7 +717,7 @@ defmodule OnticWeb.ThreadLive.Home do
           backlog: backlog(state.rows, now),
           count: state.count
         }
-        |> put_peers(socket.assigns.home_lead, state.rows)
+        |> put_peers(socket.assigns.home_lead, state.rows, focus)
         |> Map.merge(%{
           guard: guard,
           # Drawn above the lead line, so it comes with it and never moves it down later.
@@ -763,7 +763,7 @@ defmodule OnticWeb.ThreadLive.Home do
           MapSet.new(for %Row{kind: :quota, data: %{session: s}} <- state.rows, do: s.id),
         home_lead:
           lead(state, now)
-          |> put_peers(socket.assigns.home_lead, state.rows)
+          |> put_peers(socket.assigns.home_lead, state.rows, focus)
           |> Map.merge(%{
             guard: guard,
             live_ops: Attention.live_operations(focus: focus, now: now),
@@ -914,7 +914,7 @@ defmodule OnticWeb.ThreadLive.Home do
   # The machines that dropped out of reach and whose rows Home still shows,
   # the one whose popover is open, and the agents the others run. Kept on
   # the lead, which Home's body already takes.
-  defp put_peers(lead, previous, rows) do
+  defp put_peers(lead, previous, rows, focus) do
     down =
       for peer <- Store.list(),
           peer.enabled and peer[:snapshot] != nil and Remote.down?(peer),
@@ -931,6 +931,8 @@ defmodule OnticWeb.ThreadLive.Home do
     Map.merge(lead, %{
       peers_down: down,
       silent_there: Remote.silent(),
+      broken_boards: Enum.filter(Attention.Bw.broken(), &(focus in [:all, &1.domain])),
+      board_move: previous && previous[:board_move],
       host: HostCatalog.snapshot(),
       peer_sheet: if(Enum.any?(down, &(&1.name == open)), do: open),
       decisions:
@@ -954,6 +956,13 @@ defmodule OnticWeb.ThreadLive.Home do
     cond do
       why = HostCatalog.no_agent(host) ->
         Map.merge(why, %{kind: "stuck", check: true})
+
+      lead.broken_boards != [] ->
+        %{
+          kind: "stuck",
+          lamp: "A board cannot be read",
+          line: "Say below what becomes of it."
+        }
 
       silent != [] ->
         %{
@@ -984,17 +993,23 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp silent_there({name, sources}) do
-    what =
-      Enum.map_join(sources, " or ", fn
-        {:bw, true} -> "one of its bw boards"
-        {:bw, false} -> "its bw boards"
-        {:records, _partial} -> "its database"
-        {source, _partial} -> source_name(source)
-      end)
-
-    "#{name} cannot read #{what}, so what waits there may be missing here. It tries again by itself."
+  # One line for each source that linked machines have not read for some time, with the
+  # machines and what to do.
+  defp silent_there(silent) do
+    for source <- [:mcpd, :bw, :records],
+        names = for({name, sources} <- silent, List.keymember?(sources, source, 0), do: name),
+        names != [],
+        do: {source, silent_words(source, Enum.join(names, " and "))}
   end
+
+  defp silent_words(:mcpd, names),
+    do: "mcpd on #{names} stopped, so approvals from there are missing here. Start it there."
+
+  defp silent_words(:bw, names),
+    do: "Tickets from #{names} may be missing here. Home there says which board and why."
+
+  defp silent_words(:records, names),
+    do: "The database on #{names} does not answer, so what waits there may be missing here."
 
   defp silent_name(:records, _partial), do: "the database"
   defp silent_name(source, true), do: "a #{source_name(source)} board"
@@ -1048,6 +1063,12 @@ defmodule OnticWeb.ThreadLive.Home do
         |> Map.new(&{&1.id, &1})
     end
   end
+
+  defp broken_board(socket, path),
+    do: Enum.find(socket.assigns.home_lead.broken_boards, &(&1.path == path))
+
+  defp board_refusal(words) when is_binary(words), do: words
+  defp board_refusal(reason), do: message(reason)
 
   # A sheet stays open only while its source fails, so a source that
   # answers and later fails again never reopens it on its own.
@@ -1870,6 +1891,46 @@ defmodule OnticWeb.ThreadLive.Home do
       |> start_async({:att_source, source}, fn -> Attention.refresh(only: source) end)
     else
       socket
+    end
+  end
+
+  # Only a board that stands there broken is taken from the click.
+  defp tap("att_board_stop", %{"path" => path}, socket) do
+    with %{} <- broken_board(socket, path),
+         {:ok, _board} <- Ontic.Bw.set_watch_on_home(:owner, path, false) do
+      socket
+      |> load()
+      |> put_flash(
+        :info,
+        "Stopped watching #{Path.basename(path)}. Its project page has the switch."
+      )
+    else
+      nil -> load(socket)
+      {:error, reason} -> put_flash(socket, :error, message(reason))
+    end
+  end
+
+  defp tap("att_board_move", %{"path" => path}, socket) do
+    move = if broken_board(socket, path), do: %{path: path, folder: "", error: nil}
+    update(socket, :home_lead, &Map.put(&1, :board_move, move))
+  end
+
+  defp tap("att_board_folder", %{"path" => path, "folder" => folder}, socket) do
+    folder = String.trim(folder)
+
+    with %{} <- broken_board(socket, path),
+         {:ok, _board} <- Ontic.Bw.move_board(:owner, path, folder) do
+      socket
+      |> update(:home_lead, &Map.put(&1, :board_move, nil))
+      |> load()
+      |> put_flash(:info, "The board is read from #{folder} now.")
+    else
+      nil ->
+        load(socket)
+
+      {:error, reason} ->
+        move = %{path: path, folder: folder, error: board_refusal(reason)}
+        update(socket, :home_lead, &Map.put(&1, :board_move, move))
     end
   end
 
@@ -3166,6 +3227,7 @@ defmodule OnticWeb.ThreadLive.Home do
             ),
         peers_down: assigns.lead[:peers_down] || [],
         silent_there: assigns.lead[:silent_there] || [],
+        broken_boards: assigns.lead[:broken_boards] || [],
         peer_sheet: assigns.lead[:peer_sheet],
         rows: rows,
         group_by: group_by,
@@ -3277,7 +3339,8 @@ defmodule OnticWeb.ThreadLive.Home do
         :if={
           @lead &&
             (@rows != [] or @lead[:kept?] or @failing != [] or @peers_down != [] or
-               @silent_there != [] or is_map(@lead.backlog) or @attention.flagged != [])
+               @silent_there != [] or @broken_boards != [] or is_map(@lead.backlog) or
+               @attention.flagged != [])
         }
         class="relative flex min-w-0 items-start gap-3"
       >
@@ -3347,12 +3410,23 @@ defmodule OnticWeb.ThreadLive.Home do
           <%!-- A lamp opens its source's sheet: a popover under the lamp on the
                desk, a bottom sheet on the phone, over the page and never in
                its flow (Surfaces.sheet/1). --%>
+          <.broken_board
+            :for={board <- @broken_boards}
+            board={board}
+            move={
+              if match?(%{path: path} when path == board.path, @lead[:board_move]),
+                do: @lead.board_move
+            }
+          />
           <p
-            :for={{name, _sources} = there <- @silent_there}
-            id={"home-silent-" <> name}
+            :for={{source, words} <- silent_there(@silent_there)}
+            id={"home-silent-#{source}"}
             class="max-w-(--o-layout-object) text-body-sm text-ink"
           >
-            {silent_there(there)}
+            {words}
+            <.link id={"home-silent-#{source}-open"} navigate={~p"/instances"} class="underline">
+              Open Instances
+            </.link>
           </p>
           <div :if={@failing != [] or @peers_down != []} class="relative grid gap-2">
             <p
@@ -3360,7 +3434,7 @@ defmodule OnticWeb.ThreadLive.Home do
               id="home-bw-missing"
               class="max-w-(--o-layout-object) text-body-sm text-ink"
             >
-              {bw_missing(Attention.partial?(@attention, :bw))}
+              {bw_missing(@attention, @now)}
             </p>
             <div id="source-lamps" class="flex flex-wrap items-center gap-2">
               <.peer_lamp :for={peer <- @peers_down} peer={peer} open={@peer_sheet == peer.name} />
@@ -4333,13 +4407,98 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   # What the list may lack while bw does not answer, in part or in whole.
-  defp bw_missing(true),
-    do:
-      "Ontic could not read every bw board, so tickets that need you may be missing here. The other boards are up to date."
+  defp bw_missing(attention, now) do
+    since =
+      case Attention.failing_since(attention, :bw) do
+        nil -> ""
+        at -> " It began #{Stamp.at(at, now)}."
+      end
 
-  defp bw_missing(false),
-    do:
-      "Ontic could not read your bw boards, so new tickets that need you may be missing here. The tickets shown are from the last good check."
+    if Attention.partial?(attention, :bw) do
+      names = Enum.join(Attention.Bw.failed(), " and ")
+      "Ontic cannot read the board #{names}, so its tickets may be missing here.#{since}"
+    else
+      "Ontic cannot read your boards, so new tickets may be missing here. The tickets shown are from the last good check.#{since}"
+    end
+  end
+
+  attr :board, :map, required: true, doc: "an `Ontic.Attention.Bw.broken/0`"
+  attr :move, :map, default: nil, doc: "the folder they type, and why it was refused"
+
+  # A board that no retry can read, with what ends it.
+  defp broken_board(assigns) do
+    assigns = assign(assigns, id: "home-board-" <> Row.dom_id([assigns.board.path]))
+
+    ~H"""
+    <section
+      id={@id}
+      class="grid max-w-(--o-layout-object) gap-2.5 rounded-lg border border-line px-4 py-3"
+    >
+      <div class="grid gap-0.5">
+        <p class="text-body-sm text-ink">
+          <b class="font-semibold">Ontic cannot read the board {@board.name}.</b> {@board.why}
+        </p>
+        <p class="font-mono text-caption wrap-anywhere text-graphite">{@board.path}</p>
+        <p :if={@board.configured?} class="text-meta text-graphite">
+          Take it out of Ontic's configuration on this machine.
+        </p>
+      </div>
+      <form
+        :if={@move}
+        id={@id <> "-form"}
+        phx-submit="att_board_folder"
+        class="grid gap-2"
+      >
+        <input type="hidden" name="path" value={@board.path} />
+        <.input
+          id={@id <> "-folder"}
+          name="folder"
+          value={@move.folder}
+          label="Its folder now"
+          placeholder="/src/my-project"
+          required
+        />
+        <.refusal :if={@move.error} id={@id <> "-refusal"}>{@move.error}</.refusal>
+        <div class="flex flex-wrap gap-2">
+          <.button type="submit" id={@id <> "-save"} size="sm" phx-disable-with="Checking folder">
+            Use this folder
+          </.button>
+          <.button
+            id={@id <> "-cancel"}
+            type="button"
+            size="sm"
+            intent={:tertiary}
+            phx-click="att_board_move"
+            phx-value-path=""
+          >
+            Cancel
+          </.button>
+        </div>
+      </form>
+      <div :if={!@move and !@board.configured?} class="flex flex-wrap gap-2">
+        <.button
+          id={@id <> "-stop"}
+          type="button"
+          size="sm"
+          phx-click="att_board_stop"
+          phx-value-path={@board.path}
+        >
+          Stop watching this board
+        </.button>
+        <.button
+          id={@id <> "-move"}
+          type="button"
+          size="sm"
+          intent={:tertiary}
+          phx-click="att_board_move"
+          phx-value-path={@board.path}
+        >
+          Choose its new folder
+        </.button>
+      </div>
+    </section>
+    """
+  end
 
   # What Ask Operator sends, from the sheet and from the note about the boards.
   defp source_failure(%{source: source, message: message, now: now} = failing) do
@@ -4375,7 +4534,8 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp words(%{source: :mcpd}), do: "Ontic cannot read mcpd's approval cards."
+  defp words(%{source: :mcpd}),
+    do: "Ontic cannot read mcpd's approval cards. Start mcpd on this machine."
 
   defp words(%{source: :records}),
     do: "Ontic could not read its own timers, routines and proposals, so none of them show here."

@@ -1,7 +1,7 @@
 defmodule Ontic.Attention.Bw do
   @moduledoc "Home's labeled active tickets from the shared board index."
 
-  alias Ontic.Bw.Store
+  alias Ontic.Bw.{Boards, Store}
 
   @active ~w(open in_progress deferred)
 
@@ -100,10 +100,44 @@ defmodule Ontic.Attention.Bw do
     end
   end
 
-  # The boards Home reads: the ones that answered and the ones that failed.
+  @doc "The names of the boards that Home could not read last time and may read again."
+  @spec failed() :: [String.t()]
+  def failed do
+    {_read, failed} = on_home()
+    Enum.map(failed, &(&1[:name] || Path.basename(&1.path)))
+  end
+
+  @typedoc "A board that can never answer as it is, and why."
+  @type broken :: %{
+          path: Path.t(),
+          name: String.t(),
+          domain: :work | :personal,
+          configured?: boolean(),
+          why: String.t()
+        }
+
+  @doc """
+  The boards on Home that no retry can read (ontic.attention.broken_board). A path of the
+  configuration with no folder is not used on this machine, so it says nothing.
+  """
+  @spec broken() :: [broken()]
+  def broken do
+    for %{watch_on_home: true} = board <- Boards.entries(),
+        why = Ontic.Bw.broken(board.path),
+        not (board.configured? and why == :missing),
+        do: board |> Map.take([:path, :name, :domain, :configured?]) |> Map.put(:why, words(why))
+  end
+
+  defp words(:missing), do: "Its folder is gone."
+  defp words(:no_git), do: "Its folder is not a Git repository."
+  defp words(:no_branch), do: "Its repository has no beadwork branch."
+
+  # The boards Home reads: the ones that answered and the ones that failed. One that can never
+  # answer is neither, since no ticket waits in it.
   defp on_home do
     Store.boards()
     |> Enum.reject(&(&1.state in [:cold, :missing] or Map.get(&1, :watch_on_home) == false))
+    |> Enum.reject(&(&1.active_error != nil and Ontic.Bw.broken(&1.path) != nil))
     |> Enum.split_with(&is_nil(&1.active_error))
   end
 

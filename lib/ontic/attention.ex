@@ -63,7 +63,7 @@ defmodule Ontic.Attention do
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.{Ack, Bw, Commands, QuotaAck, Row, Shared, Store, Updates}
   alias Ontic.Holds.{Draft, Hold, Sender}
-  alias Ontic.Mcpd.{Cards, Poller}
+  alias Ontic.Mcpd.{Cards, Keys, Poller}
   alias Ontic.Ontology
   alias Ontic.Ontology.{Conflict, Fact, FactSource, Kind, LinkKind, Node, Source}
   alias Ontic.Pending.Item
@@ -603,16 +603,32 @@ defmodule Ontic.Attention do
   defp host_health(_other), do: :offline
 
   @doc """
-  The sources whose last check failed, in whole or in part, as
-  `{source, message}`. Each lights its lamp.
+  The sources that have failed for some time, in whole or in part, as
+  `{source, message}`. Each lights its lamp. A short gap says nothing
+  (ontic.attention.real_downtime).
   """
-  @spec failing(t()) :: [{atom(), String.t()}]
-  def failing(%__MODULE__{sources: sources}) do
+  @spec failing(t(), DateTime.t()) :: [{atom(), String.t()}]
+  def failing(%__MODULE__{sources: sources}, now \\ DateTime.utc_now()) do
     for key <- [:mcpd, :bw, :records],
-        %{status: {status, message}} when status in [:failing, :partial] <-
+        %{status: {status, message}} = source when status in [:failing, :partial] <-
           [Map.get(sources, key)],
+        real_downtime?(source[:since], now),
         do: {key, message}
   end
+
+  @doc """
+  Whether a source that has failed since `since` is away long enough to say so on Home: ten
+  minutes. One with no such time is said at once.
+  """
+  @spec real_downtime?(DateTime.t() | nil, DateTime.t()) :: boolean()
+  def real_downtime?(nil, _now), do: true
+
+  def real_downtime?(since, now),
+    do: DateTime.diff(now, since) >= Ontic.Env.get(:real_downtime, 600)
+
+  @doc "Since when `source` fails, or nil."
+  @spec failing_since(t(), atom()) :: DateTime.t() | nil
+  def failing_since(%__MODULE__{sources: sources}, source), do: get_in(sources, [source, :since])
 
   @doc "The polled sources' latest successful check times, with no database read."
   @spec check_times(DateTime.t()) :: %{atom() => DateTime.t() | nil}
@@ -745,15 +761,34 @@ defmodule Ontic.Attention do
   defp unix(at), do: DateTime.to_unix(at, :microsecond)
 
   # mcpd's cards come from the poller every 5 seconds; this dates its last
-  # good read, so a failing mcpd's rows keep counting the minutes.
+  # good read, so a failing mcpd's rows keep counting the minutes. The poller runs on a
+  # machine without mcpd too, where nothing can wait in it.
   defp mcpd_source do
-    status = Poller.status()
+    checked_at = Poller.checked_at()
+
+    status =
+      case Poller.status() do
+        {:failing, _message} = failing ->
+          if checked_at || Keys.set_up?(Poller.client()), do: failing, else: :never
+
+        :starting ->
+          :never
+
+        :ok ->
+          :ok
+      end
 
     %{
       items: [],
-      checked_at: Poller.checked_at(),
-      status: if(status == :starting, do: :never, else: status)
+      checked_at: checked_at,
+      since: if(match?({:failing, _}, status), do: checked_at || started_at()),
+      status: status
     }
+  end
+
+  defp started_at do
+    {up, _since_last} = :erlang.statistics(:wall_clock)
+    DateTime.add(DateTime.utc_now(), -up, :millisecond)
   end
 
   @doc """

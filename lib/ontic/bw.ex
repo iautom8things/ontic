@@ -241,6 +241,16 @@ defmodule Ontic.Bw do
   def check_board(path) when is_binary(path), do: no_board(path, "a board is an absolute path")
   def check_board(path), do: no_board(inspect(path), "a board is an absolute path")
 
+  @doc "Why the board at `path` can never answer as it is, or nil. A read that failed says nothing."
+  @spec broken(Path.t()) :: :missing | :no_git | :no_branch | nil
+  def broken(path) do
+    case Refs.checkout_has_beadwork?(Path.expand(path)) do
+      false -> :no_branch
+      why when why in [:missing, :no_git] -> why
+      _board_or_unread -> nil
+    end
+  end
+
   defp no_board(path, reason), do: {:error, "No bw board at #{path}: #{reason}."}
 
   @doc "Whether `board` is on the configured list."
@@ -337,6 +347,38 @@ defmodule Ontic.Bw do
         case Repo.get_by(Board, path: board) do
           nil -> {:error, :not_found}
           row -> Repo.update(Ecto.Changeset.change(row, watch_on_home: watch?))
+        end
+      end)
+      |> unwrap()
+    end
+  end
+
+  @doc """
+  The owner's Choose its new folder for a board they added whose folder went away: its row
+  goes on at `folder`, which has to be a board. The board keeps its domain, and one that was
+  on the list there already takes its place on Home.
+  """
+  @spec move_board(Ledger.actor(), Path.t(), Path.t()) :: {:ok, Board.t()} | {:error, term()}
+  def move_board(actor, board, folder) do
+    with :ok <- owner_only(actor),
+         :ok <- absolute(board),
+         :ok <- check_board(folder) do
+      [board, folder] = Enum.map([board, folder], &Path.expand/1)
+
+      actor
+      |> Ledger.transact("Moved the board #{board} to #{folder}", fn _change ->
+        Enum.each(Enum.sort([board, folder]), &lock!/1)
+
+        case {Repo.get_by(Board, path: board), Repo.get_by(Board, path: folder)} do
+          {nil, _there} ->
+            {:error, :not_found}
+
+          {row, nil} ->
+            Repo.update(Ecto.Changeset.change(row, path: folder))
+
+          {row, there} ->
+            Repo.delete!(row)
+            Repo.update(Ecto.Changeset.change(there, watch_on_home: true))
         end
       end)
       |> unwrap()
