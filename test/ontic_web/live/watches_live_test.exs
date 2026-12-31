@@ -51,6 +51,47 @@ defmodule OnticWeb.WatchesLiveTest do
     view
   end
 
+  test "a watched Sentry project has a row that leads to its project", ctx do
+    source =
+      Repo.insert!(%Events.Source{
+        provider: "harbor",
+        workspace: "acme",
+        login: "acme",
+        domain: :work,
+        connected: true
+      })
+
+    link =
+      Repo.insert!(%Ontic.Sentry.Link{
+        project_id: ctx.triage.id,
+        source_id: source.id,
+        home_machine: Ontic.Instances.name(),
+        home_gen: 1,
+        tenant: "sentry.example/acme",
+        sentry_project_id: "41",
+        sentry_project_slug: "checkout-api",
+        environment: "production",
+        status: :shadow,
+        board: "/boards/checkout",
+        claims_board: "/boards/claims",
+        claims_remote: "github.com/acme/claims",
+        claim_ticket_id: "chk-1"
+      })
+
+    Repo.insert!(%Subscription{
+      source_id: source.id,
+      target_type: :sentry_link,
+      target_id: link.id,
+      wish_id: Ecto.UUID.generate(),
+      status: :active,
+      filter: %{"kinds" => ["place.state"], "resources" => ["41/production"]}
+    })
+
+    html = ctx.conn |> open() |> render()
+    assert html =~ "checkout-api"
+    assert html =~ "/projects/triage"
+  end
+
   @tag :not_connected
   test "with no service to connect Schedules is as it was, and nothing leads to Watches",
        %{conn: conn} do

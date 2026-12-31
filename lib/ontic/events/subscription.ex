@@ -9,14 +9,18 @@ defmodule Ontic.Events.Subscription do
   tells nothing. At `expires_at` it ends, once what it heard before is told. With `crossing` the
   owner, warned, lets a work login wake a personal place. `echoes` counts the posts of the login
   itself since the last start, which woke nobody.
+
+  A `sentry_link` is no place that wakes. It is the watch of a Sentry project (`Ontic.Sentry`),
+  which takes states and no events.
   """
   use Ontic, :schema
 
   @type t :: %__MODULE__{}
+  @type target :: {:agent | :thread | :worker | :sentry_link, String.t()}
 
   schema "event_subscriptions" do
     belongs_to :source, Ontic.Events.Source
-    field :target_type, Ecto.Enum, values: [:agent, :thread, :worker]
+    field :target_type, Ecto.Enum, values: [:agent, :thread, :worker, :sentry_link]
     field :target_id, :string
     field :created_by_session_id, Ecto.UUID
     field :filter, :map

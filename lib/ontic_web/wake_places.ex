@@ -7,11 +7,12 @@ defmodule OnticWeb.WakePlaces do
 
   alias Ontic.{Agents, Repo, Workers}
   alias Ontic.Agents.Icon
+  alias Ontic.Sentry.Link
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
 
-  @doc "Each place of `keys` by its key, in three statements whatever their number."
-  @spec read([{:agent | :thread | :worker, String.t()}]) :: %{tuple() => map()}
+  @doc "Each place of `keys` by its key, in a few statements whatever their number."
+  @spec read([Ontic.Events.Subscription.target()]) :: %{tuple() => map()}
   def read(keys) do
     ids = fn kind -> for {^kind, id} <- keys, uniq: true, do: id end
     threads = by(ids.(:thread), &Repo.all(from t in Thread, where: t.id in ^&1), & &1.id)
@@ -22,8 +23,15 @@ defmodule OnticWeb.WakePlaces do
     asked = for %{started_by_agent_id: "" <> _ = id} <- Map.values(workers), do: id
     agents = Agents.by_ids(ids.(:agent) ++ Enum.map(Map.values(threads), & &1.agent_id) ++ asked)
 
-    Map.new(keys, &{&1, target_view(&1, agents, threads, workers)})
+    watches = by(ids.(:sentry_link), &links/1, & &1.id)
+
+    Map.new(keys, fn
+      {:sentry_link, id} = key -> {key, watch_view(watches[id])}
+      key -> {key, target_view(key, agents, threads, workers)}
+    end)
   end
+
+  defp links(ids), do: Repo.all(from l in Link, where: l.id in ^ids, preload: :project)
 
   defp by([], _read, _key), do: %{}
   defp by(ids, read, key), do: Map.new(read.(ids), &{key.(&1), &1})
@@ -35,6 +43,20 @@ defmodule OnticWeb.WakePlaces do
     mark: :unknown,
     path: nil
   }
+
+  # A watched Sentry project wakes nobody, and its list row leads to the project.
+  defp watch_view(nil), do: Map.put(@unknown_target, :title, "A Sentry project")
+
+  defp watch_view(link) do
+    %{
+      by: nil,
+      project_id: link.project_id,
+      name: "Sentry",
+      title: link.sentry_project_slug,
+      mark: :template,
+      path: "/projects/" <> link.project.slug
+    }
+  end
 
   defp target_view({:agent, id}, agents, _threads, _workers) do
     case agents[id] do
