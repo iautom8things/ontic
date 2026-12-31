@@ -20,6 +20,8 @@ defmodule Ontic.Worktrees.Trash do
   process inside. Any other stays as it is, whatever the disk says, and `wt` empties it on
   its own day. What does go for good is what git ignores there, builds above all.
 
+  After whole worktrees went, `wt drop-databases` drops their test databases.
+
   `git worktree remove` without `--force` takes a worktree away, so git checks it once more.
 
   Config, `config :ontic, Ontic.Worktrees.Trash`: `:whole` (default false),
@@ -47,9 +49,17 @@ defmodule Ontic.Worktrees.Trash do
       |> Enum.sort_by(& &1.put_away_at, DateTime)
       |> Enum.group_by(&Path.dirname(&1.path))
       |> Enum.each(fn {folder, entries} -> empty_folder(folder, entries, now) end)
+
+      if setting(:whole, false), do: drop_databases(entries)
     end
 
     :ok
+  end
+
+  # Git takes the folder alone, and the worktree's test databases would stay for good.
+  defp drop_databases(entries) do
+    for repo <- entries |> Enum.reject(&File.dir?(&1.path)) |> Enum.map(& &1.repo) |> Enum.uniq(),
+        do: Worktrees.drop_databases(repo)
   end
 
   defp empty_folder(folder, entries, now) do
