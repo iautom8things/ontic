@@ -168,8 +168,13 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
       assert {:ok, there} = there(ctx, tool, args(tool, its))
       assert %{"instance" => "annex", "read_at" => _} = there
 
-      # The pages of a project lead there from here, and an agent has one only at home.
+      # The pages of a project lead there from here, and an agent has one only at home. Its Host
+      # is told only at home too.
       plain = &(&1 |> Map.drop(~w(instance read_at linked)) |> without_paths())
+
+      here =
+        if tool == "agents.get", do: pop_in(here["definition"]["host"]) |> elem(1), else: here
+
       assert plain.(there) == plain.(here)
       refute inspect(there) =~ ~s("/agents/)
     end
@@ -266,6 +271,17 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
 
     assert {:error, "Unknown agent quillfeather-pm."} =
              there(ctx, "agents.get", %{"agent" => "quillfeather-pm"})
+  end
+
+  test "the Host of an agent is not named, since it can be a third machine", c do
+    link!([:work, :personal])
+    agent = c.personal.agent
+    {:ok, _} = Agents.update(:owner, agent, %{default_instance: "attic"}, agent.version)
+
+    assert {:ok, %{"definition" => whole}} =
+             there(caller(c.s, :personal), "agents.get", %{"agent" => agent.slug})
+
+    refute Map.has_key?(whole, "host")
   end
 
   test "a login of the other domain is not named", c do
