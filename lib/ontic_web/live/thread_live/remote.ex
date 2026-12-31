@@ -211,8 +211,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     "retract_context_fact" => "retract"
   }
 
-  # How long an open tab waits after news of its machine before it reads again.
-  @tab_ms 10_000
+  # How long an open Activity waits after news of its machine before it reads again.
+  @news_ms 10_000
   # A call that is not over.
   @going [:queued, :running, :waiting, :held]
   # What the header says before its machine sent it, and once it shows the thread no more.
@@ -1961,6 +1961,10 @@ defmodule OnticWeb.ThreadLive.Remote do
           RemoteArtifacts.shown(of, entry)
         end)
 
+      # One that they open from the list of the workbench before it came near the screen.
+      %{^id => {_state, %{type: :files}}} ->
+        ask_shown(socket, id)
+
       _not_here ->
         socket
     end
@@ -2462,10 +2466,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  def handle_info({:remote_tab, key}, socket) do
+  def handle_info({:remote_tab, ref}, socket) do
     case socket.assigns.remote do
-      %{key: ^key, tab: %{} = tab} ->
-        {:noreply, socket |> put(tab: %{tab | timer: nil}) |> read_tab()}
+      %{tab: %{timer: ^ref} = tab} ->
+        {:noreply, socket |> put(tab: %{tab | timer: nil}) |> read_tab_now()}
 
       _closed ->
         {:noreply, socket}
@@ -2555,8 +2559,7 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> refresh_worker()
      |> put_limits()
      |> refresh_cards()
-     |> read_turn_in(@tab_ms)
-     |> read_tab_later()}
+     |> read_turn_in(@news_ms)}
   end
 
   # Stop on a row of Lineage, which offers only what this thread started.
@@ -2650,7 +2653,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_kept()
     |> look(told)
     |> land_item()
-    |> read_tab()
+    |> read_tab_now()
     # What an open Activity missed while the stream was away.
     |> then(&if(loaded?, do: follow_started(&1), else: &1))
     |> showed(page)
@@ -2681,7 +2684,6 @@ defmodule OnticWeb.ThreadLive.Remote do
     if(now.assigns.remote.session_id == was, do: woke(now), else: ran(now))
     |> put_switch()
     |> then(&if(asked(&1) == asked(socket), do: follow_turn(&1), else: follow_started(&1)))
-    |> read_tab_later()
     |> count_made(socket)
     |> refresh_offer(socket.assigns.remote.waits)
     |> then(&if(data["status"] in ~w(idle ended), do: showed(&1, data), else: &1))
@@ -2690,6 +2692,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp on_event({"plan", data}, socket), do: socket |> put_plan(data) |> follow_turn()
 
   defp on_event({"counts", data}, socket) do
+    was = socket.assigns.remote.counts
     number = &if(is_integer(data[&1]) and data[&1] > 0, do: data[&1], else: 0)
 
     socket
@@ -2701,6 +2704,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           failed: number.("failed")
         })
     )
+    |> then(&if(&1.assigns.remote.counts != was, do: read_tab_now(&1), else: &1))
     |> follow_started()
   end
 
@@ -3635,9 +3639,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp shown("files", json, _instance) do
     files =
-      for %{"name" => name, "lines" => lines} <- List.wrap(json["files"]),
+      for {%{"name" => name, "lines" => lines}, n} <- Enum.with_index(List.wrap(json["files"])),
           is_binary(name) and is_integer(lines) and lines in 1..100_000,
-          do: %{name: name, lines: lines}
+          do: %{name: name, lines: lines, n: n}
 
     json
     |> shown_entry(:files)
@@ -3868,13 +3872,13 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @doc """
   Opens the turn `?evidence=` names in Activity, `latest` for the running or newest
-  one, and the call `?call=` names in it (ontic.web.threads.req.remote_activity).
+  one or `overview` for the thread's work without a turn, and the call `?call=` names in it (ontic.web.threads.req.remote_activity).
   """
   @spec activity(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
   def activity(%{assigns: %{remote: %{activity: was}}} = socket, %{"evidence" => asked} = params)
       when is_binary(asked) and asked != "" do
     socket =
-      if was && asked in [was.asked, was.run && was.run.id],
+      if was && (asked == was.asked or (was.asked != "overview" and asked == run_id(was))),
         do: socket,
         else:
           socket
@@ -3897,6 +3901,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def activity(socket, _params), do: put(socket, activity: nil)
+
+  defp run_id(%{run: run}), do: run && run.id
 
   @doc "Opens Edit agent for `?edit=agent`, a link of the row's menu, and takes it off the address."
   @spec edit(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
@@ -4080,7 +4086,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       socket
       |> put(activity: remote.activity |> Map.delete(:news) |> Map.put(:reading, :now))
       |> start_async({:remote, :activity, {key, asked}}, fn ->
-        run = if asked != "latest", do: asked
+        run = if asked not in ["latest", "overview"], do: asked
         RemoteActivity.read_turn(run, had, &Fleet.get_activity(instance, slug, &1, &2))
       end)
     else
@@ -4266,7 +4272,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp changes?(%{activity: activity, status: status}) do
     activity.state == :none or match?(%{done?: false}, activity.run) or runs_on?(activity.run) or
       activity[:news] == true or
-      (activity.asked == "latest" and status in [:running, :waiting]) or
+      (activity.asked in ["latest", "overview"] and status in [:running, :waiting]) or
       Enum.any?(activity.helpers || [], &(&1.state == :running))
   end
 
@@ -4348,7 +4354,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   ## Ledger and Context (ontic.web.threads.req.linked_tabs)
 
   defp open_tab(%{assigns: %{remote: remote}} = socket, name, fields \\ %{}) do
-    fresh = %{name: name, state: :loading, data: nil, error: nil, pr_id: nil, timer: nil}
+    fresh = %{name: name, state: :loading, data: nil, error: nil, pr_id: nil}
+    fresh = Map.merge(fresh, %{timer: nil, reading: nil})
     tab = if match?(%{name: ^name}, remote.tab), do: remote.tab, else: fresh
 
     socket
@@ -4362,23 +4369,38 @@ defmodule OnticWeb.ThreadLive.Remote do
   # The Artifacts pane reads for itself.
   defp read_tab(%{assigns: %{remote: %{tab: %{name: "artifacts"}}}} = socket), do: socket
 
-  defp read_tab(%{assigns: %{remote: %{tab: %{name: name}} = remote}} = socket) do
+  # One read at a time. What was asked for meanwhile is one more read after it.
+  defp read_tab(%{assigns: %{remote: %{tab: %{reading: reading} = tab}}} = socket)
+       when reading != nil,
+       do: put(socket, tab: %{tab | reading: :again})
+
+  defp read_tab(%{assigns: %{remote: %{tab: %{name: name} = tab} = remote}} = socket) do
     %{instance: instance, slug: slug, key: key} = remote
 
-    start_async(socket, {:remote, :tab, {key, name}}, fn ->
+    socket
+    |> put(tab: %{tab | reading: :now, timer: nil})
+    |> start_async({:remote, :tab, {key, name}}, fn ->
       Fleet.get_tab(instance, slug, name)
     end)
   end
 
   defp read_tab(socket), do: socket
 
-  # News of that machine may be of this thread: what waits, a watch, a commitment.
-  defp read_tab_later(%{assigns: %{remote: %{tab: %{timer: nil} = tab} = remote}} = socket) do
-    timer = Process.send_after(self(), {:remote_tab, remote.key}, @tab_ms)
-    put(socket, tab: %{tab | timer: timer})
+  # An open Ledger or Context reads again by itself, only while somebody can see it.
+  defp read_tab_now(%{assigns: %{remote: %{tab: %{name: "artifacts"}}}} = socket), do: socket
+  defp read_tab_now(%{assigns: %{hidden: true}} = socket), do: socket
+  defp read_tab_now(%{assigns: %{remote: %{offline: true}}} = socket), do: read_tab_later(socket)
+  defp read_tab_now(socket), do: read_tab(socket)
+
+  defp read_tab_later(%{assigns: %{remote: %{tab: %{timer: nil} = tab}}} = socket) do
+    ref = make_ref()
+    Process.send_after(self(), {:remote_tab, ref}, tab_ms())
+    put(socket, tab: %{tab | timer: ref})
   end
 
   defp read_tab_later(socket), do: socket
+
+  defp tab_ms, do: Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :tab_ms, 15_000)
 
   defp tab_data("ledger", json, instance), do: RemoteTabs.ledger(json, instance)
   defp tab_data("context", json, _instance), do: RemoteTabs.context(json)
@@ -4470,8 +4492,12 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
   end
 
-  def handle_event("inspect_tab", %{"tab" => "evidence"}, socket),
-    do: {:noreply, push_patch(socket, to: activity_path(socket.assigns.remote, "latest"))}
+  # Activity again turns from the evidence to the thread's work and back, as on a thread here.
+  def handle_event("inspect_tab", %{"tab" => "evidence"}, %{assigns: %{remote: remote}} = socket) do
+    overview? = match?(%{activity: %{asked: asked}} when asked != "overview", remote)
+    to = activity_path(remote, if(overview?, do: "overview", else: "latest"))
+    {:noreply, push_patch(socket, to: to)}
+  end
 
   def handle_event("inspect_tab", %{"tab" => "usage"} = params, socket)
       when not is_map_key(params, "profile") do
@@ -4484,6 +4510,10 @@ defmodule OnticWeb.ThreadLive.Remote do
        to: Fleet.thread_path(socket.assigns.remote.instance, socket.assigns.remote.slug)
      )}
   end
+
+  def handle_event("inspect_tab", %{"tab" => "artifacts"}, socket),
+    do:
+      {:noreply, if(takes?(socket, "artifacts"), do: open_tab(socket, "artifacts"), else: socket)}
 
   def handle_event("inspect_tab", %{"tab" => tab}, socket) when tab in ["ledger", "context"],
     do:
@@ -5032,7 +5062,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       |> LinkedRows.opened()
     end
 
-    {:noreply, socket |> assign(hidden: hidden) |> seen()}
+    socket = socket |> assign(hidden: hidden) |> seen()
+    {:noreply, if(was == true and not hidden, do: read_tab_now(socket), else: socket)}
   end
 
   # The browser sends this with no tap, some for the thread of this machine that the page
@@ -5266,7 +5297,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             put_shown(socket, id, :failed, Map.put(entry, :failure, words))
           else
             line = %{entry | type: :not_shown} |> Map.put(:text, "Could not show this. #{words}")
-            socket |> put_shown(id, :failed, entry) |> redraw(line)
+            socket |> put_shown(id, :failed, Map.put(entry, :failure, words)) |> redraw(line)
           end
       end
 
@@ -5354,7 +5385,9 @@ defmodule OnticWeb.ThreadLive.Remote do
               %{tab | state: :error, error: refused(failed, instance)}
           end
 
-        {:noreply, put(socket, tab: tab)}
+        socket = put(socket, tab: %{tab | reading: nil})
+
+        {:noreply, if(tab.reading == :again, do: read_tab(socket), else: read_tab_later(socket))}
 
       _left ->
         {:noreply, socket}
@@ -6100,11 +6133,45 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp shown_briefs(%{shown: shown}, focus) do
     files =
-      for {_id, {:ready, %{type: :files} = entry}} <- shown,
-          brief <- ThreadComponents.file_briefs(entry),
+      for {_id, {state, %{type: :files} = entry}} <- shown,
+          brief <- if(state == :ready, do: read_files(entry), else: unread_files(state, entry)),
           do: brief
 
     widget_briefs(shown, focus) ++ files
+  end
+
+  # One that could not be read keeps its row, so what they opened says why.
+  defp read_files(entry) do
+    failed =
+      for %{error: _why} = block when not is_map_key(block, :range) <- entry.file_blocks,
+          do: block
+
+    ThreadComponents.file_briefs(entry) ++
+      Enum.map(failed, &file_row(entry, &1, "Could not read"))
+  end
+
+  # A file that did not come near the screen yet is listed too, and read when they open it.
+  defp unread_files(state, %{wait: %{files: files}} = entry) do
+    for %{name: name, lines: lines, n: n} <- files do
+      block = %{id: "#{entry.id}-#{n}", name: name}
+
+      block =
+        if state == :failed,
+          do: Map.put(block, :error, entry[:failure]),
+          else: Map.put(block, :unread?, true)
+
+      file_row(entry, block, if(lines == 1, do: "1 line", else: "#{lines} lines"))
+    end
+  end
+
+  defp file_row(entry, block, line) do
+    [brief] =
+      ThreadComponents.file_briefs(%{
+        entry
+        | file_blocks: [Map.merge(block, %{range: line, lang: nil})]
+      })
+
+    %{brief | entry: Map.put(entry, :linked?, true), block: block}
   end
 
   defp widget_briefs(shown, focus) do
@@ -7541,6 +7608,88 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   attr :remote, :map, required: true
   attr :links, :map, required: true
+
+  # The thread's work without a turn, as `ThreadTrustComponents.inspector_work/1` has it.
+  defp remote_activity(%{remote: %{activity: %{asked: "overview"} = activity} = remote} = assigns) do
+    councils =
+      for {id, council} <- remote.councils,
+          do: %{council_id: id, topic: council[:topic], href: council_path(remote, id, nil)}
+
+    assigns =
+      assign(assigns,
+        plan: plan(remote),
+        councils: Enum.sort_by(councils, & &1.council_id),
+        work: Enum.filter(remote.work, &(&1.status == :running)),
+        helpers: activity.helpers || [],
+        evidence: activity.run && activity_path(remote, "latest"),
+        artifacts?: "artifacts" in (remote.thread[:takes] || [])
+      )
+
+    ~H"""
+    <.sheet
+      id="evidence-drawer"
+      class="o-inspector"
+      keep="#inspector-toggle"
+      close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
+      desk={:drawer}
+      detents={[:large]}
+      pad={false}
+      role="dialog"
+      aria-label="Activity"
+    >
+      <OnticWeb.Inspector.tabs
+        tab="work"
+        only={tabs(@remote)}
+        close_id="evidence-close"
+        close={JS.patch(Fleet.thread_path(@remote.instance, @remote.slug))}
+      />
+      <div
+        id="inspector-work"
+        class="grid min-h-0 min-w-0 flex-1 grid-cols-1 content-start gap-4 overflow-y-auto px-4 pt-2 pb-safe-sheet"
+      >
+        <.started_row count={@remote.counts.active} />
+        <OnticWeb.OwnWorkComponents.section
+          id="inspector-job"
+          items={@work}
+          href={work?(@remote) && (&work_path(@remote, "latest", &1))}
+        />
+        <p
+          :if={@remote.activity.state in [:loading, :error]}
+          id="remote-activity-state"
+          role="status"
+          class="flex items-center gap-2 text-meta text-graphite"
+        >
+          <.spinner :if={@remote.activity.state == :loading} size="sm" />
+          {if @remote.activity.state == :loading, do: "Loading", else: @remote.activity.error}
+        </p>
+        <.empty_state
+          :if={
+            @remote.activity.state in [:ok, :none] and @plan == [] and @work == [] and
+              @helpers == [] and @councils == [] and @evidence == nil
+          }
+          id="no-evidence"
+          icon="hero-cpu-chip"
+        >
+          No helpers or turn evidence yet.
+        </.empty_state>
+        <section :if={@plan != []} id="inspector-plan" class="grid min-w-0 grid-cols-1 gap-1.5">
+          <h3 class="text-meta font-semibold text-graphite">Current plan</h3>
+          <.plan_bar id="inspector-plan-bar" steps={@plan} />
+        </section>
+        <.linked_helpers
+          instance={@remote.instance}
+          helpers={@helpers}
+          stop_all={"stop_started" in (@remote.thread[:takes] || [])}
+        />
+        <ThreadTrustComponents.work_councils councils={@councils} />
+        <ThreadTrustComponents.work_links
+          latest_evidence_path={@evidence}
+          has_artifacts={@artifacts?}
+        />
+      </div>
+    </.sheet>
+    """
+  end
 
   defp remote_activity(%{remote: %{activity: %{run: %{}}}} = assigns) do
     ~H"""

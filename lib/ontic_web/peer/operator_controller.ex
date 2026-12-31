@@ -1713,7 +1713,8 @@ defmodule OnticWeb.Peer.OperatorController do
         for %{status: status} = item when status != :running <- (turn && turn["subagents"]) || [],
             do: item
 
-      json(conn, Lineage.to_json(lineage_key(thread), page_size(params["limit"]), only, native))
+      limit = page_size(params["limit"])
+      json(conn, Lineage.to_json(lineage_key(thread), limit, only, native, skip(params["skip"])))
     end
   end
 
@@ -1738,6 +1739,13 @@ defmodule OnticWeb.Peer.OperatorController do
     case Integer.parse(text(text) || "") do
       {n, ""} when n > 0 -> n
       _none -> Ontic.Threads.Lineage.page()
+    end
+  end
+
+  defp skip(text) do
+    case Integer.parse(text(text) || "") do
+      {n, ""} when n > 0 -> n
+      _none -> 0
     end
   end
 

@@ -343,6 +343,58 @@ defmodule OnticWeb.LinkedTabsTest do
     assert has_element?(view, "#ledger-watch-#{c.watch.id}")
   end
 
+  test "an open tab reads again while it is seen, and a closed or hidden one reads nothing", c do
+    FleetStub.use_stub!(thread_backoff: [20], tab_ms: 50)
+    annex!()
+    {:ok, view, _html} = live(c.conn, @path)
+    render_async(view)
+    refute_receive {:read, _tab}, 200
+
+    tab!(view, "ledger")
+    render_click(view, "open_pr_details", %{"id" => c.pr.id})
+    for _again <- 1..3, do: assert_receive({:read, "ledger"}, 2_000)
+    # What they opened in it stays.
+    assert has_element?(view, "#ledger-pr-detail-back")
+
+    render_hook(view, "visibility", %{"hidden" => true})
+    quiet!(view)
+    render_hook(view, "visibility", %{"hidden" => false})
+    assert_receive {:read, "ledger"}, 2_000
+
+    view |> element("#inspector-close") |> render_click()
+    quiet!(view)
+  end
+
+  test "an open tab reads at once when annex counts something else", c do
+    annex!()
+    {:ok, view, _html} = live(c.conn, @path)
+    tab!(view, "context")
+    assert_receive {:read, "context"}
+    %{ref: ref} = :sys.get_state(view.pid).socket.assigns.remote
+    counts = {:remote_thread, ref, {:data, sse("counts", %{"waiting" => 3})}}
+
+    send(view.pid, counts)
+    assert_receive {:read, "context"}, 2_000
+    render_async(view)
+    send(view.pid, counts)
+    refute_receive {:read, _tab}, 200
+  end
+
+  # A read that was on its way may still come in.
+  defp quiet!(view) do
+    render_async(view)
+    drain()
+    refute_receive {:read, _tab}, 300
+  end
+
+  defp drain do
+    receive do
+      {:read, _tab} -> drain()
+    after
+      0 -> :ok
+    end
+  end
+
   test "a row of a newer Ontic that this one cannot read is left out" do
     row = %{"id" => Ecto.UUID.generate(), "label" => "New", "status" => "dreaming"}
     json = %{"guard" => %{"watches" => [row]}, "ledger" => nil}

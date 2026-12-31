@@ -3922,14 +3922,15 @@ defmodule Ontic.Fleet.Remote do
       )
 
   @doc """
-  Reads who started a peer's thread and the newest `limit` of what it started that is over.
-  An older Ontic has no such page.
+  Reads who started a peer's thread and the newest `limit` of what it started that is over,
+  after the first `skip`. An older Ontic has no such page, or skips none.
   """
-  @spec get_lineage(String.t(), String.t(), pos_integer()) :: {:ok, map()} | {:error, term()}
-  def get_lineage(instance, slug, limit),
+  @spec get_lineage(String.t(), String.t(), pos_integer(), non_neg_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def get_lineage(instance, slug, limit, skip \\ 0),
     do:
       get(instance, thread_url(slug) <> "/lineage",
-        params: [limit: limit],
+        params: if(skip > 0, do: [limit: limit, skip: skip], else: [limit: limit]),
         receive_timeout: @update_ms
       )
 

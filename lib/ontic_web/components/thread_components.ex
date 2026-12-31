@@ -7893,7 +7893,7 @@ defmodule OnticWeb.ThreadComponents do
       phx-update="ignore"
       class={["tabular-nums offline:hidden", @class]}
       phx-no-format
-    >{@long && long_words(@since)}</time>
+    >{if @long, do: long_words(@since)}</time>
     """
   end
 
