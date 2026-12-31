@@ -77,6 +77,7 @@ defmodule OnticWeb.ProjectLive do
     Machines,
     ReposThere,
     SetUp,
+    StarterBoard,
     Tabs,
     Timeline,
     Truth,
@@ -88,6 +89,7 @@ defmodule OnticWeb.ProjectLive do
   alias OnticWeb.ThreadLive.Thread, as: ThreadView
 
   @toast_ms 30_000
+  @starter_events StarterBoard.events()
   @refresh_ms 150
   @repo_cap 15
   @timeline_page_size 40
@@ -1894,100 +1896,8 @@ defmodule OnticWeb.ProjectLive do
     end
   end
 
-  def handle_event("add-local-board", _, socket) do
-    entry =
-      case socket.assigns do
-        %{repo_sheet: %{entry: entry}} ->
-          entry
-
-        %{project: %{repo_key: key, workdir: path}, tab: "tickets"}
-        when is_binary(key) and is_binary(path) ->
-          case Repos.by_key(key) do
-            %{path: ^path} = entry ->
-              entry
-
-            _ ->
-              case Repos.Catalog.selected(path) do
-                %{repo_key: ^key} = entry -> entry
-                _ -> nil
-              end
-          end
-
-        _ ->
-          nil
-      end
-
-    cond do
-      not is_nil(socket.assigns.starter) and not match?({:failed, _}, socket.assigns.starter) ->
-        {:noreply, socket}
-
-      is_nil(entry) ->
-        {:noreply, assign(socket, starter: {:failed, :stale_repo})}
-
-      true ->
-        request = {:starter, entry.path, make_ref()}
-
-        {:noreply,
-         socket
-         |> assign(starter: request)
-         |> start_async(request, fn -> Repos.Starter.add(entry) end)}
-    end
-  end
-
-  def handle_event(
-        "cancel-decision-edit",
-        %{"suggestion" => token},
-        %{assigns: %{starter: %{token: token, form: _} = state}} = socket
-      ) do
-    {:noreply,
-     assign(socket, starter: %{state | token: Ecto.UUID.generate(), form: nil, failed: false})}
-  end
-
-  def handle_event(
-        "edit-decision",
-        %{"suggestion" => token},
-        %{assigns: %{starter: %{token: token, items: [item | _]} = state}} = socket
-      ) do
-    {:noreply,
-     assign(socket,
-       starter: %{
-         state
-         | token: Ecto.UUID.generate(),
-           form: to_form(%{"text" => item.text}, as: :decision)
-       }
-     )}
-  end
-
-  def handle_event(
-        "skip-decision",
-        %{"suggestion" => token},
-        %{assigns: %{starter: %{token: token, items: [_ | rest], project: project}}} = socket
-      ),
-      do: next_decision(socket, project, rest)
-
-  def handle_event(
-        "keep-decision",
-        %{"suggestion" => token} = params,
-        %{assigns: %{starter: %{token: token, items: [item | rest], project: project} = state}} =
-          socket
-      ) do
-    text = get_in(params, ["decision", "text"]) || item.text
-
-    case Repos.Starter.keep(project, item, text) do
-      {:ok, _} ->
-        next_decision(socket, project, rest)
-
-      _ ->
-        form = if state.form, do: to_form(%{"text" => text}, as: :decision)
-
-        {:noreply,
-         assign(socket, starter: %{state | token: Ecto.UUID.generate(), form: form, failed: true})}
-    end
-  end
-
-  def handle_event(event, _, socket)
-      when event in ~w(keep-decision edit-decision skip-decision cancel-decision-edit),
-      do: {:noreply, socket}
+  def handle_event(event, params, socket) when event in @starter_events,
+    do: StarterBoard.handle_event(event, params, socket)
 
   def handle_event("track-repo", %{"key" => key}, socket) do
     case Repos.ensure_project(:owner, key) do
@@ -2986,24 +2896,8 @@ defmodule OnticWeb.ProjectLive do
 
   def handle_async({:impact, _, _}, _, socket), do: {:noreply, socket}
 
-  def handle_async(
-        {:starter, path, _token} = request,
-        result,
-        %{assigns: %{starter: request}} = socket
-      ) do
-    case result do
-      {:ok, {:ok, %{workdir: ^path} = project, items}} ->
-        next_decision(socket, project, items)
-
-      {:ok, {:error, reason}} ->
-        {:noreply, assign(socket, starter: {:failed, reason})}
-
-      other ->
-        {:noreply, assign(socket, starter: {:failed, other})}
-    end
-  end
-
-  def handle_async({:starter, _, _}, _result, socket), do: {:noreply, socket}
+  def handle_async({:starter, _, _} = request, result, socket),
+    do: StarterBoard.handle_async(request, result, socket)
 
   def handle_async(:downloads, {:ok, result}, %{assigns: %{tab: "handover"}} = socket) do
     {:noreply, socket |> assign(downloads_pending: false) |> put_downloads(result)}
@@ -3453,171 +3347,11 @@ defmodule OnticWeb.ProjectLive do
     end
   end
 
-  defp next_decision(socket, project, []) do
-    {:noreply,
-     push_navigate(assign(socket, :starter, nil), to: ~p"/projects/#{project.slug}?tab=tickets")}
-  end
-
-  defp next_decision(socket, project, items) do
-    {:noreply,
-     assign(socket,
-       starter: %{
-         token: Ecto.UUID.generate(),
-         project: project,
-         items: items,
-         form: nil,
-         failed: false
-       }
-     )}
-  end
-
-  defp starter_board(assigns) do
-    assigns =
-      assign(assigns,
-        pending?: match?({:starter, _, _}, assigns.starter),
-        failed: with({:failed, reason} <- assigns.starter, do: board_message(reason))
-      )
-
-    ~H"""
-    <section id="starter-board" class="grid min-w-0 gap-2">
-      <%= if is_map(@starter) do %>
-        <% item = hd(@starter.items) %>
-        <h3 class="text-body font-semibold text-ink">Keep this project decision?</h3>
-        <p class="text-meta text-graphite wrap-anywhere">
-          {item.file} at line {item.line} · {String.slice(item.commit, 0, 10)}
-        </p>
-        <p class="text-body text-ink wrap-anywhere">{item.text}</p>
-        <.refusal :if={@starter.failed} id="decision-refused">
-          Could not save this decision. Check the text or skip it.
-        </.refusal>
-        <.form
-          :if={@starter.form}
-          for={@starter.form}
-          id="decision-edit"
-          class="grid gap-2"
-          phx-submit="keep-decision"
-        >
-          <input type="hidden" name="suggestion" value={@starter.token} />
-          <.input
-            field={@starter.form[:text]}
-            type="textarea"
-            label="Decision"
-            required
-            maxlength="1000"
-          />
-          <div class="flex flex-wrap gap-2">
-            <.button id="decision-save" size="sm" type="submit" phx-disable-with="Saving">
-              Keep edit
-            </.button>
-            <.button
-              id="decision-cancel"
-              size="sm"
-              intent={:tertiary}
-              type="button"
-              phx-click="cancel-decision-edit"
-              phx-value-suggestion={@starter.token}
-            >
-              Cancel
-            </.button>
-          </div>
-        </.form>
-        <div class="flex flex-wrap gap-2">
-          <.button
-            :if={!@starter.form}
-            id="decision-keep"
-            size="sm"
-            phx-click="keep-decision"
-            phx-value-suggestion={@starter.token}
-          >
-            Keep
-          </.button>
-          <.button
-            :if={!@starter.form}
-            id="decision-change"
-            size="sm"
-            intent={:tertiary}
-            phx-click="edit-decision"
-            phx-value-suggestion={@starter.token}
-          >
-            Edit
-          </.button>
-          <.button
-            id="decision-skip"
-            size="sm"
-            intent={:tertiary}
-            phx-click="skip-decision"
-            phx-value-suggestion={@starter.token}
-          >
-            Skip
-          </.button>
-        </div>
-      <% else %>
-        <p class="text-meta text-graphite">
-          Ontic uses or creates a local beadwork branch without switching your checkout. An existing local board stays available offline.
-          Without a local board, Ontic uses a private board if the checkout is read-only, your Git identity is missing, or a remote is unreachable and no other remote has a board.
-        </p>
-        <.failure
-          :if={is_binary(@failed)}
-          id="local-board-failure"
-          failure={%{what: "Add board", error: @failed, modules: ["Ontic.Bw.Provision"]}}
-        >
-          {@failed}
-        </.failure>
-        <.button id="add-local-board" phx-click="add-local-board" disabled={@pending?}>
-          {if @pending?, do: "Adding board", else: "Add repo and local board"}
-        </.button>
-      <% end %>
-    </section>
-    """
-  end
-
-  # Why no board was attached, with the way out where the owner has one.
-  defp board_message(:missing_bundle),
-    do: "Beadwork is missing or cannot run. Reinstall Ontic and try again."
-
-  defp board_message(:git_unavailable),
-    do: "Git is not installed on this machine. Install it, then add the board."
-
-  defp board_message(:no_commit),
-    do: "Git found no commit in this repo. Make its first commit, then add the board."
-
-  defp board_message(:stale_repo),
-    do: "This repo moved or changed since the list loaded. Refresh the list and review it again."
-
-  defp board_message({:tracked_elsewhere, %Project{name: name, workdir: path}}),
-    do: "#{name} already tracks this repo in #{path || "another folder"}. Add the board there."
-
-  defp board_message(:tracking_failed),
-    do:
-      "This repo's beadwork branch does not match its remote's. Fix the branch with git, then add the board."
-
-  defp board_message(:invalid_board),
-    do: "This repo has a beadwork branch, but bw cannot read a board in it."
-
-  defp board_message(:invalid_repo),
-    do: "This folder is not the top folder of a git repo. Review the top folder."
-
-  defp board_message(reason) when reason in [:seed_failed, :companion_failed],
-    do: "bw could not make a board for this repo. The Operator finds out why."
-
-  defp board_message({:domain_mismatch, _project} = reason), do: repo_message({:error, reason})
-  defp board_message(:domain_mismatch), do: repo_message({:error, :domain_mismatch})
-  defp board_message(text) when is_binary(text), do: text
-
-  defp board_message(reason) do
-    Logger.warning("Could not attach a board: #{inspect(reason)}")
-    "Could not attach the board. Ontic's log on this machine has the reason."
-  end
-
   defp repo_message({:error, :unknown_repo}),
     do: "Ontic no longer lists that repo. Refresh the list, or review the repo by its folder."
 
-  defp repo_message({:error, {:domain_mismatch, %Project{name: name}}}),
-    do:
-      "#{name} already works in this folder in the other domain. Open it and change its domain first."
-
-  defp repo_message({:error, :domain_mismatch}),
-    do: "That repo's domain changed since the list loaded. Refresh the list and try again."
+  defp repo_message({:error, {:domain_mismatch, _project} = why}), do: StarterBoard.message(why)
+  defp repo_message({:error, :domain_mismatch}), do: StarterBoard.message(:domain_mismatch)
 
   # Any login of either domain would do, so this machine has none at all.
   defp repo_message({:error, {:no_allowed_profile, _domain}}),
@@ -4165,7 +3899,7 @@ defmodule OnticWeb.ProjectLive do
         busy={@repos_there.busy != nil}
         close={~p"/projects"}
       >
-        <.starter_board :if={!@repo_sheet[:there]} starter={@starter} />
+        <StarterBoard.board :if={!@repo_sheet[:there]} starter={@starter} />
       </.repo_sheet>
       <:toast>
         <.toast
@@ -4451,13 +4185,10 @@ defmodule OnticWeb.ProjectLive do
             />
           <% @tab == "tickets" -> %>
             <div
-              :if={
-                @project.repo_key &&
-                  (@bwt.boards == [] or @bwt.setup_incomplete? or not is_nil(@starter))
-              }
+              :if={StarterBoard.shown?(@project, @bwt, @starter)}
               class="mb-6"
             >
-              <.starter_board starter={@starter} />
+              <StarterBoard.board starter={@starter} />
             </div>
             <OnticWeb.ProjectLive.BoardsThere.line there={@boards_there} />
             <OnticWeb.ProjectLive.Tickets.tab bwt={@bwt} project={@project} />

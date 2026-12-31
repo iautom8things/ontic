@@ -4552,6 +4552,75 @@ const checks = [
     await page.locator("#link-save").click()
     await page.locator("#link-sheet").waitFor({state: "hidden"})
   }},
+  {name: "the Board of a project on a linked machine opens in the frame", async run({page, other, ask, go}) {
+    await other({boards: ["orchard", "garden"]})
+    await ask({boards: ["garden"]})
+    const frame = page.frameLocator("#setup-page iframe"), live = frame.locator(".phx-connected").first(), board = "/instances/buildbox/setup/projects/orchard/board"
+    await go("/instances/buildbox/projects/orchard?tab=tickets")
+    await page.waitForURL("**" + board)
+    await frame.locator("#bwt-counts-orchard", {hasText: "1 in progress"}).waitFor({timeout: 20000})
+    await page.locator("#setup-page-head h1", {hasText: "Orchard on buildbox"}).waitFor()
+    await page.locator("#tab-tickets[aria-selected=true]").waitFor()
+    await live.waitFor()
+    await frame.locator("#ticket-view-all").click()
+    await frame.locator("#ticket-row-orchard-plum-1").waitFor()
+    await wait(1000)
+    await page.screenshot({path: path.join(proof, "board-frame.png")})
+
+    await frame.getByRole("button", {name: "Link board"}).click()
+    await frame.locator("#bwt-link-shed").click()
+    await frame.locator("#bwt-board-shed").waitFor()
+    await frame.locator("#bwt-unlink-shed").click()
+    await frame.locator("#bwt-board-shed").waitFor({state: "detached"})
+    await frame.locator("#ticket-view-all").click()
+    await frame.locator("#ticket-row-orchard-plum-1").click()
+    await frame.locator("#ticket-panel h2", {hasText: "Prune the plum trees"}).waitFor()
+    await page.screenshot({path: path.join(proof, "board-frame-ticket.png")})
+
+    await frame.locator("#ticket-start-worker").click()
+    await page.waitForURL(/\/workers\?.*board=buildbox--orchard/)
+    await go(board)
+    await live.waitFor()
+    await frame.locator("#bwt-create-orchard").click()
+    await page.waitForURL("**/tickets/new?board=buildbox--orchard")
+    await go(board)
+    await page.locator("#tab-work").click()
+    await page.waitForURL("**/instances/buildbox/projects/orchard?tab=work")
+
+    // Both machines have Garden.
+    await go("/projects/garden?tab=tickets")
+    const way = page.locator("#boards-there-open-buildbox")
+    await way.scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, "board-there.png")})
+    await way.click()
+    await page.locator("#setup-page-head h1", {hasText: "Garden on buildbox"}).waitFor()
+    await frame.locator("#bwt-board-garden").waitFor({timeout: 20000})
+    must(await page.locator("#project-tabs").count() === 0, "The tabs beside it would open the page here")
+    await page.screenshot({path: path.join(proof, "board-frame-both.png")})
+    await page.locator("#setup-page-own").click()
+    await page.waitForURL("**/projects/garden?tab=tickets")
+
+    await go("/instances/buildbox/setup/projects/no-such-one/board")
+    await frame.locator("#project-tab-gone", {hasText: "no project with the short name no-such-one"}).waitFor({timeout: 20000})
+    await page.locator("#setup-page-head").waitFor({state: "detached"})
+    await page.screenshot({path: path.join(proof, "board-frame-gone.png")})
+    await live.waitFor()
+    await frame.locator("#project-tab-back").click()
+    await page.waitForURL("**/projects")
+  }},
+  {name: "phone shows the Board of a project on a linked machine", size: "phone", async run({page, other, ask, go}) {
+    await other({boards: ["orchard", "garden"]})
+    await ask({boards: ["garden"]})
+    const frame = page.frameLocator("#setup-page iframe")
+    for (const [slug, picture] of [["orchard", "phone-board-frame"], ["garden", "phone-board-frame-both"]]) {
+      await go("/instances/buildbox/setup/projects/" + slug + "/board")
+      await frame.locator("#bwt-counts-" + slug, {hasText: "1 in progress"}).waitFor({timeout: 20000})
+      if (slug === "orchard") await page.locator("#tab-tickets").waitFor()
+      const wide = await frame.locator("html").evaluate(el => el.scrollWidth - el.clientWidth)
+      must(wide <= 0, "The board is " + wide + " px too wide")
+      await page.screenshot({path: path.join(proof, picture + ".png")})
+    }
+  }},
   {name: "stuck row shows its name and state whole in the sidebar", async run(hands) {
     await stuckRows(hands, "/", "desk")
   }},

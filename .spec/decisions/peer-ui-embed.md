@@ -13,7 +13,7 @@ affects:
 
 # A setup page of a linked machine opens inside Ontic here
 
-Settings, Services, Domains and spaces, Updates, the tabs of Instances, and Evals run this way. The rest of the order below does not yet.
+Settings, Services, Domains and spaces, Updates, the tabs of Instances, Evals and the Board of a project run this way. The rest of the order below does not yet.
 
 ## Context
 
@@ -88,7 +88,17 @@ The address of the page around the frame has the query of the page in it, so a v
 
 Text typed in the frame is asked about before it is lost, also when the owner taps beside the frame or goes back. The guard of the page around the frame looks into it.
 
-The page around the frame takes its title from the page in it. When the Ontic of annex does not have a page yet, its Settings open. Evals still has its copy here, so that opens instead.
+The page around the frame takes its title from the page in it. When the Ontic of annex does not have a page yet, its Settings open. Evals and the Board still have their copies here, so those open instead.
+
+### A tab of a project
+
+A tab has no address of its own on annex, so the frame gets one, such as `/projects/garden/board`. That page draws the tab and nothing else of the project, with the parts the project's page draws it with. This Ontic draws the name of the project, the machine and the tabs around it. The other tabs lead to the page of the project here.
+
+A project can be on both machines. The page around the frame then says whose board it shows and leads to the one here. It has no tabs, since they would open the project of this machine.
+
+A project that annex does not have gets one sentence and the way to the projects.
+
+Neither the Board nor Backfill has an upload. Upload files is in the menu of the project's page and stays there.
 
 ### What the page tells annex
 
@@ -124,7 +134,7 @@ It does not work there. What annex holds open to this machine carries single rea
 3. The tabs of Instances: Profiles and models, Harnesses and MCP, Skills, and the card of the machine. The card has the GitHub accounts, whose sheet signs in the command line login of GitHub, and the weight. It is the only such form, so none needs an address of its own.
 4. Studio.
 5. The board mirror. It is a tab of a project and needs one too. The frame shows that tab and nothing else of the project.
-6. Backfill, in the same way. It brings the first upload.
+6. Backfill, in the same way.
 
 A copy of such a page here goes only once the page works in the frame in a real build. A link that does not get the frame keeps the copy.
 

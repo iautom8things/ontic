@@ -103,6 +103,7 @@ defmodule OnticWeb.SetupPages do
   @spec where(String.t(), String.t()) :: String.t() | nil
   def where(name, path) do
     %URI{path: page} = uri = URI.parse(path)
+    starts? = match?(%{"start" => _, "board" => _}, URI.decode_query(uri.query || ""))
 
     case String.split(page || "/", "/", trim: true) do
       ["agents", "new"] -> "/agents"
@@ -114,6 +115,8 @@ defmodule OnticWeb.SetupPages do
       ["evals" | _any] -> PageLinks.there(name, path)
       [place, _one] when place in ~w(chat agents sessions) -> PageLinks.there(name, path)
       ["tickets", board, id] -> ~p"/tickets/#{Tickets.slug(name, board)}/#{id}"
+      ["tickets", "new"] -> on_board("/tickets/new", uri, name)
+      ["workers"] when starts? -> on_board("/workers", uri, name)
       ["memory"] -> "/memory?" <> with_machine(uri, name)
       _list_or_none -> list(name, path, page || "/")
     end
@@ -123,6 +126,17 @@ defmodule OnticWeb.SetupPages do
     case PageLinks.place(path, name) do
       {:ok, to} -> to
       _away_or_none -> if page in @lists, do: page
+    end
+  end
+
+  # A form here that takes a board of a linked machine by its name here.
+  defp on_board(page, uri, name) do
+    case URI.decode_query(uri.query || "") do
+      %{"board" => board} = params ->
+        page <> "?" <> URI.encode_query(%{params | "board" => Tickets.slug(name, board)})
+
+      _none ->
+        page
     end
   end
 
