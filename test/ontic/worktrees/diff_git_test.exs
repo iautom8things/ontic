@@ -119,6 +119,28 @@ defmodule Ontic.Worktrees.DiffGitTest do
     assert written(repo) == index
   end
 
+  # git diff writes the index again when a file was touched, also with --no-optional-locks.
+  @tag spec: "ontic.git_diff.git_safety"
+  test "a file that was only touched is no change, and the index stays as it was", ctx do
+    %{root: root, env: env} = ctx
+    repo = repo!(root, env, %{"lib/a.ex" => numbered(6), "lib/b.ex" => numbered(6)})
+    write!(repo, %{"lib/b.ex" => numbered(7)})
+    # As a listing from before an edit was taken back.
+    assert {:ok, %{files: [before]} = old} = Diff.files(repo, :uncommitted)
+    old = %{old | files: [before, %{before | path: "lib/a.ex"}]}
+
+    File.touch!(Path.join(repo, "lib/a.ex"), System.os_time(:second) - 3_600)
+    index = Path.join(repo, ".git/index")
+    kept = {written(repo), File.read!(index)}
+
+    assert {:ok, listing} = Diff.files(repo, :uncommitted)
+    assert [%{path: "lib/b.ex", added: 1, deleted: 0}] = listing.files
+    assert {:ok, %{lines: [_ | _]}} = Diff.hunks(repo, listing, "lib/b.ex")
+    assert {:ok, %{lines: []}} = Diff.hunks(repo, old, "lib/a.ex")
+
+    assert {written(repo), File.read!(index)} == kept
+  end
+
   @tag spec: "ontic.git_diff.secret_safety"
   @tag spec: "ontic.git_diff.scopes"
   test "renames check both paths, binaries and other bytes never decode, new files read whole",

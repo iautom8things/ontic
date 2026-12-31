@@ -1,7 +1,8 @@
 defmodule Ontic.Worktrees.Diff do
   @moduledoc """
   What changed in a worktree, read on demand for the thread's diff drawer
-  (ontic.git_diff). Nothing here runs until the owner opens the drawer.
+  (ontic.git_diff) and the Changes of its workbench. Nothing here runs until
+  the owner opens one of them.
 
   Two scopes, and neither ever fetches:
 
@@ -16,8 +17,9 @@ defmodule Ontic.Worktrees.Diff do
 
   Every git call goes through `Ontic.Worktrees.run/6` with a 5 second
   limit and a 512 KiB stdout cap that stops git at the byte past it, and
-  passes `--no-optional-locks` (never index.lock, so a live agent's commit
-  never breaks), `-c core.fsmonitor=false`, an empty command for each
+  passes `--no-optional-locks` and `-c diff.autoRefreshIndex=false` (never
+  index.lock, so a live agent's commit never breaks: git diff heeds only the
+  second), `-c core.fsmonitor=false`, an empty command for each
   content filter the repo's config names (so a repo's config runs nothing
   in Ontic), and on diff `--no-ext-diff --no-textconv --no-color
   --submodule=short`. Revisions follow `--end-of-options` and paths
@@ -85,7 +87,7 @@ defmodule Ontic.Worktrees.Diff do
   @max_lines 1_500
   @max_bytes 512 * 1024
   @timeout to_timeout(second: 5)
-  @safe ~w(--no-pager --no-optional-locks -c core.fsmonitor=false)
+  @safe ~w(--no-pager --no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false)
   @diff ~w(--no-ext-diff --no-textconv --no-color --submodule=short --find-renames)
   @filter_keys ~w(clean smudge process required)
 
