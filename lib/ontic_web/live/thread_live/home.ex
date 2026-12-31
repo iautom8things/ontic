@@ -2484,12 +2484,12 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp act("att_keep_watch", %Row{kind: :paused_watch, data: %{watch: w}}, _params, socket) do
     _ = Ontic.Jobs.WatchReaper.keep(w.id)
-    socket |> settled() |> put_flash(:info, "Watch resumed.")
+    socket |> settled() |> put_flash(:info, "Timer resumed.")
   end
 
   defp act("att_stop_watch", %Row{kind: :paused_watch, data: %{watch: w}}, _params, socket) do
     _ = Ontic.Watches.cancel_by_owner(w.id)
-    socket |> settled() |> put_flash(:info, "Watch stopped.")
+    socket |> settled() |> put_flash(:info, "Timer stopped.")
   end
 
   defp act(
@@ -2856,8 +2856,8 @@ defmodule OnticWeb.ThreadLive.Home do
   def remote_text("save", instance), do: "Saved on #{instance}."
   def remote_text("skip", instance), do: "Skipped on #{instance}."
   def remote_text("run", instance), do: "Running it now on #{instance}."
-  def remote_text("keep_watch", instance), do: "Watch resumed on #{instance}."
-  def remote_text("stop_watch", instance), do: "Watch stopped on #{instance}."
+  def remote_text("keep_watch", instance), do: "Timer resumed on #{instance}."
+  def remote_text("stop_watch", instance), do: "Timer stopped on #{instance}."
 
   def remote_text(resolve, instance) when resolve in ~w(keep combine),
     do: "Conflict resolved on #{instance}."
@@ -4378,7 +4378,7 @@ defmodule OnticWeb.ThreadLive.Home do
   defp words(%{source: :mcpd}), do: "Ontic cannot read mcpd's approval cards."
 
   defp words(%{source: :records}),
-    do: "Ontic could not read its own watches, routines and proposals, so none of them show here."
+    do: "Ontic could not read its own timers, routines and proposals, so none of them show here."
 
   attr :row, Row, required: true
   attr :down, :boolean, default: false
@@ -4722,7 +4722,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
     other_parts =
       [
-        if(g.watches > 0, do: "#{g.watches} #{if g.watches == 1, do: "watch", else: "watches"}"),
+        if(g.watches > 0, do: "#{g.watches} #{if g.watches == 1, do: "timer", else: "timers"}"),
         if(g.routines > 0,
           do: "#{g.routines} #{if g.routines == 1, do: "routine", else: "routines"}"
         ),

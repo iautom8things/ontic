@@ -346,7 +346,7 @@ defmodule OnticWeb.ThreadContinuityTest do
 
     view |> element("#context-rotate-session") |> render_click()
 
-    assert render(view) =~ "Fresh session ready; memory and watches preserved."
+    assert render(view) =~ "Fresh session ready; memory and timers preserved."
 
     # Session rotated to :handed_off, checkpoint persisted, AND watches + PR watches STAYED :active!
     ended = Repo.get!(Session, session.id)

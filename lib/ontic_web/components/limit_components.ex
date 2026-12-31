@@ -18,8 +18,8 @@ defmodule OnticWeb.LimitComponents do
      ]},
     {"automation", "Automation",
      [
-       {:watch_per_target_cap, "Watches per chat, thread or worker"},
-       {:watch_daily_cap, "Watch wakes a day per chat, thread or worker"},
+       {:watch_per_target_cap, "Timers per chat, thread or worker"},
+       {:watch_daily_cap, "Timer wakes a day per chat, thread or worker"},
        {:house_daily_cap, "House model runs per day"}
      ]},
     {"storage", "Sessions and storage",
@@ -65,7 +65,7 @@ defmodule OnticWeb.LimitComponents do
         Extra workers wait in the queue.
       </p>
       <p :if={id == "automation"} class="mt-1 text-meta text-graphite">
-        Ontic logs extra watches. Repeating watches pause at the daily wake limit.
+        Ontic logs extra timers. Repeating timers pause at the daily wake limit.
         They check again within five minutes. The count resets at local midnight.
       </p>
       <div class="mt-3 grid items-end gap-3 @sm:grid-cols-2">

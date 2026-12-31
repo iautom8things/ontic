@@ -1813,13 +1813,13 @@ defmodule OnticWeb.SchedulesLive do
 
       keep =
         if watch.status == :paused,
-          do: [schedule_pick("Keep watch", "hero-play-mini", "keep_watch", id, :act)],
+          do: [schedule_pick("Keep timer", "hero-play-mini", "keep_watch", id, :act)],
           else: []
 
       row_context(
         params,
         watch.label,
-        open ++ keep ++ [schedule_pick("Stop watch", "hero-stop-mini", "stop_watch", id, :danger)]
+        open ++ keep ++ [schedule_pick("Stop timer", "hero-stop-mini", "stop_watch", id, :danger)]
       )
     end
   end
@@ -2042,7 +2042,7 @@ defmodule OnticWeb.SchedulesLive do
             >
               <.section_head
                 id="agent-watches-title"
-                title="Agent watches"
+                title="Timers"
                 count={page.watch_total}
               />
               <p
@@ -2051,9 +2051,9 @@ defmodule OnticWeb.SchedulesLive do
                 class="px-1 text-body-sm text-ink-2"
               >
                 <%= if page.filtered? do %>
-                  No agent watches match these filters.
+                  No timers match these filters.
                 <% else %>
-                  No agent is watching anything. Ask an agent to check back on something.
+                  No agent has set a timer. Ask an agent to check back on something.
                 <% end %>
               </p>
               <ul
@@ -2072,7 +2072,7 @@ defmodule OnticWeb.SchedulesLive do
               </ul>
               <nav
                 :if={page.watch_pages > 1}
-                aria-label="Agent watches"
+                aria-label="Timers"
                 class="flex items-center justify-between gap-2"
               >
                 <.button

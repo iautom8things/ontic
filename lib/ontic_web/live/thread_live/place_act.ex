@@ -181,8 +181,8 @@ defmodule OnticWeb.ThreadLive.PlaceAct do
   end
 
   defp watches(0), do: nil
-  defp watches(1), do: "Its watch stays here with the old thread."
-  defp watches(n), do: "Its #{n} watches stay here with the old thread."
+  defp watches(1), do: "Its timer stays here with the old thread."
+  defp watches(n), do: "Its #{n} timers stay here with the old thread."
 
   defp away_caution(record, name, domain) do
     login = Domains.domain_of({record.harness, record.profile})

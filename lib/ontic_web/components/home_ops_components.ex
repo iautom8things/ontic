@@ -23,7 +23,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
 
   @doc """
   Home's Live Operations strip (`#home-live-ops`): Row 1 shows live counters
-  with quiet badges (or collapses to `"No agent runs · N watches armed"` when
+  with quiet badges (or collapses to `"No agent runs · N timers set"` when
   nothing is running), and Row 2 shows fleet host health pills.
   """
   attr :ops, :map, required: true
@@ -139,7 +139,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
             </span>
           </.link>
           <.link id="live-ops-watches" navigate="/schedules" class={counter_link_class()}>
-            <span>Active watches{here(tl(@ops.hosts) != [])}</span>
+            <span>Active timers{here(tl(@ops.hosts) != [])}</span>
             <.badge tone={:quiet}>{@ops.active_watches.count}</.badge>
             <span
               :if={@ops.active_watches.next_wake_at}
@@ -332,8 +332,8 @@ defmodule OnticWeb.Components.HomeOpsComponents do
   def here(true), do: " here"
   def here(false), do: ""
 
-  defp watches_armed(1), do: "1 watch armed"
-  defp watches_armed(n), do: "#{n} watches armed"
+  defp watches_armed(1), do: "1 timer set"
+  defp watches_armed(n), do: "#{n} timers set"
 
   defp host_activity(%{workers: w, flows: f}) when w > 0 and f > 0,
     do: "#{plural(w, "worker")} · #{plural(f, "flow")}"

@@ -442,7 +442,7 @@ defmodule OnticWeb.LinkedSchedules do
   @doc "Every linked machine, with nil when it can be asked now, else why its rows are not here."
   @spec machines() :: [{String.t(), String.t() | nil}]
   def machines,
-    do: LinkedAsk.machines("schedules", "schedules", "routines and agent watches")
+    do: LinkedAsk.machines("schedules", "schedules", "routines and timers")
 
   @doc "The routines and watches of the machine `name`, or why there are none."
   @spec read(String.t()) :: {:ok, rows()} | {:error, String.t()}

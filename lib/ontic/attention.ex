@@ -1839,7 +1839,7 @@ defmodule Ontic.Attention do
         group: :retry,
         kind: :paused_watch,
         source: :ontic,
-        title: "Watch #{watch.label} is #{reason}",
+        title: "Timer #{watch.label} is #{reason}",
         at: watch.updated_at || watch.inserted_at,
         who: watch_who(watch.created_by_agent_id, names, picks),
         data: %{

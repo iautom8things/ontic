@@ -47,9 +47,9 @@ defmodule OnticWeb.AgentComponents do
        {"decisions.*", "Decisions", "Ask you to pick between choices and record the decision."},
        {"commitments.*", "Commitments", "Track follow-ups and promises across sessions."}
      ]},
-    {"Watches and automation",
+    {"Timers and automation",
      [
-       {"watches.*", "Watches", "Schedule reminders and follow-ups for this thread."},
+       {"watches.*", "Timers", "Schedule reminders and follow-ups for this thread."},
        {"pr.*", "Pull requests", "Watch pull requests and wake when checks or reviews change."},
        {"routines.*", "Routines", "Propose routines, and read and start commands you approved."},
        {"outbox.*", "Outbox", "Draft messages that wait for your sign-off in mcpd."}
@@ -853,7 +853,7 @@ defmodule OnticWeb.AgentComponents do
 
       <.empty_state :if={@total == 0} id="standing-loops-empty" icon="hero-arrow-path">
         <%= if @agent.kind == :chat do %>
-          No standing routines or watches yet. Attach one to wake this agent on a schedule.
+          No standing routines or timers yet. Attach one to wake this agent on a schedule.
         <% else %>
           Standing routines attach to chat agents.
         <% end %>
@@ -892,7 +892,7 @@ defmodule OnticWeb.AgentComponents do
         </div>
 
         <div :if={@watches != []}>
-          <h3 class="mb-1 text-meta font-semibold text-graphite">Watches</h3>
+          <h3 class="mb-1 text-meta font-semibold text-graphite">Timers</h3>
           <ul id="agent-watches" class="divide-y divide-line">
             <li
               :for={watch <- @watches}
@@ -902,7 +902,7 @@ defmodule OnticWeb.AgentComponents do
               <span class="min-w-0 flex-1">
                 <span class="block text-body-sm font-semibold text-ink">{watch.label}</span>
                 <span class="block text-meta text-graphite">
-                  {if watch.kind == :interval, do: "Repeating watch", else: "One-time timer"}
+                  {if watch.kind == :interval, do: "Repeating timer", else: "One-time timer"}
                   <span :if={watch.next_run_at}>
                     {" · Next " <> Stamp.stamp(watch.next_run_at)}
                   </span>

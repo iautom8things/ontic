@@ -1911,7 +1911,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
                   phx-click="keep_watch"
                   phx-value-id={w.id}
                 >
-                  Keep watch
+                  Keep timer
                 </.button>
                 <.button
                   id={"ledger-watch-stop-" <> w.id}
@@ -1921,7 +1921,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
                   phx-click="stop_watch"
                   phx-value-id={w.id}
                 >
-                  Stop watch
+                  Stop timer
                 </.button>
               </div>
             </li>
@@ -2959,7 +2959,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
       <.not_listed
         id="project-work-not-listed"
-        what="Watches, routines and commitments"
+        what="Timers, routines and commitments"
         machines={@linked.machines}
       />
 

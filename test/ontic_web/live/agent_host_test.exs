@@ -189,7 +189,7 @@ defmodule OnticWeb.AgentHostTest do
     for _ <- 1..3, do: render_async(page, 5_000)
     assert has_element?(page, says, "New chats start on annex.")
     assert has_element?(page, says, "the instructions and login it has on annex.")
-    assert has_element?(page, says, "Its routines and watches stay on this machine.")
+    assert has_element?(page, says, "Its routines and timers stay on this machine.")
 
     pick = &(page |> element("#host-affinity-form") |> render_change(%{"default_instance" => &1}))
     pick.("")

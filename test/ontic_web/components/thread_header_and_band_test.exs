@@ -48,12 +48,12 @@ defmodule OnticWeb.ThreadHeaderAndBandTest do
     assert attr(doc, "#thread-project", "href") == "/projects/harbor"
     assert attr(doc, "#thread-guard", "phx-value-tab") == "ledger"
     stamp = Ontic.Stamp.stamp(at)
-    assert attr(doc, "#thread-guard", "title") == "Guarded · 1 watch · next #{stamp}"
+    assert attr(doc, "#thread-guard", "title") == "Guarded · 1 timer · next #{stamp}"
 
     [label] = doc |> LazyHTML.query("#thread-guard > .truncate") |> Enum.to_list()
 
     assert label |> LazyHTML.text() |> String.split() ==
-             String.split("Guarded · 1 watch · next #{stamp}")
+             String.split("Guarded · 1 timer · next #{stamp}")
 
     assert attr(doc, "#thread-guard > .truncate > span:last-child", "class") =~ "@max-2xl:sr-only"
 

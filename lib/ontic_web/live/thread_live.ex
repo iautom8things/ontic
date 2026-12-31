@@ -5998,7 +5998,7 @@ defmodule OnticWeb.ThreadLive do
           end)
           |> load_thread_trust()
           |> maybe_refresh_context_tab()
-          |> put_flash(:info, "Fresh session ready; memory and watches preserved.")
+          |> put_flash(:info, "Fresh session ready; memory and timers preserved.")
 
         {:noreply, socket}
 
@@ -6487,7 +6487,7 @@ defmodule OnticWeb.ThreadLive do
   def handle_event("hand_off", _params, %{assigns: %{session_id: id}} = socket) do
     case id && Runtime.rotate_session(id, trigger: :rotate) do
       {:ok, _result} ->
-        {:noreply, put_flash(socket, :info, "Fresh session ready. Memory and watches preserved.")}
+        {:noreply, put_flash(socket, :info, "Fresh session ready. Memory and timers preserved.")}
 
       _gone ->
         {:noreply,

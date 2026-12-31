@@ -769,7 +769,7 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   @doc """
-  What guards a thread in words, such as "1 watch, 2 routines", or nil: the
+  What guards a thread in words, such as "1 timer, 2 routines", or nil: the
   desk header's guard line and Inspector Context on the phone.
   """
   @spec guard_words(map() | nil) :: String.t() | nil
@@ -778,7 +778,7 @@ defmodule OnticWeb.ThreadComponents do
     routines = g[:routines] || 0
 
     case [
-           if(watches > 0, do: "#{watches} #{if watches == 1, do: "watch", else: "watches"}"),
+           if(watches > 0, do: "#{watches} #{if watches == 1, do: "timer", else: "timers"}"),
            if(routines > 0,
              do: "#{routines} #{if routines == 1, do: "routine", else: "routines"}"
            )
@@ -3194,7 +3194,7 @@ defmodule OnticWeb.ThreadComponents do
           <dd :if={@groups} class="min-w-0">
             <.group_picker groups={@groups} />
           </dd>
-          <dt :if={@thread.kind in [:chat, :worker]} class="text-graphite">Active watches</dt>
+          <dt :if={@thread.kind in [:chat, :worker]} class="text-graphite">Active timers</dt>
           <dd :if={@thread.kind in [:chat, :worker]} class="min-w-0">
             <.watches id="session-info-watches" watches={@watches} ask={Thread.the(@thread)} />
           </dd>
@@ -3296,7 +3296,7 @@ defmodule OnticWeb.ThreadComponents do
           class="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3"
         >
           <span class="text-caption text-graphite">
-            Ends the session and stops its active watches.
+            Ends the session and stops its timers and PR watches.
           </span>
           <.button
             id="end-session"
@@ -3305,7 +3305,7 @@ defmodule OnticWeb.ThreadComponents do
             intent={:tertiary}
             phx-click="end_session"
           >
-            End and stop watches
+            End and stop timers
           </.button>
         </div>
       </div>
