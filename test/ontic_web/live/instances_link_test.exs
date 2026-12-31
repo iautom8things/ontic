@@ -314,7 +314,8 @@ defmodule OnticWeb.InstancesLinkTest do
     said = change_link(view, name, %{domains: ["work", "personal"]})
 
     assert said =~
-             "Save makes an agent key for Personal here. Tick it in the Ontic on #{name} too"
+             "Save makes an agent key for Personal here. You see it on #{name} right away. " <>
+               "Agents need it ticked in the Ontic on #{name} too"
 
     assert has.(name) == scopes
     personal = File.read!(Peer.key_path(name, :agent_personal))
@@ -382,8 +383,9 @@ defmodule OnticWeb.InstancesLinkTest do
     for side <- [left, right], do: change_link(view, side, %{domains: ["work"]})
     assert answers.() == [:agent_work, 401, :agent_work, 401]
 
-    # One side back is not enough, and the sheet says so.
-    assert change_link(view, left, %{domains: both}) =~ "Tick it in the Ontic on #{left} too"
+    # One side back is not enough for agents, and the sheet says so.
+    said = change_link(view, left, %{domains: both})
+    assert said =~ "Agents need it ticked in the Ontic on #{left} too"
     assert answers.() == [:agent_work, 401, :agent_work, :agent_personal]
 
     change_link(view, right, %{domains: both})
