@@ -75,6 +75,65 @@ defmodule Ontic.Tools.ThreadOpenTest do
     end)
   end
 
+  @tag spec: "ontic.tools.threads_there"
+  test "a thread opened there is put away and renamed there, beside those here", %{seeded: s} do
+    peers!(["work"])
+    work = ctx(s.pm, "work")
+    {:ok, here} = Threads.create(s.triage, %{title: "Here"}, by: :owner)
+    [one, two] = for _ <- 1..2, do: Ecto.UUID.generate()
+
+    serve(fn conn, %{body: body} ->
+      done =
+        for "thread:" <> id = key <- Enum.map(body["threads"], &("thread:" <> &1)),
+            id != two,
+            do: %{"thread" => id, "key" => key, "title" => "There"}
+
+      left =
+        for ^two <- body["threads"], do: %{"thread" => two, "why" => "Left alone. It is working."}
+
+      Req.Test.json(conn, %{"done" => done, "left_alone" => left})
+    end)
+
+    assert {:ok, %{"key" => key, "title" => "There"}} =
+             Tools.call(work, "thread.rename", %{"thread" => "annex/" <> one, "title" => "There"})
+
+    assert key == "annex:thread:" <> one
+
+    assert_received {:peer_request,
+                     %{method: "POST", path: "/peer/v1/agent/threads/change"} = ask}
+
+    assert ask.key == ["Bearer work-key"]
+
+    assert %{"action" => "thread.rename", "threads" => [^one], "title" => "There"} = ask.body
+    assert ask.body["opener"] == Threads.Starter.key(work.session.id)
+
+    assert {:error, "Left alone. It is working."} =
+             Tools.call(work, "thread.settle", %{"thread" => "annex:thread:" <> two})
+
+    assert_received {:peer_request, _settle}
+
+    # One call for a machine, and each thread has its outcome.
+    keys = [here.id, "annex/" <> one, "annex/" <> two, "homebox/" <> here.id]
+    assert {:ok, answer} = Tools.call(work, "thread.settle", %{"threads" => keys})
+    assert_received {:peer_request, %{body: %{"threads" => [_one, _two]}}}
+    refute_received {:peer_request, _more}
+    assert [%{thread: mine}, %{"thread" => theirs}] = answer.settled
+    assert {mine, theirs} == {here.id, "annex/" <> one}
+
+    assert [%{"thread" => "annex/" <> ^two, "why" => "Left alone. It is working."}] =
+             answer.left_alone
+
+    # An older Ontic there says so, and the thread here is settled all the same.
+    serve(fn conn, _request -> Plug.Conn.send_resp(conn, 404, "") end)
+    assert {:ok, answer} = Tools.call(work, "thread.unsettle", %{"threads" => keys})
+    assert [%{thread: ^mine}] = answer.unsettled
+    assert [%{why: "annex runs an Ontic" <> _}, %{why: _}] = answer.left_alone
+
+    # A name with a slash that is no linked machine is no thread here either.
+    assert {:error, "No thread in your project has that id."} =
+             Tools.call(work, "thread.archive", %{"thread" => "nowhere/" <> one})
+  end
+
   defp conflict(domain),
     do: fn conn, _request ->
       conn |> Plug.Conn.put_status(409) |> Req.Test.json(%{"domain" => domain})

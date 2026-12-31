@@ -42,7 +42,9 @@ defmodule Ontic.Tools.Thread do
   alias Ontic.Domains.Crossing
   alias Ontic.Fleet.AgentRpc
   alias Ontic.ThreadGroups.Open
+  alias Ontic.Threads.{Lifecycle, Tidy}
   alias Ontic.Tools.{Context, Schema}
+  alias Ontic.Tools.Thread.There
   alias Ontic.Parts.Chart
   alias Ontic.Ops.Disk
 
@@ -73,8 +75,9 @@ defmodule Ontic.Tools.Thread do
       which =
         if name == "thread.archive",
           do:
-            "Local thread id or thread:<id> in your project, me, or the ref of a worker you started.",
-          else: "Local thread id or thread:<id> in your project, or me."
+            "Local thread id or thread:<id> in your project, me, the ref of a worker you started, or <machine>/<id> of a thread you opened there.",
+          else:
+            "Local thread id or thread:<id> in your project, me, or <machine>/<id> of a thread you opened there."
 
       fields = %{"thread" => str(which)}
 
@@ -96,7 +99,7 @@ defmodule Ontic.Tools.Thread do
     fields = %{
       "thread" =>
         str(
-          "Local thread id or thread:<id> in your project, or me. In a chat with no project, also any open thread's, or an agent's own chat by its slug, id or chat:<id>, as status.threads gives it in to."
+          "Local thread id or thread:<id> in your project, or me. In a chat with no project, also any open thread's, or an agent's own chat by its slug, id or chat:<id>, as status.threads gives it in to. On another machine <machine>/<id>, only of a thread you opened there."
         ),
       "threads" =>
         strs(
@@ -242,17 +245,18 @@ defmodule Ontic.Tools.Thread do
         {:error, "Name a thread in thread, or many in threads."}
 
       {key, []} ->
-        Ontic.Threads.Tidy.one(ctx, name, key)
+        with {:here, key} <- one_there(ctx, name, key, args), do: Tidy.one(ctx, name, key)
 
       {key, keys} ->
-        Ontic.Threads.Tidy.many(ctx, name, List.wrap(key) ++ Enum.map(keys, &String.trim/1))
+        tidy(ctx, name, List.wrap(key) ++ Enum.map(keys, &String.trim/1), args)
     end
   end
 
   def call(name, args, ctx) when is_map_key(@lifecycle, name) do
     with {:ok, key} <- Schema.required(args, "thread"),
-         :ok <- check_title_line(name, args["title"]) do
-      Ontic.Threads.Lifecycle.run(ctx, name, key, args)
+         :ok <- if(name == "thread.rename", do: Lifecycle.one_line(args["title"]), else: :ok),
+         {:here, key} <- one_there(ctx, name, key, args) do
+      Lifecycle.run(ctx, name, key, args)
     end
   end
 
@@ -356,13 +360,47 @@ defmodule Ontic.Tools.Thread do
     end
   end
 
-  defp check_title_line("thread.rename", title) when is_binary(title) do
-    if String.contains?(title, <<0>>) or Regex.match?(~r/\R/u, title),
-      do: {:error, "Use a single line for the title."},
-      else: :ok
+  # What the machine that `key` names answered, or the key of a thread here.
+  defp one_there(ctx, action, key, args) do
+    case There.split([key]) do
+      {[key], _none} ->
+        {:here, key}
+
+      {[], there} ->
+        [{instance, keys}] = Map.to_list(there)
+
+        case There.change(ctx, action, instance, keys, args) do
+          {:ok, %{done: [row | _]}} -> {:ok, Map.delete(row, "thread")}
+          {:ok, %{left_alone: [%{"why" => why} | _]}} -> {:error, why}
+          {:ok, _none} -> {:error, "#{instance} gave no answer that Ontic could read."}
+          {:error, why} -> {:error, why}
+        end
+    end
   end
 
-  defp check_title_line(_, _), do: :ok
+  # One call for each machine. One that does not answer never stops the rest.
+  defp tidy(ctx, action, keys, args) do
+    done_as = if action == "thread.settle", do: :settled, else: :unsettled
+    {here, there} = There.split(keys)
+    {:ok, %{left_alone: left} = answer} = Tidy.many(ctx, action, here)
+
+    answers =
+      for {instance, keys} <- there do
+        case There.change(ctx, action, instance, keys, args) do
+          {:ok, %{done: done, left_alone: left}} ->
+            {Enum.map(done, &Map.take(&1, ~w(thread title note))), left}
+
+          {:error, why} ->
+            {[], for(key <- keys, do: %{thread: instance <> "/" <> key, why: why})}
+        end
+      end
+
+    {:ok,
+     %{
+       done_as => answer[done_as] ++ Enum.flat_map(answers, &elem(&1, 0)),
+       left_alone: left ++ Enum.flat_map(answers, &elem(&1, 1))
+     }}
+  end
 
   defp shown_part(%{kind: :chart} = chart, ref) do
     series = length(chart.series)

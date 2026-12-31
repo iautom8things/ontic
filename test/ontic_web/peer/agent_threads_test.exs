@@ -136,6 +136,99 @@ defmodule OnticWeb.Peer.AgentThreadsTest do
     assert Repo.aggregate(from(t in Thread, where: t.title == "Check retries"), :count) == 0
   end
 
+  defp change(action, ids, extra \\ %{}, key \\ "work-key", session \\ @session) do
+    params = Map.merge(%{"action" => action, "threads" => ids, "opener" => "thread:t-7"}, extra)
+
+    build_conn()
+    |> put_req_header("x-ontic-peer", "annex")
+    |> put_req_header("authorization", "Bearer " <> key)
+    |> put_req_header("x-ontic-agent", "coordinator")
+    |> put_req_header("x-ontic-session", session)
+    |> dispatch(OnticWeb.AgentEndpoint, :post, "/peer/v1/agent/threads/change", params)
+  end
+
+  defp changed(conn), do: json_response(conn, 200)
+
+  defp move!(project, domain),
+    do: {:ok, _} = Ontic.Projects.update(:owner, project, %{domain: domain})
+
+  @tag spec: "ontic.tools.threads_there"
+  test "a conversation there settles, renames and archives the thread it opened here, once each",
+       %{seeded: s, log: log} do
+    %{"thread_id" => id} =
+      call("work-key", :post, "/peer/v1/agent/threads", brief()) |> json_response(200)
+
+    assert eventually(fn -> FakeHarness.prompts(log) != [] end)
+
+    assert eventually(fn ->
+             match?(
+               %{"done" => [%{"settled" => true}]},
+               "thread.settle" |> change([id]) |> changed()
+             )
+           end)
+
+    settled_at = Repo.get!(Thread, id).settled_at
+    assert settled_at
+    assert %{"done" => [_same]} = "thread.settle" |> change([id]) |> changed()
+    assert Repo.get!(Thread, id).settled_at == settled_at
+
+    # A later session of the same conversation still reaches it.
+    later = Ecto.UUID.generate()
+
+    assert %{"done" => [%{"settled" => false}]} =
+             "thread.unsettle" |> change(["thread:" <> id], %{}, "work-key", later) |> changed()
+
+    assert %{"done" => [%{"title" => "Retries, checked"}]} =
+             "thread.rename" |> change([id], %{"title" => "Retries, checked"}) |> changed()
+
+    assert %{"left_alone" => [%{"why" => "Use a single line" <> _}]} =
+             "thread.rename" |> change([id], %{"title" => "Two\nlines"}) |> changed()
+
+    Repo.update!(Ecto.Changeset.change(Repo.get!(Thread, id), pinned_at: DateTime.utc_now()))
+
+    assert %{"done" => [], "left_alone" => [%{"why" => "Left alone. It is pinned."}]} =
+             "thread.settle" |> change([id]) |> changed()
+
+    # Any other conversation, thread, machine or domain reads as an id that is not here.
+    {:ok, other} = Ontic.Threads.create(s.triage, %{title: "Not yours"}, by: :owner)
+
+    none = %{
+      "done" => [],
+      "left_alone" => [%{"thread" => id, "why" => "No thread in your project has that id."}]
+    }
+
+    unknown = Ecto.UUID.generate()
+
+    for action <- ~w(thread.settle thread.unsettle thread.rename thread.archive thread.unarchive) do
+      extra = %{"title" => "Mine now"}
+      strange = Map.put(extra, "opener", "thread:t-8")
+      assert action |> change([id], strange, "work-key", later) |> changed() == none
+
+      for one <- [other.id, unknown] do
+        assert %{"done" => [], "left_alone" => [%{"why" => why}]} =
+                 action |> change([one], extra) |> changed()
+
+        assert why == "No thread in your project has that id."
+      end
+    end
+
+    assert %{title: "Not yours", settled_at: nil, archived_at: nil} = Repo.get!(Thread, other.id)
+
+    # A thread that the owner moved to the other domain is gone for the work key.
+    move!(s.triage, :personal)
+
+    assert "thread.archive" |> change([id]) |> changed() == none
+
+    move!(s.triage, :work)
+
+    assert %{"done" => [%{"archived" => true}]} = "thread.archive" |> change([id]) |> changed()
+    assert %{"done" => [%{"archived" => true}]} = "thread.archive" |> change([id]) |> changed()
+    assert %{"done" => [%{"archived" => false}]} = "thread.unarchive" |> change([id]) |> changed()
+
+    assert "thread.delete" |> change([id]) |> json_response(422)
+    assert "thread.settle" |> change([id], %{}, "operator-key") |> response(403)
+  end
+
   @tag spec: "ontic.tools.remote_conversations"
   test "a work key reads no personal session", %{seeded: s} do
     personal = ToolsHelpers.session!(s.pm, %{domain: :personal})

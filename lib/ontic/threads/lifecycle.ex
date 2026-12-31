@@ -69,8 +69,18 @@ defmodule Ontic.Threads.Lifecycle do
   def thread_id("thread:" <> id, _session), do: Ontic.UUID.cast_text(id)
   def thread_id(id, _session), do: Ontic.UUID.cast_text(id)
 
+  @doc "Whether the title of a rename is one line, or `{:error, text}`."
+  def one_line(title) when is_binary(title) do
+    if String.contains?(title, <<0>>) or Regex.match?(~r/\R/u, title),
+      do: {:error, "Use a single line for the title."},
+      else: :ok
+  end
+
+  def one_line(_none), do: :ok
+
   defp attributes("thread.rename", args) do
-    with {:ok, title} <- Ontic.Tools.Schema.required(args, "title") do
+    with :ok <- one_line(args["title"]),
+         {:ok, title} <- Ontic.Tools.Schema.required(args, "title") do
       if Secrets.screen(title) == :clean do
         {:ok, %{title: title, title_source: :agent}}
       else
@@ -173,7 +183,7 @@ defmodule Ontic.Threads.Lifecycle do
   defp apply_action("thread.archive", thread, session, _, change) do
     same_project? = is_binary(thread.project_id) and thread.project_id == session.project_id
 
-    if (not same_project? and unowned_session?(thread.id, session.id)) or
+    if (not same_project? and unowned_session?(thread.id, session)) or
          Runtime.SideChat.whereis(thread.id) != nil do
       {:error, "This thread has a live session you cannot end. Settle it instead."}
     else
@@ -214,12 +224,13 @@ defmodule Ontic.Threads.Lifecycle do
     })
   end
 
-  # Only a local thread.open brief proves who started a shared PM's session.
+  # Only a thread.open brief proves who started a shared PM's session. One from a linked machine
+  # is for its thread, whose opener `Ontic.Threads.Opened` has checked.
   defp unowned_session?(id, caller) do
     owned =
       from r in Row,
-        where:
-          r.via == ^Open.via() and is_nil(r.sender_instance) and r.sender_session_id == ^caller,
+        where: r.via == ^Open.via(),
+        where: ^sent_by(caller),
         select: r.session_id
 
     Repo.exists?(
@@ -227,4 +238,9 @@ defmodule Ontic.Threads.Lifecycle do
         where: s.thread_id == ^id and s.status != :ended and s.id not in subquery(owned)
     )
   end
+
+  defp sent_by(%{instance: machine}), do: dynamic([r], r.sender_instance == ^machine)
+
+  defp sent_by(%{id: id}),
+    do: dynamic([r], is_nil(r.sender_instance) and r.sender_session_id == ^id)
 end

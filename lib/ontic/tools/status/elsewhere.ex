@@ -65,9 +65,13 @@ defmodule Ontic.Tools.Status.Elsewhere do
     end
   end
 
-  # A personal caller may use the work key of a machine that serves only work. A work session
-  # never borrows a personal key.
-  defp key_domain(domain, peer, what) do
+  @doc """
+  The domain of the key for `peer`, whose rows `what` names in a refusal. A personal caller may
+  use the work key of a machine that serves only work. A work session never borrows a personal key.
+  """
+  @spec key_domain(:work | :personal, map(), String.t()) ::
+          {:ok, :work | :personal} | {:error, String.t()}
+  def key_domain(domain, peer, what) do
     cond do
       domain in peer.allowed_domains ->
         {:ok, domain}
