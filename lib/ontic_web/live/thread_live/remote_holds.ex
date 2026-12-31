@@ -18,7 +18,7 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
   alias Ontic.{Repo, Runtime}
   alias Ontic.Sessions.Session
   alias OnticWeb.DomainFocus
-  alias OnticWeb.Peer.ReadController
+  alias OnticWeb.Peer.{ReadController, Scope}
   alias OnticWeb.ThreadLive.{Entries, Remote, Thread}
 
   @types [:ask, :question, :hold]
@@ -92,8 +92,11 @@ defmodule OnticWeb.ThreadLive.RemoteHolds do
   end
 
   @doc "What each call of `run` that a hold owns waits for or came to, by the call, as JSON."
-  @spec of_calls(map(), Thread.t(), DomainFocus.focus() | :none, atom()) :: map()
+  @spec of_calls(map(), Thread.t(), DomainFocus.focus() | :none, Scope.reach()) :: map()
   def of_calls(_run, _thread, :none, _only), do: %{}
+
+  # The cards of an opened thread come with the snapshot, which picks those the link may see.
+  def of_calls(_run, _thread, _focus, {:opened, _only}), do: %{}
 
   def of_calls(run, thread, _focus, only) do
     holds = for {call, %{hold: hold}} <- run[:holds] || %{}, do: {call, hold}

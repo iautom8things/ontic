@@ -173,7 +173,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
         Scope.rule(plug, action) == :thread,
         do:
           assert(
-            Scope.shares(plug, action) in [:messages, :files, :closed],
+            Scope.shares(plug, action) in [:messages, :files, :full, :closed],
             "#{path} needs a line in @shares of OnticWeb.Peer.Scope"
           )
   end
@@ -198,6 +198,12 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
     assert passed([thread.id, c.pm.slug], [other.id, c.clerk.slug], :files) ==
              Enum.sort(messages ++ files)
+
+    steps =
+      for action <- ~w(thread_activity thread_call thread_work)a, do: {OperatorController, action}
+
+    assert passed([thread.id, c.pm.slug], [other.id, c.clerk.slug], :full) ==
+             Enum.sort(messages ++ files ++ steps)
   end
 
   defp passed(open, closed, shares) do
@@ -479,6 +485,20 @@ defmodule OnticWeb.Peer.SharedProjectTest do
   end
 
   @tag leak: 20
+  @tag leak: 1
+  test "the live stream of a link with the steps says what runs and what is thought", c do
+    allow!(["work"], %{shared_projects: "full"})
+    id = start!(c.pm)
+    stream = stream!(c.pm.slug)
+    assert sent_until("event: page") =~ ~s("shared":true)
+
+    work = %{work_id: "w-1", kind: :subagent, name: "Beds import", summary: "It says so"}
+    stamped = %{seq: 1_000, at: DateTime.utc_now(), event: {:work_started, work}}
+    send(stream.pid, {:session, id, {:event, stamped}})
+    assert sent_until(~s("works":true)) =~ "Beds import"
+    FleetStreamAdapter.stop(stream)
+  end
+
   test "a message that waited under a closed project is not shown or sent after the way back",
        c do
     thread = thread!(c.opened, c.pm, "A plan")

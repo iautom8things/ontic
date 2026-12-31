@@ -291,8 +291,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         if(window == nil and id != nil,
           do: live(read.state, RemoteActivity.waits(id, only), only)
         ),
-      "thought" => if(window == nil and id != nil and not opened?, do: thought(read.state)),
-      "plan" => if(window == nil and not opened?, do: read.state.plan),
+      "thought" => if(window == nil and id != nil, do: thought(read.state)),
+      "plan" => if(window == nil, do: read.state.plan),
       "ended" => if(window == nil and id == nil, do: ended_json(thread, only)),
       # A restart stopped its turn, which goes on once the session is back.
       "cut" =>
@@ -446,10 +446,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   The sessions of the thread whose conversations `page/2` reads for a link that serves `only`
   one domain, `session` being its newest. What the others asked, started or showed stays here.
   """
-  @spec reached(Thread.t(), Session.t() | nil, atom()) :: [String.t()]
-  def reached(thread, session, only) do
+  @spec reached(Thread.t(), Session.t() | nil, Scope.reach()) :: [String.t()]
+  def reached(thread, session, reach) do
+    {only, opened?} = split(reach)
     sessions = Thread.resume_sessions(session)
-    {earlier, _all?} = earlier(thread, sessions, session, only)
+    {earlier, _all?} = earlier(thread, sessions, session, only, opened?)
     Thread.store_chain(sessions) ++ List.flatten(earlier)
   end
 
@@ -473,12 +474,16 @@ defmodule OnticWeb.ThreadLive.Remote do
   The sessions that end the conversations `page/2` reads, the newest first, for a link that
   serves `only` one domain. Each is read as it is asked for.
   """
-  @spec conversations(Thread.t(), String.t() | nil, atom()) :: Enumerable.t()
-  def conversations(thread, id, only) do
+  @spec conversations(Thread.t(), String.t() | nil, Scope.reach()) :: Enumerable.t()
+  def conversations(thread, id, reach) do
+    {only, opened?} = split(reach)
     newest = session(thread, id)
-    {earlier, _all?} = earlier(thread, Thread.resume_sessions(newest), newest, only)
+    {earlier, _all?} = earlier(thread, Thread.resume_sessions(newest), newest, only, opened?)
     Stream.concat(List.wrap(newest), Stream.map(earlier, &Thread.session(hd(&1))))
   end
+
+  defp split({:opened, only}), do: {only, true}
+  defp split(only), do: {only, false}
 
   defp crossing(_thread, [], _only, _opened?), do: []
 
@@ -555,11 +560,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   @doc """
   The turns in the history window `window` of `thread`, the running one last,
-  the window before it, and the state that knows what still runs. `only` as in `page/2`.
+  the window before it, and the state that knows what still runs. `reach` says what the link may
+  read of the thread, as `page/2` does with `:only` and `:opened`.
   """
-  @spec runs(Thread.t(), String.t() | nil, term(), atom()) :: {[map()], term(), Entries.t()}
-  def runs(thread, id, window, only) do
-    read = read(thread, id, window, only)
+  @spec runs(Thread.t(), String.t() | nil, term(), Scope.reach()) ::
+          {[map()], term(), Entries.t()}
+  def runs(thread, id, window, reach) do
+    {only, opened?} = split(reach)
+    read = read(thread, id, window, only, opened?)
     finished = for %{type: :run} = run <- read.entries, do: run
     {finished ++ List.wrap(Entries.open_run(read.state)), read.cursor, read.state}
   end
@@ -914,9 +922,18 @@ defmodule OnticWeb.ThreadLive.Remote do
     "shown" => ~w(id type at what kind head answer caption session_id images shown files missed
                   ref part title height viewport inherit_theme bytes hash mark rows)
   }
-  # What of `takes` and of a finished run a link gets besides that sees changed files and councils.
-  @opened_takes %{messages: ["files"], files: ~w(files diff turn_diff councils)}
-  @opened_run %{messages: [], files: ["edited"]}
+  # What of `takes` and of a finished run a link gets besides that sees changed files and councils,
+  # and one that also sees what an agent did in a turn.
+  @opened_takes %{
+    messages: ["files"],
+    files: ~w(files diff turn_diff councils),
+    full: ~w(files activity work diff turn_diff councils)
+  }
+  @opened_run %{
+    messages: [],
+    files: ["edited"],
+    full: ~w(edited label tally command pinned receipt)
+  }
 
   @doc """
   What event `name` of a thread's stream says to a link with one domain that the owner opened
@@ -924,7 +941,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   whether a turn runs, with the owner's files, those `files` names, and what an agent showed. The line of a turn does not say that it changed files. The calls, the work of
   subagents, the side chat, other files and the login stay on this machine, and so does an
   event that is not named here (nil). A link whose `shares` are `:files` also gets the councils
-  and the files that a turn changed.
+  and the files that a turn changed. One with `:full` gets the steps of a turn too: what its line
+  counts, what runs now, the plan and the thinking (`OnticWeb.ThreadLive.RemoteActivity`).
   """
   @spec opened_json(String.t(), map() | nil, [String.t()], Ontic.Instances.shares()) ::
           map() | nil
@@ -932,7 +950,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def opened_json("page", page, files, shares) do
     page
-    |> Map.take(@opened_page)
+    |> Map.take(if(shares == :full, do: ~w(thought plan) ++ @opened_page, else: @opened_page))
     |> opened_status()
     |> Map.merge(opened_entries(page, files, shares))
     |> Map.merge(%{
@@ -943,12 +961,12 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def opened_json("entries", data, files, shares), do: opened_entries(data, files, shares)
 
-  def opened_json("status", data, _files, _shares),
+  def opened_json("status", data, _files, shares),
     do:
       data
       |> Map.take(~w(status session_id late begins))
       |> opened_status()
-      |> Map.put("live", opened_live(data["live"]))
+      |> Map.put("live", opened_live(data["live"], shares))
 
   def opened_json("thread", json, _files, shares) do
     record = json["record"] && Map.take(json["record"], ~w(id title settled_at archived_at))
@@ -965,6 +983,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def opened_json("unsaid", data, _files, _shares), do: Map.take(data, ["message_id"])
   def opened_json("dropped", data, _files, _shares), do: Map.take(data, ["ids"])
+  def opened_json("plan", data, _files, :full), do: Map.take(data, ["plan"])
+  def opened_json("thought", data, _files, :full), do: Map.take(data, ["thought"])
   def opened_json(_other, _data, _files, _shares), do: nil
 
   defp opened_entries(data, files, shares) do
@@ -976,11 +996,14 @@ defmodule OnticWeb.ThreadLive.Remote do
         entry |> Map.take(fields) |> opened_entry(files, words)
       end
 
-    %{"entries" => entries, "live" => opened_live(data["live"])}
+    %{"entries" => entries, "live" => opened_live(data["live"], shares)}
   end
 
   defp opened_fields("run", shares), do: @opened_entry["run"] ++ @opened_run[shares]
-  defp opened_fields("council", :files), do: ~w(id type at council topic members)
+
+  defp opened_fields("council", shares) when shares != :messages,
+    do: ~w(id type at council topic members)
+
   defp opened_fields(type, _shares), do: @opened_entry[type]
 
   # What does not open there says so, or is only named while its message is not stored yet.
@@ -1019,6 +1042,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp opened_entry(%{"type" => "council"} = entry, _files, _words),
     do: entry |> RemoteCouncil.opened_json() |> Map.delete("panes")
 
+  # The whole line of a turn, as for a link that sees what its Activity lists.
+  defp opened_entry(%{"type" => "run", "tally" => _} = entry, _files, _words), do: entry
+
   # The line of a turn counts the files alone that go along with it.
   defp opened_entry(%{"type" => "run"} = entry, _files, _words) do
     tests = tests(entry["tests"])
@@ -1043,9 +1069,13 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp opened_status(data), do: data
 
   # The words of a call can name a file of another project.
-  defp opened_live(nil), do: nil
+  defp opened_live(nil, _shares), do: nil
+  defp opened_live(%{"waiting" => false} = live, :full), do: live
 
-  defp opened_live(live),
+  defp opened_live(live, :full),
+    do: %{live | "waiting" => false, "text" => Presence.word(:working)}
+
+  defp opened_live(live, _shares),
     do: %{
       "work" => [],
       "works" => live["works"],

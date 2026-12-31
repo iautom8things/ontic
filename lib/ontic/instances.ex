@@ -161,9 +161,10 @@ defmodule Ontic.Instances do
 
   @typedoc """
   What a link with one domain gets of a project of the other domain that the owner shared:
-  its threads and their messages, or the changed files and the council rooms of these too.
+  its threads and their messages, the changed files and the council rooms of these too, or with
+  `:full` also what an agent did step by step.
   """
-  @type shares :: :messages | :files
+  @type shares :: :messages | :files | :full
 
   @doc "Where the peer list lives: peers.json in the config directory."
   @spec peers_path() :: Path.t()
@@ -179,7 +180,7 @@ defmodule Ontic.Instances do
   `may_ask_here` and `may_start_here` (what that machine's agents may do here, each as
   `may_call_here` when missing), `spillover_here` (default false,
   `spillover_here?/1`), `whole_machine` (default true with both domains and false
-  with one, `whole_machine?/1`) and `shared_projects` (`messages` or `files`, read as `messages` when it is
+  with one, `whole_machine?/1`) and `shared_projects` (`messages`, `files` or `full`, read as `messages` when it is
   missing or anything else, `shared_projects/1`). A missing file is no
   peers. An entry with a bad field, a name that repeats, or this machine's
   name is refused with the reason, and the rest still load. A file other
@@ -321,6 +322,7 @@ defmodule Ontic.Instances do
 
   # A word this release does not know opens no more than the least.
   defp shares("files"), do: :files
+  defp shares("full"), do: :full
   defp shares(_least_or_unknown), do: :messages
 
   defp warn_mode(path) do
