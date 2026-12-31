@@ -1,0 +1,222 @@
+defmodule Ontic.Fleet.SnapshotRestTest do
+  # A machine with more to say than its snapshot holds (ontic.access.req.peer_snapshot_rest).
+  # Both ends run here: annex's peer process reads this machine's own agent endpoint.
+  use Ontic.DataCase, async: true
+
+  @moduletag :web_platform
+  @moduletag spec: "ontic.access.req.peer_snapshot_rest"
+
+  import Ontic.ToolsHelpers, only: [seed!: 0, session!: 1]
+
+  alias Ontic.{Attention, FleetStreamAdapter, FleetStub, Instances, Ledger}
+  alias Ontic.Fleet.{Peer, Remote, SnapshotRest, Store}
+  alias Ontic.Holds.Hold
+  alias Ontic.PrWatcher.Watch
+  alias OnticWeb.Peer.ReadController
+
+  setup do
+    FleetStub.use_stub!()
+    seeded = seed!()
+    File.mkdir_p!(Path.dirname(Instances.peers_path()))
+    link!(~w(work personal))
+    {:ok, session: session!(seeded.pm), project: seeded.triage}
+  end
+
+  defp link!(domains) do
+    entry = %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => domains}
+    File.write!(Instances.peers_path(), Jason.encode!([entry]))
+    File.chmod!(Instances.peers_path(), 0o600)
+  end
+
+  defp endpoint(conn), do: OnticWeb.AgentEndpoint.call(conn, OnticWeb.AgentEndpoint.init([]))
+
+  # `lost?` says of a path whether its answer is lost on the way.
+  defp connect!(lost? \\ fn _path -> false end) do
+    FleetStub.peer!("annex")
+    test = self()
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
+
+    Req.Test.stub(Ontic.Req, fn conn ->
+      conn = Plug.Conn.put_req_header(conn, "x-ontic-peer", "annex")
+      send(test, {:asked, conn.request_path})
+
+      cond do
+        lost?.(conn.request_path) ->
+          Req.Test.transport_error(conn, :timeout)
+
+        conn.request_path == "/peer/v1/events" ->
+          {owner, gen} = conn.private.req_private.ontic_fleet
+          endpoint(FleetStreamAdapter.wrap(conn, owner, gen))
+
+        true ->
+          endpoint(conn)
+      end
+    end)
+
+    start_supervised!({Peer, name: "annex", callers: [self()]})
+    assert_receive {:fleet_changed, "annex", :snapshot}, 10_000
+    Store.get("annex")
+  end
+
+  defp pages_asked(found \\ []) do
+    receive do
+      {:asked, "/peer/v1/snapshot/rest/" <> page} -> pages_asked([page | found])
+      {:asked, _other} -> pages_asked(found)
+    after
+      0 -> Enum.reverse(found)
+    end
+  end
+
+  defp ask!(session, project, bytes) do
+    n = System.unique_integer([:positive]) + 800_000
+
+    {:ok, {_change, hold}} =
+      Ledger.transact({:system, :test}, "An ask", fn _change ->
+        {:ok,
+         Repo.insert!(%Hold{
+           n: n,
+           ref: Hold.ref(n),
+           kind: :ask,
+           target: "May the import run?",
+           payload: %{"command" => String.duplicate("c", bytes)},
+           status: :pending,
+           agent_id: session.agent_id,
+           session_id: session.id,
+           project_id: project.id
+         })}
+      end)
+
+    hold
+  end
+
+  defp watch!(n) do
+    at = DateTime.add(~U[2026-12-30 12:00:00.000000Z], n, :minute)
+
+    Repo.insert!(%Watch{
+      repo_slug: "acme/" <> String.duplicate("shop", 20),
+      pr_number: n,
+      domain: :work,
+      target_kind: :thread,
+      target_ref: Ecto.UUID.generate(),
+      inserted_at: at,
+      updated_at: at,
+      expires_at: DateTime.add(DateTime.utc_now(), 7, :day)
+    })
+  end
+
+  defp waiting_there(peer) do
+    for row <- Remote.rows([peer]), row.kind == :ask, into: %{}, do: {row.data.remote_id, row}
+  end
+
+  test "the other machine shows every card with its buttons and every pull request", c do
+    holds = for _ <- 1..3, do: ask!(c.session, c.project, 120_000)
+    for n <- 1..30, do: watch!(n)
+
+    peer = connect!()
+    assert [_ | _] = peer.snapshot["rest"]
+    there = waiting_there(peer)
+
+    for %{ref: ref, payload: payload} <- holds do
+      row = there["ask-" <> ref]
+      assert %{data: %{blind?: false, digest: "" <> _, hold: %{payload: ^payload}}} = row
+      assert "allow_once" in Remote.offered(row)
+    end
+
+    assert Enum.sort(for w <- peer.snapshot["pr_watches"], do: w["pr_number"]) ==
+             Enum.to_list(1..30)
+
+    assert peer.snapshot["truncated"]["pr_watches"] == 0
+    assert Remote.truncated([peer]) == %{}
+  end
+
+  test "a link for work alone gets the pages of its own snapshot", c do
+    link!(["work"])
+    holds = for _ <- 1..3, do: ask!(c.session, c.project, 120_000)
+    peer = connect!()
+    assert [_ | _] = peer.snapshot["rest"]
+    there = waiting_there(peer)
+    for hold <- holds, do: assert("allow_once" in Remote.offered(there["ask-" <> hold.ref]))
+  end
+
+  test "a page that is here is not read again, and a new row brings one new page", c do
+    for _ <- 1..3, do: ask!(c.session, c.project, 120_000)
+    for n <- 1..30, do: watch!(n)
+    %{snapshot: %{"rest" => named}} = connect!()
+    assert Enum.sort(pages_asked()) == Enum.sort(named)
+
+    watch!(31)
+    Attention.broadcast()
+    assert_receive {:fleet_changed, "annex", :snapshot}, 10_000
+    peer = Store.get("annex")
+    assert length(peer.snapshot["pr_watches"]) == 31
+    assert [_only_one] = pages_asked()
+  end
+
+  test "a page that is lost leaves its rows counted, and the next read asks again", c do
+    for _ <- 1..3, do: ask!(c.session, c.project, 120_000)
+    for n <- 1..30, do: watch!(n)
+    lost = :atomics.new(1, [])
+    :atomics.put(lost, 1, 1)
+    peer = connect!(fn path -> path =~ "/rest/" and :atomics.get(lost, 1) == 1 end)
+    assert peer.status == :online
+    assert peer.snapshot["truncated"]["pr_watches"] == 30
+    blind = for {_ref, row} <- waiting_there(peer), row.data.blind?, do: row
+    assert blind != []
+
+    :atomics.put(lost, 1, 0)
+    Attention.broadcast()
+    assert_receive {:fleet_changed, "annex", :snapshot}, 10_000
+    peer = Store.get("annex")
+    assert peer.snapshot["truncated"]["pr_watches"] == 0
+    refute Enum.any?(waiting_there(peer), fn {_ref, row} -> row.data.blind? end)
+  end
+
+  test "a link for one domain gets no page of the other one", c do
+    for _ <- 1..3, do: ask!(c.session, c.project, 120_000)
+    %{snapshot: %{"rest" => [page | _]}} = connect!()
+
+    key = File.read!(Peer.key_path("annex"))
+
+    read = fn page ->
+      %{Phoenix.ConnTest.build_conn() | host: "127.0.0.1"}
+      |> Plug.Conn.put_req_header("x-ontic-peer", "annex")
+      |> Plug.Conn.put_req_header("authorization", "Bearer #{key}")
+      |> Phoenix.ConnTest.dispatch(
+        OnticWeb.AgentEndpoint,
+        :get,
+        "/peer/v1/snapshot/rest/" <> page,
+        %{"shared" => "1"}
+      )
+    end
+
+    assert read.(page).status == 200
+    assert read.("no-such-page").status == 404
+    link!(["personal"])
+    assert %{status: 404, resp_body: body} = read.(page)
+    refute body =~ "cccc"
+  end
+
+  test "rows come back in their order, however many pages they take" do
+    row = &%{"key" => "chat:#{&1}", "pad" => String.duplicate("p", 9_000)}
+    step = %{"id" => "f1", "steps" => [%{"title" => "s"}]}
+
+    snapshot = %{
+      "waiting" => [],
+      "agents" => for(n <- 1..100, do: row.(n)),
+      "workers" => [],
+      "flows" => [step],
+      "pr_watches" => [],
+      "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0}
+    }
+
+    {cut, left} = ReadController.split(snapshot, Peer.snapshot_max())
+    assert cut["truncated"]["agents"] > 60
+    pages = for {_name, json} <- SnapshotRest.pages(left), do: Jason.decode!(json)
+    assert length(pages) > 3
+    assert SnapshotRest.put(cut, pages) == snapshot
+
+    # An Ontic from after this one may name a list that is not known here.
+    assert SnapshotRest.put(cut, [%{"list" => "later", "rows" => [%{}]}]) == cut
+    assert SnapshotRest.named(cut) == []
+  end
+end

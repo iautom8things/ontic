@@ -49,7 +49,7 @@ defmodule Ontic.Fleet.Peer do
 
   require Logger
 
-  alias Ontic.Fleet.{Answer, FactSync, Line, Outbox, Remote, Store, Transport}
+  alias Ontic.Fleet.{Answer, FactSync, Line, Outbox, Remote, SnapshotRest, Store, Transport}
   alias Ontic.Projects.{Instance, LeadPin}
   alias Ontic.Repo
 
@@ -243,6 +243,8 @@ defmodule Ontic.Fleet.Peer do
       # The last snapshot as it came, with its tag. What the store has can carry the owner's
       # taps already.
       last: nil,
+      # What that snapshot left out, by the name of each page, so none is read twice.
+      rest: %{},
       again?: false,
       artifacts?: false,
       online?: false,
@@ -627,10 +629,49 @@ defmodule Ontic.Fleet.Peer do
   defp fetch(%{fetch: nil} = state) do
     req = request(state, :rpc)
     etag = with {etag, _snapshot} <- state.last, do: etag
-    %{state | fetch: Task.async(fn -> get_snapshot(req, etag) end), again?: false}
+    rest = state.rest
+    %{state | fetch: Task.async(fn -> get_whole(req, etag, rest) end), again?: false}
   end
 
   defp fetch(state), do: %{state | again?: true}
+
+  # The snapshot with what it left out. A page that does not come leaves its rows counted under
+  # `truncated`, and the next read asks for all again.
+  defp get_whole(req, etag, had) do
+    with {:ok, snapshot, etag} <- get_snapshot(req, etag) do
+      named = SnapshotRest.named(snapshot)
+      until = System.monotonic_time(:millisecond) + @snapshot_ms
+
+      rest =
+        Enum.reduce_while(named, %{}, fn name, rest ->
+          left = until - System.monotonic_time(:millisecond)
+
+          case had[name] || (left > 0 && get_rest(req, name, left)) do
+            %{} = page -> {:cont, Map.put(rest, name, page)}
+            _none -> {:halt, rest}
+          end
+        end)
+
+      whole = SnapshotRest.put(snapshot, for(name <- named, page = rest[name], do: page))
+      {:ok, whole, if(map_size(rest) == length(named), do: etag), rest}
+    end
+  end
+
+  defp get_rest(req, name, wait_ms) do
+    max = SnapshotRest.page_max()
+
+    with {:ok, %Req.Response{status: 200, body: body}} when byte_size(body) <= max <-
+           Req.get(req,
+             url: "/peer/v1/snapshot/rest/" <> URI.encode(name, &URI.char_unreserved?/1),
+             params: [shared: 1],
+             receive_timeout: wait_ms
+           ),
+         {:ok, %{} = page} <- Jason.decode(body) do
+      page
+    else
+      _gone_or_late -> nil
+    end
+  end
 
   @doc false
   # One snapshot read: the decoded map with its tag, that it is still the one with `etag`,
@@ -682,7 +723,8 @@ defmodule Ontic.Fleet.Peer do
 
   defp down(why), do: "Its Ontic could not be read: #{Ontic.Reason.connection(why)}."
 
-  defp fetched(state, {:ok, snapshot, etag}), do: fetched(state, snapshot, etag, false)
+  defp fetched(state, {:ok, snapshot, etag, rest}),
+    do: fetched(%{state | rest: rest}, snapshot, etag, false)
 
   defp fetched(%{last: {etag, snapshot}} = state, {:same, now}),
     do: fetched(state, Map.merge(snapshot, now), etag, true)

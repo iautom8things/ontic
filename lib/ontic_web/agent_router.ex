@@ -78,6 +78,7 @@ defmodule OnticWeb.AgentRouter do
     pipe_through :peer_operator
 
     get "/snapshot", ReadController, :snapshot
+    get "/snapshot/rest/:page", ReadController, :rest
     get "/events", ReadController, :events
     get "/projects/:slug", ReadController, :project
     get "/sessions/:id", SessionController, :show, log: false
