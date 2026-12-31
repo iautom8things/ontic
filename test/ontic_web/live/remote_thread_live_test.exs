@@ -2936,4 +2936,32 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert %{id: "entry-c", note: nil} in rows
     send(stub, :close_stream)
   end
+
+  # Opened by a link, it has no row in the sidebar to take a mark from.
+  @tag spec: ["ontic.web.threads.req.remote_thread", "ontic.web.threads.req.turn_provenance"]
+  test "a linked plain thread wears its program's mark, and each turn the one that answered", %{
+    conn: conn
+  } do
+    thread =
+      Map.merge(page()["thread"], %{"slug" => "tides", "name" => "Claude", "mark" => "harness"})
+
+    answer = %{"harness" => "codex", "name" => "Codex", "note" => "GPT-6.2 Sol"}
+    said = %{"id" => "a", "type" => "agent", "text" => "Low at noon", "head" => true}
+    said = Map.merge(said, %{"answer" => answer, "at" => "2026-12-09T09:00:05Z"})
+
+    FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
+      %{ontic_thread: {owner, ref}} = conn.private.req_private
+      page = page(%{"thread" => thread, "entries" => [said]})
+      send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+
+      receive do
+        :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/tides")
+    assert Ontic.RuntimeCase.eventually(fn -> has_element?(view, "#entry-a") end)
+    assert has_element?(view, "#entry-a svg[data-harness=codex]")
+    assert has_element?(view, "#thread-mark[data-mark=harness] svg[data-harness=claude]")
+  end
 end

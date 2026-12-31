@@ -524,6 +524,7 @@ defmodule OnticWeb.ThreadRailTest do
     agent = Enum.find(page["entries"], &(&1["type"] == "agent"))
     assert %{"harness" => "codex", "name" => "Codex", "note" => note} = agent["answer"]
     assert note == "GPT-6.3 Astra"
+    assert page["thread"]["mark"] == "harness"
 
     {:ok, view, _html} = live(conn, ~p"/chat/#{record.id}")
     assert eventually(fn -> has_element?(view, "#entries [data-entry=agent]") end, 5_000)
