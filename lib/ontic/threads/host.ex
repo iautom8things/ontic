@@ -51,7 +51,7 @@ defmodule Ontic.Threads.Host do
     with "" <> _ = host <- saved(agent),
          project = project || led(agent),
          false <- project != nil and picked_here?(project) do
-      at(host, Store.get(host), agent, project)
+      at(host, agent, project)
     else
       _none_or_picked -> {:here, nil}
     end
@@ -62,18 +62,30 @@ defmodule Ontic.Threads.Host do
     with "" <> _ = id <- Threads.lead_project_id(agent.id), do: Repo.get(Project, id)
   end
 
-  defp at(host, nil, _agent, _project),
-    do: {:here, "#{host} is not linked to this machine."}
+  @doc "Why `host` takes nothing of `domain` from this machine now, or nil."
+  @spec away(String.t(), atom()) :: String.t() | nil
+  def away(host, domain) do
+    case Store.get(host) do
+      nil ->
+        "#{host} is not linked to this machine."
 
-  defp at(host, %{enabled: false}, _agent, _project),
-    do: {:here, "The link to #{host} is switched off here."}
+      %{enabled: false} ->
+        "The link to #{host} is switched off here."
 
-  defp at(host, %{status: :online} = peer, agent, project) do
+      %{status: :online, allowed_domains: domains} ->
+        if domain not in domains, do: "This machine shares no #{domain} agents with #{host}."
+
+      _out_of_reach ->
+        Reach.away(host)
+    end
+  end
+
+  defp at(host, agent, project) do
     domain = domain(agent, project)
 
     cond do
-      domain not in peer.allowed_domains ->
-        {:here, "This machine shares no #{domain} agents with #{host}."}
+      why = away(host, domain) ->
+        {:here, why}
 
       project != nil ->
         case Remote.hosts(project) do
@@ -88,8 +100,6 @@ defmodule Ontic.Threads.Host do
         look(host, agent, domain)
     end
   end
-
-  defp at(host, _away, _agent, _project), do: {:here, Reach.away(host)}
 
   defp domain(_agent, %Project{domain: domain}), do: domain
 

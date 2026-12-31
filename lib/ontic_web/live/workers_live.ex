@@ -63,7 +63,7 @@ defmodule OnticWeb.WorkersLive do
   import OnticWeb.WorkerCards, only: [prepare_cards: 2, clock_targets: 1]
   alias Ontic.Fleet.Remote
   alias Ontic.Repos.Catalog
-  alias Ontic.Workers.{Machines, Tickets}
+  alias Ontic.Workers.{Host, Machines, Tickets}
 
   alias OnticWeb.{
     MachineLoad,
@@ -1035,6 +1035,8 @@ defmodule OnticWeb.WorkersLive do
       setup = %{
         setup
         | auto?: auto?,
+          host: nil,
+          host_off: nil,
           machine: if(auto?, do: setup.local, else: name),
           account: account(setup),
           found: nil,
@@ -1167,7 +1169,7 @@ defmodule OnticWeb.WorkersLive do
       nil ->
         {:noreply, put_flash(socket, :error, "Pick where it runs.")}
 
-      {harness, profile} = login when setup.auto? ->
+      {harness, profile} = login when setup.auto? or setup.host != nil ->
         caller = Workers.owner(socket.assigns.project)
         opts = [repo: repo, title: title, harness: harness, profile: profile]
         params = %{"mode" => "prompt", "prompt" => brief, "repo" => repo, "title" => title}
@@ -1176,8 +1178,9 @@ defmodule OnticWeb.WorkersLive do
           facts: %{domain: brief_domain(caller, repo)},
           body: &on_machine(setup, &1, login, params),
           here: fn -> Workers.start_brief(caller, brief, opts) end,
-          asked: {brief, repo, title, login},
-          sent: setup.sent
+          asked: {brief, repo, title, login, setup.host},
+          sent: setup.sent,
+          host: setup.host
         }
 
         {:noreply,
@@ -1293,14 +1296,21 @@ defmodule OnticWeb.WorkersLive do
 
           # Its worker elsewhere is on purpose, so another one is not spread too.
           start =
-            if setup.auto? and not anyway? do
+            if setup.host != nil or (setup.auto? and not anyway?) do
               fn ->
+                facts = Machines.ticket(caller, ref, board && board.path)
+
                 Auto.start(%{
-                  facts: Machines.ticket(caller, ref, board && board.path),
-                  body: &ticket_on_machine(setup, &1, {harness, profile}, ref, board),
+                  # The owner asked for another one there, so one here does not keep it.
+                  facts: if(anyway?, do: Map.take(facts, [:domain]), else: facts),
+                  body: fn name ->
+                    body = ticket_on_machine(setup, name, {harness, profile}, ref, board)
+                    if body && anyway?, do: Map.put(body, "anyway", true), else: body
+                  end,
                   here: start,
-                  asked: {ref, board, harness, profile},
-                  sent: setup.sent
+                  asked: {ref, board, harness, profile, setup.host},
+                  sent: setup.sent,
+                  host: setup.host
                 })
               end
             else
@@ -1375,6 +1385,7 @@ defmodule OnticWeb.WorkersLive do
   def handle_async({:start, key}, {:ok, {:ok, answer}}, socket) do
     ref = if match?({:brief, _}, key), do: answer.ticket, else: start_ref(key)
     on = if answer[:on], do: " on #{answer.on}", else: ""
+    stayed = if answer[:stayed], do: " #{answer.stayed}", else: ""
 
     socket =
       case answer do
@@ -1382,14 +1393,14 @@ defmodule OnticWeb.WorkersLive do
           put_flash(
             socket,
             :info,
-            "Queued #{ref}#{on}, #{WorkerCards.ordinal(n)} in line. #{answer.message}"
+            "Queued #{ref}#{on}, #{WorkerCards.ordinal(n)} in line. #{answer.message}#{stayed}"
           )
 
         %{session_id: _id} ->
-          put_flash(socket, :info, "Started a worker on #{ref}#{on}.")
+          put_flash(socket, :info, "Started a worker on #{ref}#{on}.#{stayed}")
 
         %{message: message} ->
-          put_flash(socket, :info, message)
+          put_flash(socket, :info, "#{message}#{stayed}")
       end
 
     {:noreply,
@@ -1452,8 +1463,16 @@ defmodule OnticWeb.WorkersLive do
 
   def handle_async(:ticket_lookup, {:ok, {ref, machine, result, suggest}}, socket) do
     case socket.assigns.setup do
+      # Only the Host for workers has the ticket, so the start names it.
+      %{ref: ^ref, machine: ^machine, host: ^suggest} = setup when suggest != nil ->
+        setup = %{setup | host: nil, machine: suggest, account: account(setup)}
+        {:noreply, socket |> assign(:setup, setup) |> lookup_ticket()}
+
       %{ref: ^ref, machine: ^machine} = setup ->
-        duplicate = if verified_preview?(result), do: duplicate(ref, machine, setup.local, result)
+        duplicate =
+          if verified_preview?(result),
+            do: duplicate(ref, setup.host || machine, setup.local, result)
+
         setup = %{setup | found: result, suggest: suggest, duplicate: duplicate}
         {:noreply, assign(socket, :setup, setup_picker(setup, socket.assigns.project))}
 
@@ -1730,6 +1749,8 @@ defmodule OnticWeb.WorkersLive do
       end
 
     repos = Catalog.list()
+    host = if machine == socket.assigns.local, do: Host.saved()
+    host_up? = host in up_machines(socket)
 
     setup = %{
       draft_key: draft_key(socket),
@@ -1750,6 +1771,9 @@ defmodule OnticWeb.WorkersLive do
       brief: "",
       local: socket.assigns.local,
       machine: machine,
+      # The Host saved for workers, until the owner picks a machine.
+      host: if(host_up?, do: host),
+      host_off: if(not host_up?, do: host),
       auto?: false,
       sent: nil,
       suggest: nil,
@@ -2274,6 +2298,8 @@ defmodule OnticWeb.WorkersLive do
             repos={@setup.repos}
             machine={@setup.machine}
             auto={@setup.auto?}
+            host={@setup.host}
+            host_off={@setup.host_off}
             machines={if(@peers != [], do: @machines, else: [])}
             suggest={@setup.suggest}
             duplicate={@setup.duplicate}

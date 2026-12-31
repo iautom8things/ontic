@@ -354,6 +354,12 @@ defmodule Ontic.Fleet.Remote do
   def start_places?(%{snapshot: %{}}), do: false
   def start_places?(_peer), do: nil
 
+  @doc "Whether the peer takes a worker as its Host (ontic.workers.host). Nil as in `start_ids?/1`."
+  @spec start_host?(map() | nil) :: boolean() | nil
+  def start_host?(%{snapshot: %{"capabilities" => %{"start_host" => true}}}), do: true
+  def start_host?(%{snapshot: %{}}), do: false
+  def start_host?(_peer), do: nil
+
   @doc """
   Whether the peer can begin a worker at a named branch (`from`). An older release drops the
   name and starts on the default branch. Nil while this machine has not heard from it.

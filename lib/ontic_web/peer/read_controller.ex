@@ -414,6 +414,7 @@ defmodule OnticWeb.Peer.ReadController do
         "start_ids" => true,
         "swarms" => true,
         "start_places" => true,
+        "start_host" => true,
         "tickets" => true,
         "ticket_changes" => true,
         "ticket_dependencies" => true,

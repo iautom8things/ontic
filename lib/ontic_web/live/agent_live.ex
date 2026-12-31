@@ -1977,7 +1977,7 @@ defmodule OnticWeb.AgentLive do
                   hosts={@hosts}
                 />
                 <.live_component
-                  :if={@agent.kind == :chat}
+                  :if={@agent.kind == :chat or Ontic.Workers.Host.template?(@agent)}
                   module={OnticWeb.HostSays}
                   id="agent-host-says"
                   agent={@agent}

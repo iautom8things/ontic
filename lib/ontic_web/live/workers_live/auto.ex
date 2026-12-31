@@ -9,11 +9,15 @@ defmodule OnticWeb.WorkersLive.Auto do
   One that does not answer ends it, since the worker may run there. The page keeps
   that machine and the start's id (`t:sent/0`), so the same start goes there again
   and runs once.
+
+  With `host` in the plan the owner left the Host saved for workers picked
+  (ontic.workers.host). Then only that machine is asked, with `place` host, and what it
+  does not take starts here with the reason in `stayed`.
   """
 
   alias Ontic.Fleet.{Remote, Scheduler}
   alias Ontic.Fleet.Scheduler.Picks
-  alias Ontic.Workers.Machines
+  alias Ontic.Workers.{Host, Machines}
   alias OnticWeb.WorkerCards
 
   @typedoc """
@@ -27,21 +31,22 @@ defmodule OnticWeb.WorkersLive.Auto do
   `facts` is what `Scheduler.stays/1` reads and the `:domain` of the work, `body`
   makes the request for a linked machine or nil when it cannot run there, `here`
   starts on this one, `asked` tells two starts apart and `sent` is the last one
-  with no answer.
+  with no answer. `host` is the Host for workers, or nil for Auto.
   """
   @type plan :: %{
           facts: map(),
           body: (String.t() -> map() | nil),
           here: (-> {:ok, map()} | {:error, String.t()}),
           asked: term(),
-          sent: sent() | nil
+          sent: sent() | nil,
+          host: String.t() | nil
         }
 
   @doc "Answers as a start on this machine does, or with the start that got no answer."
   @spec start(plan()) :: {:ok, map()} | {:error, String.t()} | {:unanswered, sent(), String.t()}
   def start(%{sent: %{asked: asked, machine: machine, body: body}, asked: asked} = plan) do
     case send_to(machine, body, asked) do
-      :next -> choose(plan)
+      {:next, _why} -> choose(plan)
       # A refusal now says nothing about the first try, which may run.
       {:refused, why} -> {:unanswered, plan.sent, why}
       answer -> answer
@@ -49,6 +54,15 @@ defmodule OnticWeb.WorkersLive.Auto do
   end
 
   def start(plan), do: choose(plan)
+
+  defp choose(%{host: "" <> _ = host, facts: facts} = plan) do
+    why = Scheduler.stays(facts) || Host.away(host, facts[:domain], :page)
+    asked = if why, do: {:next, why}, else: ask(host, Ecto.UUID.generate(), plan, "host")
+
+    with {:next, why} <- asked,
+         {:ok, started} <- plan.here.(),
+         do: {:ok, Map.put(started, :stayed, Host.stayed(host, why))}
+  end
 
   defp choose(%{facts: facts} = plan) do
     id = Ecto.UUID.generate()
@@ -62,8 +76,8 @@ defmodule OnticWeb.WorkersLive.Auto do
     |> Enum.reduce_while(nil, fn {name, _why}, _none ->
       Picks.asks(id, name)
 
-      case if(name == here.name, do: plan.here.(), else: ask(name, id, plan)) do
-        :next -> {:cont, nil}
+      case if(name == here.name, do: plan.here.(), else: ask(name, id, plan, "spread")) do
+        {:next, _why} -> {:cont, nil}
         answer -> {:halt, answer}
       end
     end)
@@ -75,21 +89,21 @@ defmodule OnticWeb.WorkersLive.Auto do
   end
 
   # :next says that nothing runs there for this start.
-  defp ask(name, id, plan) do
+  defp ask(name, id, plan, place) do
     with %{} = body <- plan.body.(name),
-         body = Map.merge(body, %{"place" => "spread", "start_id" => id}),
-         {:refused, _why} <- send_to(name, body, plan.asked) do
-      :next
+         body = Map.merge(body, %{"place" => place, "start_id" => id}),
+         {:refused, why} <- send_to(name, body, plan.asked) do
+      {:next, why}
     else
-      nil -> :next
+      nil -> {:next, "#{name} does not have this work's repo and login."}
       answer -> answer
     end
   end
 
   defp send_to(name, body, asked) do
     case Remote.operate_worker(name, :start, body) do
-      {:ok, %{"admission" => no}} when no in ["busy", "ineligible"] ->
-        :next
+      {:ok, %{"admission" => no} = answer} when no in ["busy", "ineligible"] ->
+        {:next, answer["message"] || "#{name} gave no reason."}
 
       {:ok, answer} ->
         {:ok, started(answer, name)}

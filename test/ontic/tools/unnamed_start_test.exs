@@ -198,6 +198,89 @@ defmodule Ontic.Tools.UnnamedStartTest do
     assert_received {:asked, "annex", %{"effort" => "high", "place" => "auto"}}
   end
 
+  describe "the Host saved for workers" do
+    @describetag spec: "ontic.workers.host"
+
+    setup do
+      worker = Ontic.Agents.get("worker")
+      {:ok, _} = Ontic.Agents.update(:owner, worker, %{default_instance: "annex"}, worker.version)
+      :ok
+    end
+
+    @host %{"start_host" => true}
+    @ticket %{"ticket_ref" => "bw-9k1"}
+
+    test "is asked first while this machine has room, and a named machine wins", %{ctx: ctx} do
+      link!([annex: 1, barn: 400], @host)
+      serve(%{"annex" => accepted(), "barn" => accepted()})
+
+      assert {:ok, %{"handle" => "annex/work-7"} = answer} =
+               Tool.call("workers.start", @ticket, ctx)
+
+      assert answer["message"] == "Started on annex, the Host saved for workers."
+      assert_received {:asked, "annex", %{"place" => "host", "start_id" => _id}}
+
+      assert {:ok, %{ticket: "bw-7q2"} = here} =
+               Tool.call(
+                 "workers.start",
+                 %{"ticket_ref" => "bw-7q2", "instance" => "homebox"},
+                 ctx
+               )
+
+      refute to_string(here[:message]) =~ "annex"
+      refute_received {:asked, _name, _body}
+    end
+
+    test "leaves what it does not take to this machine, which says why", %{ctx: ctx} do
+      link!([annex: 400], @host)
+      serve(%{"annex" => %{"admission" => "ineligible", "message" => "It has no such repo."}})
+      assert {:ok, %{ticket: "bw-9k1"} = here} = Tool.call("workers.start", @ticket, ctx)
+      assert here.message =~ "annex was asked first and did not take it: It has no such repo."
+      assert_received {:asked, "annex", _body}
+      refute_received {:asked, _name, _body}
+      assert Repo.all(RemoteNotify) == []
+
+      # Its branch is here now.
+      serve(%{"annex" => accepted()})
+      assert {:ok, here} = Tool.call("workers.start", @ticket, ctx)
+      assert here.message =~ "did not start there. Its branch is on this machine."
+      refute_received {:asked, _name, _body}
+    end
+
+    test "is not asked when it cannot be, and the work starts here", %{ctx: ctx} do
+      serve(%{"annex" => accepted()})
+      said = "annex is the Host saved for workers, but this one did not start there. "
+
+      start = fn ref ->
+        {:ok, here} = Tool.call("workers.start", %{"ticket_ref" => ref}, ctx)
+        assert here.ticket == ref
+        here.message
+      end
+
+      assert start.("bw-9k1") =~ said <> "annex is not linked to this machine."
+      link!(annex: 400)
+      assert start.("bw-7q2") =~ said <> "annex runs an older Ontic. Update it there."
+      link!([annex: 400], @host)
+      Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
+      assert start.("bw-5t1") =~ said <> "annex is out of reach."
+      refute_received {:asked, _name, _body}
+    end
+
+    test "that does not answer gets the same start again, and nobody else does", %{ctx: ctx} do
+      link!([annex: 400, barn: 400], @host)
+      serve(%{"annex" => :none, "barn" => accepted()})
+      assert {:error, why} = Tool.call("workers.start", @ticket, ctx)
+      assert why =~ "annex did not answer, so the work may have started there."
+      assert_received {:asked, "annex", %{"start_id" => id}}
+
+      serve(%{"annex" => %{accepted() | "admission" => "existing"}})
+
+      assert {:ok, %{"handle" => "annex/work-7"}} = Tool.call("workers.start", @ticket, ctx)
+      assert_received {:asked, "annex", %{"start_id" => ^id, "place" => "host"}}
+      refute_received {:asked, "barn", _body}
+    end
+  end
+
   test "what may not leave, and a machine that cannot answer a place, ask nobody", %{ctx: ctx} do
     link!(annex: 400)
     full!()

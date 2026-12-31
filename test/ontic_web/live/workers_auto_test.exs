@@ -175,6 +175,71 @@ defmodule OnticWeb.WorkersAutoTest do
     assert has_element?(view, "#toast-info", "Started a worker on adhoc-limits-1a2b on annex.")
   end
 
+  describe "the Host saved for workers" do
+    @describetag spec: "ontic.workers.host"
+
+    setup do
+      worker = Ontic.Agents.get("worker")
+      {:ok, _} = Ontic.Agents.update(:owner, worker, %{default_instance: "annex"}, worker.version)
+      :ok
+    end
+
+    defp sheet!(conn) do
+      {:ok, view, _html} = live(conn, "/workers")
+      render_async(view)
+      view |> element("#start-worker") |> render_click()
+      view
+    end
+
+    defp ticket!(view) do
+      view |> form("#worker-setup-form", %{"ticket_ref" => "bw-ev4"}) |> render_change()
+      render_async(view)
+      view
+    end
+
+    test "is picked at first and takes the start", %{conn: conn, key: key} do
+      annex!(key, accepted(), %{"start_host" => true})
+      view = sheet!(conn)
+      assert has_element?(view, "#worker-setup-machine-annex[aria-checked=true]")
+      assert has_element?(view, "#worker-setup-machine-note", "annex is the Host saved for")
+      view |> ticket!() |> submit()
+      assert_received {:asked, %{"place" => "host", "start_id" => _id}}
+      assert has_element?(view, "#toast-info", "Started a worker on bw-ev4 on annex.")
+      assert Workers.get("bw-ev4") == nil
+    end
+
+    test "leaves what it does not take to this machine, and the toast says why", c do
+      annex!(c.key, %{"admission" => "ineligible", "message" => "It has no such repo."}, %{
+        "start_host" => true
+      })
+
+      view = c.conn |> sheet!() |> ticket!()
+      submit(view)
+      assert_received {:asked, _body}
+      assert Workers.get("bw-ev4").status == :queued
+      assert has_element?(view, "#toast-info", "did not start there. It has no such repo.")
+    end
+
+    test "gives way to this machine when the owner picks it", c do
+      annex!(c.key, accepted(), %{"start_host" => true})
+      view = sheet!(c.conn)
+      here = Ontic.Instances.name()
+      view |> element("#worker-setup-machine-#{here}") |> render_click()
+      view |> ticket!() |> submit()
+      refute_received {:asked, _body}
+      assert Workers.get("bw-ev4").status == :queued
+    end
+
+    test "out of reach is not picked, and the sheet says so", c do
+      annex!(c.key, accepted(), %{"start_host" => true})
+      Ontic.Fleet.Store.update("annex", &%{&1 | status: :offline})
+      view = sheet!(c.conn)
+      refute has_element?(view, "#worker-setup-machine-annex[aria-checked=true]")
+      assert has_element?(view, "#worker-setup-machine-note", "annex is the Host saved for")
+      assert has_element?(view, "#worker-setup-machine-note", "It is out of reach")
+    end
+  end
+
   test "with no answer the same start goes there again under its id", %{conn: conn, key: key} do
     answers = annex!(key, :none)
     view = auto!(conn)

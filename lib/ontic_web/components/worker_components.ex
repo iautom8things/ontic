@@ -895,6 +895,8 @@ defmodule OnticWeb.WorkerComponents do
   attr :machine, :string, default: nil
   attr :machines, :list, default: [], doc: "%{value, label, disabled, reason} per machine"
   attr :auto, :boolean, default: false, doc: "no machine is named, so Ontic picks one"
+  attr :host, :string, default: nil, doc: "the Host for workers, while it is the one picked"
+  attr :host_off, :string, default: nil, doc: "the Host for workers when it is out of reach"
   attr :suggest, :string, default: nil, doc: "another machine whose boards hold the ticket"
   attr :duplicate, :map, default: nil, doc: "%{instance} that already runs a worker on it"
   attr :ticket_ref, :string, default: ""
@@ -939,17 +941,14 @@ defmodule OnticWeb.WorkerComponents do
           <.segmented
             id="worker-setup-machine"
             label="Machine"
-            value={if @auto, do: OnticWeb.MachineLoad.auto(), else: @machine}
+            value={if @auto, do: OnticWeb.MachineLoad.auto(), else: @host || @machine}
             name="machine"
             on_pick="setup_machine"
             wrap
             options={@machines}
           />
           <p id="worker-setup-machine-note" class="mt-1.5 text-meta text-pretty text-graphite">
-            {if @auto,
-              do:
-                "Ontic starts it on the least busy machine that takes work by itself, and here when none does.",
-              else: "The figure is a machine's load against its cores."}
+            {machine_note(assigns)}
           </p>
         </div>
 
@@ -1137,13 +1136,25 @@ defmodule OnticWeb.WorkerComponents do
         >
           <.icon name="hero-play-mini" class="size-4" />
           {if @mode == :ticket and @duplicate,
-            do: "Start another on #{@machine}",
+            do: "Start another on #{@host || @machine}",
             else: "Start worker"}
         </.button>
       </footer>
     </section>
     """
   end
+
+  defp machine_note(%{auto: true}),
+    do:
+      "Ontic starts it on the least busy machine that takes work by itself, and here when none does."
+
+  defp machine_note(%{host: "" <> _ = host}),
+    do: "#{host} is the Host saved for workers. What it cannot take starts here."
+
+  defp machine_note(%{host_off: "" <> _ = host}),
+    do: "#{host} is the Host saved for workers. It is out of reach, so this one starts here."
+
+  defp machine_note(_named), do: "The figure is a machine's load against its cores."
 
   # Where a found ticket lives: its project here, or a peer's project slug.
   defp found_where(%{project: %{name: name}}), do: " on #{name}."

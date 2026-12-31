@@ -3,7 +3,8 @@ defmodule Ontic.Workers.Admission do
   Whether this machine takes a start that a linked one sends without the owner
   having named this machine (ontic.workers.admission,
   ontic.decision.where_work_starts). `place` says how it came: "auto" moved by
-  itself and "spread" was sent out on purpose. A start with no `place` was asked
+  itself, "spread" was sent out on purpose and "host" came because the owner saved this
+  machine as the Host for workers there (ontic.workers.host). A start with no `place` was asked
   for by this machine's name and queues here as ever.
 
   It answers one of four words before it prepares anything: accepted, existing,
@@ -18,9 +19,9 @@ defmodule Ontic.Workers.Admission do
   alias Ontic.{HostCatalog, Instances, Ops, Repo}
   alias Ontic.Workers.Worker
 
-  @places ~w(auto spread)
+  @places ~w(auto spread host)
   # The ways that also need the owner's switch for work that comes by itself. Take
-  # "spread" out and one sent out on purpose needs only `may_start_here`.
+  # "spread" out and one sent out on purpose needs only `may_start_here`, as "host" does.
   @by_itself ~w(auto spread)
   @setups 2
   @poll_ms 250
