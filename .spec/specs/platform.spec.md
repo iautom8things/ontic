@@ -1154,7 +1154,8 @@ decisions:
     fails. On a Mac, "No route to host" and an unknown name that ends in .local
     read the same whether the machine is off or macOS keeps Ontic off the local
     network, so the words name both and say where to allow it: System Settings,
-    Privacy & Security, Local Network. The Operator gets the line as ssh wrote it.
+    Privacy & Security, Local Network. A line it does not know reads as that the machine does not
+    answer, and one about a key stays. The Operator gets the line as ssh wrote it.
   priority: must
   stability: evolving
 - id: ontic.platform.open_line

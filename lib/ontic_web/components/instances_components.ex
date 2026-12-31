@@ -664,12 +664,14 @@ defmodule OnticWeb.InstancesComponents do
   defp lamp_kind(_peer), do: "quiet"
 
   attr :peer, :map, required: true
+  attr :listed, :integer, default: nil, doc: "how many agents the list above it counts"
   attr :id, :string, required: true
 
   # What an online peer is doing now, from its snapshot; otherwise when
   # Ontic last reached it.
   defp peer_activity(%{peer: %{status: :online, snapshot: %{} = snapshot}} = assigns) do
-    assigns = assign(assigns, activity(snapshot))
+    now = activity(snapshot)
+    assigns = assign(assigns, %{now | working: assigns.listed || now.working})
 
     ~H"""
     <span
@@ -956,12 +958,11 @@ defmodule OnticWeb.InstancesComponents do
             dom_id={OnticWeb.MachineStrip.dom_id("peer-sheet", :meters, @peer.name)}
             machine={@peer.name}
             away?={@peer[:status] != :online}
-          />
-          <.peer_activity
-            :if={@peer[:status] == :online}
-            peer={@peer}
-            id="peer-sheet-activity"
-          />
+          >
+            <:under :let={listed} :if={@peer[:status] == :online}>
+              <.peer_activity peer={@peer} listed={listed} id="peer-sheet-activity" />
+            </:under>
+          </.live_component>
           <div
             :if={@peer[:status] == :online}
             class="flex flex-wrap items-center justify-between gap-2"

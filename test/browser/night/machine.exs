@@ -39,8 +39,9 @@ defmodule Ontic.Night.Link do
         :gen_tcp.close(socket)
         {:ok, %{gen: gen, port: peer.remote_port}}
 
-      {:error, why} ->
-        {:error, :offline, inspect(why)}
+      # As ssh says it of a machine that is off.
+      {:error, _why} ->
+        {:error, :offline, "ssh: connect to host #{peer.name} port 22: Operation timed out"}
     end
   end
 
