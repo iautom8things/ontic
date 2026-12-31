@@ -11,7 +11,7 @@ defmodule Ontic.Events.Deliveries do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Events, Repo}
-  alias Ontic.Events.{Delivery, Match, Message, Record, Subscription}
+  alias Ontic.Events.{Along, Delivery, Match, Message, Record, Subscription}
   alias Ontic.Jobs.EventWake
   alias Ontic.Sessions.Turn
   alias Ontic.Watches.Deliver
@@ -110,11 +110,29 @@ defmodule Ontic.Events.Deliveries do
     subscription = Subscription |> Repo.get!(subscription_id) |> Repo.preload(:source)
 
     cond do
-      subscription.status != :active -> {:error, {:over, to_string(subscription.status)}}
-      Events.muted?(subscription) -> {:error, {:over, "muted"}}
-      reason = Events.unfit(subscription) -> {:error, {:over, to_string(reason)}}
-      true -> :ok
+      match?(%{status: :ended, end_reason: "moved_away"}, subscription) ->
+        goes_along(subscription)
+
+      subscription.status != :active ->
+        {:error, {:over, to_string(subscription.status)}}
+
+      Events.muted?(subscription) ->
+        {:error, {:over, "muted"}}
+
+      true ->
+        fits(subscription, Events.unfit(subscription))
     end
+  end
+
+  defp fits(_subscription, nil), do: :ok
+  defp fits(subscription, :moved_away), do: goes_along(subscription)
+  defp fits(_subscription, reason), do: {:error, {:over, to_string(reason)}}
+
+  # What it heard before its thread moved is told there (`Ontic.Threads.Onward`).
+  defp goes_along(subscription) do
+    if Along.may?(subscription),
+      do: :ok,
+      else: {:error, {:over, "the link is not for both domains"}}
   end
 
   # Nothing joins it after this. The lock waits for a page that is being saved.

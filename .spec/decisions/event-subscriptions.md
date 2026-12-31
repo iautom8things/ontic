@@ -44,6 +44,8 @@ An agent can wait for a time, a pull request or another agent. It cannot wait fo
 
 **Slack is read channel by channel.** It has no list of all news. A subscription names its channels, and a message says when its last reply came, so no thread needs a cursor of its own. Direct messages are heard only by a watch the owner made. It names one, or follows all while the owner has that switch on. The 10 that spoke last are read each minute and the others in turns, since asking 200 conversations each minute would run into Slack's limit.
 
+**A subscription moves with its thread.** It is made anew on the other machine and takes its id for the link along. The machine with the login sees that the new one goes on from the old one, so no minute is silent. Both hear for a few seconds, because an event told twice is better than one missed.
+
 **An agent does not hear its own posts.** Agents write to Slack with the owner's login, so their posts would wake them in a circle. Slack's apps mark what a person types there, and a post through mcpd has no such mark. So what the owner types wakes an agent. When the mark is missing nobody wakes, because a circle is worse than one message not heard.
 
 **The place's machine asks, the one with the login answers.** So one side alone decides what wakes, and a link that only one side can open is enough. The other machine learns an id, kinds and places. It never learns who listens or which words they look for.

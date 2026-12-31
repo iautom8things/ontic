@@ -411,17 +411,50 @@ defmodule Ontic.Events.Linked do
       )
     end
 
-    for wish <- new, wish = Map.drop(wish, [:owner?, :crossing?]) do
-      Repo.insert!(
-        struct!(Wish, Map.merge(wish, %{source_id: source.id, machine: name, asked_at: now})),
-        on_conflict: :nothing
-      )
+    heard = heard(source.id, Enum.map(new, & &1.wish))
+
+    for wish <- new do
+      status = if wish.wish in heard, do: :active, else: :starting
+      take!(source.id, name, wish |> Map.drop([:owner?, :crossing?]) |> Map.put(:status, status))
     end
 
     if new != [], do: EventPoll.now(source.id)
     if gone > 0, do: Events.unwanted(source.id)
     if new != [] or gone > 0, do: Events.changed(source.id)
   end
+
+  # A subscription keeps its wish when its thread moves to another machine. While the old one is
+  # still heard here, the new one goes on from it and needs no silent start.
+  defp heard(_source_id, []), do: []
+
+  defp heard(source_id, ids) do
+    here =
+      from s in Subscription,
+        where: s.source_id == ^source_id and s.wish_id in ^ids and s.status == :active,
+        select: s.wish_id
+
+    there =
+      from w in Wish,
+        where: w.source_id == ^source_id and w.wish in ^ids and w.status == :active,
+        select: w.wish
+
+    Repo.all(here) ++ Repo.all(there)
+  end
+
+  @doc """
+  Keeps a wish of the machine `name` for source `id`, unless it is known: its `wish`, `filter`,
+  `text` and `status`.
+  """
+  @spec take!(String.t(), String.t(), map()) :: :ok
+  def take!(id, name, wish) do
+    row = Map.merge(wish, %{source_id: id, machine: name, asked_at: DateTime.utc_now()})
+    Repo.insert!(struct!(Wish, row), on_conflict: :nothing)
+    :ok
+  end
+
+  @doc "The part of `filter` that the machine with the login may know."
+  @spec spoken(Filter.t()) :: Filter.t()
+  def spoken(filter), do: Map.take(filter, @spoken)
 
   # An event whose wishes are all gone reaches nobody, so it goes too.
   defp answer(source, name, refused) do

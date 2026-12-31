@@ -16,10 +16,11 @@ defmodule Ontic.Events.LinkedTest do
   import Phoenix.ConnTest, only: [get: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Events, FleetStreamAdapter, FleetStub, Instances, Watches}
+  alias Ontic.{Events, FleetStreamAdapter, FleetStub, Instances, Threads, Watches}
   alias Ontic.Events.{Linked, Match, Outgoing, Source, Wish}
   alias Ontic.Fleet.{Line, Peer}
   alias Ontic.Jobs.EventPoll
+  alias Ontic.Threads.Away
 
   @wish %{"provider" => "harbor", "machine" => "annex"}
 
@@ -258,6 +259,54 @@ defmodule Ontic.Events.LinkedTest do
     :ok = Events.tell_outside_text(there().id, false)
     Events.read(there().id)
     assert [%{text: false}] = Repo.all(Wish)
+  end
+
+  @tag spec: "ontic.events.along"
+  test "a wish that goes on from one heard there needs no silent start", ctx do
+    connect!()
+    subscription = active!(ctx.session)
+    # The machine that the thread left asks under its own name.
+    Repo.update_all(Wish, set: [machine: "studio"])
+
+    assert {:ok, %{"ready" => [ready]}} = Linked.tell("annex", :work, question(subscription))
+    assert ready == subscription.wish_id
+
+    unknown = question(%{subscription | wish_id: Ecto.UUID.generate()})
+    assert {:ok, %{"ready" => []}} = Linked.tell("annex", :work, unknown)
+  end
+
+  @tag spec: "ontic.events.along"
+  test "one whose thread moved away asks once more before it ends", ctx do
+    connect!()
+    {:ok, project} = Ontic.Projects.create(:owner, %{name: "Release", domain: :work})
+    {:ok, thread} = Threads.create(project, %{title: "Release"}, by: :owner)
+    subscription = active!(session!(ctx.pm, %{thread_id: thread.id}))
+
+    says([event("last")])
+    :ok = Events.read(here().id)
+    assert keys(waiting()) == ["last"]
+
+    move = Ontic.Jobs.ThreadAway.id()
+    {:ok, thread} = Away.leave(thread, %{move: move, instance: "studio", project: nil})
+    {:ok, _pack} = Away.pack(thread, move)
+    {:ok, _gone} = Away.gone(Threads.get(thread.id), move, move)
+    assert %{status: :active} = Repo.reload!(subscription)
+
+    Repo.delete_all(Oban.Job)
+    assert :ok = perform_job(EventPoll, %{source_id: there().id})
+    assert heard(subscription) == ["last"]
+    assert %{status: :ended, end_reason: "moved_away"} = Repo.reload!(subscription)
+    assert [%{status: :waiting}] = Repo.all(Ontic.Events.Delivery)
+
+    # The new one goes on from this wish, so the other machine is told a minute later.
+    source_id = there().id
+
+    assert [%{state: "scheduled"}] =
+             all_enqueued(worker: EventPoll, args: %{source_id: source_id})
+
+    assert [_still_there] = Repo.all(Wish)
+    assert :ok = perform_job(EventPoll, %{source_id: source_id})
+    assert Repo.all(Wish) == []
   end
 
   @tag spec: "ontic.events.slack_direct"
