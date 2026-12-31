@@ -1118,8 +1118,14 @@ const checks = [
     const lines = page.locator("#entries [data-system-body]")
     for (const words of [
       "Fresh session. Carried",
-      "Claude Opus answered.",
     ]) await lines.filter({hasText: words}).first().waitFor({timeout: 10000})
+    // One that answered wears its mark and counts as a message.
+    await page.locator("#entries [data-helper=answered]", {hasText: "Claude Opus answered."}).waitFor({timeout: 10000})
+    await page.locator("[data-entry=compact-divider] a").click()
+    await page.locator("#compact-summary strong", {hasText: "three price lists"}).waitFor({timeout: 10000})
+    await page.screenshot({path: path.join(proof, "linked-summary.png")})
+    await page.locator("#compact-close").click()
+    await page.locator("#compact-drawer").waitFor({state: "detached"})
     const swarm = page.locator("#entries [data-entry=swarm]", {hasText: "Swarm on one price list for all shops"})
     await swarm.waitFor({timeout: 10000})
     must(await swarm.locator("li").count() === 2, "The card of the swarm does not list its two members")

@@ -435,6 +435,7 @@ defmodule OnticWeb.ThreadLive do
      |> Remote.find_item(params["item"])
      |> Remote.activity(params)
      |> Remote.council(params)
+     |> Remote.compaction(params["compact"])
      |> Remote.diagnose(params["diagnose"])
      |> Remote.edit(params)
      |> Remote.diff(params["diff"])
@@ -4184,41 +4185,6 @@ defmodule OnticWeb.ThreadLive do
         since: helper.started_at || helper.inserted_at
       }
     end
-  end
-
-  attr :entry, :map, required: true
-
-  # A helper's end in its parent's thread: what happened and a link to the
-  # helper's own thread.
-  defp helper_line(assigns) do
-    ~H"""
-    <p
-      id={"line-" <> @entry.id}
-      data-entry="system"
-      data-helper={@entry.outcome}
-      data-author={if @entry.outcome == :council, do: "Council", else: "Helper"}
-      data-stamp={Stamp.stamp(@entry.at)}
-      data-preview={
-        if @entry.outcome == :council,
-          do: String.replace_prefix(@entry.text, "Council on ", ""),
-          else: @entry.text
-      }
-      class="flex items-start gap-2 text-meta text-graphite"
-    >
-      <.who actor={@entry.mark} />
-      <span class="min-w-0 wrap-anywhere">
-        <.harness_mark :if={@entry[:harness]} harness={@entry.harness} class="mr-1 inline size-3.5" />
-        {@entry.text}
-        <.link
-          :if={@entry.href}
-          patch={@entry.href}
-          class="font-semibold text-ink underline underline-offset-2"
-        >
-          {if @entry.outcome == :council, do: "Open Council Room", else: "Open its thread"}
-        </.link>
-      </span>
-    </p>
-    """
   end
 
   ## Councils (ontic.web.threads.req.council_card, req.council_reader)
@@ -12542,7 +12508,7 @@ defmodule OnticWeb.ThreadLive do
                     <% entry.type == :continuity -> %>
                       <.continuity_divider session={entry.session} stats={entry.stats} />
                     <% entry.type == :helper -> %>
-                      <.helper_line entry={entry} />
+                      <ThreadComponents.helper_line entry={entry} />
                     <% entry.type == :council -> %>
                       <.council
                         entry={entry}

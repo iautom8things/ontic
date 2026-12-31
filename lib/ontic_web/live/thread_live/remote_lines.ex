@@ -20,12 +20,21 @@ defmodule OnticWeb.ThreadLive.RemoteLines do
   @doc "What a helper or a council told the thread, as its one line, or nil for any other message."
   @spec told(map()) :: map() | nil
   def told(%{sender: %{via: "helpers.answer", session_id: id}, text: text} = entry) do
-    with {^id, words, _outcome} <- ThreadLive.helper_said(text),
-         do: line(entry.id, words, entry[:at], %{"open" => id})
+    with {^id, words, outcome} <- ThreadLive.helper_said(text) do
+      harness = Repo.one(from s in Session, where: s.id == ^id, select: s.harness)
+
+      line(entry.id, words, entry[:at], %{"open" => id, "helper" => outcome, "harness" => harness})
+    end
   end
 
   def told(%{sender: %{via: "helpers.council", session_id: nil}, text: text} = entry),
-    do: line(entry.id, text |> String.split("\n", parts: 2) |> hd(), entry[:at], room(entry.id))
+    do:
+      line(
+        entry.id,
+        text |> String.split("\n", parts: 2) |> hd(),
+        entry[:at],
+        Map.put(room(entry.id), "helper", "council")
+      )
 
   def told(_message), do: nil
 
