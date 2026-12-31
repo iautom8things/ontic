@@ -311,6 +311,7 @@ defmodule OnticWeb.Peer.ReadController do
       "instance" => Instances.name(),
       "at" => now,
       "build" => build_json(),
+      "protocol_version" => Ontic.Fleet.Protocol.version(),
       "waiting" => listed.(rows),
       "snoozed" => listed.(away),
       "answered" => listed.(answered),
