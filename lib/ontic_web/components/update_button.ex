@@ -135,17 +135,14 @@ defmodule OnticWeb.UpdateButton do
             else: "relative mx-2.5 my-2 flex-wrap rounded-lg"
           ),
           "text-body-sm font-semibold [:root[data-update-tap=connecting]_&]:brightness-75",
-          if(needs_you?(@update),
-            do: "bg-turn text-on-turn",
-            else: "bg-live-ink text-canvas"
-          )
+          fill(@update)
         ]}
       >
         <span
           :if={@update.show == :going}
           data-progress
           aria-hidden="true"
-          class="absolute inset-y-0 left-0 bg-ink/35 transition-all duration-(--o-dur-enter)"
+          class="absolute bottom-0 left-0 h-0.5 bg-live-ink transition-all duration-(--o-dur-enter)"
           style={"width: #{percent(@update)}%"}
         >
         </span>
@@ -181,7 +178,7 @@ defmodule OnticWeb.UpdateButton do
           <.icon
             :if={@update.show == :done}
             name="hero-check-circle-mini"
-            class="size-5 shrink-0 @max-2xs:hidden"
+            class="size-5 shrink-0 text-live-ink @max-2xs:hidden"
           />
           <.icon
             :if={@update.show == :stopped}
@@ -354,6 +351,16 @@ defmodule OnticWeb.UpdateButton do
     do: Integer.to_string(:erlang.phash2({version, changes}))
 
   defp needs_you?(update), do: stands?(update, @owner)
+
+  # Only an offer and what needs the owner are loud.
+  defp fill(update) do
+    cond do
+      needs_you?(update) -> "bg-turn text-on-turn"
+      update.show == :offer -> "bg-live-ink text-canvas"
+      true -> "bg-raised text-ink inset-ring inset-ring-edge"
+    end
+  end
+
   defp again?(update), do: stands?(update, @again)
 
   # Whether the update is through and a machine stands in one of `stages`.

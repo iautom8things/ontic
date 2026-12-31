@@ -13,7 +13,7 @@ async (page, {act}) => {
   // The buttons in sight, for a script in the page.
   const bars = () => {
     window.bars = () => [...document.querySelectorAll("#update-button, #bench-update-button, #phone-update-button")]
-      .filter(e => e.checkVisibility({visibilityProperty: true}) && e.closest("[id$=shell-update]").getBoundingClientRect().height !== 0)
+      .filter(e => e.checkVisibility({visibilityProperty: true}) && (e.id === "phone-update-button" || e.closest("[id$=shell-update]").getBoundingClientRect().height !== 0))
   }
   // Every word on it reads whole.
   const whole = async (tab, name) => {
@@ -272,7 +272,7 @@ async (page, {act}) => {
     })
     tab.until = from + 60000
     await tab.goto(new URL(path, page.url()).href)
-    await part(tab, "all").waitFor()
+    await tab.locator("[id^=" + tab.only[0] + "update-][data-early-tap]").filter({visible: true}).waitFor()
     tab.until = Date.now() + hold
     return tab
   }
@@ -292,7 +292,7 @@ async (page, {act}) => {
     const early = await slow(width, height, path, 3000)
     const spot = () => part(early, "button").boundingBox().then(b => [b.x, b.y].map(Math.round).join(","))
     const before = await spot()
-    await early.screenshot({path: proof + "/wave21-early-" + width + ".png"})
+    await early.screenshot({path: proof + "/wave21-early-" + width + (path === "/" ? "" : "-thread") + ".png"})
     if (await early.evaluate(() => document.querySelector("[data-phx-main].phx-connected"))) misses.push(width + " was connected too early")
     await connected(early)
     await early.waitForTimeout(800)
