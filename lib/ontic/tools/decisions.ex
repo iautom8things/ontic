@@ -18,6 +18,7 @@ defmodule Ontic.Tools.Decisions do
   alias Ontic.{Bw, Holds, Projects, Tools}
   alias Ontic.Holds.About
   alias Ontic.Ontology.DecisionAsk
+  alias Ontic.Threads.Titled
   alias Ontic.Tools.Context
 
   @impl Ontic.Tools
@@ -31,7 +32,10 @@ defmodule Ontic.Tools.Decisions do
             str(
               "Short title of the decision topic (becomes the decision node name in the ontology)."
             ),
-          "question" => str("The exact question for the owner to decide."),
+          "question" =>
+            str(
+              "The exact question for the owner to decide. The title of a thread, in quotes and as status.threads has it, becomes a link to that thread."
+            ),
           "options" =>
             objects(
               %{
@@ -81,10 +85,10 @@ defmodule Ontic.Tools.Decisions do
          {:ok, hold} <-
            Holds.open_decision_ask(ctx, %{
              topic: topic,
-             question: question,
+             question: Titled.link(question, ctx),
              options: options,
              recommendation: optional(args, "recommendation"),
-             impact: optional(args, "impact"),
+             impact: args |> optional("impact") |> Titled.link(ctx),
              about: with_link(about, ticket),
              ticket: ticket,
              project: project
