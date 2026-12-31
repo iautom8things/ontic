@@ -43,10 +43,11 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
     link!(["work", "personal"])
   end
 
-  defp link!(domains) do
+  defp link!(domains, more \\ %{}) do
     path = Instances.peers_path()
     File.mkdir_p!(Path.dirname(path))
     entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+    entry = Map.merge(entry, more)
     File.write!(path, Jason.encode!(if domains, do: [entry], else: []))
     File.chmod!(path, 0o600)
   end
@@ -151,6 +152,32 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
 
     for link <- [:work, :personal, :none],
         do: assert(%{"capabilities" => %{"settings" => false}} = snapshot(link))
+  end
+
+  test "a link for one domain that manages this machine hears of no login of the other one" do
+    assert Domains.mapped_domain(Domains.snapshot(nil), {:claude, "home"}) == :personal
+    House.save_pick("claude", "home", "haiku")
+    assert %{"model" => %{"profile" => "home"}, "logins" => logins} = settings()
+    home = row(logins, %{"harness" => "claude", "profile" => "home"})
+    link!(["work"], %{whole_machine: true})
+
+    body = ask(:get).resp_body
+    refute body =~ "home"
+    refute body =~ "personal"
+    assert %{"logins" => [_ | _], "model" => model} = Jason.decode!(body)
+    assert %{"harness" => "claude", "profile" => nil, "choices" => [_ | _]} = model
+
+    tap = Map.merge(home, %{"set" => "login", "on" => false})
+    assert %{"error" => "That is not there any more."} = :post |> ask(tap) |> json_response(422)
+    refute profile("home")[:disabled]
+
+    pick = %{"set" => "model", "harness" => "claude", "profile" => "acme", "model" => "haiku"}
+    assert :post |> ask(Map.put(pick, "seen", model["seen"])) |> json_response(200)
+    assert %{profile: "acme"} = House.pick()
+
+    # The owner took the right away from a link with both domains.
+    link!(["work", "personal"], %{whole_machine: false})
+    assert :get |> ask() |> json_response(403) == @outside
   end
 
   test "a login's mark goes with its account, and says how many sessions are open on it" do

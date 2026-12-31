@@ -6,13 +6,12 @@ defmodule OnticWeb.LinkedAutonomy do
   `OnticWeb.Peer.ProjectController` answers with `answer/2` and `run/3`, for a project of a
   domain the link serves. `read/2` and `save/4` ask it from the other side.
 
-  Only a link that sees the whole machine changes them (`OnticWeb.Peer.Scope.whole_machine?/1`).
+  Only a link that manages the machine changes them (`OnticWeb.Peer.Scope.manages?/1`).
   Over a link for one domain nothing tells of the other one: whether the project may cross to it
   or is shared with its machines is left out.
   """
   alias Ontic.{Autonomy, Projects}
   alias OnticWeb.{LinkedAsk, LinkedProjects}
-  alias OnticWeb.Peer.Scope
 
   @part "autonomy"
   @what "autonomy settings"
@@ -23,14 +22,14 @@ defmodule OnticWeb.LinkedAutonomy do
   ## The machine that answers
 
   @doc "The settings of project `slug` here. One the link may not see is `:none`."
-  @spec answer(String.t(), LinkedProjects.domains()) :: {:ok, map()} | :none
-  def answer(slug, domains) do
+  @spec answer(String.t(), LinkedProjects.domains(), boolean()) :: {:ok, map()} | :none
+  def answer(slug, domains, manages?) do
     with {:ok, project} <- LinkedProjects.shared(slug, domains),
-         do: {:ok, to_json(project, domains)}
+         do: {:ok, to_json(project, domains, manages?)}
   end
 
-  defp to_json(project, domains),
-    do: %{"settings" => seen(project, domains), "writes" => Scope.whole_machine?(domains)}
+  defp to_json(project, domains, manages?),
+    do: %{"settings" => seen(project, domains), "writes" => manages?}
 
   defp seen(project, domains) do
     settings = Autonomy.effective(project, nil)
@@ -41,20 +40,21 @@ defmodule OnticWeb.LinkedAutonomy do
   Saves the `changes` of the owner, each with what it was. When one of them is something else by
   now nothing is saved, and the answer says `stale`.
   """
-  @spec run(String.t(), map(), LinkedProjects.domains()) ::
+  @spec run(String.t(), map(), LinkedProjects.domains(), boolean()) ::
           {:ok, map()} | {:error, String.t()} | :none
-  def run(slug, %{"changes" => %{} = changes}, domains) do
+  def run(slug, %{"changes" => %{} = changes}, domains, manages?) do
     with {:ok, project} <- LinkedProjects.shared(slug, domains),
-         true <- Scope.whole_machine?(domains) || {:error, "This link may only look at them."},
+         true <- manages? || {:error, "This link may only look at them."},
          seen = seen(project, domains),
          {:ok, changes} <- read_changes(changes, seen) do
       if Enum.all?(changes, fn {key, {was, now}} -> seen[key] in [was, now] end),
         do: save_here(project, changes, domains),
-        else: {:ok, project |> to_json(domains) |> Map.put("stale", true)}
+        else: {:ok, project |> to_json(domains, true) |> Map.put("stale", true)}
     end
   end
 
-  def run(_slug, _params, _domains), do: {:error, "This machine does not know that action."}
+  def run(_slug, _params, _domains, _manages?),
+    do: {:error, "This machine does not know that action."}
 
   defp read_changes(changes, seen) do
     read =
@@ -73,7 +73,7 @@ defmodule OnticWeb.LinkedAutonomy do
            project,
            project.autonomy |> Autonomy.normalize() |> Map.merge(now)
          ) do
-      {:ok, saved} -> {:ok, to_json(saved, domains)}
+      {:ok, saved} -> {:ok, to_json(saved, domains, true)}
       {:error, why} when is_binary(why) -> {:error, why}
       _failed -> {:error, "Could not save autonomy settings."}
     end

@@ -58,7 +58,7 @@ defmodule OnticWeb.Peer.ProjectController do
   alias OnticWeb.{LinkedAccounts, LinkedArchive, LinkedAutonomy, LinkedBackfill, LinkedMemory}
   alias OnticWeb.LinkedProjectEdit
   alias OnticWeb.{LinkedProjects, LinkedSources, LinkedTimeline, LinkedTruth, LinkedWorktrees}
-  alias OnticWeb.Peer.{Body, Piece}
+  alias OnticWeb.Peer.{Body, Piece, Scope}
 
   def edit(conn, %{"slug" => slug}),
     do: answer(conn, slug, LinkedProjectEdit.answer(slug, conn.assigns.peer_domains))
@@ -67,10 +67,17 @@ defmodule OnticWeb.Peer.ProjectController do
     do: answer(conn, slug, LinkedProjectEdit.run(slug, params, conn.assigns.peer_domains))
 
   def autonomy(conn, %{"slug" => slug}),
-    do: answer(conn, slug, LinkedAutonomy.answer(slug, conn.assigns.peer_domains))
+    do:
+      answer(
+        conn,
+        slug,
+        LinkedAutonomy.answer(slug, conn.assigns.peer_domains, Scope.manages?(conn))
+      )
 
-  def save_autonomy(conn, %{"slug" => slug} = params),
-    do: answer(conn, slug, LinkedAutonomy.run(slug, params, conn.assigns.peer_domains))
+  def save_autonomy(conn, %{"slug" => slug} = params) do
+    domains = conn.assigns.peer_domains
+    answer(conn, slug, LinkedAutonomy.run(slug, params, domains, Scope.manages?(conn)))
+  end
 
   def upload(conn, %{"slug" => slug, "name" => name}) when is_binary(name) do
     result =

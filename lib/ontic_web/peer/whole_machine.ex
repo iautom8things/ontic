@@ -1,6 +1,7 @@
 defmodule OnticWeb.Peer.WholeMachine do
   @moduledoc """
-  Lets only a link through that sees all of this machine (`OnticWeb.Peer.Scope.whole_machine?/1`).
+  Lets only a link through that manages this machine (`OnticWeb.Peer.Scope.manages?/1`), and with
+  `all: true` only one that hides nothing of it either (`OnticWeb.Peer.Scope.manages_all?/1`).
   Every other one reads a refusal that names nothing. The scope lets a link with no domain through,
   since it narrows a link for one alone, so the controllers of what belongs to the whole machine
   ask here.
@@ -15,8 +16,8 @@ defmodule OnticWeb.Peer.WholeMachine do
   def init(opts), do: opts
 
   @impl Plug
-  def call(conn, _opts) do
-    if Scope.whole_machine?(conn.assigns[:peer_domains]),
+  def call(conn, opts) do
+    if if(opts[:all], do: Scope.manages_all?(conn), else: Scope.manages?(conn)),
       do: conn,
       else:
         conn

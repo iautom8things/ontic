@@ -33,6 +33,7 @@ But one personal project can be about work on both machines. Its lead is on one 
 - **A link says how much.** Since 2026-12-31 the owner can let one link also see the changed files and the council rooms of the projects they share. It is set on the machine that has the projects, for each link by itself, and a link starts with messages alone. The switch of a project stays one switch.
 - **The owner's own files go along.** The owner asked for it on the day of this decision. A picture or file they attach to a message in such a thread is part of what they wrote, so it can be opened on both machines.
 - **What an agent shows the owner goes along.** Since 2026-12-31. The owner could not decide on a card whose pictures said that they stay on the other machine. So the pictures, pages, charts and files of a question, and those an agent showed in the thread, open wherever that question or thread can be read, at `messages` too. Which card or thread carries a file decides, never its id alone. A file that an agent only read or wrote stays closed, and so do paths and folders.
+- **Who manages a whole machine is a flag of its own.** Since 2026-12-31 the entry of a link says whether the owner manages this machine from the other one: its settings, programs, logins, updates and commands. These belong to no project, so sharing a project never opens them. The owner sets the flag on the machine that is managed. A row in the database neither gives nor takes it. Machines that were linked before keep what they could do, since the first start with the flag writes it for each of them. The flag shows nothing of the other domain: over a link for one, its logins stay unnamed and the lists that mix both stay closed.
 
 ## Decided against
 
@@ -40,6 +41,7 @@ But one personal project can be about work on both machines. Its lead is on one 
 - **Marking the project as work.** Its repository, logins and memory would change sides with it.
 - **The project on each turn.** A message can wait with no turn, and run as one of the next project.
 - **A new session for each move.** It would change what everybody sees, and a waiting message would still go along.
+- **Working out from the data who may manage a machine.** It was so at first. A machine that held only work lost its remote settings with its first personal project, and nobody saw that as a setting.
 - **Hiding on the reading machine.** What reaches a machine can be read there, so the sending machine leaves it out.
 
 ## Consequences

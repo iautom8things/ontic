@@ -2,7 +2,7 @@ defmodule OnticWeb.Peer.SettingsController do
   @moduledoc """
   The settings of this machine for the owner on a linked one
   (ontic.web.shell.req.linked_settings). It takes the operator key only, and only over a link that
-  sees all of this machine (`OnticWeb.Peer.WholeMachine`).
+  manages this machine (`OnticWeb.Peer.WholeMachine`).
 
     * `GET /peer/v1/operator/settings` - what `OnticWeb.LinkedSettings.answer/2` tells.
     * `POST /peer/v1/operator/settings` - one change of the owner: what to `set`, its new value,

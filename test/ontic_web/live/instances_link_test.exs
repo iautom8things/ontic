@@ -266,6 +266,31 @@ defmodule OnticWeb.InstancesLinkTest do
     assert %{enabled: true, line: true} = Store.get(name)
   end
 
+  @tag spec: "ontic.access.req.manages_machine"
+  test "a link says who manages this machine, and a domain less takes it back", c do
+    view = open(c.conn)
+    view |> element("#link-machine") |> render_click()
+    assert has_element?(view, "#link-whole-machine[checked]")
+    change = &(view |> form("#link-form", link: &1) |> render_change())
+
+    change.(%{name: c.name, enabled: "false", domains: ["work"]})
+    refute has_element?(view, "#link-whole-machine[checked]")
+    change.(%{whole_machine: "true"})
+    assert has_element?(view, "#link-whole-machine[checked]")
+    view |> form("#link-form", link: %{key_token: random_key()}) |> render_submit()
+    assert [%{"allowed_domains" => ["work"], "whole_machine" => true}] = entries()
+    assert Instances.whole_machine?(c.name)
+    refute Instances.whole_machine?("nobody")
+
+    view |> element("#peer-instance-#{c.name}") |> render_click()
+    view |> element("#peer-sheet-link") |> render_click()
+    assert has_element?(view, "#link-whole-machine[checked]")
+    change.(%{whole_machine: "false"})
+    # Both domains bring it back, as for a new link.
+    change.(%{domains: ["work", "personal"]})
+    assert has_element?(view, "#link-whole-machine[checked]")
+  end
+
   @tag spec: "ontic.platform.peer_links"
   test "a link for one domain gets that domain's agent key only", %{conn: conn, name: name} do
     scopes = [:operator, :agent_work, :agent_personal]
@@ -388,6 +413,7 @@ defmodule OnticWeb.InstancesLinkTest do
       may_ask_here: true,
       may_start_here: true,
       spillover_here: false,
+      whole_machine: true,
       shared_projects: "messages",
       ssh_target: "",
       remote_port: "4849",

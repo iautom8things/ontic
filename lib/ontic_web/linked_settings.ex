@@ -78,10 +78,10 @@ defmodule OnticWeb.LinkedSettings do
       "limits" => seal(%{"values" => limits}),
       "wakes_today" => Governance.most_wakes_today(),
       "programs" => programs(),
-      "logins" => logins(domains),
+      "logins" => logins(domains, only),
       "marks" => marks?(only),
-      "model" => model(domains),
-      "images" => images(domains),
+      "model" => model(domains, only),
+      "images" => images(domains, only),
       "weight" => seal(%{"weight" => to_string(Weight.saved() || "automatic")}),
       "servers" => LinkedServers.answer(only),
       "github" => LinkedGithub.answer(only),
@@ -109,13 +109,15 @@ defmodule OnticWeb.LinkedSettings do
   # A machine for work alone marks nothing as personal, as on its own page.
   defp marks?(only), do: only == nil and Instances.local_domains() != [:work]
 
-  # A row for each account, as on the machine's own page.
-  defp logins(domains) do
+  # A row for each account, as on the machine's own page. A link for one domain hears of no login of
+  # the other one.
+  defp logins(domains, only) do
     host = HostCatalog.snapshot()
     running = running()
 
     for harness <- @harnesses,
-        %{here?: true} = row <- InstancesComponents.profile_card(harness, host, domains).rows do
+        %{here?: true} = row <- InstancesComponents.profile_card(harness, host, domains).rows,
+        shown?(only, row) do
       seal(
         %{
           "harness" => harness,
@@ -149,29 +151,46 @@ defmodule OnticWeb.LinkedSettings do
     )
   end
 
-  defp model(domains) do
-    pick = House.pick(domains)
+  defp shown?(only, %{domain: domain}), do: only in [nil, domain || :work]
+
+  # What a link for one domain hears of a pick: nothing but the program when its login is of the
+  # other one.
+  defp picked(pick, domains, only) do
+    if only == nil or pick[:profile] == nil or
+         shown?(only, %{domain: Domains.mapped_domain(domains, {pick.harness, pick.profile})}),
+       do: pick,
+       else:
+         pick |> Map.take([:mode, :harness, :saved?]) |> Map.merge(%{profile: nil, model: nil})
+  end
+
+  defp model(domains, only) do
+    pick = domains |> House.pick() |> picked(domains, only)
 
     seal(Map.new(~w(harness profile model)a, &{to_string(&1), pick[&1]}), %{
-      "label" => Models.label(pick.harness, pick.profile, pick.model),
+      "label" => pick.profile && Models.label(pick.harness, pick.profile, pick.model),
       "account" => account(pick),
       "saved" => pick.saved?,
       "choices" =>
-        for choice <- one_each(House.choices(domains), pick) do
+        for choice <- one_each(House.choices(domains), pick), shown?(only, choice) do
           models = Models.entries(choice.harness, choice.profile)
           Map.put(choice_json(choice), "models", Enum.map(models, &Map.take(&1, [:id, :label])))
         end
     })
   end
 
-  defp images(domains) do
+  defp images(domains, only) do
     setting = ImageGen.setting()
     choices = ImageGen.choices(domains)
     auto = ImageGen.resolve(nil, %{setting | mode: :auto}, choices)
+    auto = auto && picked(auto, domains, only)
+    choices = Enum.filter(choices, &shown?(only, &1))
+    setting = picked(setting, domains, only)
 
     seal(Map.new(~w(mode harness profile)a, &{to_string(&1), setting[&1]}), %{
       "account" => account(setting),
-      "auto" => auto && %{"harness" => auto.harness, "name" => account(auto) || auto.profile},
+      "auto" =>
+        auto && auto.profile &&
+          %{"harness" => auto.harness, "name" => account(auto) || auto.profile},
       "choices" => Enum.map(one_each(choices, setting), &choice_json/1)
     })
   end
@@ -200,7 +219,7 @@ defmodule OnticWeb.LinkedSettings do
   def run(%{"set" => "mark", "seen" => seen, "domain" => domain} = params, only)
       when domain in ["work", "personal"] do
     with true <- marks?(only) || {:error, "That is changed on #{Instances.name()}."},
-         %{} = login <- login(params),
+         %{} = login <- login(params, only),
          :ok <- same(login, seen) do
       domain = String.to_existing_atom(domain)
       saved(mark(pair(login), domain))
@@ -209,7 +228,7 @@ defmodule OnticWeb.LinkedSettings do
 
   def run(params, only) do
     case LinkedReach.run(params, only) do
-      nil -> set(params)
+      nil -> set(params, only)
       :stale -> {:error, @stale}
       answer -> answer
     end
@@ -222,7 +241,7 @@ defmodule OnticWeb.LinkedSettings do
     end
   end
 
-  defp set(%{"set" => "limits", "seen" => seen, "values" => %{} = values}) do
+  defp set(%{"set" => "limits", "seen" => seen, "values" => %{} = values}, _only) do
     {limits, version} = Settings.limits()
     values = Map.take(values, Map.keys(Schema.limits()))
 
@@ -236,7 +255,8 @@ defmodule OnticWeb.LinkedSettings do
     end
   end
 
-  defp set(%{"set" => "program", "seen" => seen, "on" => on?} = params) when is_boolean(on?) do
+  defp set(%{"set" => "program", "seen" => seen, "on" => on?} = params, _only)
+       when is_boolean(on?) do
     with %{"harness" => harness} = program <- find(programs(), params, ["harness"]),
          :ok <- same(program, seen) do
       saved(Harnesses.set(:owner, harness, on?))
@@ -244,8 +264,9 @@ defmodule OnticWeb.LinkedSettings do
   end
 
   # The row stands for the account, so for each profile signed in to it.
-  defp set(%{"set" => "login", "seen" => seen, "on" => on?} = params) when is_boolean(on?) do
-    with %{} = login <- login(params), :ok <- same(login, seen) do
+  defp set(%{"set" => "login", "seen" => seen, "on" => on?} = params, only)
+       when is_boolean(on?) do
+    with %{} = login <- login(params, only), :ok <- same(login, seen) do
       for one <- Logins.same(pair(login)), reduce: :ok do
         :ok -> saved(Domains.set_profile_disabled(:owner, one, not on?))
         error -> error
@@ -253,21 +274,23 @@ defmodule OnticWeb.LinkedSettings do
     end
   end
 
-  defp set(%{"set" => "note", "seen" => seen, "note" => note} = params) when is_binary(note) do
-    with %{} = login <- login(params), :ok <- same(login, seen) do
+  defp set(%{"set" => "note", "seen" => seen, "note" => note} = params, only)
+       when is_binary(note) do
+    with %{} = login <- login(params, only), :ok <- same(login, seen) do
       saved(Domains.set_profile_note(:owner, pair(login), String.slice(note, 0, 500)))
     end
   end
 
   defp set(
-         %{"set" => "model", "seen" => seen, "harness" => harness, "profile" => profile} = params
+         %{"set" => "model", "seen" => seen, "harness" => harness, "profile" => profile} = params,
+         only
        )
        when is_binary(harness) and is_binary(profile) do
-    with :ok <- same(model(Domains.snapshot(nil)), seen),
+    with :ok <- same(model(Domains.snapshot(nil), only), seen),
          do: saved(House.save_pick(harness, profile, params["model"]))
   end
 
-  defp set(%{"set" => "images", "seen" => seen, "mode" => mode} = params) do
+  defp set(%{"set" => "images", "seen" => seen, "mode" => mode} = params, only) do
     wanted =
       case {mode, params} do
         {"auto", _params} -> :auto
@@ -277,20 +300,22 @@ defmodule OnticWeb.LinkedSettings do
       end
 
     with true <- wanted != nil || {:error, "That profile cannot make images here."},
-         :ok <- same(images(Domains.snapshot(nil)), seen),
+         :ok <- same(images(Domains.snapshot(nil), only), seen),
          do: saved(ImageGen.save(wanted))
   end
 
-  defp set(%{"set" => "weight", "seen" => seen, "weight" => weight})
+  defp set(%{"set" => "weight", "seen" => seen, "weight" => weight}, _only)
        when weight in ["automatic" | @weights] do
     with :ok <- same(seal(%{"weight" => to_string(Weight.saved() || "automatic")}), seen),
          do: saved(Weight.save(Weight.parse(weight)))
   end
 
-  defp set(_params),
+  defp set(_params, _only),
     do: {:error, "#{Instances.name()} has no such setting. Update both machines."}
 
-  defp login(params), do: find(logins(Domains.snapshot(nil)), params, ["harness", "profile"])
+  defp login(params, only),
+    do: find(logins(Domains.snapshot(nil), only), params, ["harness", "profile"])
+
   defp pair(%{"harness" => harness, "profile" => profile}), do: {harness, profile}
 
   defp find(rows, params, keys) do

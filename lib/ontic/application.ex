@@ -218,7 +218,10 @@ defmodule Ontic.Application do
         # What the owner tapped about a login runs to its end there (Ontic.Events.finish/1).
         {Task.Supervisor, name: Ontic.Events.Tasks},
         # Each minds the Operator's session of one open ask window.
-        {Task.Supervisor, name: OnticWeb.AskOperator.Tasks},
+        {Task.Supervisor, name: OnticWeb.AskOperator.Tasks}
+      ] ++
+      if(background?, do: [Ontic.Fleet.ManagedLinks], else: []) ++
+      [
         OnticWeb.Endpoint,
         OnticWeb.AgentEndpoint,
         # Live sessions, one key each, under the only supervisor that runs

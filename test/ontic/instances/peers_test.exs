@@ -83,6 +83,7 @@ defmodule Ontic.Instances.PeersTest do
                may_call_here: true,
                may_start_here: true,
                spillover_here: false,
+               whole_machine: true,
                shared_projects: :messages
              } = fleet_a,
              # Its entry says nothing about starts, so they follow may_call_here.

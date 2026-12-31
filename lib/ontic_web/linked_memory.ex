@@ -50,14 +50,14 @@ defmodule OnticWeb.LinkedMemory do
   One page of the facts here that a link for `domains` may see, as JSON-ready maps: all of them, or
   those of one `project`.
   """
-  @spec answer(map(), [:work | :personal], Project.t() | nil) :: map()
-  def answer(params, domains, project \\ nil) do
+  @spec answer(map(), [:work | :personal], Project.t() | nil, boolean()) :: map()
+  def answer(params, domains, project \\ nil, whole? \\ true) do
     case Enum.uniq(domains) do
       [] ->
         %{"rows" => [], "next" => nil}
 
       domains ->
-        whole? = project == nil and Scope.whole_machine?(domains)
+        whole? = project == nil and whole? and Scope.sees_all?(domains)
 
         wanted = %{
           wanted(params, one(domains), whole?)

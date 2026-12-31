@@ -42,9 +42,11 @@ defmodule OnticWeb.LinkedEvals do
   the text of an `agent` starts (`OnticWeb.Studio.Source.start_from/1`), for a link that sees the
   whole machine.
   """
-  @spec answer(map(), [:work | :personal]) :: {:ok, map()} | {:error, String.t()}
-  def answer(%{"page" => "new"} = params, domains) do
-    with true <- Scope.whole_machine?(domains),
+  @spec answer(map(), [:work | :personal], boolean()) :: {:ok, map()} | {:error, String.t()}
+  def answer(params, domains, whole? \\ true)
+
+  def answer(%{"page" => "new"} = params, domains, whole?) do
+    with true <- whole? and Scope.sees_all?(domains),
          slug when is_binary(slug) <- params["agent"],
          %{} = from <- Pages.source().start_from(slug) do
       {:ok, %{"shape" => @shape, "page" => pack(from)}}
@@ -53,9 +55,9 @@ defmodule OnticWeb.LinkedEvals do
     end
   end
 
-  def answer(params, domains) do
+  def answer(params, domains, whole?) do
     seen = seen(Enum.uniq(domains))
-    whole? = Scope.whole_machine?(domains)
+    whole? = whole? and Scope.sees_all?(domains)
 
     with action when action != nil <- @actions[params["page"]],
          true <- action == :index or sees?(seen, params["id"]),

@@ -15,7 +15,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   require Logger
 
   @text ~w(name ssh_target remote_port ssh_key_path)
-  @flags ~w(enabled may_call_here spillover_here)
+  @flags ~w(enabled may_call_here spillover_here whole_machine)
   @acts ~w(write ask start)
   @shares [
     {"messages", "Threads and messages", nil},
@@ -38,7 +38,8 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   def handle_event("change", %{"link" => params} = event, socket) do
     touched = event |> Map.get("_target", []) |> Enum.at(1)
     errors = Map.reject(socket.assigns.errors, fn {field, _} -> field(field) == touched end)
-    form = socket.assigns.form |> merge(params) |> follow(touched)
+    was = socket.assigns.form
+    form = was |> merge(params) |> follow(touched) |> whole(was)
     {:noreply, assign(socket, errors: errors, form: form)}
   end
 
@@ -56,6 +57,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
       may_ask_here: "ask" in form["agents"],
       may_start_here: "start" in form["agents"],
       spillover_here: form["spillover_here"] == "true",
+      whole_machine: form["whole_machine"] == "true",
       shared_projects: form["shared_projects"],
       ssh_target: form["ssh_target"],
       remote_port: form["remote_port"],
@@ -106,6 +108,14 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
 
   defp follow(form, "may_call_here"), do: Map.put(form, "agents", [])
   defp follow(form, _touched), do: form
+
+  # A link with both domains manages this machine unless the owner says no, and one that loses
+  # a domain does not until they tick it again.
+  defp whole(%{"domains" => domains} = form, %{"domains" => before}) do
+    if length(domains) == length(before),
+      do: form,
+      else: Map.put(form, "whole_machine", to_string(length(domains) == 2))
+  end
 
   # A field the form hides sends nothing and keeps what it had.
   defp merge(form, params) do
@@ -388,6 +398,19 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               class="mt-1.5 text-meta text-pretty text-graphite"
             >
               {keys_line(@form["domains"], @had, @other, @local_name)}
+            </p>
+          </div>
+
+          <div class="grid grid-cols-1">
+            <.input
+              id="link-whole-machine"
+              type="checkbox"
+              name="link[whole_machine]"
+              value={@form["whole_machine"]}
+              label={"Manage this machine from #{@other}"}
+            />
+            <p class="text-meta text-pretty text-graphite">
+              Its settings, programs, logins and updates, and commands that run here.
             </p>
           </div>
 

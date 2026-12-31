@@ -26,6 +26,7 @@ defmodule OnticWeb.Peer.ScopeTest do
   alias OnticWeb.ThreadLive.Remote
 
   @looked_up [
+    :all,
     :card_asks,
     :draft_text,
     :thread,
@@ -134,10 +135,10 @@ defmodule OnticWeb.Peer.ScopeTest do
     row
   end
 
-  defp allow!(domains) do
+  defp allow!(domains, more \\ %{}) do
     path = Ontic.Instances.peers_path()
     entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
-    File.write!(path, Jason.encode!([entry]))
+    File.write!(path, Jason.encode!([Map.merge(entry, more)]))
     File.chmod!(path, 0o600)
   end
 
@@ -194,7 +195,7 @@ defmodule OnticWeb.Peer.ScopeTest do
        %{"target_kind" => "thread", "target_ref" => w.thread.id, "repo" => "a/b", "number" => 1}}
 
   defp named(:update, _w), do: {%{}, %{"ask" => "check"}}
-  defp named(:machine, _w), do: {%{}, %{}}
+  defp named(rule, _w) when rule in [:machine, :all], do: {%{}, %{}}
 
   defp fill(path, parts), do: Regex.replace(~r/:(\w+)/, path, fn _all, part -> parts[part] end)
 
@@ -257,12 +258,13 @@ defmodule OnticWeb.Peer.ScopeTest do
         rule = Scope.rule(plug, action),
         rule in (@looked_up -- [:start]) do
       for {world, domains, passes?} <- [
-            {c.work, [:work], rule not in [:update, :machine]},
+            {c.work, [:work], rule not in [:update, :machine, :all]},
             {c.work, [:personal], false},
-            {c.personal, [:personal], rule not in [:update, :machine]},
+            {c.personal, [:personal], rule not in [:update, :machine, :all]},
             {c.personal, [:work, :personal], true}
           ] do
         {parts, params} = named(rule, world)
+        allow!(domains)
 
         assert passes?(domains, verb, fill(path, parts), params) == passes?,
                "#{verb} #{path} for #{inspect(domains)}"
@@ -288,62 +290,60 @@ defmodule OnticWeb.Peer.ScopeTest do
        snapshot["capabilities"]["updates"]}
     end
 
-    test "a link for the one domain a machine serves may run them", c do
-      work_machine!()
-      change!(c.personal.project, domain: :work)
-      allow!(["work"])
-      assert {422, _, true} = update!()
-      allow!(["personal"])
-      assert {403, _, false} = update!()
-
-      # Check now goes by the same rule.
-      check = "/peer/v1/operator/machine/check"
-      assert passes?([:work], :post, check, %{})
-      refute passes?([:personal], :post, check, %{})
-    end
-
-    test "a machine with both domains takes them from a link with both alone" do
+    @tag spec: "ontic.access.req.manages_machine"
+    test "a link that manages the machine runs them, whatever the machine holds" do
       words = "Approve updates on #{Ontic.Instances.name()}."
+      check = "/peer/v1/operator/machine/check"
 
       for domain <- ["work", "personal"] do
         allow!([domain])
         assert update!() == {403, words, false}
+        refute passes?([String.to_atom(domain)], :post, check, %{})
+
+        allow!([domain], %{whole_machine: true})
+        assert {422, _, true} = update!()
+        assert passes?([String.to_atom(domain)], :post, check, %{})
       end
 
       allow!(["work", "personal"])
       assert {422, _, true} = update!()
+      allow!(["work", "personal"], %{whole_machine: false})
+      assert {403, _, false} = update!()
     end
 
-    test "a machine that names one domain and holds a thing of the other refuses", c do
+    # What the first start with the flag gives a link, and what lists with both domains ask.
+    @tag spec: "ontic.access.req.manages_machine"
+    test "a link for one domain sees all of a machine until it holds a thing of the other", c do
       work_machine!()
-      allow!(["work"])
-      assert {403, _, false} = update!()
+      all? = fn -> Scope.sees_all?([:work]) end
+      refute all?.()
       change!(c.personal.project, domain: :work)
-      assert {422, _, true} = update!()
+      assert all?.()
+      refute Scope.sees_all?([:personal])
 
       worker = change!(c.personal.worker, project_id: nil, domain: :personal)
-      assert {403, _, false} = update!()
+      refute all?.()
       change!(worker, domain: :work)
 
       board = Path.join(Ontic.TestTmp.dir!("boards"), "quillfeather")
       Ontic.TestTmp.board!(board)
       boards = Ontic.Env.get(Ontic.Bw, [])
       put_env(Ontic.Bw, Keyword.put(boards, :boards, [{board, :personal}]))
-      assert {403, _, false} = update!()
+      refute all?.()
       put_env(Ontic.Bw, boards)
-      assert {422, _, true} = update!()
+      assert all?.()
 
       # A login marked personal is installed.
       profiles = Ontic.Env.get(Ontic.Runtime.Profiles, [])
       put_env(Ontic.Runtime.Profiles, check_installed: false)
-      assert {403, _, false} = update!()
+      refute all?.()
       put_env(Ontic.Runtime.Profiles, profiles)
-      assert {422, _, true} = update!()
+      assert all?.()
 
       # A saved board whose folder is gone, so no list of boards has it.
       insert!(%Ontic.Bw.Board{path: board <> "-gone", domain: :personal})
       assert Ontic.Bw.boards({:domain, :personal}) == []
-      assert {403, _, false} = update!()
+      refute all?.()
     end
 
     @tag spec: "ontic.web.shell.req.update_everywhere"
