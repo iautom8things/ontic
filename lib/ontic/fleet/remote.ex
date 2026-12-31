@@ -1150,6 +1150,23 @@ defmodule Ontic.Fleet.Remote do
     }
   end
 
+  @doc """
+  The linked machines that have `project` too, as `{machine, slug}` with its slug there. The rule
+  is the one of `of_project/2`, and a machine whose Ontic is too old to say it is not here.
+  """
+  @spec places(Project.t(), [map()]) :: [{String.t(), String.t()}]
+  def places(%Project{} = project, peers \\ Store.list()) do
+    same? = same?(project)
+
+    for {peer, %{"leads" => projects}} <- with_snapshot(peers),
+        is_list(projects),
+        %{} = entry <- projects,
+        row = project_fields(peer, entry),
+        row.project_slug != nil and same?.(row),
+        uniq: true,
+        do: {peer.name, row.project_slug}
+  end
+
   # Whether a row of another machine is of `project`, by the fields `agents/1` gives it.
   defp same?(%Project{slug: slug, domain: domain} = project) do
     case Repository.of(project) do
