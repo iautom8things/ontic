@@ -365,6 +365,16 @@ defmodule OnticWeb.AgentRouter do
     post "/check", MachineController, :check
   end
 
+  # The repositories here that no project tracks, for Projects of another machine
+  # (ontic.web.project.req.linked_repos).
+  scope "/peer/v1/operator/repos", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    get "/", RepoController, :index, log: false
+    get "/:id", RepoController, :show, log: false
+    post "/", RepoController, :create, log: false
+  end
+
   # Its settings, for the owner alone (ontic.web.shell.req.linked_settings).
   scope "/peer/v1/operator/settings", OnticWeb.Peer do
     pipe_through :peer_operator

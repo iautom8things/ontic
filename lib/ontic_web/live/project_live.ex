@@ -75,6 +75,7 @@ defmodule OnticWeb.ProjectLive do
     Leading,
     Linked,
     Machines,
+    ReposThere,
     SetUp,
     Tabs,
     Timeline,
@@ -147,13 +148,14 @@ defmodule OnticWeb.ProjectLive do
         show_archived?: false,
         repo_picker: if(Ontic.Instances.starter?(), do: to_form(%{"folder" => ""}, as: :repo)),
         folder_error: false,
-        repo_sheet: nil
+        repo_sheet: nil,
+        repos_there: ReposThere.new()
       )
 
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, "repos:catalog")
       Repos.ensure_fresh(30_000)
-      {:ok, load_index(socket)}
+      {:ok, socket |> load_index() |> ReposThere.read()}
     else
       {:ok,
        assign(socket,
@@ -169,6 +171,7 @@ defmodule OnticWeb.ProjectLive do
          shown_projects: [],
          shown_peers: [],
          repos: [],
+         shown_repos_there: [],
          repo_total: 0,
          filtered?: false,
          hidden: 0,
@@ -412,12 +415,23 @@ defmodule OnticWeb.ProjectLive do
     {:noreply, socket}
   end
 
+  def handle_params(
+        %{"repo" => id, "on" => machine},
+        _uri,
+        %{assigns: %{live_action: :index}} = socket
+      ),
+      do: {:noreply, ReposThere.open(socket, machine, id)}
+
   def handle_params(params, _uri, %{assigns: %{live_action: :index}} = socket) do
     key = params["repo"]
 
     case is_binary(key) && Enum.find(socket.assigns.projects, &(&1.repo_key == key)) do
-      %Project{slug: slug} -> {:noreply, push_navigate(socket, to: ~p"/projects/#{slug}")}
-      _untracked -> {:noreply, assign(socket, repo_sheet: open_repo(key), starter: nil)}
+      %Project{slug: slug} ->
+        {:noreply, push_navigate(socket, to: ~p"/projects/#{slug}")}
+
+      _untracked ->
+        socket = ReposThere.close(socket)
+        {:noreply, assign(socket, repo_sheet: open_repo(key), starter: nil)}
     end
   end
 
@@ -518,7 +532,10 @@ defmodule OnticWeb.ProjectLive do
     focus = socket.assigns[:domain_focus] || :all
     peers = Enum.filter(socket.assigns.peer_projects, &Remote.in_focus?(&1.domain, focus))
 
+    there = Enum.filter(ReposThere.repos(socket), &Remote.in_focus?(&1.domain, focus))
+
     assign(socket,
+      shown_repos_there: for(r <- there, keep?.(r.domain, [r.name, r.key, r.instance]), do: r),
       shown_peers: for(p <- peers, keep?.(p.domain, [p.name, p.slug, p.instance]), do: p),
       shown_projects:
         for(p <- tracked, keep?.(p.domain, [p.name, p.slug, p.repo_key, p.workdir]), do: p),
@@ -531,7 +548,9 @@ defmodule OnticWeb.ProjectLive do
       repos: if(socket.assigns.all_repos?, do: repos, else: Enum.take(repos, @repo_cap)),
       repo_total: length(repos),
       filtered?: needle != "" or domain != nil,
-      hidden: length(tracked) + length(repo_projects) + length(untracked) + length(peers),
+      hidden:
+        length(tracked) + length(repo_projects) + length(untracked) + length(peers) +
+          length(there),
       empty?: projects == [] and archived_projects == [] and catalog == []
     )
   end
@@ -551,43 +570,20 @@ defmodule OnticWeb.ProjectLive do
 
   defp open_repo(_key), do: nil
 
-  @repo_facts 8
-
   # What the ontology already holds about the repo, read only.
   defp repo_facts(key) do
-    facts =
-      case Projects.repo_node(key) do
-        nil ->
-          []
+    case Projects.repo_node(key) do
+      nil ->
+        Facts.brief([])
 
-        node ->
+      node ->
+        facts =
           for f <- Ontology.facts_for(node.id, as: :owner),
               is_nil(f.retired_at) and f.status != :replaced,
               do: f
-      end
 
-    labels = if facts == [], do: %{}, else: Facts.labels()
-
-    %{
-      facts:
-        for f <- Enum.take(facts, @repo_facts) do
-          %{
-            ref: f.ref,
-            statement:
-              Facts.row_statement(
-                %{
-                  predicate: f.predicate,
-                  subject_name: f.subject.name,
-                  object_name: f.object_node && f.object_node.name,
-                  value_text: f.value_text,
-                  value: f.value
-                },
-                labels
-              )
-          }
-        end,
-      more: max(length(facts) - @repo_facts, 0)
-    }
+        Facts.brief(facts)
+    end
   end
 
   # A savepoint inside an enclosing transaction; outside one, a bare read
@@ -1866,8 +1862,12 @@ defmodule OnticWeb.ProjectLive do
 
   def handle_event("refresh-repos", _params, socket) do
     Repos.refresh()
-    {:noreply, load_index(socket)}
+    {:noreply, socket |> load_index() |> ReposThere.read()}
   end
+
+  def handle_event(event, params, socket)
+      when event in ~w(track-repo-there chat-repo-there show-all-repos-there),
+      do: {:noreply, ReposThere.handle_event(event, params, socket)}
 
   def handle_event(
         "choose-folder",
@@ -2912,6 +2912,9 @@ defmodule OnticWeb.ProjectLive do
   @impl Phoenix.LiveView
   def handle_async(key, result, %{assigns: %{live_action: :remote}} = socket),
     do: Linked.handle_async(key, result, socket)
+
+  def handle_async({:repos_there, _what} = asked, answer, socket),
+    do: {:noreply, socket |> ReposThere.answered(asked, answer) |> assign_index_view()}
 
   def handle_async({:remote, _action, _instance, _ref} = asked, answer, socket),
     do: OnticWeb.WorkerCards.result(asked, answer, socket)
@@ -4029,7 +4032,7 @@ defmodule OnticWeb.ProjectLive do
         <.empty_state
           :if={
             @filtered? and @hidden > 0 and @shown_projects == [] and @repo_total == 0 and
-              @shown_peers == [] and
+              @shown_peers == [] and @shown_repos_there == [] and
               (not @show_archived? or @shown_archived == [])
           }
           id="projects-no-match"
@@ -4119,6 +4122,7 @@ defmodule OnticWeb.ProjectLive do
           </ul>
         </section>
         <.peer_projects projects={@shown_peers} />
+        <ReposThere.list state={@repos_there} repos={@shown_repos_there} />
         <%!-- The phone keeps the page's secondary actions in one row at the
              end of the list (docs/design/STYLE.md, Phone rows). --%>
         <div
@@ -4152,9 +4156,10 @@ defmodule OnticWeb.ProjectLive do
         :if={@repo_sheet}
         sheet={@repo_sheet}
         attached={is_map(@starter)}
+        busy={@repos_there.busy != nil}
         close={~p"/projects"}
       >
-        <.starter_board starter={@starter} />
+        <.starter_board :if={!@repo_sheet[:there]} starter={@starter} />
       </.repo_sheet>
       <:toast>
         <.toast

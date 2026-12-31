@@ -53,6 +53,9 @@ surface:
   - "lib/ontic_web/components/linked_project_sheet.ex"
   - "lib/ontic_web/live/project_live/fields.ex"
   - "lib/ontic_web/linked_worktrees.ex"
+  - "lib/ontic_web/linked_repos.ex"
+  - "lib/ontic_web/peer/repo_controller.ex"
+  - "lib/ontic_web/live/project_live/repos_there.ex"
   - "lib/ontic_web/linked_sources.ex"
   - "lib/ontic_web/linked_inputs.ex"
   - "lib/ontic_web/linked_archive.ex"
@@ -239,6 +242,9 @@ decisions:
 - id: ontic.web.project.req.linked_decide
   priority: must
   statement: "Decisions of a project on a linked machine has Add decision (`OnticWeb.ProjectLive.LinkedDecision`), with a topic and the decision, and Check impact of a changed decision, drawn as for a project here. POST /peer/v1/operator/projects/:slug/decisions adds it there as the owner, as `OnticWeb.Components.FactAuthorSheet` does, and the list says so with Undo. GET /peer/v1/operator/projects/:slug/impact answers what `Ontic.Ontology.ImpactScan` finds there. The panel of one fact has Confirm, Correct and Retract, as that machine allows them, with Undo, by the taps of ontic.web.shell.req.linked_memory. Each write is sent once, a second one meanwhile does nothing, and typed text stays until that machine took it. Over a link for one domain the check leaves out decisions, conversations and a folder that the link may not see, and does not say so. No folder of that machine is named. An Ontic that takes no decision from here has a line that says where they are, and no Add decision."
+- id: ontic.web.project.req.linked_repos
+  priority: must
+  statement: "Below the projects of other machines /projects lists the repositories there that no project there tracks (#peer-repos, `OnticWeb.ProjectLive.ReposThere`), most recently active first, at most 15 until 'Show all N repos', and the filters of the page narrow and count them. One that this machine has too, tracked or not, is not listed twice. Each machine is asked in its own task when the page opens and on Refresh (`OnticWeb.LinkedRepos`, GET /peer/v1/operator/repos). A row opens the sheet of a repository here at /projects?repo=<id>&on=<machine>, with the machine in place of the folder and with what that machine knows about it. An answer for a sheet that is not open any more opens none. Chat with its PM, also on the row on the desktop, and Track as project make the project and its PM there and open the chat or the project's page there, and a message says why when no PM was made. A second tap meanwhile does nothing. A repository goes by a hash of its key, its key crosses only when another machine can have it too, and no path crosses. A link for one domain gets those of its domain alone, by the rules for every checkout, not one whose folder a project of the other domain has, and only facts of which all they name is of the domain. One that it may not see reads as one that is not there. An older Ontic and a machine out of reach have one line, and one that refuses takes its rows with it."
 - id: ontic.web.project.req.linked_worktrees
   priority: must
   statement: "The Worktrees tab of a project on a linked machine (`OnticWeb.ProjectLive.LinkedWorktrees`) is the tab of ontic.worktrees.project_tab, drawn by the same part, and does there what that tab does: New thread here, New worktree, Remove, End session and remove, Remove and lose its changes, and Archive thread for a setup that failed. A thread it opens is on that machine and opens at once. GET and POST /peer/v1/operator/projects/:slug/worktrees (`OnticWeb.LinkedWorktrees`) answer and act for a project of a domain the link serves, when the link may read the repo's folder. No path crosses the link: a worktree goes by an id and by its folder beside the main checkout. A worker of another domain is left out with its pull requests, and a worktree where a session of another domain runs has no Remove. A thread whose login the link may not use is not made. A tap is sent once, and a second one meanwhile does nothing. Git looks into every worktree there for one answer, so the tab asks again at most every 15 seconds when that machine sends something new, every 3 seconds while it sets up a worktree, and never while a question is out. A machine out of reach keeps what it said last, an older Ontic is named in one sentence, and a project that is only shared (ontic.access.req.shared_project) has no such tab."
@@ -305,6 +311,7 @@ decisions:
     - ontic.web.project.req.linked_sources
     - ontic.web.project.req.linked_accounts
     - ontic.web.project.req.linked_worktrees
+    - ontic.web.project.req.linked_repos
     - ontic.web.project.req.linked_edit
     - ontic.web.project.req.linked_pin
     - ontic.web.project.req.linked_autonomy

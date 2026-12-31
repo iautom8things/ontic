@@ -833,6 +833,35 @@ defmodule OnticWeb.ProjectLive.Facts do
   @spec labels() :: %{String.t() => String.t()}
   def labels, do: Map.new(Ontology.link_kinds(), fn %LinkKind{key: k, label: l} -> {k, l} end)
 
+  @brief 8
+
+  @doc "The first facts of a repo's sheet as sentences, and how many more there are."
+  @spec brief([Fact.t()]) :: %{
+          facts: [%{ref: String.t(), statement: String.t()}],
+          more: non_neg_integer()
+        }
+  def brief([]), do: %{facts: [], more: 0}
+
+  def brief(facts) do
+    labels = labels()
+
+    %{
+      facts:
+        for f <- Enum.take(facts, @brief) do
+          named = %{
+            predicate: f.predicate,
+            subject_name: f.subject.name,
+            object_name: f.object_node && f.object_node.name,
+            value_text: f.value_text,
+            value: f.value
+          }
+
+          %{ref: f.ref, statement: row_statement(named, labels)}
+        end,
+      more: max(length(facts) - @brief, 0)
+    }
+  end
+
   @doc "The fact's value as text: its object's name or its value."
   @spec value(Fact.t()) :: String.t()
   def value(%Fact{object_node: %Node{name: name}}), do: name
