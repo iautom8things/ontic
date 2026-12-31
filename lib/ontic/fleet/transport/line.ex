@@ -130,10 +130,10 @@ defmodule Ontic.Fleet.Transport.Line do
   defp pieces(request, response, ref, n, wait_ms) do
     receive do
       {:line_piece, ^ref, %{n: ^n} = piece} ->
-        response = if piece.head, do: headed(response, piece.head), else: response
+        response = if piece.head, do: headed(request, response, piece.head), else: response
 
         case add(request, response, piece.data) do
-          {:cont, {request, response}} when piece.last? -> {request, response}
+          {:cont, {request, response}} when piece.last? -> {request, collected(response, :done)}
           {:cont, {request, response}} -> pieces(request, response, ref, n + 1, wait_ms)
           {:halt, answer} -> answer
           :too_long -> {request, refused("That answer is too long to come over this connection.")}
@@ -141,25 +141,47 @@ defmodule Ontic.Fleet.Transport.Line do
 
       # One is missing, or that machine broke off.
       {:line_piece, ^ref, _other} ->
+        collected(response, :halt)
         {request, closed()}
 
       {:DOWN, ^ref, :process, _pid, _why} ->
+        collected(response, :halt)
         {request, closed()}
     after
-      wait_ms -> {request, %Req.TransportError{reason: :timeout}}
+      wait_ms ->
+        collected(response, :halt)
+        {request, %Req.TransportError{reason: :timeout}}
     end
   end
 
-  defp headed(response, %{"status" => status, "headers" => headers}) do
+  defp headed(request, response, %{"status" => status, "headers" => headers}) do
     headers =
       for [name, value] <- headers,
           reduce: %{},
           do: (all -> Map.update(all, name, [value], &(&1 ++ [value])))
 
-    %{response | status: status, headers: headers}
+    collecting(%{response | status: status, headers: headers}, request.into)
   end
 
+  # As Req does it itself: a good answer goes into what the caller gave, such as a file.
+  defp collecting(%{status: 200} = response, into) when into != nil and not is_function(into),
+    do: Req.Response.put_private(response, :line_into, Collectable.into(into))
+
+  defp collecting(response, _into), do: response
+
+  defp collected(%{private: %{line_into: {acc, collect}}} = response, how) do
+    body = collect.(acc, how)
+    %{response | body: body, private: Map.delete(response.private, :line_into)}
+  end
+
+  defp collected(response, _how), do: response
+
   defp add(request, response, ""), do: {:cont, {request, response}}
+
+  defp add(request, %{private: %{line_into: {acc, collect}}} = response, data) do
+    acc = collect.(acc, {:cont, data})
+    {:cont, {request, Req.Response.put_private(response, :line_into, {acc, collect})}}
+  end
 
   defp add(%{into: fun} = request, response, data) when is_function(fun, 2),
     do: fun.({:data, data}, {request, response})

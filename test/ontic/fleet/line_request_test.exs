@@ -140,6 +140,21 @@ defmodule Ontic.Fleet.LineRequestTest do
     end
   end
 
+  test "a picture goes into its file here, whole and as a direct link gives it" do
+    connect!()
+    follow!()
+    bytes = :crypto.strong_rand_bytes(700_000)
+    stored = Ontic.TestTmp.dir!("line-picture") |> Path.join("shop.png")
+    File.write!(stored, <<137, 80, 78, 71, 13, 10, 26, 10>> <> bytes)
+    {:ok, ref} = Ontic.Attachments.receive_file(:work, stored, "shop.png")
+    into = stored <> ".here"
+    assert {:ok, ^into, _type} = Remote.get_file("laptop", ref.id, false, into)
+    assert File.read!(into) == File.read!(stored)
+
+    assert {:error, _why} =
+             Remote.get_file("laptop", "work-" <> Ecto.UUID.generate(), false, into)
+  end
+
   test "a live thread comes piece by piece, and ends there once nobody reads it here" do
     connect!()
     follow!()
