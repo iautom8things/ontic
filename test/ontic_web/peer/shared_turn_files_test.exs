@@ -1,6 +1,6 @@
 defmodule OnticWeb.Peer.SharedTurnFilesTest do
   # Which files of a turn a link for work names, in a thread of the one personal project that the
-  # owner shares with it. The turns are read from Claude's own conversation file, whose calls hold
+  # owner shares with it, and that no link gets the whole path of one. The turns are read from Claude's own conversation file, whose calls hold
   # the whole paths, while a page shows two parts of each.
   use OnticWeb.ConnCase, async: true
 
@@ -86,6 +86,7 @@ defmodule OnticWeb.Peer.SharedTurnFilesTest do
     {id, pointer} = ClaudeTranscript.write!(records)
 
     session!(c.pm, %{
+      domain: c.opened.domain,
       thread_id: c.thread.id,
       project_id: c.opened.id,
       harness: :claude,
@@ -94,8 +95,6 @@ defmodule OnticWeb.Peer.SharedTurnFilesTest do
       status: :ended,
       end_reason: :finished
     })
-
-    :ok
   end
 
   # The first read can come before the conversation is read from the disk.
@@ -134,6 +133,28 @@ defmodule OnticWeb.Peer.SharedTurnFilesTest do
     assert run["edited"] == nil
     refute run["label"] =~ "Edited"
     refute body =~ "notes.md"
+  end
+
+  for {link, domains, own} <- [
+        {"a link for work", [:work], :work},
+        {"a link for both domains", [:work, :personal], :personal}
+      ] do
+    test "gives #{link} the names of its own threads' files, and no whole path", c do
+      FleetStub.link!("annex", unquote(domains))
+      {:ok, own} = Projects.update(:owner, c.opened, %{domain: unquote(own)})
+      session = wrote!(%{c | opened: own}, ["/srv/trees/harbor/plans/beds.md"])
+
+      {run, page} = turn(c)
+      assert %{"files" => ["plans/beds.md"], "count" => 1} = run["edited"]
+
+      session = call(:get, "/peer/v1/sessions/#{session.id}").body
+      assert session =~ ~s("files":["plans/beds.md"])
+
+      for body <- [page, session] do
+        refute body =~ "edited_paths"
+        refute body =~ "/srv/trees/harbor"
+      end
+    end
   end
 
   test "has the lines too when every file is in the folder", c do

@@ -1550,8 +1550,13 @@ defmodule OnticWeb.Peer.OperatorController do
   # A thread of a project the owner opened to a link with one domain (ontic.access.req.shared_project).
   defp opened?(conn), do: conn.assigns[:opened] == true
 
-  defp told(conn, event, data),
-    do: if(opened?(conn), do: opened_json(conn, event, data), else: data)
+  # What leaves this machine of a page or an event, on every link.
+  defp told(conn, event, data) do
+    case if(opened?(conn), do: opened_json(conn, event, data), else: data) do
+      %{"entries" => entries} = told -> %{told | "entries" => RemoteDiff.without_paths(entries)}
+      told -> told
+    end
+  end
 
   defp opened_json(conn, event, data) do
     files =

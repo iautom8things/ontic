@@ -117,6 +117,13 @@ defmodule OnticWeb.ThreadLive.RemoteDiff do
     end)
   end
 
+  @doc """
+  The JSON `entries` as a link gets them. The whole paths of a turn's files name folders of this
+  machine, so they are for `within/2` alone and never leave it.
+  """
+  @spec without_paths([map()]) :: [map()]
+  def without_paths(entries), do: Enum.map(entries, &Map.delete(&1, "edited_paths"))
+
   defp relative(file, root) do
     with :absolute <- Path.type(file),
          path = file |> Path.expand() |> Path.relative_to(root),

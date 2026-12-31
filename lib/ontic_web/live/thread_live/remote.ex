@@ -1188,7 +1188,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           "bare" => bare?,
           "tests" => tests_json(ThreadComponents.turn_tests(run)),
           "edited" => ThreadComponents.turn_diff_stats(run),
-          # For a link that sees one folder only (`RemoteDiff.within/2`), and never read there.
+          # For `RemoteDiff.within/2`. `RemoteDiff.without_paths/1` takes it out for every link.
           "edited_paths" => Ontic.Activity.edited_paths(run[:calls] || [])
         })
         |> Map.merge(turn_json(run))
