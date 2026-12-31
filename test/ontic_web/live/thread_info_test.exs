@@ -212,6 +212,29 @@ defmodule OnticWeb.ThreadInfoTest do
       refute has_element?(view, "#workbench-away")
     end
 
+    test "says it before the first page of the thread came", %{conn: conn, id: id} = c do
+      pull = %{
+        "id" => "pw-1",
+        "repo_slug" => "harbor/quay",
+        "pr_number" => 7,
+        "domain" => "work",
+        "status" => "active",
+        "target_kind" => "thread",
+        "target_ref" => id
+      }
+
+      FleetStub.online!("annex", Map.put(c.snapshot, "pr_watches", [pull]), fn call ->
+        if call.request_path =~ ~r{/info\z},
+          do: Req.Test.json(call, %{"about" => %{"branch" => "copy"}}),
+          else: Plug.Conn.send_resp(call, 503, "")
+      end)
+
+      # Whom that pull request wakes comes with the page, so none is this thread's yet.
+      view = open!(conn, "/instances/annex/chat/" <> id)
+      wait_for(view, "#workbench-about", "copy")
+      refute has_element?(view, "#workbench-pulls")
+    end
+
     test "that goes out of reach keeps what stood there, and alarms nobody",
          %{conn: conn, id: id} = c do
       figures = Map.put(Ontic.Ops.HostTelemetry.unknown(), :cpu, 0.99)
