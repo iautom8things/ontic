@@ -1090,7 +1090,8 @@ decisions:
     and every turn that ended has to be counted. Then it is would_lose while there
     is something in lost, in groups with a count and words: files nobody copies,
     sessions of a domain that no machine keeps, holds that wait for the owner,
-    messages and workers that wait to start, and facts that do not travel, with why.
+    messages and workers that wait to start, and facts that do not travel, with why,
+    also those that belong to no project.
     A machine that keeps copies and is away is named with when it was last heard.
     Else it is safe. gone counts files that were deleted before they could be
     copied, and they prevent nothing. It only reads.

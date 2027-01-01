@@ -250,6 +250,27 @@ defmodule OnticWeb.TeardownSectionTest do
   end
 
   @tag spec: "ontic.platform.copy_retire"
+  test "the open sheet says at once that it is retired, and asks it nothing more", %{conn: conn} do
+    told = linked!(%{@off | "state" => "safe"})
+    Instances.reconcile_peers!([%{name: "buildbox", allowed_domains: @both}])
+    view = open!(conn)
+    assert has_element?(view, "#peer-sheet-body", "View workers")
+    Agent.update(told, fn _safe -> @retired end)
+    view |> element("#teardown-retire", "Retire buildbox") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#teardown", "You retired buildbox")
+    assert has_element?(view, "#retired-machines", "buildbox")
+    refute has_element?(view, "#peer-sheet-body", "View workers")
+
+    # A look that was on its way would find nothing it can read.
+    Agent.update(told, fn _retired -> %{} end)
+    section = OnticWeb.InstancesLive.TeardownSection
+    Phoenix.LiveView.send_update(view.pid, section, id: "teardown-buildbox", look: true)
+    render_async(view)
+    refute has_element?(view, "#teardown-error")
+  end
+
+  @tag spec: "ontic.platform.copy_retire"
   test "the link switched on again undoes it, and that machine hears so once" do
     told = linked!(@retired)
     Instances.reconcile_peers!([%{name: "buildbox", allowed_domains: @both}])

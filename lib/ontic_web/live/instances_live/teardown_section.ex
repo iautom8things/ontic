@@ -17,6 +17,8 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
   @retire_ms to_timeout(second: 1)
 
   @impl Phoenix.LiveComponent
+  # A retired machine is not asked any more, since its link is off.
+  def update(%{look: _now}, %{assigns: %{retired_at: %DateTime{}}} = socket), do: {:ok, socket}
   def update(%{look: _now}, socket), do: {:ok, ask(socket)}
   def update(%{retire: params}, socket), do: {:ok, send_tap(socket, "retire", params)}
   def update(_assigns, %{assigns: %{machine: _open}} = socket), do: {:ok, socket}
@@ -130,6 +132,9 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
   @impl Phoenix.LiveComponent
   def handle_async(:look, _old, %{assigns: %{busy: "" <> _}} = socket), do: {:noreply, socket}
 
+  def handle_async(:look, _old, %{assigns: %{retired_at: %DateTime{}}} = socket),
+    do: {:noreply, socket}
+
   def handle_async(:look, {:ok, {:ok, here}}, socket),
     do: {:noreply, socket |> assign(here: here, error: nil) |> again()}
 
@@ -145,6 +150,7 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
 
   def handle_async(:tap, {:ok, {_params, {:ok, here}}}, %{assigns: %{machine: machine}} = socket) do
     socket = assign(socket, here: here, busy: nil, retired_at: machine && Retire.at(machine))
+
     {:noreply, if(socket.assigns.retired_at, do: socket, else: again(socket))}
   end
 

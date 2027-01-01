@@ -11,7 +11,7 @@ defmodule Ontic.Fleet.Copies.Retire do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.Copies.{Archive, Kept}
-  alias Ontic.Fleet.Links
+  alias Ontic.Fleet.{Links, Peer}
   alias Ontic.Jobs.KeptThreads
   alias Ontic.Projects.Instance
   alias Ontic.Repo
@@ -34,7 +34,11 @@ defmodule Ontic.Fleet.Copies.Retire do
         end
       end)
 
-    with {:ok, :ok} <- done, do: Links.reconnect(machine)
+    with {:ok, :ok} <- done do
+      :ok = Links.reconnect(machine)
+      # Its own process ended and tells no page any more.
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, machine, :status})
+    end
   end
 
   @doc "When `machine` was retired, or nil, also when its link was switched on again."
