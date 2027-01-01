@@ -1,6 +1,6 @@
 # Usage in quarters of an hour
 
-What the sessions of this machine used, kept so that a page can add up a day or a year without reading every turn, and what those tokens cost at public list prices. This spec covers the table and the prices. The workbench's About reads them.
+What the sessions of this machine used, kept so that a page can add up a day or a year without reading every turn, and what those tokens cost at public list prices. This spec covers the table and the prices. The workbench's About and Usage in Logs read them.
 
 Every number comes from a turn. A program that says what its tokens cost is taken at its word. For the others Ontic knows the list prices, and where it does not know one exactly it says so and shows none.
 
@@ -15,6 +15,7 @@ surface:
   - lib/ontic/usage/filler.ex
   - lib/ontic/usage/prices.ex
   - lib/ontic/usage/spend.ex
+  - lib/ontic/usage/report.ex
   - priv/pricing.json
 decisions:
   - ontic.decision.test_tiers
@@ -36,6 +37,9 @@ decisions:
 - id: ontic.usage.spend
   priority: must
   statement: "`Ontic.Usage.Spend.conversation/3` says what a conversation used at API prices, with every helper it asked and every worker it started, also through one of them (`Ontic.Threads.Lineage.family/2`), on this machine. How many helpers and workers they started on other machines are not in the sum is said beside it, never left out silently. Tokens with no known price are counted apart and never stand behind a price. Before the first turn with a price it says nothing. A conversation that began more than 30 days ago shows this month alone, and says so. What the domain focus hides and what a link may not know is not in the sum. About in the workbench ends with it: whole dollars from $10, cents below. It changes only as a turn ends, and a tap opens Usage in Logs. A linked machine sends its own sum, and an older Ontic sends none."
+- id: ontic.usage.report
+  priority: must
+  statement: "`Ontic.Usage.Report.read/3` tells apart what a conversation used in a period, by who used it, session and model. Its members are the conversation and each helper and worker it started, and its lines carry the tokens and the price. Every figure adds up lines, so the parts are the whole. Tokens with no known price are in a line of their own. A period starts with a quarter of an hour, and a month and a year start in UTC, as a month that was paid does. With turns in it that were counted afterwards, it says from when the numbers are exact. Another machine's report joins it, and a helper or worker whose machine gave no answer stays in it as not known, never silently left out."
 ```
 
 ```spec-verification
@@ -46,4 +50,5 @@ decisions:
     - ontic.usage.filled_once
     - ontic.usage.prices
     - ontic.usage.spend
+    - ontic.usage.report
 ```

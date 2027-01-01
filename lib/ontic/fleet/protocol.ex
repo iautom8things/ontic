@@ -31,7 +31,8 @@ defmodule Ontic.Fleet.Protocol do
     {12, :copies, "A temporary machine gives its records to the one that keeps its copies."},
     {13, :copy_transcripts, "It gives that one its transcripts too, a piece at a time."},
     {14, :terminals, "It shows the terminals of its threads to a link that the owner allows it."},
-    {15, :copy_next, "It says which transcript waits to be copied."}
+    {15, :copy_next, "It says which transcript waits to be copied."},
+    {16, :thread_usage, "It says what a thread, and each worker and helper there, used."}
   ]
 
   @version @steps |> List.last() |> elem(0)

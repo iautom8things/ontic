@@ -164,9 +164,11 @@ defmodule OnticWeb.ThreadLive.Info do
   defp used(%{used: used, window: window}), do: %{used: used, window: window}
   defp used(nil), do: nil
 
-  defp began(%{record: %{inserted_at: at}}, _session), do: at
+  @doc "When `thread` began."
+  @spec began(map(), Session.t() | nil) :: DateTime.t() | nil
+  def began(%{record: %{inserted_at: at}}, _session), do: at
 
-  defp began(%{agent: %{id: id}, kind: :chat}, _session) do
+  def began(%{agent: %{id: id}, kind: :chat}, _session) do
     Repo.one(
       from s in Session,
         where: s.agent_id == ^id and s.kind == :chat and is_nil(s.thread_id),
@@ -174,7 +176,7 @@ defmodule OnticWeb.ThreadLive.Info do
     )
   end
 
-  defp began(_thread, session), do: session && session.inserted_at
+  def began(_thread, session), do: session && session.inserted_at
 
   ## Over a link
 

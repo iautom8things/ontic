@@ -145,6 +145,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.{RemoteActivity, RemoteCouncil, RemoteHolds, RemoteLines, RemoteMove}
   alias OnticWeb.ThreadLive.{RemoteDiff, RemoteHealth, RemoteSwarm, RemoteTabs, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.Usage, as: ThreadUsage
   alias OnticWeb.{UpdateComponents, WorkerCards}
 
   # agent-usage keeps its own answer for 15 minutes.
@@ -1878,6 +1879,22 @@ defmodule OnticWeb.Peer.OperatorController do
       session = RemoteThread.session(thread, Runtime.lookup(thread.key))
       json(conn, Info.to_json(lineage_key(thread), thread, session, Scope.reach(conn)))
     end
+  end
+
+  # What the thread used in a period, for Logs there.
+  def thread_usage(conn, %{"slug" => slug} = params) do
+    with %Thread{} = thread <- allowed_thread(conn, slug) do
+      session = RemoteThread.session(thread, Runtime.lookup(thread.key))
+      period = ThreadUsage.period(params["period"], Info.began(thread, session))
+      json(conn, ThreadUsage.to_json(lineage_key(thread), period, Scope.reach(conn)))
+    end
+  end
+
+  # What each of some workers and helpers used, only of those the link may know.
+  def each_usage(conn, params) do
+    keys = String.split(text(params["keys"]) || "", ",", trim: true)
+    period = ThreadUsage.period(params["period"], nil)
+    json(conn, ThreadUsage.each_json(keys, period, Scope.wide_reach(conn)))
   end
 
   # The tool each of some running conversations is in, only of those the link may know.

@@ -3,12 +3,9 @@ defmodule Ontic.Usage.Spend do
   What a conversation used at API prices, with the helpers and workers it started
   (ontic.usage.spend), added up from `Ontic.Usage.Entries`.
   """
-  alias Ontic.{Stamp, Tokens}
+  alias Ontic.Tokens
   alias Ontic.Threads.Lineage
-  alias Ontic.Usage.Entries
-
-  # A conversation older than this many days shows its month, not all it ever used.
-  @long 30
+  alias Ontic.Usage.{Entries, Report}
 
   @typedoc """
   `usd` is the price of the tokens that have one, and `unpriced` counts the others. `with` says
@@ -29,14 +26,14 @@ defmodule Ontic.Usage.Spend do
   """
   @spec conversation(String.t(), DateTime.t() | nil, keyword()) :: t() | nil
   def conversation(key, began, opts \\ []) do
-    month? = began != nil and DateTime.diff(DateTime.utc_now(), began, :day) > @long
+    period = Report.default_period(began)
     family = Lineage.family(key, opts)
     ids = family.own ++ family.helpers ++ family.workers
 
-    with %{usd: usd} = sum when usd > 0 <- sum(ids, if(month?, do: month_start())) do
+    with %{usd: usd} = sum when usd > 0 <- sum(ids, Report.since(period)) do
       away = Enum.frequencies_by(family.away, & &1.kind)
       away = %{workers: away[:worker] || 0, helpers: away[:helper] || 0}
-      Map.merge(sum, %{with: started(family), away: away, month?: month?})
+      Map.merge(sum, %{with: started(family), away: away, month?: period == "month"})
     else
       _nothing_priced -> nil
     end
@@ -45,13 +42,6 @@ defmodule Ontic.Usage.Spend do
   defp started(%{workers: [_ | _]}), do: :workers
   defp started(%{helpers: [_ | _]}), do: :helpers
   defp started(_alone), do: nil
-
-  # Midnight on their clock. The clocks can have changed since, so the offset is that day's.
-  defp month_start do
-    midnight = DateTime.new!(Date.beginning_of_month(Stamp.today()), ~T[00:00:00])
-    there = Stamp.local(midnight)
-    DateTime.add(midnight, -(there.utc_offset + there.std_offset))
-  end
 
   @doc "The price of what `sessions` used since `since`, or ever with nil."
   @spec sum([Ecto.UUID.t()], DateTime.t() | nil) :: %{usd: float(), unpriced: non_neg_integer()}
