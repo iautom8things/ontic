@@ -559,6 +559,26 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
       assert words =~ "annex does not have this project."
     end
 
+    test "that belong to no project are named, without what Ontic wrote about an artifact" do
+      prepare!()
+      alone = fn -> Enum.filter(Teardown.status().lost, &(&1.kind == :facts_alone)) end
+      assert alone.() == []
+      {:ok, node} = Ontology.create_node(:owner, %{kind: :decision, name: "Fence", domain: :work})
+      {:ok, page} = Ontology.create_node(:owner, %{kind: :artifact, name: "Plan", domain: :work})
+      {:ok, agent} = Ontology.create_node(:owner, %{kind: :agent, name: "Painter", domain: :work})
+      said = %{subject_id: node.id, predicate: "status", value: "green"}
+      made = %{subject_id: page.id, predicate: "made_by", object_id: agent.id}
+      {:ok, _} = Ontology.assert(:owner, made)
+      assert alone.() == []
+      {:ok, _} = Ontology.assert(:owner, said)
+      assert [%{count: 1, words: words, items: [%{name: "Fence"}]}] = alone.()
+      assert words =~ "1 fact that belongs to no project"
+      assert words =~ "Fence."
+      {:ok, _} = Ontology.assert(:owner, %{said | value: "blue"})
+      assert [%{count: 2, items: [_fence], words: words}] = alone.()
+      assert words =~ "2 facts that belong to no project"
+    end
+
     defp about(ctx, groups), do: Enum.filter(groups, &(&1.about == ctx.s.triage.slug))
   end
 end
