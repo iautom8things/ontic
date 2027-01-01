@@ -1003,7 +1003,9 @@ decisions:
     pieces are compared. A file it could not copy it names with why at
     copies/failed. status/0 lists the files as they are at that moment. It is
     copying while a file or a record is on no machine that has its domain, or a
-    machine has not answered, with how much was read and what is left. It is
+    machine has not answered, with how much was read and what is left. A machine
+    with copies that did not say yet whether it keeps them, as in the first seconds
+    after a start, counts as one that has not answered. It is
     would_lose when the rest cannot be copied, and names each with the reason:
     large, closed, unknown (no domain), uncovered (no machine keeps that
     domain), failed, or lost_there, a copy that is gone while its file here is
@@ -1023,6 +1025,21 @@ decisions:
     What the owner reads meanwhile says that the machine is being prepared, not that
     it updates. A file in the state folder holds it, so it goes on after a restart,
     and the check (ontic.platform.copy_check) starts again by itself.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_antigravity_stores
+  statement: >-
+    Antigravity has a SQLite file for each conversation and writes to it all the
+    time. So only while a temporary machine is prepared
+    (ontic.platform.copy_preparing) are these copied
+    (Ontic.Fleet.Copies.AntigravityStores), under store:ID. The check makes a clean
+    copy of each with SQLite's own backup in a folder of its own, one at a time,
+    once nothing wrote to the database for 30 seconds and no turn of the
+    conversation runs, and it is that copy that goes. One written to later is made
+    again. The database and its log are only read. One that cannot be copied, also
+    for too little free disk space, is would_lose with the reason. Its domain is
+    that of its sessions, or what OutsideDomain tells. A conversation that has only
+    its database is not listed as gone. Preparing.stop/0 removes the clean copies.
   priority: must
   stability: evolving
 - id: ontic.platform.peer_registry
@@ -2477,6 +2494,7 @@ decisions:
     - ontic.platform.copy_outside_conversations
     - ontic.platform.copy_check
     - ontic.platform.copy_preparing
+    - ontic.platform.copy_antigravity_stores
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

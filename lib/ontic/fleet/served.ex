@@ -68,6 +68,10 @@ defmodule Ontic.Fleet.Served do
   def keeps_copies?(name),
     do: match?([{_key, true}], :ets.lookup(@table, {scope(), {:keeps, name}}))
 
+  @doc "Whether the machine `name` said since Ontic started if it keeps copies for this one."
+  @spec said_keeps?(String.t()) :: boolean()
+  def said_keeps?(name), do: :ets.member(@table, {scope(), {:keeps, name}})
+
   @doc "Forgets what the machine `name` said."
   @spec forget(String.t()) :: :ok
   def forget(name) do

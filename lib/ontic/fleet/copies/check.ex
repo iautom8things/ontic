@@ -131,13 +131,18 @@ defmodule Ontic.Fleet.Copies.Check do
     {gone, lost} = Enum.split_with(missed, &(&1.why == :gone))
     {uncovered, files} = Enum.split_with(files, &(Map.get(keepers, &1.domain, []) == []))
     named = keepers |> Map.values() |> List.flatten() |> Enum.uniq()
-    waits_for = for name <- named, not answered?(data, name), do: name
+    unheard = Copies.unheard()
+    waits_for = unheard ++ for name <- named, not answered?(data, name), do: name
+    # A machine that did not speak yet may keep them.
+    {uncovered, later} = if unheard == [], do: {uncovered, []}, else: {[], uncovered}
     receipts = receipts(named)
 
     {failed, left} =
       files
       |> Enum.reject(&kept?(&1, keepers, data))
       |> Enum.split_with(&failed(&1, data))
+
+    left = later ++ left
 
     copied =
       MapSet.new(receipts, fn {_keeper, _kind, key, _sha} -> Files.without_content(key) end)
@@ -333,7 +338,13 @@ defmodule Ontic.Fleet.Copies.Check do
       if stopped?() do
         {:halt, true}
       else
-        with {:ok, key, sha} <- Inventory.read(item), do: send(check, {:read, item, key, sha})
+        case Inventory.read(item) do
+          {:ok, key, sha} -> send(check, {:read, item, key, sha})
+          {:error, "" <> _ = words} -> failed("here", item.key, words, check)
+          # It changes now. The next pass reads it.
+          {:error, _why} -> :ok
+        end
+
         {:cont, true}
       end
     end)

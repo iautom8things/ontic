@@ -21,7 +21,7 @@ defmodule Ontic.Fleet.Copies.Room do
   @doc "Whether there is room. A reading that fails stops nothing."
   @spec left?() :: boolean()
   def left? do
-    free = Keyword.get(Ontic.Env.get(__MODULE__, []), :free, &free/0).()
+    free = free()
     told = told()
 
     cond do
@@ -41,7 +41,11 @@ defmodule Ontic.Fleet.Copies.Room do
     end
   end
 
-  defp free, do: [Paths.state_dir()] |> Readings.df(@timeout) |> Readings.parse_df()
+  @doc "How many bytes are free on the disk of Ontic's state folder, or nil."
+  @spec free() :: non_neg_integer() | nil
+  def free, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :free, &read/0).()
+
+  defp read, do: [Paths.state_dir()] |> Readings.df(@timeout) |> Readings.parse_df()
 
   # The notice that it stopped, until it went on.
   defp told do

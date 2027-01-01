@@ -6,7 +6,15 @@ defmodule Ontic.Fleet.Copies.Inventory do
   An item has a `path`, a `domain` and a `stamp` that changes with the file. One that is not
   copied has `why` instead: `gone`, `large`, `closed` or `unknown`, a domain that nothing tells.
   """
-  alias Ontic.Fleet.Copies.{ArtifactFiles, AttachmentFiles, KeptFile, PartFiles, Pieces}
+  alias Ontic.Fleet.Copies.{
+    AntigravityStores,
+    ArtifactFiles,
+    AttachmentFiles,
+    KeptFile,
+    PartFiles,
+    Pieces
+  }
+
   alias Ontic.Fleet.Copies.{SessionFiles, Transcripts}
 
   @type item :: %{
@@ -23,14 +31,23 @@ defmodule Ontic.Fleet.Copies.Inventory do
   @spec all() :: [item()]
   def all do
     transcripts = Transcripts.all()
+    stores = AntigravityStores.all()
 
-    transcripts ++
+    with_transcript(transcripts, stores) ++
       SessionFiles.all(transcripts) ++
-      ArtifactFiles.all() ++ PartFiles.all() ++ AttachmentFiles.all()
+      ArtifactFiles.all() ++ PartFiles.all() ++ AttachmentFiles.all() ++ stores
+  end
+
+  # A conversation of Antigravity can have only its database, and then that one counts.
+  defp with_transcript(transcripts, stores) do
+    stores = MapSet.new(stores, fn %{key: "store:" <> id} -> "antigravity:" <> id end)
+    Enum.reject(transcripts, &(&1[:why] == :gone and &1.key in stores))
   end
 
   @doc "The item for the file `key` at `path`."
   @spec file(String.t(), Path.t(), :work | :personal) :: item()
+  def file("store:" <> _ = key, path, domain), do: AntigravityStores.item(key, path, domain)
+
   def file(key, path, domain) do
     case File.stat(path, time: :posix) do
       {:ok, %File.Stat{type: :regular} = stat} ->
@@ -60,7 +77,7 @@ defmodule Ontic.Fleet.Copies.Inventory do
   Reads `item` whole and answers its key and the sha256 that a copy of just this content has.
   It pauses after each piece as long as the piece took, so that it takes half of a disk at most.
   """
-  @spec read(item()) :: {:ok, String.t(), String.t()} | {:error, atom()}
+  @spec read(item()) :: {:ok, String.t(), String.t()} | {:error, atom() | String.t()}
   def read(%{key: "artifact:" <> _ = key, path: path, size: size} = item) do
     with {:ok, bytes} <- File.read(path),
          true <- byte_size(bytes) == size || {:error, :short} do
@@ -69,7 +86,16 @@ defmodule Ontic.Fleet.Copies.Inventory do
     end
   end
 
-  def read(%{key: key, path: path, size: size} = item) do
+  # What is copied is the clean copy.
+  def read(%{key: "store:" <> _} = item) do
+    with {:ok, path} <- AntigravityStores.make(item),
+         {:ok, %File.Stat{size: size}} <- File.stat(path),
+         do: whole(%{item | path: path, size: size})
+  end
+
+  def read(item), do: whole(item)
+
+  defp whole(%{key: key, path: path, size: size} = item) do
     0..(Pieces.count(size) - 1)//1
     |> Enum.reduce_while({:ok, []}, fn n, {:ok, hashes} ->
       {us, read} = :timer.tc(fn -> Pieces.hashes(path, n, size, 1) end)

@@ -13,8 +13,11 @@ defmodule Ontic.Fleet.Copies do
 
   A machine keeps only the domains that both entries of the link have.
   """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.Fleet.Copies.Receipt
   alias Ontic.Fleet.{Served, Store}
-  alias Ontic.Instances
+  alias Ontic.{Instances, Repo}
 
   @doc """
   The machines that keep the copies of this one, by name, for each domain it serves. A domain
@@ -34,6 +37,19 @@ defmodule Ontic.Fleet.Copies do
     end
   end
 
+  @doc """
+  The linked machines that have copies of this one and did not say since Ontic started here
+  whether they still keep them, such as in the first seconds.
+  """
+  @spec unheard() :: [String.t()]
+  def unheard do
+    names = Repo.all(from r in Receipt, where: r.sha256 != "", distinct: true, select: r.keeper)
+
+    for peer <- Store.list(),
+        peer.name in names and linked?(peer) and not Served.said_keeps?(peer.name),
+        do: peer.name
+  end
+
   @doc "The domains of this temporary machine that no linked machine keeps."
   @spec uncovered() :: [Served.domain()]
   def uncovered, do: for({domain, []} <- keepers(), do: domain)
@@ -47,7 +63,7 @@ defmodule Ontic.Fleet.Copies do
   def changed do
     if Instances.temporary?(),
       do:
-        Ontic.Repo.after_commit(fn ->
+        Repo.after_commit(fn ->
           Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), :copies_changed)
         end),
       else: :ok
@@ -57,8 +73,8 @@ defmodule Ontic.Fleet.Copies do
   @spec quiet_ms() :: pos_integer()
   def quiet_ms, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :quiet_ms, to_timeout(second: 10))
 
-  defp keeps?(peer),
-    do: (peer.enabled or Instances.connects?(peer)) and Served.keeps_copies?(peer.name)
+  defp keeps?(peer), do: linked?(peer) and Served.keeps_copies?(peer.name)
+  defp linked?(peer), do: peer.enabled or Instances.connects?(peer)
 
   defp domains(peer), do: Served.both(peer.name, peer.allowed_domains)
 end
