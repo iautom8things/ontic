@@ -6,6 +6,7 @@ defmodule Ontic.Fleet.Copies.RecordsTest do
   @moduletag :web_platform
   @moduletag spec: "ontic.platform.copy_records"
 
+  import Ecto.Query, only: [from: 2]
   import Ontic.ToolsHelpers, only: [session!: 2]
 
   alias Ontic.{Agents, Instances, Ledger, Ontology, Projects, Repo, TestEnv, Threads}
@@ -78,6 +79,26 @@ defmodule Ontic.Fleet.Copies.RecordsTest do
     session!(ctx.agent, %{domain: :personal, thread_id: thread.id, turn: 0})
     refute is_map_key(waiting("thread", :work), thread.id)
     assert is_map_key(waiting("thread", :personal), thread.id)
+  end
+
+  test "a thread that nothing gives a domain is personal where the machine has both", ctx do
+    attrs = %{title: "Order the paint", harness: "claude"}
+    {:ok, thread} = Threads.create_standalone(attrs, by: :owner)
+    unsaid = [domain: nil, profile: "nobody-marked-this", project_id: nil]
+    personal? = fn -> is_map_key(waiting("thread", :personal), thread.id) end
+    work? = fn -> is_map_key(waiting("thread", :work), thread.id) end
+
+    set = fn changes ->
+      Repo.update_all(from(t in Threads.Thread, where: t.id == ^thread.id), set: changes)
+    end
+
+    set.(unsaid)
+    assert personal?.() and not work?.()
+    set.(domain: :work)
+    assert work?.() and not personal?.()
+    TestEnv.put(Instances.Config, domains: [:work], lifetime: :temporary)
+    set.(unsaid)
+    assert work?.()
   end
 
   test "a session says which conversation is its own, and nothing that was said", ctx do

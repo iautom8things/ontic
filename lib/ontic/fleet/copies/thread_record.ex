@@ -5,7 +5,8 @@ defmodule Ontic.Fleet.Copies.ThreadRecord do
   (`Ontic.Fleet.Copies.SessionRecord`).
 
   It is of the domain `Ontic.Threads.domain/1` says, and personal too when one of its sessions
-  was, since its title can come from there.
+  was, since its title can come from there. Where nothing says a domain it is personal
+  (`Ontic.Fleet.Copies.Row.unsaid_personal?/0`).
   """
   @behaviour Ontic.Fleet.Copies.Kind
 
@@ -26,16 +27,23 @@ defmodule Ontic.Fleet.Copies.ThreadRecord do
 
   @impl true
   def rows(domain) do
+    unsaid? = Row.unsaid_personal?()
+
     told =
       from s in Session,
-        where: s.domain == :personal and not is_nil(s.thread_id),
+        where: not is_nil(s.thread_id),
+        where: s.domain == :personal or (is_nil(s.domain) and ^unsaid?),
         select: s.thread_id
 
     personal =
       dynamic(
         [t, p, d],
-        (is_nil(t.project_id) and (t.domain == :personal or d.domain == :personal)) or
-          p.domain == :personal or t.id in subquery(told)
+        (is_nil(t.project_id) and
+           (t.domain == :personal or d.domain == :personal or
+              (is_nil(t.domain) and is_nil(d.domain) and ^unsaid?))) or
+          p.domain == :personal or
+          (not is_nil(t.project_id) and is_nil(p.domain) and ^unsaid?) or
+          t.id in subquery(told)
       )
 
     from(t in Thread,
