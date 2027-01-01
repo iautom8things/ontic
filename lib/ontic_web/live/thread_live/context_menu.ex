@@ -623,6 +623,22 @@ defmodule OnticWeb.ThreadLive.ContextMenu do
         Make decision
       </:item>
       <:item
+        :if={@message? and match?(%OnticWeb.ThreadLive.Thread{}, @thread)}
+        id="msg-ctx-new-thread"
+        icon="hero-pencil-square-mini"
+        on_pick={JS.push("msg_ctx_pick", value: %{do: "new_thread"})}
+      >
+        Send in new thread
+      </:item>
+      <:item
+        :if={@message?}
+        id="msg-ctx-turns"
+        icon="hero-list-bullet-mini"
+        on_pick={open_sheet("turn-index")}
+      >
+        Jump to turn
+      </:item>
+      <:item
         :if={@message? and @diagnose?}
         id="msg-ctx-diagnose"
         separated

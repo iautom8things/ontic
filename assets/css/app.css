@@ -666,10 +666,19 @@ html[data-snapping] [data-snap-ui] * {
 }
 
 @media (hover: none) {
-  :is(button, [role="button"], [role="tab"], [role="option"], #tabbar, #thread-header, #page-bar, a[class~="hover:bg-hover"], [data-row-link]) {
+  :is(button, [role="button"], [role="tab"], [role="option"], [role="menu"], [data-sheet-grab], [data-ctx-scrim], #tabbar, #thread-header, #page-bar, header, h1, h2, h3, a[class~="hover:bg-hover"], [data-row-link], [data-row-menus] a, [id^="worker-"], [id^="waiting-row-"]) {
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
+  }
+  /* Prose headings and inline links stay selectable inside messages and docs,
+     while suppressing Safari's link preview callout on message links. */
+  .md-prose :is(h1, h2, h3) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  #entries [data-entry] a {
+    -webkit-touch-callout: none;
   }
   /* A ticket or an agent named in a sentence is part of it, so selecting the
      sentence takes it along. */
@@ -5527,4 +5536,52 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 @media (max-width: 760px) {
   .o-sheet[data-rise="low"] [data-ink-answer] { max-height: calc(45dvh - var(--spacing) * 48); }
   .o-sheet[data-rise="high"] [data-ink-answer] { max-height: calc(92dvh - var(--spacing) * 48); }
+}
+
+/* Touch-first phone context menu bottom sheet (portrait and phone-side landscape)
+   and long-press feedback. */
+@media (width < 47.5625rem), (pointer: coarse) and (height < 500px) {
+  [data-kind="menu"][data-x] > .o-ctx-scrim {
+    display: block;
+    transition-property: opacity;
+    transition-duration: var(--o-dur-quick);
+    transition-timing-function: var(--o-ease-out);
+  }
+
+  [data-kind="menu"][data-x] > .o-menu > [data-sheet-grab] {
+    display: flex;
+  }
+
+  [data-kind="menu"][data-x] > .o-menu {
+    inset-inline: 0;
+    inset-block-start: auto;
+    inset-block-end: 0;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    max-height: 78dvh;
+    border-inline: none;
+    border-bottom: none;
+    border-radius: var(--o-radius-sheet) var(--o-radius-sheet) 0 0;
+    padding-inline: max(var(--o-sp-3), env(safe-area-inset-left)) max(var(--o-sp-3), env(safe-area-inset-right));
+    padding-top: 0;
+    padding-bottom: max(var(--o-sp-4), env(safe-area-inset-bottom));
+    box-shadow: var(--o-shadow-sheet);
+    transition-property: translate;
+    transition-duration: var(--o-dur-quick);
+    transition-timing-function: var(--o-ease-out);
+    animation: o-sheet-in var(--o-dur-enter) var(--o-ease-out);
+  }
+}
+
+[data-longpress="fired"] {
+  transform: scale(0.985);
+  transition: transform var(--o-dur-press) var(--o-ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-longpress="fired"] {
+    transition: none;
+    transform: none;
+  }
 }

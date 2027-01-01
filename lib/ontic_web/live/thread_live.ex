@@ -8115,6 +8115,43 @@ defmodule OnticWeb.ThreadLive do
      |> push_patch(to: "/chat/" <> slug)}
   end
 
+  defp pick_message(
+         "new_thread",
+         %{assigns: %{msg_ctx: %{} = ctx, thread: %Thread{} = thread}} = socket
+       ) do
+    made =
+      case thread do
+        %Thread{project: %{id: project_id}} when is_binary(project_id) ->
+          Ontic.Threads.create(project_id, %{}, by: :owner)
+
+        %Thread{kind: :chat, agent: %{slug: slug}} when is_binary(slug) ->
+          Ontic.Threads.create_standalone(%{agent: slug}, by: :owner)
+
+        _other ->
+          Ontic.Threads.create_standalone(%{}, by: :owner)
+      end
+
+    case made do
+      {:ok, created} ->
+        Shell.moved(created)
+
+        {:ok, chip} =
+          Composer.Chip.new("quote", ContextMenu.diagnose_quote(ctx, shown_thread(socket)))
+
+        chips = Composer.add(Map.get(chip_map(socket), created.id, []), chip)
+
+        {:noreply,
+         socket
+         |> assign(msg_ctx: nil)
+         |> put_chips(chips, created.id)
+         |> push_patch(to: "/chat/" <> created.id)}
+
+      {:error, reason} ->
+        {:noreply,
+         socket |> assign(msg_ctx: nil) |> put_flash(:error, Shell.thread_error(reason))}
+    end
+  end
+
   defp pick_message(_pick, socket), do: {:noreply, socket}
 
   defp shown_thread(%{assigns: %{remote: %{thread: thread}}}),

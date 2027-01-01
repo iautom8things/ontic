@@ -20,6 +20,7 @@ import {connectParams} from "./connect_params.js"
 import {FrameLink, inFrame} from "./frame.js"
 import {readDraft} from "./stored_drafts.js"
 import {ThreadScroll} from "./thread_scroll.js"
+import {initTouchGestures} from "./touch_gestures.js"
 import {connectionBack, connectionLost, putBack, typedTextOpen} from "./typed_text.js"
 
 const root = document.documentElement
@@ -1258,6 +1259,8 @@ window.addEventListener("phx:page-loading-stop", _info => {
   clearOptimisticNav()
 })
 window.addEventListener("phx:navigate", clearOptimisticNav)
+
+initTouchGestures()
 
 // connect if there are any LiveViews on the page
 liveSocket.connect()

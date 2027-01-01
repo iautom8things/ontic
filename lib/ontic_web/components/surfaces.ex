@@ -605,6 +605,7 @@ defmodule OnticWeb.Components.Surfaces do
       const ACTS = "[data-intent]:not([data-intent=tertiary])"
       const phone = () => window.matchMedia("(width < 47.5625rem)").matches
       const coarse = () => window.matchMedia("(hover: none) and (pointer: coarse)").matches
+      const ctxSheet = () => phone() || (coarse() && window.innerHeight < 500)
       const vh = () => {
         const h = window.visualViewport?.height
         if (h >= 80) return h
@@ -894,6 +895,7 @@ defmodule OnticWeb.Components.Surfaces do
           this.watch.observe(this.el, {attributes: true, attributeFilter: watched})
           window.addEventListener("resize", this.onResize)
           this.grab()
+          this.swipeDown()
           this.resizeDrawer()
           this.responsiveTrigger()
           this.sync()
@@ -919,6 +921,7 @@ defmodule OnticWeb.Components.Surfaces do
             this.closeTimer = null
           }
           this.watch.disconnect()
+          this.swipeDownOff?.()
           window.removeEventListener("resize", this.onResize)
           this.leave()
           if (palette === this) palette = null
@@ -1093,6 +1096,7 @@ defmodule OnticWeb.Components.Surfaces do
         leave() {
           if (!this.isOpen) return
           this.sheetDrag?.cancel()
+          this.pullReset?.()
           this.isOpen = false
           const at = open.indexOf(this)
           if (at >= 0) open.splice(at, 1)
@@ -1339,7 +1343,7 @@ defmodule OnticWeb.Components.Surfaces do
           const t = e.target
           if (this.sheetDrag && !this.sheetDrag.grab.contains(t)) return this.sheetDrag.cancel()
           // The tabs that a finger moves lie over their sheet (assets/js/panel_slide.js).
-          if (!(t instanceof Element) || this.el.contains(t) || t.closest("#toasts, .o-slide")) return
+          if (!(t instanceof Element) || (this.el.contains(t) && !t.hasAttribute("data-ctx-scrim")) || t.closest("#toasts, .o-slide")) return
           // A tap inside a layer stacked above this one, or on an upper modal sheet's scrim,
           // belongs to that layer and never closes a lower sheet out from under it.
           const at = open.indexOf(this)
@@ -1496,6 +1500,10 @@ defmodule OnticWeb.Components.Surfaces do
         point() {
           const list = this.el.querySelector("[role=menu]")
           if (!list || !this.isOpen) return
+          if (ctxSheet()) {
+            this.paint(list, {})
+            return
+          }
           const tops = [...document.querySelectorAll("[data-band=top]")].filter(shown).map(e => e.getBoundingClientRect().bottom)
           const docks = [...document.querySelectorAll("[data-band=bottom]")].filter(shown).map(e => e.getBoundingClientRect().top)
           const lo = Math.max(0, ...tops) + GAP, hi = Math.min(window.innerHeight, ...docks) - GAP
@@ -1653,25 +1661,35 @@ defmodule OnticWeb.Components.Surfaces do
             if (drag?.id === e.pointerId) restore()
           })
         },
+        sheetPanel() {
+          return "x" in this.el.dataset ? this.el.querySelector("[role=menu]") : this.el
+        },
+        sheetScrim() {
+          if ("x" in this.el.dataset) return this.el.querySelector("[data-ctx-scrim]")
+          const prev = this.el.previousElementSibling
+          return prev?.hasAttribute("data-scrim") ? prev : null
+        },
         grab() {
-          const grab = this.el.querySelector(":scope > [data-sheet-grab]")
+          const panel = this.sheetPanel()
+          const grab = panel?.querySelector(":scope > [data-sheet-grab]")
           if (!grab) return
+          const isCtx = "x" in this.el.dataset
           grabs.set(grab, event => {
             if (this.sheetDrag) return this.sheetDrag.cancel()
             if (event.target.closest("button")) return
             if (event.pointerType === "touch" && !event.isPrimary) return
-            if (!phone()) return
+            if (isCtx ? !ctxSheet() : !phone()) return
             const {pointerId} = event
             try { grab.setPointerCapture(pointerId) } catch (_) {}
             const startY = event.clientY
-            const startH = this.el.getBoundingClientRect().height
-            const detents = (this.el.dataset.detents || "").split(" ").filter(Boolean).length > 0
+            const startH = panel.getBoundingClientRect().height
+            const detents = !isCtx && (this.el.dataset.detents || "").split(" ").filter(Boolean).length > 0
             // The ask window beside marks on the page: low at first, high once dragged up
             // (assets/js/ink.js, app.css).
-            const rise = this.el.dataset.rise
+            const rise = !isCtx && this.el.dataset.rise
             const most = detents || rise ? vh() * this.tall() : startH
             const height = e => Math.min(most, Math.max(0, startH - (e.clientY - startY)))
-            this.el.style.transition = "none"
+            panel.style.transition = "none"
             // Keep recent motion only. A pause before lifting cancels a flick.
             const samples = [event]
             const sample = e => {
@@ -1683,7 +1701,17 @@ defmodule OnticWeb.Components.Surfaces do
             const move = e => {
               if (e.pointerId !== pointerId) return
               sample(e)
-              this.el.style.height = height(e) + "px"
+              if (isCtx) {
+                const dy = Math.max(0, e.clientY - startY)
+                panel.style.translate = "0 " + Math.round(dy) + "px"
+                const scrim = this.sheetScrim()
+                if (scrim) {
+                  scrim.style.transition = "none"
+                  scrim.style.opacity = String(Math.max(0, 1 - dy / Math.max(120, startH)))
+                }
+              } else {
+                panel.style.height = height(e) + "px"
+              }
             }
             // Left to itself a mouse press selects the sheet's text, and Safari answers the next
             // press by dragging that text: the bar then hears no more moves and no release.
@@ -1694,30 +1722,49 @@ defmodule OnticWeb.Components.Surfaces do
               grab.removeEventListener("pointermove", move)
               grab.removeEventListener("pointerup", up)
               grab.removeEventListener("pointercancel", cancel)
-              this.el.style.transition = ""
+              panel.style.transition = ""
+              const scrim = this.sheetScrim()
+              if (scrim) scrim.style.transition = ""
             }
             const up = e => {
               if (e.pointerId !== pointerId) return
               end()
-              const h = height(e)
               const velocity = sample(e)
+              if (isCtx) {
+                const dy = Math.max(0, e.clientY - startY)
+                const scrim = this.sheetScrim()
+                if (velocity > 0.45 || dy > Math.min(140, startH * 0.3)) {
+                  if (!still()) {
+                    panel.style.translate = "0 100%"
+                    if (scrim) scrim.style.opacity = "0"
+                  }
+                  return this.close()
+                }
+                panel.style.translate = ""
+                if (scrim) scrim.style.opacity = ""
+                return
+              }
+              const h = height(e)
               const upFlick = (detents || rise) && velocity < -0.5
               const higher = upFlick || h > startH + 40, lower = velocity > 0.5 || h < startH - 40
               if ((rise === "low" && higher) || (rise === "high" && lower)) {
                 this.el.dataset.rise = higher ? "high" : "low"
-                this.el.style.height = ""
+                panel.style.height = ""
                 return this.layout()
               }
               if (velocity > 0.5 || (!upFlick && h < (detents ? vh() * 0.32 : startH / 2))) return this.close()
               if (detents) this.detent = !upFlick && this.medium() && h / vh() <= 0.78 ? 0.64 : this.tall()
-              this.el.style.height = ""
+              panel.style.height = ""
               this.layout()
               announce()
             }
             // A drag the browser cancels settles back where it started.
             const reset = () => {
               end()
-              this.el.style.height = ""
+              panel.style.height = ""
+              panel.style.translate = ""
+              const scrim = this.sheetScrim()
+              if (scrim) scrim.style.opacity = ""
               this.layout()
             }
             const cancel = e => {
@@ -1729,6 +1776,113 @@ defmodule OnticWeb.Components.Surfaces do
             grab.addEventListener("pointerup", up)
             grab.addEventListener("pointercancel", cancel)
           })
+        },
+        // Swipe down on a phone context menu bottom sheet's header or list (when
+        // scrolled to top) to close it smoothly.
+        swipeDown() {
+          const panel = this.sheetPanel()
+          if (!panel || !("x" in this.el.dataset)) return
+          const SKIP = "[data-sheet-grab], input, textarea, select, [contenteditable], canvas, iframe, [role=slider], [role=separator], [data-zoomed='true']"
+          const findScroller = target => {
+            for (let el = target; el && el !== panel; el = el.parentElement) {
+              if (el.scrollHeight > el.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) return el
+            }
+            if (panel.scrollHeight > panel.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(panel).overflowY)) return panel
+            return null
+          }
+          let pull = null
+          const clearStyles = () => {
+            panel.style.transition = ""
+            panel.style.translate = ""
+            const scrim = this.sheetScrim()
+            if (scrim) {
+              scrim.style.transition = ""
+              scrim.style.opacity = ""
+            }
+          }
+          this.pullReset = () => {
+            if (!pull) return
+            pull = null
+            clearStyles()
+          }
+          const onStart = e => {
+            if (!this.isOpen || !ctxSheet() || this.inline() || this.sheetDrag) return
+            if (e.touches.length !== 1) { this.pullReset(); return }
+            const t = e.target
+            if (!(t instanceof Element) || t.closest(SKIP)) return
+            const scroller = findScroller(t)
+            const touch = e.touches[0]
+            pull = {
+              x: touch.clientX,
+              y: touch.clientY,
+              scroller,
+              atTop: !scroller || scroller.scrollTop <= 1,
+              locked: false,
+              startDy: 0,
+              dy: 0,
+              height: panel.getBoundingClientRect().height || vh(),
+              samples: [{y: touch.clientY, at: e.timeStamp}],
+            }
+          }
+          const onMove = e => {
+            if (!pull) return
+            if (e.touches.length !== 1 || !this.isOpen || !ctxSheet()) { this.pullReset(); return }
+            const touch = e.touches[0]
+            const dx = touch.clientX - pull.x
+            const dy = touch.clientY - pull.y
+            if (!pull.locked) {
+              if (Math.hypot(dx, dy) < 10) return
+              if (Math.abs(dx) >= Math.abs(dy) || dy < 0) { pull = null; return }
+              if (!pull.atTop || (pull.scroller && pull.scroller.scrollTop > 1)) { pull = null; return }
+              pull.locked = true
+              pull.startDy = dy
+              panel.style.transition = "none"
+              const scrim = this.sheetScrim()
+              if (scrim) scrim.style.transition = "none"
+            }
+            if (e.cancelable) e.preventDefault()
+            const offset = Math.max(0, dy - pull.startDy)
+            pull.dy = offset
+            const now = e.timeStamp
+            pull.samples = [...pull.samples.filter(s => now - s.at <= 100), {y: touch.clientY, at: now}]
+            panel.style.translate = "0 " + Math.round(offset) + "px"
+            const scrim = this.sheetScrim()
+            if (scrim) scrim.style.opacity = String(Math.max(0, 1 - offset / Math.max(120, pull.height)))
+          }
+          const onEnd = e => {
+            if (!pull) return
+            const state = pull
+            pull = null
+            if (!state.locked) return
+            const first = state.samples[0]
+            const last = state.samples.at(-1)
+            const v = first && last && Math.abs(last.y - first.y) >= 12
+              ? (last.y - first.y) / Math.max(1, last.at - first.at)
+              : 0
+            panel.style.transition = ""
+            const scrim = this.sheetScrim()
+            if (scrim) scrim.style.transition = ""
+            const close = e.type === "touchend" && (v > 0.45 || state.dy > Math.min(150, state.height * 0.28))
+            if (close) {
+              if (!still()) {
+                panel.style.translate = "0 100%"
+                if (scrim) scrim.style.opacity = "0"
+              }
+              this.close()
+              if (!this.el.dataset.close) {
+                setTimeout(() => { if (!this.isOpen) clearStyles() }, 260)
+              }
+            } else {
+              panel.style.translate = ""
+              if (scrim) scrim.style.opacity = ""
+            }
+          }
+          const ac = new AbortController()
+          panel.addEventListener("touchstart", onStart, {passive: true, signal: ac.signal})
+          panel.addEventListener("touchmove", onMove, {passive: false, signal: ac.signal})
+          panel.addEventListener("touchend", onEnd, {passive: true, signal: ac.signal})
+          panel.addEventListener("touchcancel", onEnd, {passive: true, signal: ac.signal})
+          this.swipeDownOff = () => { ac.abort(); this.pullReset() }
         }
       }
     </script>
@@ -2196,6 +2350,15 @@ defmodule OnticWeb.Components.Surfaces do
       data-opener={@opener}
     >
       <div
+        data-ctx-scrim
+        aria-hidden="true"
+        class={[
+          "o-ctx-scrim fixed inset-0 bg-scrim desk:hidden phone-side:block",
+          if(@layer == :top, do: "layer-toast", else: "layer-menu")
+        ]}
+      >
+      </div>
+      <div
         id={@id <> "-menu"}
         role="menu"
         aria-label={@label}
@@ -2204,6 +2367,13 @@ defmodule OnticWeb.Components.Surfaces do
           if(@layer == :top, do: "layer-toast", else: "layer-menu")
         ]}
       >
+        <div
+          data-sheet-grab
+          aria-hidden="true"
+          class="sticky top-0 flex h-8 shrink-0 cursor-grab touch-none items-center justify-center bg-raised desk:hidden phone-side:flex"
+        >
+          <span class="h-1 w-9 rounded-full bg-line-strong"></span>
+        </div>
         <%= for item <- @ordered do %>
           <p
             :if={item[:heading]}
@@ -2230,6 +2400,19 @@ defmodule OnticWeb.Components.Surfaces do
               on_pick: snap_page(),
               label: "Annotate page",
               action: "annotate"
+            }
+          }
+          menu={@id}
+          close={@close_js}
+        />
+        <.menu_item
+          :if={@annotate}
+          item={
+            %{
+              id: @id <> "-part",
+              icon: "hero-cursor-arrow-rays-mini",
+              on_pick: snap_page(%JS{}, :part),
+              label: "Comment on a part"
             }
           }
           menu={@id}

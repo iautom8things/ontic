@@ -211,7 +211,7 @@ defmodule OnticWeb.EntityLinksTest do
     assert Enum.take(ids, 2) == ~w(msg-ctx-entity-open msg-ctx-quote)
 
     assert Enum.drop_while(ids, &(&1 != "msg-ctx-entity-link")) ==
-             ~w(msg-ctx-entity-link msg-ctx-entity-id msg-ctx-copy msg-ctx-reference msg-ctx-menu-annotate)
+             ~w(msg-ctx-entity-link msg-ctx-entity-id msg-ctx-copy msg-ctx-reference msg-ctx-menu-annotate msg-ctx-menu-part)
 
     assert has_element?(view, "#msg-ctx-entity-open", "Open Release notes")
     assert has_element?(view, "#msg-ctx-entity-id[data-copy-menu='#{thread.id}']")

@@ -131,7 +131,11 @@ defmodule OnticWeb.MessageContextMenuTest do
       |> LazyHTML.attribute("id")
 
     assert Enum.take(ids, 4) == ~w(msg-ctx-quote msg-ctx-comment msg-ctx-forward msg-ctx-side)
-    assert Enum.take(ids, -3) == ~w(msg-ctx-copy msg-ctx-reference msg-ctx-menu-annotate)
+    assert "msg-ctx-new-thread" in ids
+    assert "msg-ctx-turns" in ids
+
+    assert Enum.take(ids, -4) ==
+             ~w(msg-ctx-copy msg-ctx-reference msg-ctx-menu-annotate msg-ctx-menu-part)
   end
 
   @tag spec: "ontic.web.threads.req.image_copy"
@@ -153,7 +157,14 @@ defmodule OnticWeb.MessageContextMenuTest do
     assert "msg-ctx-quote" in rest and "msg-ctx-copy" in rest
 
     open_menu(view, %{"kind" => "you", "id" => "you-none", "text" => "", "image" => image})
-    assert ["msg-ctx-image-copy", _open, _download, "msg-ctx-menu-annotate"] = items(view)
+
+    assert [
+             "msg-ctx-image-copy",
+             _open,
+             _download,
+             "msg-ctx-menu-annotate",
+             "msg-ctx-menu-part"
+           ] = items(view)
 
     # Only a file of this Ontic, and only a plain id, comes back into the page.
     for src <- ["https://example.com/a.png", "//example.com/a.png", "/\\example.com/a.png", nil] do
@@ -172,6 +183,23 @@ defmodule OnticWeb.MessageContextMenuTest do
     |> LazyHTML.from_fragment()
     |> LazyHTML.query("[role=menuitem]")
     |> LazyHTML.attribute("id")
+  end
+
+  @tag spec: ["ontic.web.threads.req.message_menu"]
+  test "Send in new thread opens a fresh thread with the message quoted on its composer", %{
+    conn: conn,
+    s: s
+  } do
+    {view, run} = replied(conn, s, "Ship the poller fix today.")
+    open_menu(view, %{"kind" => "run", "id" => run})
+
+    assert has_element?(view, "#msg-ctx-new-thread", "Send in new thread")
+    assert has_element?(view, "#msg-ctx-turns", "Jump to turn")
+
+    view |> element("#msg-ctx-new-thread") |> render_click()
+    assert_patch(view)
+    assert has_element?(view, "#composer-chips [data-chip=quote]", "Triage PM")
+    refute has_element?(view, "#msg-ctx-menu")
   end
 
   @tag spec: ["ontic.web.threads.req.message_diagnose", "ontic.web.threads.req.message_reference"]

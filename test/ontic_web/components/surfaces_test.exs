@@ -430,14 +430,21 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert has?(menu, "#c-open kbd")
 
     assert LazyHTML.attribute(LazyHTML.query(menu, "[role=menuitem]"), "id") ==
-             ~w(c-open c-page c-copy c-archive c-annotate)
+             ~w(c-open c-page c-copy c-archive c-annotate c-part)
 
     assert has?(menu, "[role=separator] + #c-archive")
-    # Every context menu ends with Annotate page, which closes it and snaps.
+    # Every context menu ends with Annotate page and Comment on a part, which close it and snap.
     assert has?(menu, "[role=separator] + #c-annotate[role=menuitem]")
+    assert has?(menu, "#c-annotate + #c-part[role=menuitem]")
 
     assert [["dispatch", %{"event" => "ontic:snap", "detail" => %{"part" => false}}], ["push", _]] =
              ops(menu, "#c-annotate", "phx-click")
+
+    assert [["dispatch", %{"event" => "ontic:snap", "detail" => %{"part" => true}}], ["push", _]] =
+             ops(menu, "#c-part", "phx-click")
+
+    assert has?(menu, "#c > [data-ctx-scrim].bg-scrim.desk\\:hidden")
+    assert has?(menu, "#c-menu > [data-sheet-grab].desk\\:hidden")
 
     assert LazyHTML.text(LazyHTML.query(menu, "#c-menu")) =~ "No room there."
 
