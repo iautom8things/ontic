@@ -180,6 +180,10 @@ function hand(page, base) {
   return {go, rows, key, palette, open, paletteOnTop, fromEnd, inView, threads, rowOf, composer: page.locator("#composer-input")}
 }
 
+// Opens the thread of a row by its name: Pin, Snooze and Archive lie over the row's middle
+// while the pointer is on it.
+const press = row => row.locator("[data-name]").click({position: {x: 12, y: 8}})
+
 // A row that needs the owner cuts neither its machine's name nor its state,
 // whatever the name's length: the state takes the next line.
 async function machineAndStateWhole(row) {
@@ -196,7 +200,7 @@ async function machineAndStateWhole(row) {
 }
 
 // A stuck row shows its name, its machine's and Stuck whole. Its buttons and its count stand on
-// the name's line where both fit, else on the state's, and nothing moves under the pointer.
+// the name's first line, over no letter of it, and nothing moves under the pointer.
 async function stuckRows({page, ask, go}, to, size) {
   const long = "Invoice run for December", short = "Rates"
   for (const title of [long, short]) await ask({stuck: title})
@@ -208,16 +212,21 @@ async function stuckRows({page, ask, go}, to, size) {
       .filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline" || e.scrollHeight > e.clientHeight + 3 && getComputedStyle(e).display !== "inline")
       .map(e => e.textContent.trim())
     const middle = at => at && at.top + at.height / 2
+    const name = el.querySelector("[data-name]"), words = document.createRange()
+    words.selectNodeContents(name)
+    // The first box of each line of text, and the icons of the buttons, whose own boxes are larger.
+    const letters = []
+    for (const walk = document.createTreeWalker(name, NodeFilter.SHOW_TEXT); walk.nextNode();) {
+      if (walk.currentNode.data.trim()) { words.selectNodeContents(walk.currentNode); letters.push(...words.getClientRects()) }
+    }
+    const acts = [...el.querySelectorAll(".o-row-actions button > *")].map(e => e.getBoundingClientRect())
     return {
       cut,
       high: el.offsetHeight,
-      name: box("[data-name]"),
-      state: middle(box("[data-word]")),
-      machine: middle(box("[data-instance]")),
-      acts: middle(box(".o-row-actions")),
+      line: middle(letters[0]),
+      acts: middle(acts[0]),
       count: middle(box(".o-row-active")),
-      left: Math.min(...[...el.querySelectorAll(".o-row-actions button")].map(e => e.getBoundingClientRect().left)),
-      text: Math.max(...["[data-word]", "[data-instance]"].map(part => box(part)?.right || 0))
+      covered: acts.some(a => letters.some(b => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top))
     }
   })
   // Three that stopped for one reason stand folded under one line.
@@ -232,10 +241,8 @@ async function stuckRows({page, ask, go}, to, size) {
     await row(title).scrollIntoViewIfNeeded()
     const still = await look(title)
     must(!still.cut.length, title + " cuts " + still.cut.join(" and "))
-    const beside = still.acts < still.name.bottom
-    if (title !== short) must(!beside, "The buttons stand on the name's line of " + title)
-    if (title === short) must(beside, "The buttons leave the name's line of " + title)
-    if (!beside) must(still.left >= still.text, "The buttons cover the state of " + title)
+    must(Math.abs(still.acts - still.line) <= 3, "The buttons leave the first line of " + title)
+    must(!still.covered, "The buttons cover the name of " + title)
     if (still.count) must(Math.abs(still.count - still.acts) < 2, "The count stands on another line than the buttons")
     if (size === "desk") {
       await row(title).hover()
@@ -795,7 +802,7 @@ const checks = [
     await page.reload()
     await page.locator(".phx-connected").first().waitFor()
     await composer.waitFor()
-    await page.locator("a[data-thread-row]:visible", {hasText: "Question 1"}).first().click()
+    await press(page.locator("a[data-thread-row]:visible", {hasText: "Question 1"}).first())
     await until(() => page.url() !== first, "The second thread did not open")
     const second = page.url()
     await wait(800)
@@ -834,7 +841,7 @@ const checks = [
     await wait(600)
     const before = await fromEnd()
     must(before > 800, "The page did not scroll")
-    await threads.filter({hasText: "Question 1"}).first().click()
+    await press(threads.filter({hasText: "Question 1"}).first())
     await wait(1200)
     await page.goBack()
     await wait(1500)
@@ -1799,7 +1806,12 @@ const checks = [
     // An orange count takes room from the name, so a long one may end in dots there.
     const free = threads.filter({hasNot: page.locator("[id$=-count]")})
     for (const name of await free.locator("[data-name]").all()) {
-      const cut = await name.evaluate(el => [el, ...el.children].some(at => at.scrollHeight > at.clientHeight + 2))
+      // A ticket's ref after the name may wrap out of sight.
+      const cut = await name.evaluate(el => {
+        const words = document.createRange()
+        words.selectNodeContents(el.querySelector(".o-name-text, .o-name-flow > *") || el)
+        return [...words.getClientRects()].some(line => line.top > el.getBoundingClientRect().bottom - 4)
+      })
       must(!cut, "Cut: " + await name.innerText())
     }
   }},
@@ -2319,7 +2331,7 @@ const checks = [
     await wait(1200)
     const before = await gap()
     await ride(300)
-    await threads.filter({hasText: "Question 1"}).first().click()
+    await press(threads.filter({hasText: "Question 1"}).first())
     await wait(1200)
     must(!await margin(), "In the next thread the margin stayed at " + await margin())
     await page.goBack()
@@ -2786,7 +2798,8 @@ const checks = [
       Math.abs(el.getBoundingClientRect().top - document.querySelector("#thread-top").getBoundingClientRect().bottom) < 120), "Question 1 is not in view")
   }},
   {name: "an old message names its day", async run({page, open, palette, go, rows, inView}) {
-    const day = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun|[A-Z][a-z]{2} \d+,) \d+:\d+/
+    // A day of last year has its year.
+    const day = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun|[A-Z][a-z]{2} \d+( \d{4})?,) \d+:\d+/
     await go("/")
     await palette("attempt number")
     await rows.filter({hasText: "attempt number"}).first().click()

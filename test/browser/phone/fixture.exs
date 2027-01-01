@@ -621,14 +621,16 @@ defmodule Ontic.PhoneProbes do
   # Home's first page holds short rows, and the tall notes wait below it.
   defp seed_wave14(%{seeds: seeds, board: board}) do
     now = DateTime.utc_now()
+    # A report that lists no fact is a note, with no Thumbs up.
+    refs = %{"fact_ids" => [hd(Ontic.Repo.all(Ontic.Ontology.Fact)).id]}
 
     for n <- 1..23 do
-      waiting_item!(seeds, "Batch #{n} finished.", %{}, DateTime.add(now, n - 60, :minute))
+      waiting_item!(seeds, "Batch #{n} finished.", refs, DateTime.add(now, n - 60, :minute))
     end
 
     for n <- 1..30 do
       summary = String.duplicate("Note #{n} covers the dates in the import. ", 18)
-      waiting_item!(seeds, summary, %{"about" => "quota"}, DateTime.add(now, n - 30, :minute))
+      waiting_item!(seeds, summary, %{}, DateTime.add(now, n - 30, :minute))
     end
 
     tickets =

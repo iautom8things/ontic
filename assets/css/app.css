@@ -4069,6 +4069,32 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 .o-triage-row:has(> .o-row-actions[data-stuck][data-count="1"]) { --row-acts-n: 1; }
 @media (width >= 47.5625rem) { .o-triage-row:has(> .o-row-actions[data-stuck]) { --row-acts: 0px; } }
 
+/* The buttons and the block fill only the first line, so on the desk the name of a stuck row goes on
+   under them: it flows around an empty float as wide as both. On the phone a finger's 44 px of a
+   button reach into the second line. */
+.o-name-flow { display: contents; }
+@media (width >= 47.5625rem) {
+  .o-triage-row:has(> .o-row-actions[data-stuck]) > a[data-row-grid] {
+    & .o-row-name {
+      grid-column: 2 / -2;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+    & .o-name-flow { display: block; }
+    & .o-name-flow::before {
+      content: "";
+      float: inline-end;
+      inline-size: calc(var(--spacing) * 7 * var(--row-acts-n, 2) + var(--row-gap) + var(--row-block));
+      block-size: 1lh;
+    }
+    & .o-name-flow > span, & .o-name-marked > span, & .o-name-text { display: inline; }
+    & .o-name-flow > span + span { margin-inline-start: var(--o-sp-1_5); }
+    & .o-name-text { mask: none; }
+    & .o-name-end { display: none; }
+  }
+}
+
 /* On the phone its last button stands where other rows have their menu, so the harness and the
    block keep their columns, and the one before it left of the block. */
 @media (width < 47.5625rem) {
