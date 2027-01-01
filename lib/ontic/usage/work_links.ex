@@ -226,6 +226,14 @@ defmodule Ontic.Usage.WorkLinks do
     Repo.all(query.(__MODULE__)) ++ Repo.all(query.({"usage_linked_work", __MODULE__}))
   end
 
+  @doc "Every session, here or of a linked machine, that worked on a pull request."
+  @spec sessions() :: [Ecto.UUID.t()]
+  def sessions do
+    (&from(l in &1, where: not is_nil(l.session_id), distinct: true, select: l.session_id))
+    |> everywhere()
+    |> Enum.uniq()
+  end
+
   @doc """
   The time of a conversation told apart by pull request, from `log/1` of its sessions. The spans
   follow each other without a gap, from nil, before all, to nil, now and after.

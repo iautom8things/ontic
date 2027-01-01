@@ -8,7 +8,7 @@ defmodule Ontic.Usage.PullsTest do
   alias Ontic.{FleetStub, Instances, Ledger, Projects, Repo, Threads, ToolsHelpers}
   alias Ontic.Helpers.Away
   alias Ontic.PrWatcher.Watch
-  alias Ontic.Usage.{Entries, Entry, LinkedWork, Pulls, WorkLinks}
+  alias Ontic.Usage.{Entries, Entry, LinkedMachine, LinkedSession, LinkedWork, Pulls, WorkLinks}
   alias OnticWeb.PullPrices
 
   @repo "harbor/quay"
@@ -95,6 +95,9 @@ defmodule Ontic.Usage.PullsTest do
     there = %{machine: Ecto.UUID.generate(), session_id: Ecto.UUID.generate(version: 7)}
     link = %{id: Ecto.UUID.generate(version: 7), repo_slug: @repo, pr_number: 7}
 
+    Repo.insert!(%LinkedMachine{id: there.machine, name: "annex", domains: [:work]})
+    Repo.insert!(%LinkedSession{id: there.session_id, machine: there.machine, kind: "worker"})
+
     Repo.insert!(
       struct!(LinkedWork, Map.merge(there, Map.merge(link, %{event: :opened, at: at(1)})))
     )
@@ -112,16 +115,24 @@ defmodule Ontic.Usage.PullsTest do
     assert %{usd: 1.0} = price(7)
 
     FleetStub.use_stub!()
+    silent = :counters.new(1, [])
     answer = %{"repo" => @repo, "number" => 7, "usd" => 20.0, "opened" => 20.0}
 
     FleetStub.online!("annex", FleetStub.snapshot(), fn call ->
-      if call.request_path =~ ~r{/pull_usage\z},
+      if call.request_path =~ ~r{/pull_usage\z} and :counters.get(silent, 1) == 0,
         do: Req.Test.json(call, %{"usage" => [answer]}),
         else: Plug.Conn.send_resp(call, 503, "")
     end)
 
     group = %{id: "g", repo_slug: @repo, pr_number: 7, machines: ["annex", Instances.name()]}
     assert %{"g" => %{usd: 21.0, opened: 21.0}} = PullPrices.read([group])
+
+    # Away or retired, its part comes from the rows here. They do not tell the opening.
+    here = %{group | machines: []}
+    assert %{"g" => %{usd: 21.0, opened: nil}} = PullPrices.read([here])
+    :counters.add(silent, 1, 1)
+    assert %{"g" => %{usd: 21.0, opened: nil}} = PullPrices.read([group])
+    assert PullPrices.read([%{here | pr_number: 8}]) == %{}
   end
 
   test "says what is not in the price, and a link hears of its domain alone", c do

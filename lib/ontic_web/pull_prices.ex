@@ -3,12 +3,13 @@ defmodule OnticWeb.PullPrices do
   Reads what pull requests used at API prices (ontic.usage.pulls) for the groups of
   `OnticWeb.PrWatchView`, here and from each machine that watches them.
 
-  Such a machine is asked once for all of them (`GET /peer/v1/operator/pull_usage`). What one that
-  is away or on an older Ontic knows is not in the price.
+  Such a machine is asked once for all of them (`GET /peer/v1/operator/pull_usage`). What every
+  other machine did counts from the copy that is here (`Ontic.Usage.Linked`), so the price is the
+  same when it is away or gone.
   """
   alias Ontic.Fleet.Remote
   alias Ontic.Instances
-  alias Ontic.Usage.Pulls
+  alias Ontic.Usage.{Breakdown, Pulls}
   alias OnticWeb.Peer.Scope
 
   # As many as one request names.
@@ -25,12 +26,32 @@ defmodule OnticWeb.PullPrices do
       )
       |> Map.new(fn {:ok, answer} -> answer end)
 
+    copies = groups |> Enum.map(&pull/1) |> Enum.uniq() |> copies()
+
     for group <- groups,
-        [first | more] <- [
-          for(machine <- machines(group), price = answers[machine][pull(group)], do: price)
-        ],
+        pull = pull(group),
+        # A machine that gave its own answer needs no copy.
+        asked = for(machine <- machines(group), is_map(answers[machine]), do: machine),
+        told = for(machine <- asked, price = answers[machine][pull], do: price),
+        kept = for({^pull, machine, price} <- copies, machine not in asked, do: price),
+        [first | more] <- [told ++ kept],
         into: %{},
-        do: {group.id, Enum.reduce(more, first, &Pulls.join/2)}
+        do: {group.id, more |> Enum.reduce(first, &Pulls.join/2) |> without_opened(kept)}
+  end
+
+  # A copy does not say what was used up to the opening, so the sum does not know it either.
+  defp without_opened(price, []), do: price
+  defp without_opened(price, _kept), do: %{price | opened: nil}
+
+  # What linked machines told earlier, by pull request, each with the machine's name.
+  defp copies(pulls) do
+    %{rows: rows, names: names} = Breakdown.read(nil, nil, pulls: pulls)
+
+    for {{pull, machine}, rows} <- Enum.group_by(rows, &{&1.pull, &1.machine}),
+        pull in pulls,
+        %{usd: usd, unpriced: unpriced} when usd > 0 <- [Breakdown.total(rows)] do
+      {pull, names.machine[machine], %{usd: usd, opened: nil, unpriced: unpriced, away: 0}}
+    end
   end
 
   defp pull(group), do: {group.repo_slug, group.pr_number}
@@ -47,12 +68,16 @@ defmodule OnticWeb.PullPrices do
 
   defp ask(nil, pulls), do: Pulls.prices(pulls)
 
+  # nil unless it answered for all of them.
   defp ask(machine, pulls) do
-    for some <- Enum.chunk_every(pulls, @most),
-        {:ok, %{"usage" => rows}} when is_list(rows) <- [Remote.get_pull_usage(machine, some)],
-        {pull, price} <- Enum.flat_map(rows, &from_json/1),
-        into: %{},
-        do: {pull, price}
+    answers = for some <- Enum.chunk_every(pulls, @most), do: Remote.get_pull_usage(machine, some)
+
+    if Enum.all?(answers, &match?({:ok, %{"usage" => rows}} when is_list(rows), &1)) do
+      for {:ok, %{"usage" => rows}} <- answers,
+          price <- Enum.flat_map(rows, &from_json/1),
+          into: %{},
+          do: price
+    end
   end
 
   ## Over a link
