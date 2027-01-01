@@ -22,6 +22,13 @@ async (page, {act}) => {
       await tab.goto(path)
       await tab.locator("#sessions").waitFor()
       await shot("1-list")
+      // Other checks leave newer sessions here, so its first one can stand further down.
+      const more = tab.locator("#sessions-more")
+      for (let n = 0; n < 10 && !await far.count() && await more.count(); n++) {
+        const had = await rows.count()
+        await more.click()
+        await tab.waitForFunction(had => document.querySelectorAll("#sessions > a").length > had, had)
+      }
       await far.first().waitFor()
       const first = await rows.count()
       want((await far.first().innerText()).includes("sparebox"), "no machine on the row")
