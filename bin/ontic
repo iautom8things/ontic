@@ -7,6 +7,7 @@ import json
 import os
 import plistlib
 import pwd
+import re
 import secrets
 import shutil
 import signal
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack, contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -86,8 +88,8 @@ def fits(settings):
     return (store(settings["release"]) == "sqlite") == (settings["mode"] == "sqlite")
 
 
-def response(port, path, headers=None):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+def response(port, path, headers=None, timeout=5):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         conn.request("GET", path, headers=headers or {})
         result = conn.getresponse()
@@ -95,6 +97,62 @@ def response(port, path, headers=None):
         return result.read(65536)
     finally:
         conn.close()
+
+
+def keep_report(since):
+    # Any install has an instance file. This one's own settings say the port when they are there.
+    instance = json.loads((CONFIG / "instance").read_text())
+    port = read(INSTALL)["agent"] if INSTALL.exists() else instance.get("agent_port", 4849)
+    key = (CONFIG / "ops.key").read_text().strip()
+    return json.loads(response(port, "/ops/keep?since=" + since, timeout=30,
+                               headers={"Authorization": f"Bearer {key}"}))
+
+
+def keep_words(report):
+    left = report["left"]
+    if report["state"] == "off":
+        return ["This machine is not being prepared for teardown. Start that on its page in Ontic."]
+    if report["state"] == "safe":
+        lines = ["Safe to tear down. " + " and ".join(report["to"]) + " has all of it.",
+                 "Files that Git ignores, such as .env files, were not looked at and go with the machine."]
+    elif report["state"] == "would_lose":
+        lines = ["Would lose:"] + ["  " + words for words in report["lost"]]
+    else:
+        files, megabytes = left["files"], round(left["bytes"] / 1e6)
+        lines = [f"Copying. {files} files and {left['records']} records left, {megabytes} MB."]
+        lines += ["  " + words for words in report["waits"]]
+    if report["gone"]:
+        lines.append(f"{report['gone']} files were already deleted here before they could be copied.")
+    return lines
+
+
+def keep_status(wait):
+    """0 when the machine is safe to tear down, 2 when something would be lost, else 1."""
+    shown, silent_since, started = None, None, time.monotonic()
+    # No look at Git that began before this command counts.
+    since = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    while True:
+        try:
+            report = keep_report(since)
+            silent_since = None
+        except (Error, OSError, ValueError, KeyError, http.client.HTTPException):
+            # An update restarts Ontic, and this waits for it.
+            silent_since = silent_since or time.monotonic()
+            require(wait and time.monotonic() - silent_since < 600, "Ontic does not answer. Check that it runs")
+            time.sleep(5)
+            continue
+        if report["looking"] and not wait and time.monotonic() - started < 600:
+            time.sleep(1)
+            continue
+        lines = keep_words(report)
+        # A machine that is away says for how long. That alone is no news.
+        news = re.sub(r" Last heard .*", "", "\n".join(lines))
+        if news != shown:
+            print("\n".join(lines), flush=True)
+            shown = news
+        if report["state"] != "copying" or not wait:
+            return {"safe": 0, "would_lose": 2}.get(report["state"], 1)
+        time.sleep(5)
 
 
 def probe(settings, pid):
@@ -632,6 +690,10 @@ def arguments():
     start.add_argument("--agent-port", type=int)
     commands.add_parser("uninstall").add_argument("--erase-data", action="store_true")
     commands.add_parser("update").add_argument("bundle", type=Path, nargs="?")
+    keep = commands.add_parser("keep", help="Ask whether a temporary machine can be torn down")
+    keep.add_argument("action", choices=("status",))
+    keep.add_argument("--wait", action="store_true",
+                      help="Wait while it copies. Ends with 0 when safe, 2 when something would be lost, else 1")
     backup = commands.add_parser("backup")
     backup.add_argument("action", choices=("create", "verify", "restore"), nargs="?", default="create")
     backup.add_argument("directory", type=Path, nargs="?", default=ROOT / "backup")
@@ -655,6 +717,8 @@ def main():
             require(args.destination, "Supply a new home directory")
             restore(args.directory, args.destination.resolve(), DEFAULT_RELEASE)
         return
+    if cmd == "keep":
+        return keep_status(args.wait)
     require(INSTALL.exists() or cmd == "start", "No local installation. Run ontic start")
     erase = cmd == "uninstall" and args.erase_data
     if INSTALL.exists():

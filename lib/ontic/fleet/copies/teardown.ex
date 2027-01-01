@@ -45,12 +45,19 @@ defmodule Ontic.Fleet.Copies.Teardown do
           read: %{done: non_neg_integer(), bytes: non_neg_integer()},
           waits: [group()],
           lost: [group()],
-          gone: non_neg_integer()
+          gone: non_neg_integer(),
+          looking: boolean()
         }
 
-  @doc "How it stands now. `:off` unless this machine is being prepared."
-  @spec status() :: status()
-  def status do
+  @doc """
+  How it stands now. `:off` unless this machine is being prepared.
+
+  Files are looked at each time, but Git only once a minute. With `since` no older look at Git
+  counts: until a look that began after it is done, this is `:copying`, and `looking` says that
+  nothing else is left.
+  """
+  @spec status(DateTime.t() | nil) :: status()
+  def status(since \\ nil) do
     check = Check.status()
     on? = Preparing.on?() and check.state != :off
 
@@ -63,10 +70,29 @@ defmodule Ontic.Fleet.Copies.Teardown do
       read: check.read,
       waits: [],
       lost: [],
-      gone: length(check.gone)
+      gone: length(check.gone),
+      looking: false
     }
 
-    if on?, do: judge(status, check), else: status
+    if on?, do: status |> judge(check) |> fresh(check, since), else: status
+  end
+
+  defp fresh(status, _check, nil), do: status
+
+  defp fresh(status, %{looked_at: at}, since) do
+    if at != nil and not DateTime.before?(at, since) do
+      status
+    else
+      :ok = Check.look(since)
+      again(status)
+    end
+  end
+
+  defp again(%{state: :copying} = status), do: status
+
+  defp again(status) do
+    words = "Ontic looks once more for commits and files that are only here."
+    %{status | state: :copying, looking: true, waits: [group(:commits, nil, 1, words)], lost: []}
   end
 
   defp judge(status, check) do

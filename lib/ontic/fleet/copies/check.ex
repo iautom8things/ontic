@@ -34,7 +34,8 @@ defmodule Ontic.Fleet.Copies.Check do
           usage_waits_for: [String.t()],
           lost: [Inventory.item()],
           gone: [Inventory.item()],
-          commits: [Commits.item() | Folders.item()] | nil
+          commits: [Commits.item() | Folders.item()] | nil,
+          looked_at: DateTime.t() | nil
         }
 
   def start_link(opts \\ []),
@@ -43,6 +44,10 @@ defmodule Ontic.Fleet.Copies.Check do
   @doc "Starts a check, or goes on with the one there is."
   @spec start(GenServer.server()) :: :ok
   def start(check \\ named()), do: GenServer.call(check, :start)
+
+  @doc "Looks at Git and the folders of agents again, unless a look began after `since`."
+  @spec look(DateTime.t(), GenServer.server()) :: :ok
+  def look(since, check \\ named()), do: GenServer.cast(check, {:look, since})
 
   @doc "Ends the check and forgets what it found."
   @spec stop(GenServer.server()) :: :ok
@@ -53,7 +58,8 @@ defmodule Ontic.Fleet.Copies.Check do
   `waits_for` the machines that did not say yet what they have. `lost` is what will not be copied
   and why, `gone` what has no file here any more and no copy.
   `commits` is what only Git has here (`Ontic.Fleet.Copies.Commits`) and the folders where agents
-  keep files (`Ontic.Fleet.Copies.Folders`), nil until it was read.
+  keep files (`Ontic.Fleet.Copies.Folders`), nil until it was read, and `looked_at` when that
+  look began.
   It is read again after a minute, and it does not count for `state`.
   """
   @spec status(GenServer.server()) :: status()
@@ -134,7 +140,8 @@ defmodule Ontic.Fleet.Copies.Check do
       usage_waits_for: [],
       lost: [],
       gone: [],
-      commits: nil
+      commits: nil,
+      looked_at: nil
     }
   end
 
@@ -188,7 +195,8 @@ defmodule Ontic.Fleet.Copies.Check do
         usage_waits_for: behind,
         lost: lost,
         gone: gone,
-        commits: data.commits
+        commits: data.commits,
+        looked_at: data.looked_at
     }
   end
 
@@ -250,7 +258,7 @@ defmodule Ontic.Fleet.Copies.Check do
     Ontic.Env.adopt_callers(Keyword.get(opts, :callers, []))
     Phoenix.PubSub.subscribe(Ontic.PubSub, Copies.topic())
     tasks = Keyword.get(opts, :tasks, Copies.Runner.Tasks)
-    state = %{data: nil, task: nil, timer: nil, tasks: tasks, looked: nil}
+    state = %{data: nil, task: nil, timer: nil, tasks: tasks, next_look: nil, since: nil}
     # After a restart it starts from the beginning.
     {:ok, state, {:continue, :preparing}}
   end
@@ -271,7 +279,7 @@ defmodule Ontic.Fleet.Copies.Check do
       send(state.task.pid, :stop)
     end
 
-    {:reply, :ok, %{state | data: nil, task: nil, looked: nil}}
+    {:reply, :ok, %{state | data: nil, task: nil, next_look: nil, since: nil}}
   end
 
   def handle_call(:data, _from, state), do: {:reply, state.data, state}
@@ -309,6 +317,12 @@ defmodule Ontic.Fleet.Copies.Check do
   def handle_cast({:failed, _keeper, key, why}, %{data: %{}} = state),
     do: {:noreply, put_in(state.data.failed[key], why)}
 
+  # One that runs now may have read a checkout before `since`, so another one follows it.
+  def handle_cast({:look, since}, %{data: %{}} = state) do
+    state = %{state | since: Enum.max([since, state.since || since], DateTime)}
+    {:noreply, if(asked?(state), do: pass(state), else: state)}
+  end
+
   def handle_cast({:used, keeper, mark}, %{data: %{}} = state),
     do: {:noreply, put_in(state.data.usage[keeper], mark)}
 
@@ -318,10 +332,11 @@ defmodule Ontic.Fleet.Copies.Check do
   def handle_info({:read, item, key, sha}, %{data: %{}} = state),
     do: {:noreply, put_in(state.data.read[item.key], %{item: item, key: key, sha: sha})}
 
-  def handle_info({:commits, items, ms}, %{data: %{}} = state) do
+  def handle_info({:commits, items, at, ms}, %{data: %{}} = state) do
     # In large checkouts it takes long, so it is done a tenth of the time at most.
     next = System.monotonic_time(:millisecond) + max(@commits_ms, 10 * ms)
-    {:noreply, put_in(%{state | looked: next}.data.commits, items)}
+    data = %{state.data | commits: items, looked_at: at}
+    {:noreply, %{state | data: data, next_look: next}}
   end
 
   def handle_info(:pass, state), do: {:noreply, pass(%{state | timer: nil})}
@@ -333,6 +348,8 @@ defmodule Ontic.Fleet.Copies.Check do
     if read? or (state.data && Enum.any?(Map.keys(state.data.usage), &behind?(state.data, &1))),
       do: Copies.changed()
 
+    # A look was asked for while an older one ran.
+    if state.data && asked?(state), do: send(self(), :pass)
     {:noreply, later(%{state | task: nil})}
   end
 
@@ -352,7 +369,8 @@ defmodule Ontic.Fleet.Copies.Check do
           answers: %{},
           failed: %{},
           usage: %{},
-          commits: nil
+          commits: nil,
+          looked_at: nil
         }
     })
   end
@@ -364,9 +382,14 @@ defmodule Ontic.Fleet.Copies.Check do
     %{state | timer: Process.send_after(self(), :pass, @pass_ms)}
   end
 
+  defp asked?(%{since: nil}), do: false
+  defp asked?(%{data: %{looked_at: nil}}), do: true
+  defp asked?(%{since: since, data: data}), do: DateTime.before?(data.looked_at, since)
+
   defp pass(%{data: %{read: read}, task: nil} = state) do
     check = self()
-    commits? = state.looked == nil or state.looked < System.monotonic_time(:millisecond)
+    now = System.monotonic_time(:millisecond)
+    commits? = state.next_look == nil or state.next_look < now or asked?(state)
 
     %{
       state
@@ -383,8 +406,9 @@ defmodule Ontic.Fleet.Copies.Check do
     any? = files(check, read)
 
     if commits? and not stopped?() do
+      at = DateTime.utc_now()
       {us, items} = :timer.tc(fn -> Commits.look() ++ Folders.look(Inventory.all()) end)
-      send(check, {:commits, items, div(us, 1000)})
+      send(check, {:commits, items, at, div(us, 1000)})
     end
 
     any?
