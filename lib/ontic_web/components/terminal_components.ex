@@ -725,7 +725,7 @@ defmodule OnticWeb.TerminalComponents do
       </div>
       <div :if={@here?} id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
       <.width_bar :if={@here?} terminal={@terminal} now={@now} phone={@phone} />
-      <.tray :if={@here?} {Map.take(assigns, [:terminal, :now, :held, :agent])} />
+      <.tray :if={@here?} {Map.take(assigns, [:terminal, :now, :held, :agent, :far])} />
       <.foot :if={@here?} {Map.take(assigns, [:terminal, :now, :held, :agent, :phone, :target])} />
       <.keys :if={@phone and @here? and is_nil(@terminal.closed_at)} terminal={@terminal} />
     </section>
@@ -1354,7 +1354,10 @@ defmodule OnticWeb.TerminalComponents do
       <.no_room :if={@shut?} why={@now.way} far={@far} />
       <div :if={!@shut?} id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
       <.width_bar :if={!@shut?} terminal={@terminal} now={@now} screens={@screens} />
-      <.tray :if={!@shut?} {Map.take(assigns, [:terminal, :now, :held, :agent, :screens])} />
+      <.tray
+        :if={!@shut?}
+        {Map.take(assigns, [:terminal, :now, :held, :agent, :far, :screens])}
+      />
       <.foot
         :if={!@shut?}
         {Map.take(assigns, [:terminal, :now, :held, :agent, :screens])}
@@ -1370,6 +1373,7 @@ defmodule OnticWeb.TerminalComponents do
   attr :now, :map, required: true
   attr :held, :list, default: [], doc: "the holds on commands here (`Ontic.Holds.in_terminal/1`)"
   attr :agent, :string, default: nil
+  attr :far, :map, default: nil, doc: "the linked machine that has it"
   attr :screens, :string, default: "#workbench-terminals", doc: "where its screen is"
 
   @doc """
@@ -1440,8 +1444,7 @@ defmodule OnticWeb.TerminalComponents do
         id="terminal-deny"
         type="button"
         size="sm"
-        phx-click="deny_hold"
-        phx-value-id={@hold.id}
+        {decide(@far, @hold, "deny")}
       >
         Deny
       </.button>
@@ -1450,8 +1453,7 @@ defmodule OnticWeb.TerminalComponents do
         type="button"
         intent={:irreversible}
         size="sm"
-        phx-click="approve_hold"
-        phx-value-id={@hold.id}
+        {decide(@far, @hold, "approve")}
       >
         Allow once
       </.button>
@@ -1460,6 +1462,17 @@ defmodule OnticWeb.TerminalComponents do
   end
 
   def tray(assigns), do: ~H""
+
+  # As the card of the hold is answered, here or on the machine that waits.
+  defp decide(nil, %{id: id}, decision),
+    do: %{"phx-click" => decision <> "_hold", "phx-value-id" => id}
+
+  defp decide(_far, %{id: row}, decision),
+    do: %{
+      "phx-click" => "att_remote",
+      "phx-value-row" => row,
+      "phx-value-decision" => decision
+    }
 
   attr :key, :string, required: true, doc: "what tells it from the one that waits next"
   attr :command, :string, required: true

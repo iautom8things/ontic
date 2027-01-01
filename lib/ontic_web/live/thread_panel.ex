@@ -380,9 +380,8 @@ defmodule OnticWeb.ThreadPanel do
   end
 
   defp first(@terminal_of <> key, %{assigns: assigns}) do
-    with nil <- LinkedTerminals.far(assigns),
-         %{^key => %{terminal: %{id: id}}} <- assigns.known,
-         true <- Enum.any?(assigns.terminals || [], &(&1.id == id and &1.closed_at == nil)) do
+    with %{^key => %{terminal: %{id: id}} = brief} <- assigns.known,
+         true <- shows?(assigns, id, brief) do
       {:terminal, id, key}
     else
       _not_here -> key
@@ -391,12 +390,25 @@ defmodule OnticWeb.ThreadPanel do
 
   defp first(asked, _socket), do: asked
 
+  defp shows?(%{thread: nil} = panel, id, %{row: row}), do: LinkedTerminals.shows?(panel, id, row)
+
+  defp shows?(%{terminals: terminals}, id, _brief),
+    do: Enum.any?(terminals || [], &(&1.id == id and &1.closed_at == nil))
+
   # The commands of this terminal that Ask first holds: the one whose row they pressed, or they
   # would allow another than they read, and then the oldest first.
   defp held(known, %{id: id}, tapped) do
-    holds = for {_key, %{terminal: %{id: ^id}, entry: %{hold: hold}}} <- known, do: hold
-    Enum.sort_by(holds, &{&1.id != tapped, &1.n})
+    holds =
+      for {_key, %{terminal: %{id: ^id}, asks?: true} = brief} <- known, do: held_here(brief)
+
+    Enum.sort_by(
+      holds,
+      &{&1.id != tapped, &1.n || LinkedTerminals.asked_at(&1)}
+    )
   end
+
+  defp held_here(%{entry: %{hold: hold}}), do: hold
+  defp held_here(%{row: row}), do: LinkedTerminals.held(row)
 
   defp gone(brief),
     do: Map.merge(brief, %{asks?: false, gone?: true, state: "Settled", icon: "hero-check-mini"})
@@ -420,6 +432,9 @@ defmodule OnticWeb.ThreadPanel do
   end
 
   defp show(socket, nil), do: assign(socket, at: nil, wanted: nil)
+
+  defp show(%{assigns: %{thread: nil}} = socket, {:terminal, id, key}),
+    do: socket |> assign(wanted: nil, at: nil) |> LinkedTerminals.show(id, key)
 
   defp show(socket, {:terminal, id, key}),
     do: socket |> assign(wanted: nil) |> ThreadTerminals.open(id, key)
@@ -1090,7 +1105,7 @@ defmodule OnticWeb.ThreadPanel do
             taint={@terminal.tainted_after_auth and @terminal.id not in @term_taints}
             native={@term_native}
             far={@far}
-            held={held(@known, @terminal, @tapped)}
+            held={if @away || (@far && @far.way), do: [], else: held(@known, @terminal, @tapped)}
             target={@myself}
           />
           <div

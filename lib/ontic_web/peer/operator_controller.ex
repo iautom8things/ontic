@@ -159,7 +159,7 @@ defmodule OnticWeb.Peer.OperatorController do
   # What a peer's object draws of a hold's payload: an ask's call and
   # offers, a held command and where it runs, a cross-domain message, a
   # field change, a question's prompts, and a draft's text.
-  @payload_keys ~w(offers own_server soft_limit crosses_project command input cwd sender target owner_target sender_domain target_domain text
+  @payload_keys ~w(offers own_server soft_limit crosses_project command input cwd terminal terminal_title sender target owner_target sender_domain target_domain text
                    field to table body kind questions about summary description comment)
 
   @decision_keys ~w(topic question options recommendation impact about project_slug
@@ -2788,6 +2788,10 @@ defmodule OnticWeb.Peer.OperatorController do
     case detail(row) do
       %{"hold" => %{"payload" => %{"own_server" => _}}} = detail ->
         update_in(detail, ["hold", "payload"], &Map.delete(&1, "own_server"))
+
+      # Such a link has no terminals, so its card is as that of any command.
+      %{"hold" => %{"payload" => %{"terminal" => _}}} = detail ->
+        update_in(detail, ["hold", "payload"], &Map.drop(&1, ~w(terminal terminal_title)))
 
       # A limit counts for the whole machine, so it is raised there alone.
       %{"hold" => %{"payload" => %{"soft_limit" => _, "offers" => [_ | _]}}} = detail ->

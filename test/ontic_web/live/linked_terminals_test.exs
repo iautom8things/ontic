@@ -10,6 +10,7 @@ defmodule OnticWeb.LinkedTerminalsTest do
 
   alias Ontic.{
     FleetStub,
+    Holds,
     HostFiles,
     Instances,
     LinkInMiddle,
@@ -248,6 +249,77 @@ defmodule OnticWeb.LinkedTerminalsTest do
     end)
 
     assert eventually(fn -> not has_element?(view, "#terminal-waits") end)
+  end
+
+  # As Ask first holds commands of the thread's agent there.
+  defp held!(c, terminal, commands) do
+    SecondInstall.at(c.there, fn ->
+      attrs = %{thread_id: c.thread.id, project_id: c.thread.project_id, domain: :work}
+      session = Ontic.ToolsHelpers.session!(Ontic.Agents.get(c.thread.agent_id), attrs)
+      row = %{agent_id: session.agent_id, session_id: session.id, project_id: nil, turn: 1}
+
+      for command <- commands do
+        call = %Ontic.Runtime.Gate.Call{
+          tool: "terminal.run",
+          command: command,
+          cwd: "/work/oakfield",
+          input: %{"terminal" => terminal.id, "title" => terminal.title}
+        }
+
+        {:ok, hold} = Holds.open_tool(row, call, :delete, "held-#{System.unique_integer()}")
+        :ok = Ontic.Attention.broadcast()
+        hold
+      end
+    end)
+  end
+
+  defp agents!(c) do
+    SecondInstall.at(c.there, fn ->
+      attrs = %{origin: :agent, cwd: "/work/oakfield", title: "tide server", access: :type}
+      {:ok, terminal} = Terminals.create(c.thread, :work, attrs)
+      terminal
+    end)
+  end
+
+  @tag spec: "ontic.terminals.held"
+  test "a command held there is answered in the tray of its terminal, the tapped one first", c do
+    terminal = agents!(c)
+    [first, second] = held!(c, terminal, ["rm -rf build\nmake", "make tides"])
+    view = closed!(c)
+    row = &"[id$='hold-#{&1.ref}-marker']"
+    soon(view, row.(second), "make tides")
+
+    # The page takes an answer once the snapshot from there has the hold too.
+    waits = fn -> Enum.map(:sys.get_state(view.pid).socket.assigns.attention.rows, & &1.id) end
+    assert eventually(fn -> "peer-annex--hold-#{second.ref}" in waits.() end)
+    soon(view, ".o-terminals[data-listed*='#{terminal.id}']")
+
+    view |> element(row.(second)) |> render_click()
+    soon(view, "#terminal-tray[data-held=#{second.ref}]", "make tides")
+    assert has_element?(view, "#terminal-tray-more", "1 more waits after it.")
+    view |> element("#terminal-deny") |> render_click()
+    assert eventually(fn -> Holds.get(second.id).status == :denied end)
+    soon(view, "#terminal-tray[data-held=#{first.ref}]", "rm -rf build")
+
+    {:ok, window, _html} =
+      live(c.conn, "/instances/annex/chat/#{c.thread.id}/terminal/#{terminal.id}")
+
+    soon(window, "#terminal-tray[data-held=#{first.ref}]")
+    window |> element("#terminal-allow") |> render_click()
+    assert eventually(fn -> Holds.get(first.id).status == :approved end)
+    refute has_element?(window, "#terminal-tray[data-held=#{first.ref}]")
+  end
+
+  @tag spec: "ontic.terminals.held"
+  test "where the link has no terminals, a command held there opens its card", c do
+    allow!(c.there, false)
+    [hold] = held!(c, agents!(c), ["make tides"])
+    view = closed!(c)
+    row = "[id$='hold-#{hold.ref}-marker']"
+    soon(view, row)
+    view |> element(row) |> render_click()
+    soon(view, "#workbench-meta[data-card]")
+    refute has_element?(view, "#terminal-tray")
   end
 
   @tag spec: "ontic.terminals.page_waits"
