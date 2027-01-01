@@ -4533,9 +4533,11 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     inset-block-start: calc(-1 * var(--o-sp-12) - 1px);
   }
 
-  /* The lit tab names it. */
+  /* The lit tab names it. A swipe there turns to another tab and never goes back in the browser
+     (assets/js/panel_swipe.js). */
   #page-overlays:has(.o-panel-bar[data-covers]) .o-inspector {
     animation: none;
+    overscroll-behavior-x: contain;
 
     [data-panel-head] > h2 {
       position: absolute;

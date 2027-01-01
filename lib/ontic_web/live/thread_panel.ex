@@ -991,6 +991,7 @@ defmodule OnticWeb.ThreadPanel do
         />
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Workbench">
+        import {swipeTabs} from "@/js/panel_swipe.js"
         import {canPair, fitPair, keepCards, workbenchRoom} from "@/js/workbench_room.js"
 
         // The thread keeps its place while the width beside it changes. on: true goes out with
@@ -1044,6 +1045,7 @@ defmodule OnticWeb.ThreadPanel do
             this.rail()
             this.stand()
             this.shape("open" in this.el.dataset)
+            this.still = swipeTabs()
           },
           // Where it stands. Every thread keeps the track from its first paint, by the mark of the
           // server, and has it from then on by the one here, so nothing that comes moves the text.
@@ -1189,6 +1191,7 @@ defmodule OnticWeb.ThreadPanel do
             this.rail()
           },
           destroyed() {
+            this.still()
             this.asks.disconnect()
             this.sizes.disconnect()
             this.sides.disconnect()
