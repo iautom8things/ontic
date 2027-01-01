@@ -64,6 +64,7 @@ defmodule Ontic.House.Waits do
       })
 
     name = Ontic.Identity.display_name()
+    began = System.monotonic_time(:millisecond)
 
     answer =
       with {:ok, %{text: text}} <- call(runner, pick, system(name), input(reply, asker)),
@@ -76,7 +77,13 @@ defmodule Ontic.House.Waits do
       end
 
     Repo.update!(Ecto.Changeset.change(row, error: error, answer: word(answer)))
-    if error, do: Logger.warning("Ontic's model did not read a reply: #{error}")
+    took = System.monotonic_time(:millisecond) - began
+
+    if error,
+      do: Logger.warning("Ontic's model did not read a reply in #{took} ms: #{error}"),
+      else:
+        Logger.info("Ontic's model read a reply of #{session_id} in #{took} ms: #{word(answer)}")
+
     answer
   end
 
