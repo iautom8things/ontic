@@ -279,7 +279,9 @@ defmodule Ontic.Application do
           # Gives each account's Work or Personal mark to its profiles here.
           Ontic.Domains.AccountMarks,
           {Ontic.Workers.Supervisor, after: {Ontic.Supervisor, Ontic.Runtime.Recovery}}
-        ] ++ Ontic.Fleet.FactSync.children() ++ Ontic.Bw.Bridge.Poller.children()
+        ] ++
+        Ontic.Fleet.FactSync.children() ++
+        Ontic.Fleet.Copies.Runner.children() ++ Ontic.Bw.Bridge.Poller.children()
 
   defp background_children(:stage), do: [Ontic.Runtime.Recovery, Ontic.Ops.FileServerWatch]
   defp background_children(mode) when mode in [false, :quiet], do: []

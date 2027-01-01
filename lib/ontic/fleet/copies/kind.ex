@@ -5,7 +5,7 @@ defmodule Ontic.Fleet.Copies.Kind do
   what stands in it. `Ontic.Fleet.Copies.Receipts` finds what has no receipt yet.
 
   The kinds are `config :ontic, Ontic.Fleet.Copies, kinds: [...]`. Both machines need the kind
-  for it to be copied. There is none yet.
+  for it to be copied. `Ontic.Fleet.Copies.TurnUse` is the first.
   """
 
   @doc "The name that goes over the link. It never changes."

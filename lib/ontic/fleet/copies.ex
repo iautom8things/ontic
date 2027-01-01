@@ -1,7 +1,7 @@
 defmodule Ontic.Fleet.Copies do
   @moduledoc """
   Which linked machines keep the copies of a temporary one
-  (ontic.decision.temporary_machine_copies). Nothing is copied yet.
+  (ontic.decision.temporary_machine_copies), and what tells them that there is something new.
 
   The owner sets both sides in a file, and both are off until then:
 
@@ -37,6 +37,25 @@ defmodule Ontic.Fleet.Copies do
   @doc "The domains of this temporary machine that no linked machine keeps."
   @spec uncovered() :: [Served.domain()]
   def uncovered, do: for({domain, []} <- keepers(), do: domain)
+
+  @doc "The topic for `:copies_changed`, when a temporary machine has something new to copy."
+  @spec topic() :: String.t()
+  def topic, do: Ontic.Env.test_topic("copies")
+
+  @doc "Something that is copied changed here. Says so once the open transaction commits."
+  @spec changed() :: :ok
+  def changed do
+    if Instances.temporary?(),
+      do:
+        Ontic.Repo.after_commit(fn ->
+          Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), :copies_changed)
+        end),
+      else: :ok
+  end
+
+  @doc "How long a change waits for more before a keeping machine hears of it, in milliseconds."
+  @spec quiet_ms() :: pos_integer()
+  def quiet_ms, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :quiet_ms, to_timeout(second: 10))
 
   defp keeps?(peer),
     do: (peer.enabled or Instances.connects?(peer)) and Served.keeps_copies?(peer.name)

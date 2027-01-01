@@ -54,7 +54,18 @@ defmodule Ontic.Fleet.Peer do
 
   require Logger
 
-  alias Ontic.Fleet.{Answer, FactSync, Line, LineRequest, Outbox, Remote, Served, SnapshotRest}
+  alias Ontic.Fleet.{
+    Answer,
+    Copies,
+    FactSync,
+    Line,
+    LineRequest,
+    Outbox,
+    Remote,
+    Served,
+    SnapshotRest
+  }
+
   alias Ontic.Fleet.{Protocol, Restarting, SnapshotPolls, Store, Transport}
   alias Ontic.Projects.{Instance, LeadPin}
   alias Ontic.Repo
@@ -393,6 +404,8 @@ defmodule Ontic.Fleet.Peer do
     state = for {"load", load} <- read, reduce: state, do: (state -> load(state, load))
     if "facts" in events and not line?(state), do: FactSync.told(state.name)
     if "ready" in events and not line?(state), do: FactSync.opened(state.name)
+    if "copies" in events and not line?(state), do: Copies.Runner.told(state.name)
+    if "ready" in events and not line?(state), do: Copies.Runner.opened(state.name)
     # Whatever changed before the stream opened went unheard. The snapshot comes first.
     state = %{state | opened?: state.opened? or "ready" in events}
 

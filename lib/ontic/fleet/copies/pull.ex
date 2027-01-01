@@ -9,7 +9,8 @@ defmodule Ontic.Fleet.Copies.Pull do
 
   A run that breaks off leaves records without a receipt, and the next one takes them again.
   Storing one twice changes nothing. It goes over the link's stream channel and never the short
-  one that carries approvals. Nothing starts a run yet.
+  one that carries approvals.
+  `Ontic.Fleet.Copies.Runner` says when.
   """
   alias Ontic.Fleet.{Answer, Peer, Protocol, Served, Store}
   alias Ontic.Fleet.Copies.{Kept, Receipts}

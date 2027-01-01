@@ -71,6 +71,9 @@ config :ontic, Ontic.Fleet.FactSync, on: true
 config :ontic, Ontic.Terminals,
   backends: [{"rex", Ontic.Terminals.Backend.Rex}, {"tmux", Ontic.Terminals.Backend.Tmux}]
 
+# What a temporary machine has copied to the one that keeps its copies.
+config :ontic, Ontic.Fleet.Copies, kinds: [Ontic.Fleet.Copies.TurnUse]
+
 # Claude sessions run in Code Mode: the model batches tool calls into one
 # script, so a chat takes fewer round trips and keeps outputs out of its
 # context (Ontic.Runtime.Launch). False turns it off.

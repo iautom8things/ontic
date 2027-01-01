@@ -618,6 +618,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     end
 
     put_env(Ontic.Fleet, Keyword.put(Ontic.Env.fetch!(Ontic.Fleet), :schedule_flush, schedule))
+    put_env(Ontic.Fleet.Copies, quiet_ms: 20)
 
     stream =
       Task.async(fn ->
@@ -692,6 +693,14 @@ defmodule OnticWeb.Peer.ReadControllerTest do
     send(pid, {:bw_board_state, "/srv/boards/shop", :ready})
     send(pid, :peer_tickets)
     assert_receive {:fleet_stream, 1, "event: tickets\ndata: {}\n\n"}
+    refute_received {:flush_timer, _, _, _}
+
+    # And what a temporary machine has new for the one that keeps its copies.
+    for _burst <- 1..3,
+        do: Phoenix.PubSub.broadcast(Ontic.PubSub, Ontic.Fleet.Copies.topic(), :copies_changed)
+
+    assert_receive {:fleet_stream, 1, "event: copies\ndata: {}\n\n"}, 2_000
+    refute_receive {:fleet_stream, 1, "event: copies" <> _}, 100
     refute_received {:flush_timer, _, _, _}
 
     # A new CPU band goes out at once; a load that only moves waits its turn.

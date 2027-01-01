@@ -102,6 +102,8 @@ surface:
   - lib/ontic/fleet/copies/kind.ex
   - lib/ontic/fleet/copies/receipts.ex
   - lib/ontic/fleet/copies/pull.ex
+  - lib/ontic/fleet/copies/runner.ex
+  - lib/ontic/fleet/copies/turn_use.ex
   - lib/ontic/fleet/transport.ex
   - lib/ontic/fleet/reach.ex
   - lib/ontic/fleet/restarting.ex
@@ -822,7 +824,7 @@ decisions:
     The owner marks a machine they will delete with lifetime temporary in its
     instance file, and lets a machine that stays keep its copies with
     accepts_offload true in that machine's peers.json entry for it. Both are
-    off until the owner sets them, and nothing is copied yet. A machine that is
+    off until the owner sets them. A machine that is
     temporary itself keeps no copies. Each machine tells the other one in the
     header x-ontic-keeps-copies, yes or no, wherever x-ontic-serves goes
     (ontic.domains.req.uneven_link), whether it keeps copies for it, and one
@@ -835,8 +837,8 @@ decisions:
   statement: >-
     The machine that keeps the copies of a temporary one takes them over the
     link it opens, with Ontic.Fleet.Copies.Pull.run/1, for each kind of record
-    that both know (Ontic.Fleet.Copies.Kind). There is no kind yet, and nothing
-    starts a run. It asks POST /peer/v1/operator/copies/waiting for
+    that both know (Ontic.Fleet.Copies.Kind). ontic.platform.copy_runs says
+    when, and names the kinds. It asks POST /peer/v1/operator/copies/waiting for
     the next records without its receipt, at most 200 of one kind and 4 MB,
     each with its key, version, domain, JSON text and the sha256 of that text.
     It refuses a batch with a text that does not match or a domain that the
@@ -851,6 +853,24 @@ decisions:
     asking one said that it keeps its copies. A receipt for a record that is
     not here in the link's domains counts for nothing. Nothing deletes a kept
     copy by itself. An older Ontic is not asked.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_runs
+  statement: >-
+    Ontic.Fleet.Copies.Runner starts a run of ontic.platform.copy_receipts when
+    a link that this machine opens comes up, when the other machine says over
+    its event stream that it has something new, and once an hour. One run goes
+    at a time. One that fails is a line in the log and starts again after a
+    minute, then after twice as long each time up to an hour. A run with a
+    machine whose copies are not kept here asks nothing. A temporary machine
+    sends the event copies about 10 seconds after the first of a burst of
+    changes, and any other machine sends none. The one kind is turn_use
+    (Ontic.Fleet.Copies.TurnUse), a record for each finished turn: its session,
+    number, times, stop reason and the usage the program reported, with the
+    session's harness, model, profile, domain, kind, thread, ticket and
+    parents, and the project's id, slug and repository. It holds no text of a
+    conversation, no title, no path and not the words a failed turn ended with.
+    A turn that changes later is copied again.
   priority: must
   stability: evolving
 - id: ontic.platform.peer_registry
@@ -2288,6 +2308,7 @@ decisions:
     - ontic.platform.peer_registry
     - ontic.platform.temporary_machine
     - ontic.platform.copy_receipts
+    - ontic.platform.copy_runs
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

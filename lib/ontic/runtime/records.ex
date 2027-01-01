@@ -117,6 +117,7 @@ defmodule Ontic.Runtime.Records do
 
     if count == 1 do
       :ok = Ontic.Agents.stir(session)
+      :ok = Ontic.Fleet.Copies.changed()
       sum_usage!(session.id)
     else
       :ok
@@ -319,12 +320,16 @@ defmodule Ontic.Runtime.Records do
       set: [ended_at: now, stop_reason: stop_reason, updated_at: DateTime.utc_now()]
     )
 
-    if usage == %{} do
-      :ok
-    else
-      Repo.update_all(from(t in Turn, where: t.id == ^open.id), set: [usage: usage])
-      sum_usage!(session.id)
+    if usage != %{} do
+      # A copy that was made in between is made again, as it goes by this time.
+      Repo.update_all(from(t in Turn, where: t.id == ^open.id),
+        set: [usage: usage, updated_at: DateTime.utc_now()]
+      )
+
+      :ok = sum_usage!(session.id)
     end
+
+    Ontic.Fleet.Copies.changed()
   end
 
   # Claude gives a turn's usage with its result alone, so a turn that a restart or a
