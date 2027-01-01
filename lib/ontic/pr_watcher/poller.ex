@@ -45,6 +45,7 @@ defmodule Ontic.PrWatcher.Poller do
   require Logger
 
   alias Ontic.{PrWatcher, Repo, Runtime, Watches, Workers}
+  alias Ontic.Ops.Restarted
   alias Ontic.PrWatcher.{GitHub, News, RateLimit, Times, Token, Watch}
   alias Ontic.Runtime.Inbox.Row, as: InboxRow
   alias Ontic.Sessions.Session
@@ -319,7 +320,8 @@ defmodule Ontic.PrWatcher.Poller do
     )
 
     failing = Repo.all(from w in active, where: w.failed_checks >= @failing_after)
-    if failing != [], do: note(failing, error, now)
+    # After a restart Home says that Ontic catches up, and the network may still be on its way.
+    if failing != [] and Restarted.at() == nil, do: note(failing, error, now)
   end
 
   defp answered(%Watch{failed_checks: 0}), do: :ok
