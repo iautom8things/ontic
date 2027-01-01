@@ -718,7 +718,7 @@ defmodule OnticWeb.ArtifactsDrawer do
         open={!@under}
         close={JS.push("close", target: @myself)}
         desk={:drawer}
-        detents={if thread?(@of), do: [:medium, :large], else: [:large]}
+        detents={if thread?(@of), do: [:large, :medium], else: [:large]}
         pad={false}
         role="dialog"
         aria-labelledby="artifacts-title"
@@ -862,7 +862,6 @@ defmodule OnticWeb.ArtifactsDrawer do
       <header
         :if={@row}
         id="artifacts-item-head"
-        phx-mounted={height("large")}
         data-sheet-step
         class="flex min-h-(--o-hit) shrink-0 items-center gap-1 border-b border-line px-3 desk:min-h-(--o-sp-12) desk:pl-4"
       >
@@ -873,7 +872,8 @@ defmodule OnticWeb.ArtifactsDrawer do
           type="button"
           size="sm"
           intent={:tertiary}
-          phx-click={height("medium") |> JS.push("back", target: @myself)}
+          phx-click="back"
+          phx-target={@myself}
           class="-ml-2"
         >
           <.icon name="hero-chevron-left-mini" class="size-4" /> All artifacts
@@ -924,10 +924,6 @@ defmodule OnticWeb.ArtifactsDrawer do
     />
     """
   end
-
-  # On the phone the list is a sheet of 64 percent and an artifact one of 92, as in the workbench.
-  defp height(detent),
-    do: JS.dispatch("overlay:detent", to: "#artifacts-sheet", detail: %{at: detent})
 
   attr :row, :map, required: true
   attr :pictures, :map, required: true

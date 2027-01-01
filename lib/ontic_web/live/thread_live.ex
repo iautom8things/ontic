@@ -310,6 +310,7 @@ defmodule OnticWeb.ThreadLive do
       newer_failure: nil,
       newer_revision: 0,
       inspector_loading: nil,
+      inspected: [],
       thread_coalesce_timer: nil,
       thread_coalesce_dirty: %{},
       session_id: nil,
@@ -1264,7 +1265,15 @@ defmodule OnticWeb.ThreadLive do
       )
 
     socket = if tab == "usage", do: maybe_refresh_quota(socket), else: socket
-    if a.evidence, do: push_patch(socket, to: call_path(a.path, a.call_query, nil)), else: socket
+
+    # A tab of the phone adds nothing to the browser's history.
+    if a.evidence,
+      do:
+        push_patch(socket,
+          to: call_path(a.path, a.call_query, nil),
+          replace: a[:phone?] == true
+        ),
+      else: socket
   end
 
   # Which of Work's two views the owner left it on, read when Work comes back.
@@ -4914,6 +4923,7 @@ defmodule OnticWeb.ThreadLive do
        |> ThreadSwarm.keep(swarm)
        |> assign(
          inspector_loading: nil,
+         inspected: Panel.inspected(socket.assigns, "work"),
          delegated_workers: workers,
          active_flows: active_flows
        )}
@@ -4934,6 +4944,7 @@ defmodule OnticWeb.ThreadLive do
        socket
        |> assign(
          inspector_loading: nil,
+         inspected: Panel.inspected(socket.assigns, "ledger"),
          guard: guard,
          delegated_workers: workers,
          thread_ledger: ledger,
@@ -4951,6 +4962,7 @@ defmodule OnticWeb.ThreadLive do
       {:noreply,
        assign(socket,
          inspector_loading: nil,
+         inspected: Panel.inspected(socket.assigns, "context"),
          context_snapshot: snapshot,
          context_autonomy: autonomy
        )}
@@ -12274,7 +12286,7 @@ defmodule OnticWeb.ThreadLive do
           keep="#worker-peek-drawer, #ledger-attention, #usage-rings, #toolbar-rings, #thread-guard, #thread-autonomy-pill, #delegations-bar-toggle, #continuity-view-memory"
           desk={:drawer}
           pad={false}
-          detents={[:medium, :large]}
+          detents={[:large, :medium]}
           stand_in="panel-opening"
           close="close_inspector"
           role="dialog"
@@ -12286,7 +12298,7 @@ defmodule OnticWeb.ThreadLive do
             only={OnticWeb.Inspector.all(@diff_available)}
           />
           <div
-            :if={@inspector_loading != nil && @inspector in ["work", "ledger", "context"]}
+            :if={Panel.first_read?(@inspector_loading, @inspector, @inspected, @thread)}
             id="inspector-loading"
             role="status"
             class="flex items-center gap-2 border-b border-line px-4 py-2 text-meta text-graphite"

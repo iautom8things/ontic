@@ -323,7 +323,8 @@ defmodule OnticWeb.Components.Surfaces do
   Placement; ontic.web.shell.req.sheets_and_menus). On the phone it is a
   bottom sheet with a grab bar over a scrim. It fits its content, or with
   `detents={[:medium, :large]}` it opens at 64 percent of the screen
-  and its grab bar drags it up to 92 percent, or with `detents={[:large]}`
+  and its grab bar drags it up to 92 percent, with the two the other way
+  round it opens at 92 and drags down to 64, or with `detents={[:large]}`
   it opens at 92 percent and stays there, or with `detents={[:full]}`
   it fills the screen (the diff). A drag down past half its
   height closes it. On the desk `desk` places it:
@@ -433,7 +434,7 @@ defmodule OnticWeb.Components.Surfaces do
   attr :detents, :list,
     default: [],
     doc:
-      "[] fits the content; [:medium, :large] opens at 64 percent and drags to 92; [:large] opens at 92; [:full] fills the screen"
+      "[] fits the content; [:medium, :large] opens at 64 percent and drags to 92; [:large, :medium] opens at 92 and drags to 64; [:large] opens at 92; [:full] fills the screen"
 
   attr :key, :string,
     default: nil,
@@ -515,7 +516,7 @@ defmodule OnticWeb.Components.Surfaces do
         @detents != [] &&
           cond do
             :full in @detents -> "max-desk:h-dvh max-desk:pt-safe"
-            :medium in @detents -> "max-desk:h-sheet-medium"
+            hd(@detents) == :medium -> "max-desk:h-sheet-medium"
             true -> "max-desk:h-11/12"
           end,
         sheet_desk(@desk, @align, @width, @follow),
@@ -757,7 +758,7 @@ defmodule OnticWeb.Components.Surfaces do
         if (at && keep < 0) return
         const gone = entries.splice(keep + 1)
         for (const layer of open.slice().reverse()) {
-          if (gone.includes(layer.entry)) layer.close()
+          if (gone.includes(layer.entry) || gone.includes(layer.spare)) layer.close()
           else if (gone.includes(layer.stepEntry)) layer.unstep()
         }
       })
@@ -834,7 +835,7 @@ defmodule OnticWeb.Components.Surfaces do
           this.isOpen = false
           this.closing = false
           this.closeTimer = null
-          this.detent = this.medium() ? 0.64 : this.tall()
+          this.detent = this.start()
           this.key = this.el.dataset.key
           this.host = this.el.closest("dialog[data-top-layer]")
           this.lifts = this.host?.dataset.topLayer === this.el.id
@@ -851,12 +852,6 @@ defmodule OnticWeb.Components.Surfaces do
           })
           this.el.addEventListener("overlay:sync", () => this.sync())
           this.el.addEventListener("overlay:layout", () => { if (this.isOpen) this.layout() })
-          // What the sheet shows now needs another height on the phone.
-          this.el.addEventListener("overlay:detent", e => {
-            this.detent = e.detail.at === "large" ? this.tall() : 0.64
-            if (this.isOpen) this.layout()
-            else this.asked = this.detent
-          })
           this.onDown = e => this.pointerdown(e)
           this.onResize = () => {
             this.responsiveTrigger()
@@ -959,6 +954,7 @@ defmodule OnticWeb.Components.Surfaces do
         floating() { return this.menu() || this.combo() },
         medium() { return (this.el.dataset.detents || "").split(" ").includes("medium") },
         tall() { return this.el.dataset.detents === "full" ? 1 : 0.92 },
+        start() { return (this.el.dataset.detents || "").startsWith("medium") ? 0.64 : this.tall() },
         // On the phone all that opens beside a thread is one sheet with tabs, but for the diff, which
         // fills the screen. The workbench stays in the page under another tab and counts as closed.
         panel() { return this.el.matches(".o-workbench, .o-inspector") && !(this.el.dataset.detents || "").includes("full") },
@@ -1033,8 +1029,10 @@ defmodule OnticWeb.Components.Surfaces do
           if (last) {
             this.mark(this.el, "data-handoff", true)
             if (this.medium() && last.medium) this.detent = last.detent
-            if (entries.includes(last.entry) && this.ownsEntry()) this.entry = last.entry
-            else release([last.entry])
+            if (entries.includes(last.entry) && this.ownsEntry()) {
+              this.entry = last.entry
+              if (entries.includes(last.spare)) this.spare = last.spare
+            } else release([last.entry, last.spare])
           }
           // A sheet pushed over another opens at that sheet's detent.
           const under = "stacked" in this.el.dataset && open.findLast(layer => layer !== this && layer.medium())
@@ -1043,15 +1041,9 @@ defmodule OnticWeb.Components.Surfaces do
             this.layout()
           }
           // It takes that height at once, and its later detents move as any sheet's do.
-          // One that asked for another height before it came goes there from the height it took.
-          const asked = this.asked
-          this.asked = null
           if ("stacked" in this.el.dataset || this.el.hasAttribute("data-handoff"))
             requestAnimationFrame(() => requestAnimationFrame(() => {
-              if (!this.isOpen) return
-              this.mark(this.el, "data-settled", true)
-              if (asked) this.detent = asked
-              if (asked) this.layout()
+              if (this.isOpen) this.mark(this.el, "data-settled", true)
             }))
           if (!this.entry && this.ownsEntry()) this.entry = mint()
           const now = document.activeElement
@@ -1082,6 +1074,8 @@ defmodule OnticWeb.Components.Surfaces do
             window.visualViewport?.addEventListener("resize", this.onResize)
             window.visualViewport?.addEventListener("scroll", this.onResize)
           }
+          this.tab = this.lit()
+          this.came = this.panel() && !!this.el.querySelector("[data-sheet-step]")
           this.step()
           this.layout()
           this.reveal()
@@ -1098,10 +1092,9 @@ defmodule OnticWeb.Components.Surfaces do
           if (at >= 0) open.splice(at, 1)
           this.mark(this.el, "data-handoff", false)
           this.mark(this.el, "data-settled", false)
-          release([this.stepEntry])
           if (phone() && this.panel() && !this.el.hasAttribute("data-handed")) this.hand()
-          else release([this.entry])
-          this.entry = this.stepEntry = null
+          else release([this.stepEntry, this.spare, this.entry])
+          this.entry = this.stepEntry = this.spare = null
           window.removeEventListener("keydown", this.onKey)
           document.removeEventListener("pointerdown", this.onDown, true)
           if (this.menu()) document.removeEventListener("scroll", this.onScroll, true)
@@ -1128,18 +1121,18 @@ defmodule OnticWeb.Components.Surfaces do
         // A tab that opens draws in the same patch as the one that closes, before or after it. With no
         // new one in that patch the panel closed, and its entry goes.
         hand() {
-          const mine = handed = {el: this.el, entry: this.entry, detent: this.detent, medium: this.medium(), back: this.back, backId: this.backId}
+          const mine = handed = {el: this.el, entry: this.entry, spare: this.stepEntry || this.spare, detent: this.detent, medium: this.medium(), back: this.back, backId: this.backId}
           setTimeout(() => {
             if (handed !== mine) return
             handed = null
-            release([mine.entry])
+            release([mine.spare, mine.entry])
           })
         },
         take() {
           const over = open.find(layer => layer !== this && layer.panel() && (layer.under() || layer.el.dataset.state !== "open"))
           if (over) {
             over.hand()
-            over.entry = null
+            over.entry = over.stepEntry = over.spare = null
           }
           const last = handed
           handed = null
@@ -1150,6 +1143,7 @@ defmodule OnticWeb.Components.Surfaces do
         // row, owns an entry above the sheet's: the back gesture presses
         // that Back (unstep), and the next one closes the sheet.
         step() {
+          if (this.panel() && phone()) return this.panelStep()
           const row = this.isOpen && this.entry && !moving && phone() && this.el.querySelector("[data-sheet-step]")
           if (row && !this.stepEntry) this.stepEntry = mint()
           else if (!row && this.stepEntry) {
@@ -1157,6 +1151,28 @@ defmodule OnticWeb.Components.Surfaces do
             this.stepEntry = null
           }
         },
+        // The panel beside a thread keeps what it has in the history while it is open, so the
+        // browser's arrows stand still. Back leads to the list only from an item they picked there.
+        // One that came with its tab, and the entry of a step that is over (spare), close the panel.
+        panelStep() {
+          if (!this.isOpen || !this.entry || moving) return
+          const row = this.el.querySelector("[data-sheet-step]"), tab = this.lit()
+          if (tab !== this.tab) {
+            this.tab = tab
+            this.came = !!row
+            this.spare ||= this.stepEntry
+            this.stepEntry = null
+          }
+          if (!row) this.came = false
+          if (row && !this.stepEntry && !this.came) {
+            this.stepEntry = this.spare || mint()
+            this.spare = null
+          } else if (!row && this.stepEntry) {
+            this.spare = this.stepEntry
+            this.stepEntry = null
+          }
+        },
+        lit() { return this.el.querySelector(".o-phone-tabs [aria-checked=true]")?.dataset.value },
         unstep() {
           this.stepEntry = null
           this.el.querySelector("[data-sheet-step] [data-sheet-back]")?.click()

@@ -29,7 +29,7 @@ async (page, {act}) => {
           await tab.waitForTimeout(600)
           if (where === "linked") await tab.evaluate(() => liveSocket.js().patch(location.pathname + "?evidence=overview"))
           else await tab.evaluate(() => liveSocket.execJS(document.getElementById("thread"), JSON.stringify([["push", {event: "inspect_tab", value: {tab: "work"}}]])))
-          await el("#activity-turns").waitFor()
+          await el("#activity-turns [id^=evidence-work-]").first().waitFor()
           const title = await el("#activity-turns-title").innerText()
           want(title.startsWith(work ? "This turn" : "Latest turn"), "the turns begin with " + title)
           want(await el("#activity-turns [id^=evidence-work-] [id^=call-]").count() > 0, "the newest turn has no steps")

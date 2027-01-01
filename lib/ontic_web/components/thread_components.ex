@@ -3036,7 +3036,7 @@ defmodule OnticWeb.ThreadComponents do
       close="close_info"
       keep="#thread-info, #usage-rings, #toolbar-rings"
       desk={:drawer}
-      detents={[:large]}
+      detents={[:large, :medium]}
       class="o-inspector"
       pad={false}
       width={:panel}
@@ -6583,7 +6583,7 @@ defmodule OnticWeb.ThreadComponents do
       close={if @detail || @subagent || @preview, do: JS.patch(@back), else: leave_logs(@close)}
       back={!!(@detail || @subagent || @preview)}
       desk={:drawer}
-      detents={[:large]}
+      detents={[:large, :medium]}
       key={@run.id}
       pad={false}
       role="dialog"

@@ -1,6 +1,6 @@
 // Phone sheets (docs/design/STYLE.md, Phone sheets) on the signed-in triage
-// fixture: the panel beside a thread shows on the tap before the server answers, opens at 64
-// percent and drags to 92, the back gesture closes it and leaves the page,
+// fixture: the panel beside a thread shows on the tap before the server answers, opens at 92
+// percent, the back gesture closes it and leaves the page,
 // a back, Escape, a tap outside or a drag down while the server is slow
 // cancels it, its row for what the thread started opens the workbench in its
 // place, a reload steps back over the sheet's entry, and a picker opens a fit
@@ -36,8 +36,8 @@ async page => {
   check(tap.display !== "none" && !tap.real, "The workbench waited on the server " + JSON.stringify(tap))
   await opened("#thread-workbench")
   check(!await el("#panel-opening").isVisible(), "The stand-in stayed under the workbench")
-  const medium = await height("#thread-workbench") / 844
-  check(Math.abs(medium - 0.64) < 0.02, "The workbench at " + medium.toFixed(2) + ", not 64 percent")
+  const tall = await height("#thread-workbench") / 844
+  check(Math.abs(tall - 0.92) < 0.02, "The workbench at " + tall.toFixed(2) + ", not 92 percent")
   check(await height("#thread-workbench > [data-sheet-grab]") === 44, "Grab bar not 44 px")
 
   // Back closes it and the thread stays.
@@ -64,10 +64,10 @@ async page => {
       await el("#workbench-toggle").click()
       await el("#panel-opening").waitFor()
       const shown = await height("#panel-opening") / 844
-      check(Math.abs(shown - 0.64) < 0.02, "The stand-in showed at " + shown.toFixed(2) + " before " + how)
+      check(Math.abs(shown - 0.92) < 0.02, "The stand-in showed at " + shown.toFixed(2) + " before " + how)
       if (how === "back") await page.evaluate(() => history.back())
       else if (how === "Escape") await page.keyboard.press("Escape")
-      else if (how === "outside") await page.mouse.click(195, 120)
+      else if (how === "outside") await page.mouse.click(195, 12)
       else {
         // Its bar moves up with it, so a press on where the bar was lands on the sheet below it.
         await el("#panel-opening").evaluate(e => Promise.all(e.getAnimations().map(a => a.finished)))

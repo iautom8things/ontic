@@ -264,7 +264,8 @@ defmodule OnticWeb.LinkedTabsTest do
     for leave <- [:close, :back] do
       view |> element("#workbench-toggle") |> render_click()
       view |> element("#workbench-panel-tabs-logs") |> render_click()
-      assert_patch(view, @path <> "?evidence=overview")
+      # A tab of the phone has no address, or each change would add to the browser's history.
+      refute has_element?(view, "#evidence-drawer[data-close*=patch]")
       assert has_element?(view, "#evidence-drawer #logs-panel-tabs-logs[aria-checked=true]")
       assert has_element?(view, open)
 
@@ -275,6 +276,17 @@ defmodule OnticWeb.LinkedTabsTest do
       refute has_element?(view, "#evidence-drawer")
       refute has_element?(view, open)
     end
+
+    # Back from a turn leads to the tab it was opened from, and Close on it closes all.
+    view |> element("#workbench-toggle") |> render_click()
+    view |> element("#workbench-panel-tabs-logs") |> render_click()
+    render_patch(view, @path <> "?evidence=turn-1")
+    render_patch(view, @path)
+    assert has_element?(view, "#evidence-drawer #logs-panel-tabs-logs[aria-checked=true]")
+    render_patch(view, @path <> "?evidence=turn-1")
+    view |> element("#evidence-close") |> render_click()
+    refute has_element?(view, "#evidence-drawer")
+    refute has_element?(view, open)
 
     # Another tab closes Activity alone.
     view |> element("#workbench-toggle") |> render_click()

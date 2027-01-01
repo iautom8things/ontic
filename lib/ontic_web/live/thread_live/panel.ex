@@ -212,6 +212,17 @@ defmodule OnticWeb.ThreadLive.Panel do
   @spec reading?(Socket.t(), String.t(), reference()) :: boolean()
   def reading?(socket, tab, token), do: socket.assigns[:inspector_loading] == {tab, token}
 
+  @doc "Whether an Inspector tab has nothing to show yet. What it showed before stays until the new read is here."
+  @spec first_read?({String.t(), reference()} | nil, String.t() | nil, list(), map() | nil) ::
+          boolean()
+  def first_read?({tab, _token}, tab, inspected, thread), do: {thread.key, tab} not in inspected
+  def first_read?(_loading, _tab, _inspected, _thread), do: false
+
+  @doc "The tabs that were read, with `tab` of the open thread."
+  @spec inspected(map(), String.t()) :: [{term(), String.t()}]
+  def inspected(%{inspected: before, thread: thread}, tab),
+    do: Enum.uniq([{thread.key, tab} | before])
+
   @doc "Waits for no tab any more, or for none of `tabs`, whose data came another way."
   @spec stop_reading(Socket.t(), [String.t()]) :: Socket.t()
   def stop_reading(socket, tabs \\ @read_tabs) do
