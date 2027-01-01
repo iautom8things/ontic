@@ -31,7 +31,8 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
         timer: nil,
         retired_at: machine && Retire.at(machine),
         anyway?: false,
-        ticked: MapSet.new()
+        ticked: MapSet.new(),
+        left_out: MapSet.new()
       )
 
     ask? = connected?(socket) and socket.assigns.retired_at == nil
@@ -39,6 +40,20 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
   end
 
   @impl Phoenix.LiveComponent
+  def handle_event("folder", %{"name" => name}, %{assigns: %{left_out: out}} = socket) do
+    change = if name in out, do: &MapSet.delete/2, else: &MapSet.put/2
+    {:noreply, assign(socket, left_out: change.(out, name))}
+  end
+
+  def handle_event("copy", %{"id" => id}, socket) do
+    with %{fix: :copy, names: names} <- line(socket, id),
+         [_ | _] = names <- names -- MapSet.to_list(socket.assigns.left_out) do
+      {:noreply, act(socket, "folders", %{"names" => names})}
+    else
+      _none -> {:noreply, socket}
+    end
+  end
+
   def handle_event("prepare", _params, socket), do: {:noreply, act(socket, "prepare")}
   def handle_event("stop", _params, socket), do: {:noreply, act(socket, "stop")}
 
@@ -258,6 +273,7 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
               line={line}
               machine={@machine}
               to={@to}
+              left_out={@left_out}
               busy={@busy}
               myself={@myself}
             />
@@ -430,6 +446,7 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
   attr :line, :map, required: true
   attr :machine, :string, required: true
   attr :to, :string, required: true
+  attr :left_out, :any, required: true
   attr :busy, :any, required: true
   attr :myself, :any, required: true
 
@@ -438,6 +455,7 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
       assign(assigns,
         id: "teardown-" <> assigns.line.id,
         count: length(assigns.line.names),
+        picked: Enum.count(assigns.line.names, &(&1 not in assigns.left_out)),
         unsaid?: unsaid?(assigns.line)
       )
 
@@ -452,7 +470,30 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
         id={@id <> "-names"}
         class="hidden grid-cols-1 gap-0.5 font-mono text-code break-all text-ink-2"
       >
-        <li :for={name <- @line.names}>{name}</li>
+        <%= if @line.fix == :copy and @to != "" do %>
+          <li
+            :for={{name, title, size, n} <- sized(@line)}
+            class="font-sans break-normal wrap-anywhere"
+          >
+            <.input
+              id={"#{@id}-folder-#{n}"}
+              name={"folder-#{n}"}
+              type="checkbox"
+              label={"#{title}, #{String.replace(size(size), " ", "\u00A0")}"}
+              checked={name not in @left_out}
+              phx-click="folder"
+              phx-value-name={name}
+              phx-target={@myself}
+              disabled={@busy != nil}
+              class="shrink-0"
+            />
+          </li>
+        <% else %>
+          <li :for={name <- @line.names}>{name}</li>
+        <% end %>
+        <li :if={@line.note} id={@id <> "-note"} class="font-sans text-meta text-graphite">
+          {@line.note}
+        </li>
         <li :if={@line.more > 0} class="font-sans text-meta text-graphite">
           And {@line.more} more
         </li>
@@ -494,6 +535,22 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
         >
           {label}
         </.button>
+        <.button
+          :if={@line.fix == :copy and @to != ""}
+          id={@id <> "-copy"}
+          intent={:secondary}
+          size="sm"
+          phx-click="copy"
+          phx-value-id={@line.id}
+          phx-target={@myself}
+          disabled={@busy != nil or @picked == 0}
+        >
+          {cond do
+            @picked < @count -> "Copy #{@picked} to #{@to}"
+            @count == 1 -> "Copy it to #{@to}"
+            true -> "Copy them to #{@to}"
+          end}
+        </.button>
         <%!-- Another domain opens the whole link, so it is done where the link says what that means. --%>
         <.button
           :if={@line.fix == :keep and @machine != nil}
@@ -527,6 +584,14 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
       </div>
     </li>
     """
+  end
+
+  # By its title, or such as threads/tides--ID.
+  defp sized(%{names: names, sizes: sizes, titles: titles}) do
+    for {name, n} <- Enum.with_index(names) do
+      title = Enum.at(titles, n) || name |> Path.split() |> Enum.take(-2) |> Path.join()
+      {name, title, Enum.at(sizes, n, 0), n}
+    end
   end
 
   # A name that the sentence does not say.

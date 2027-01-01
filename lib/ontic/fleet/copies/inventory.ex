@@ -10,6 +10,7 @@ defmodule Ontic.Fleet.Copies.Inventory do
     AntigravityStores,
     ArtifactFiles,
     AttachmentFiles,
+    FolderArchives,
     KeptFile,
     PartFiles,
     Pieces
@@ -35,7 +36,8 @@ defmodule Ontic.Fleet.Copies.Inventory do
 
     with_transcript(transcripts, stores) ++
       SessionFiles.all(transcripts) ++
-      ArtifactFiles.all() ++ PartFiles.all() ++ AttachmentFiles.all() ++ stores
+      ArtifactFiles.all() ++
+      PartFiles.all() ++ AttachmentFiles.all() ++ stores ++ FolderArchives.all()
   end
 
   # A conversation of Antigravity can have only its database, and then that one counts.
@@ -47,6 +49,7 @@ defmodule Ontic.Fleet.Copies.Inventory do
   @doc "The item for the file `key` at `path`."
   @spec file(String.t(), Path.t(), :work | :personal) :: item()
   def file("store:" <> _ = key, path, domain), do: AntigravityStores.item(key, path, domain)
+  def file("folder:" <> _ = key, path, domain), do: FolderArchives.item(key, path, domain)
 
   def file(key, path, domain) do
     case File.stat(path, time: :posix) do
@@ -89,6 +92,12 @@ defmodule Ontic.Fleet.Copies.Inventory do
   # What is copied is the clean copy.
   def read(%{key: "store:" <> _} = item) do
     with {:ok, path} <- AntigravityStores.make(item),
+         {:ok, %File.Stat{size: size}} <- File.stat(path),
+         do: whole(%{item | path: path, size: size})
+  end
+
+  def read(%{key: "folder:" <> _} = item) do
+    with {:ok, path} <- FolderArchives.make(item),
          {:ok, %File.Stat{size: size}} <- File.stat(path),
          do: whole(%{item | path: path, size: size})
   end

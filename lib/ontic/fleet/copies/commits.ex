@@ -5,13 +5,15 @@ defmodule Ontic.Fleet.Copies.Commits do
   committed, and stashes. It lists them and changes nothing, also no index. Only `push/2`, a tap
   of the owner, sends branches it listed.
 
-  The checkouts are those of `Ontic.Repos.Catalog`, of the projects, and the ones sessions ran in.
+  The checkouts are those of `Ontic.Repos.Catalog`, of the projects, the ones sessions ran in, and
+  those in the folders of agents (`Ontic.Fleet.Copies.Folders`).
   Origin counts as it was at the last fetch or push from here. A branch is not listed when a pull
   request with its last commit merged, or when merging it into origin's default branch would
   change nothing there, as after a squash.
   """
   import Ecto.Query, only: [from: 2]
 
+  alias Ontic.Fleet.Copies.Folders
   alias Ontic.Ops.Cmd
   alias Ontic.{Projects, Repo, Worktrees}
   alias Ontic.Repos.Catalog
@@ -68,7 +70,7 @@ defmodule Ontic.Fleet.Copies.Commits do
     folders =
       Enum.map(Catalog.list(), & &1.path) ++
         Enum.map(Projects.list(include_archived: true), & &1.workdir) ++
-        Enum.flat_map(sessions, &Tuple.to_list/1)
+        Enum.flat_map(sessions, &Tuple.to_list/1) ++ Folders.clones()
 
     for("/" <> _ = folder <- folders, uniq: true, do: folder)
     |> Enum.flat_map(fn folder ->

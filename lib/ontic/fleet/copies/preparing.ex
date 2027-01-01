@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.Preparing do
   Once the owner retired it (ontic.platform.copy_retire), a second file says by which machine and
   when. It goes on to start nothing new, and `stop/0` takes both files away.
   """
-  alias Ontic.Fleet.Copies.{AntigravityStores, Check}
+  alias Ontic.Fleet.Copies.{AntigravityStores, Check, FolderArchives, Folders}
   alias Ontic.{Instances, Paths}
 
   @doc "Starts to prepare this machine, or goes on with it."
@@ -42,6 +42,8 @@ defmodule Ontic.Fleet.Copies.Preparing do
         do: raise(File.Error, reason: why, action: "remove", path: path)
 
     Check.stop()
+    Folders.clear()
+    FolderArchives.clear()
     AntigravityStores.clear()
   end
 

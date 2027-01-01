@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.{Copies, FactSync, Outbox, Remote, Store}
-  alias Ontic.Fleet.Copies.{Check, Commits, Inventory, Preparing}
+  alias Ontic.Fleet.Copies.{Check, Commits, Folders, Inventory, Preparing}
   alias Ontic.Fleet.FactSync.Match
   alias Ontic.{Pending, Projects, Repo, Stamp}
   alias Ontic.Ontology.Fact
@@ -162,7 +162,12 @@ defmodule Ontic.Fleet.Copies.Teardown do
   ## What only Git and the folders of agents have
 
   defp commits(items, pushes) do
+    # What was picked since that look goes with the files.
+    picked = Folders.picked()
+
     items
+    |> Enum.reject(&(&1.kind == :folder and &1.name in picked))
+    |> without_copied(picked)
     |> Enum.group_by(&{&1.repo, &1.kind})
     |> Enum.sort_by(&elem(&1, 0))
     |> Enum.map(fn {{repo, kind}, items} ->
@@ -172,6 +177,20 @@ defmodule Ontic.Fleet.Copies.Teardown do
       words = git(kind, repo, count, names)
       push = if kind == :branch, do: pushes[repo]
       %{group(kind, repo, count, words) | items: items, bytes: bytes} |> Map.put(:push, push)
+    end)
+  end
+
+  # A checkout without a remote goes with its folder, and the files say until that is done or why
+  # not. Another worktree of it is not in there.
+  defp without_copied(items, []), do: items
+
+  defp without_copied(items, _picked) do
+    alone = Folders.alone()
+
+    Enum.reject(items, fn item ->
+      item.repo in alone and
+        (item.kind in [:branch, :detached, :stash] or
+           (item.kind == :changes and item.name == item.repo))
     end)
   end
 
@@ -197,6 +216,9 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
   defp git(:folder, _agents, n, size),
     do: "#{n(n, "folder")} where agents keep files of their own, #{size}."
+
+  defp git(:folder_name, _agents, _n, folders),
+    do: "Ontic cannot copy a folder of agents with such a name: #{folders}."
 
   defp git(:unread, _repo, _n, folders), do: "Git could not say what is only here in #{folders}."
 
