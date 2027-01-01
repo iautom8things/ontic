@@ -645,7 +645,6 @@ defmodule OnticWeb.LinkedTabsTest do
     "copy_reply" => %{"id" => "run-a-0"},
     "last_sent_missing" => %{"why" => "none"},
     "msg_ctx_open" => %{"kind" => "you", "id" => "m-hook"},
-    "open_artifact" => %{"item" => "annex--n-hook"},
     "palette-scope" => %{"all" => false},
     "panel_tab" => %{"tab" => "logs"},
     "shown_near" => %{"id" => "part-hook"},
@@ -656,9 +655,11 @@ defmodule OnticWeb.LinkedTabsTest do
   test "every event the browser sends from a linked thread has an answer", c do
     annex!()
     {:ok, view, _html} = live(c.conn, @path)
-    # The rail's folds go to the rail itself.
+
+    # The rail's folds go to the rail itself. A link to an artifact that nobody knows ends the page
+    # a moment after the answer, so LinkedFilesTest opens one that is there.
     assert has_element?(view, "#rail [data-trees-target]:not([data-trees-target=''])")
-    sent = (view |> render() |> pushes()) -- ["open_trees"]
+    sent = (view |> render() |> pushes()) -- ["open_trees", "open_artifact"]
 
     # A hook that is no longer read here would pass in silence.
     for event <- ~w(pr_entries_removed open_import_cli toggle_diff send msg_ctx_open),
@@ -673,8 +674,7 @@ defmodule OnticWeb.LinkedTabsTest do
           assert {event, to} == {"open_import_cli", "/sessions?import=1"}
 
         _html ->
-          # A page that went on to another one answers with that.
-          refute has_element?(view, "#toast-error", "does not work on a thread") == true,
+          refute has_element?(view, "#toast-error", "does not work on a thread"),
                  "no answer for #{event}"
       end
     end
