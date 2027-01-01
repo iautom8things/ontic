@@ -12,6 +12,7 @@ defmodule Ontic.Usage.Entries do
   The table can always be made again from the turns, so it leaves no history.
   """
   import Ecto.Query
+  import Ontic.Repo.Dialect, only: [one_of: 2]
 
   alias Ontic.HostCatalog
   alias Ontic.Repo
@@ -140,6 +141,63 @@ defmodule Ontic.Usage.Entries do
 
   def price(%Entry{} = entry),
     do: Prices.price(entry.model, Map.from_struct(entry), DateTime.to_date(entry.bucket_at))
+
+  @doc """
+  What `sessions` used since `since`, or ever with nil, added up by the database: an entry for
+  each session with all that changes its price. `price/1` of these is what the single ones cost
+  together, and `bucket_at` is the first of them.
+  """
+  @spec sums([Ecto.UUID.t()], DateTime.t() | nil) :: [Entry.t()]
+  def sums(sessions, since \\ nil) do
+    days = for day <- Prices.changes(), do: DateTime.new!(day, ~T[00:00:00])
+    used = from e in Entry, where: one_of(e.session_id, ^sessions)
+    used = if since, do: where(used, [e], e.bucket_at >= ^since), else: used
+
+    for {from, to} <- Enum.zip([nil | days], days ++ [nil]),
+        entry <- used |> between(from, to) |> added_up() |> Repo.all(),
+        do: entry
+  end
+
+  defp between(query, from, to) do
+    query = if from, do: where(query, [e], e.bucket_at >= ^from), else: query
+    if to, do: where(query, [e], e.bucket_at < ^to), else: query
+  end
+
+  # A cache write can be the one thing of an entry that has no price, so those stand apart.
+  defp added_up(query) do
+    from e in query,
+      group_by: [
+        e.session_id,
+        e.harness,
+        e.model,
+        e.tier,
+        e.band,
+        e.assumed,
+        e.filled,
+        is_nil(e.reported_usd),
+        e.cache_write > 0,
+        e.cache_write > e.cache_write_5m + e.cache_write_1h
+      ],
+      select: %Entry{
+        session_id: e.session_id,
+        harness: e.harness,
+        model: e.model,
+        tier: e.tier,
+        band: e.band,
+        assumed: e.assumed,
+        filled: e.filled,
+        bucket_at: min(e.bucket_at),
+        reported_usd: sum(e.reported_usd),
+        turns: type(sum(e.turns), :integer),
+        input: type(sum(e.input), :integer),
+        output: type(sum(e.output), :integer),
+        cache_read: type(sum(e.cache_read), :integer),
+        cache_write: type(sum(e.cache_write), :integer),
+        cache_write_5m: type(sum(e.cache_write_5m), :integer),
+        cache_write_1h: type(sum(e.cache_write_1h), :integer),
+        thinking: type(sum(e.thinking), :integer)
+      }
+  end
 
   @doc """
   Counts up to `limit` of the turns that ended before this table was there, and answers how

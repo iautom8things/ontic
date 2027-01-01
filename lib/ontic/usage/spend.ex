@@ -3,12 +3,9 @@ defmodule Ontic.Usage.Spend do
   What a conversation used at API prices, with the helpers and workers it started
   (ontic.usage.spend), added up from `Ontic.Usage.Entries`.
   """
-  import Ecto.Query
-  import Ontic.Repo.Dialect, only: [one_of: 2]
-
-  alias Ontic.{Repo, Stamp, Tokens}
+  alias Ontic.{Stamp, Tokens}
   alias Ontic.Threads.Lineage
-  alias Ontic.Usage.{Entries, Entry}
+  alias Ontic.Usage.Entries
 
   # A conversation older than this many days shows its month, not all it ever used.
   @long 30
@@ -59,10 +56,7 @@ defmodule Ontic.Usage.Spend do
   @doc "The price of what `sessions` used since `since`, or ever with nil."
   @spec sum([Ecto.UUID.t()], DateTime.t() | nil) :: %{usd: float(), unpriced: non_neg_integer()}
   def sum(sessions, since \\ nil) do
-    entries = from e in Entry, where: one_of(e.session_id, ^sessions)
-    entries = if since, do: where(entries, [e], e.bucket_at >= ^since), else: entries
-
-    for entry <- Repo.all(entries), reduce: %{usd: 0.0, unpriced: 0} do
+    for entry <- Entries.sums(sessions, since), reduce: %{usd: 0.0, unpriced: 0} do
       sum ->
         case Entries.price(entry) do
           {:ok, usd} -> %{sum | usd: sum.usd + usd}
