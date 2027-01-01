@@ -457,19 +457,30 @@ defmodule Ontic.Fleet.FactSync.ExchangeTest do
   @tag :first
   test "facts pushed to a machine wait for its backup too", ctx do
     keep!(ctx.here, "Tarballs go to the north bucket.")
-    # A run of its own would hear of the failed backup, which is said once, before the one below.
-    full = fn -> {:error, "the disk is full"} end
+    # Tests of other files ask this process for runs too. One can begin the backup, or hear first
+    # that it failed, which is said once. So the backup fails only when told to, and the run below
+    # is asked for until it is the one that hears.
+    disk = start_supervised!({Agent, fn -> :slow end})
+
+    full = fn ->
+      ref = Process.monitor(disk)
+      receive do: ({:DOWN, ^ref, _, _, _} -> {:error, "the disk is full"})
+    end
+
     sync!(pause_ms: 0, settle_ms: 60_000, quiet_ms: 60_000, backup: full)
     online!(ctx.annex)
 
     log =
       capture_log(fn ->
         start_supervised!({Task.Supervisor, name: Ontic.Fleet.FactSync.Tasks})
-        server = start_supervised!({FactSync, callers: [self()]})
+        start_supervised!({FactSync, callers: [self()]})
         assert Exchange.run("annex") == {:error, :busy}
-        until(fn -> :sys.get_state(server).backup == :failed end)
-        assert {:error, why} = Exchange.run("annex")
-        assert why =~ "could not write a backup"
+        stop_supervised!(Agent)
+
+        until(fn ->
+          {:error, why} = Exchange.run("annex")
+          why != :busy and why =~ "could not write a backup"
+        end)
       end)
 
     assert log =~ "the disk is full"
