@@ -122,6 +122,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.Holds.{About, Draft, Hold}
   alias Ontic.Jobs.WatchReaper
   alias Ontic.Mcpd.{Cards, Poller}
+  alias Ontic.Terminals
   alias Ontic.Projects.{Lead, LeadPin, Project, Setup, Shared}
   alias Ontic.PrWatcher
   alias Ontic.Swarms
@@ -708,6 +709,10 @@ defmodule OnticWeb.Peer.OperatorController do
       if thread.record,
         do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Threads.topic(thread.record.id))
 
+      # How a command ended that the owner ran in a terminal of the thread.
+      if thread.record && not opened?(conn),
+        do: Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+
       # A settle and a new ask, for the cards in their places.
       if steps?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
       holds = if steps?(conn), do: RemoteHolds.open(thread), else: %{}
@@ -1088,6 +1093,11 @@ defmodule OnticWeb.Peer.OperatorController do
       {:preview, path} ->
         if DiffDrawer.worktree(s.thread) == path, do: send(self(), :thread_counts)
         follow(conn, s)
+
+      {:terminal_ran, thread_id, ran} ->
+        if thread_id == s.thread.record.id and Terminals.for_link?(conn.assigns.peer_name),
+          do: emit(conn, s, "terminal_ran", ran),
+          else: follow(conn, s)
 
       # The numbers of its header and how its session does, asked again with each heartbeat, turn
       # end and helper.

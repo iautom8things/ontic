@@ -10,7 +10,9 @@ defmodule OnticWeb.Peer.TerminalsController do
     * `GET` lists them, and `POST` opens one in the folder of the thread, or with `again` in the
       place of an ended one. The folder is never the asking machine's to say.
     * `POST /code` puts the code of a message (`text`, `lang`) beside the terminal they are `at`, else
-      beside another one that is theirs or a new one. It waits there until they run it.
+      beside another one that is theirs or a new one. With `now` it runs at once where it may
+      (`Ontic.Terminals.Command`), else it waits there until they run it. The answer has the `run`, and
+      whether it `ran`. The thread's stream says how it ended.
     * `POST /:id/close`, `/:id/share` (`access`) and `/:id/open_native` act on one.
     * `GET /:id/ws` is its WebSocket, which speaks as `OnticWeb.TerminalSocket` does and closes
       when the link may no longer have it (`OnticWeb.Peer.LinkedSocket`).
@@ -19,8 +21,8 @@ defmodule OnticWeb.Peer.TerminalsController do
   """
   use OnticWeb, :controller
 
-  alias Ontic.{Instances, Terminals, Threads}
-  alias Ontic.Terminals.{Fence, Hub, Linked, Terminal}
+  alias Ontic.{Terminals, Threads}
+  alias Ontic.Terminals.{Command, Fence, Linked, Terminal}
   alias OnticWeb.Peer.{LinkedSocket, Scope}
   alias OnticWeb.TerminalSocket
   alias OnticWeb.ThreadLive.Thread
@@ -61,13 +63,21 @@ defmodule OnticWeb.Peer.TerminalsController do
     with_thread(conn, params, fn thread ->
       with {:ok, command} <- Fence.command(text, lang),
            {:ok, terminal} <- for_code(thread, command, params["at"]),
-           {:ok, _staged} <- Hub.stage(terminal.id, command, Fence.from()) do
-        json(conn, %{terminal: Linked.wire(terminal)})
+           {ran, run} when is_binary(run) <- sent(terminal, command, params["now"] == true) do
+        json(conn, %{terminal: Linked.wire(terminal), run: run, ran: ran == :ran})
       else
         :error -> refuse(conn, "That code is no command for a terminal.")
         {:error, why} -> refuse(conn, why)
       end
     end)
+  end
+
+  defp sent(terminal, command, now?) do
+    case Command.send(terminal, command, now?) do
+      {:ran, run} -> {:ran, run}
+      {:waits, {:ok, run}} -> {:waits, run}
+      {:waits, no} -> no
+    end
   end
 
   defp for_code(thread, command, at) do
@@ -138,14 +148,12 @@ defmodule OnticWeb.Peer.TerminalsController do
   end
 
   defp still?(link, slug) do
-    thread = allowed?(link.assigns.peer_name) && Thread.load(slug)
+    thread = Terminals.for_link?(link.assigns.peer_name) && Thread.load(slug)
     !!thread and Scope.still?(link, thread)
   end
 
-  defp allowed?(name), do: Terminals.on?() and Instances.may_terminal_here?(name)
-
   defp with_thread(conn, %{"slug" => slug}, answer) do
-    with true <- allowed?(conn.assigns.peer_name),
+    with true <- Terminals.for_link?(conn.assigns.peer_name),
          %Thread{record: %{id: _}} = thread <- Thread.load(slug),
          true <- Scope.shared?(conn, Thread.domain(thread)) do
       answer.(thread)

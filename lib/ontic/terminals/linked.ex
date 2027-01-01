@@ -40,6 +40,10 @@ defmodule Ontic.Terminals.Linked do
           | :no_app
           | {:refused, String.t()}
 
+  @doc "Whether the code of a message can run there at once, and its end is told."
+  @spec runs?(String.t()) :: boolean()
+  def runs?(instance), do: Protocol.knows?(Store.get(instance), :terminal_run)
+
   @doc "Whether the terminals of `instance` can be reached, before anything is asked."
   @spec way(String.t()) :: :ok | {:error, :offline | :one_way | :updating}
   def way(instance) do
@@ -71,16 +75,25 @@ defmodule Ontic.Terminals.Linked do
   end
 
   @doc """
-  Puts the code of a message beside a terminal of the thread there, the one `at` if it is the
-  owner's, where it waits until they run it. It answers which terminal that is.
+  Sends the code of a message to a terminal of the thread there, the one `at` if it is the owner's.
+  With `now` it runs at once where that machine lets it, else it waits until they run it. It
+  answers which terminal that is, the `run` that the thread's stream names when it ended, and
+  whether it `ran?`. Before the step `:terminal_run` it only waits, and has no `run`.
   """
-  @spec code(String.t(), String.t(), %{text: String.t(), lang: String.t(), at: String.t() | nil}) ::
-          {:ok, Terminal.t()} | {:error, reason()}
-  def code(instance, slug, %{text: _, lang: _, at: _} = code) do
+  @spec code(String.t(), String.t(), %{
+          text: String.t(),
+          lang: String.t(),
+          at: String.t() | nil,
+          now: boolean()
+        }) ::
+          {:ok, %{terminal: Terminal.t(), run: String.t() | nil, ran?: boolean()}}
+          | {:error, reason()}
+  def code(instance, slug, %{text: _, lang: _, at: _, now: _} = code) do
     with :ok <- way(instance),
          {:knows, true} <- {:knows, Protocol.knows?(Store.get(instance), :terminal_code)},
-         {:ok, %{"terminal" => one}} <- ask(instance, :post, path(slug) <> "/code", json: code) do
-      {:ok, read(one)}
+         {:ok, %{"terminal" => one} = sent} <-
+           ask(instance, :post, path(slug) <> "/code", json: code) do
+      {:ok, %{terminal: read(one), run: sent["run"], ran?: sent["ran"] == true}}
     else
       {:knows, false} ->
         {:error, {:refused, "Update #{instance} to paste code in its terminals."}}

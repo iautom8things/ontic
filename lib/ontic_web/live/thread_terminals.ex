@@ -16,7 +16,7 @@ defmodule OnticWeb.ThreadTerminals do
     only: [attach_hook: 4, connected?: 1, push_event: 3, send_update: 2, start_async: 3]
 
   alias Ontic.{Instances, Terminals, Threads}
-  alias Ontic.Terminals.{Fence, Hub, Setup}
+  alias Ontic.Terminals.{Command, Fence, Hub, Setup}
   alias OnticWeb.{LinkedTerminals, TerminalComponents, TerminalSocket, ThreadPanel}
   alias OnticWeb.ThreadLive.Thread
 
@@ -321,25 +321,13 @@ defmodule OnticWeb.ThreadTerminals do
   # The reason that none opened stands in the list already.
   defp send_code(socket, nil, _command, _key, _now?), do: socket
 
-  defp send_code(socket, terminal, command, key, now?) do
+  defp send_code(socket, %{id: id} = terminal, command, key, now?) do
     start_async(socket, :terminal_code, fn ->
-      ran = if now? and Fence.safe?(command, cwd(terminal)), do: Hub.run(terminal.id, command)
-
-      case ran do
-        {:ok, run} ->
-          {:ran, run, key, terminal.id}
-
-        _it_waits ->
-          {:waits, Hub.stage(terminal.id, command, Fence.from()), key, terminal.id, now?}
+      case Command.send(terminal, command, now?) do
+        {:ran, run} -> {:ran, run, key, id}
+        {:waits, staged} -> {:waits, staged, key, id, now?}
       end
     end)
-  end
-
-  defp cwd(terminal) do
-    case Terminals.facts(terminal) do
-      {:ok, %{cwd: "/" <> _ = cwd}} -> cwd
-      _unknown -> terminal.cwd
-    end
   end
 
   @doc "Whether the code of a message reached its terminal, and runs there or waits."
@@ -380,9 +368,10 @@ defmodule OnticWeb.ThreadTerminals do
     |> mark(key, id, words, code not in [0, nil])
   end
 
-  defp mark(socket, nil, _id, _words, _failed?), do: socket
+  @doc "Says at the code of a message what became of it."
+  def mark(socket, nil, _id, _words, _failed?), do: socket
 
-  defp mark(socket, key, id, words, failed?) do
+  def mark(socket, key, id, words, failed?) do
     now = %{key: key, terminal: id, words: words, failed: failed?}
     push_event(socket, "terminal_ran", now)
   end

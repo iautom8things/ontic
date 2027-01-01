@@ -3185,6 +3185,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     {since, page} = Map.pop(page, "since")
     # A page that comes again is no new visit.
     first? = not socket.assigns.remote.landed
+    unless first?, do: tell_panel(terminal_gap: true)
     told = page |> Map.get("entries", []) |> decode_entries(socket)
     page = Store.put_page(instance, slug, page)
     # What they sent as the page went to the thread's end can be on its way there still.
@@ -3348,7 +3349,18 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp on_event({"usage", limits}, socket), do: socket |> put(limits: limits) |> put_limits()
 
+  # How a command ended that the owner ran in a terminal of this thread there.
+  defp on_event({"terminal_ran", %{"run" => "" <> _ = run, "ms" => ms} = ran}, socket)
+       when is_integer(ms) do
+    code = if is_integer(ran["code"]), do: ran["code"]
+    tell_panel(terminal_ran: %{run: run, code: code, ms: ms})
+    socket
+  end
+
   defp on_event(_event, socket), do: socket
+
+  defp tell_panel(news),
+    do: Phoenix.LiveView.send_update(ThreadPanel, [id: "workbench-linked"] ++ news)
 
   # An older Ontic sends a session's divider again each time the session wakes. Its place is
   # above the replies since, where the page read from that machine has it, and never the end.
