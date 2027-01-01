@@ -19,6 +19,8 @@ defmodule OnticWeb.LinkedTerminalsTest do
     Threads
   }
 
+  alias OnticWeb.ThreadLive.Remote
+
   @moduletag :web_threads
   @moduletag spec: "ontic.terminals.page_linked"
 
@@ -210,6 +212,89 @@ defmodule OnticWeb.LinkedTerminalsTest do
     assert eventually(fn -> Terminals.Linked.way("annex") == {:error, :offline} end)
     LinkInMiddle.up(c.middle)
     assert_push_event(view, "terminal_ran", %{words: "See its terminal"}, 20_000)
+  end
+
+  # As an agent of the thread there proposes it.
+  defp proposed!(c, command) do
+    SecondInstall.at(c.there, fn ->
+      attrs = %{origin: :run_in_terminal, cwd: "/work/oakfield", title: "checks"}
+      {:ok, terminal} = Terminals.create(c.thread, :work, attrs)
+      agent = %{id: "agent-1", session: "session-1"}
+      {:ok, id} = Terminals.Hub.stage(terminal.id, command, "Triage PM", agent)
+      {terminal, id}
+    end)
+  end
+
+  defp closed!(c) do
+    {:ok, view, _html} = live(c.conn, "/instances/annex/chat/#{c.thread.id}")
+    loaded(view)
+  end
+
+  @tag spec: "ontic.terminals.page_waits"
+  test "a command that an agent there proposed stands at the thread's end until they decide", c do
+    view = closed!(c)
+    {terminal, staged} = proposed!(c, "git add -A\ngit commit")
+    row = "#terminal-waits [data-open-terminal='#{terminal.id}']"
+    soon(view, row, "git add -A ↵ git commit")
+    soon(closed!(c), row, "checks")
+
+    # The row opens a terminal that the closed workbench did not list yet.
+    render_hook(view, "open_workbench", %{"id" => nil})
+    view |> element(".o-terminals") |> render_hook("terminal", %{"id" => terminal.id})
+    soon(view, "#workbench-terminal-list [aria-current=true]", "checks")
+
+    SecondInstall.at(c.there, fn ->
+      terminal.id |> Terminals.Supervisor.whereis() |> Terminals.Hub.answer(staged, :dismiss)
+    end)
+
+    assert eventually(fn -> not has_element?(view, "#terminal-waits") end)
+  end
+
+  @tag spec: "ontic.terminals.page_waits"
+  test "without the switch the stream names no terminal and no command", c do
+    fleet = Ontic.Env.get(Ontic.Fleet, [])
+    Ontic.TestEnv.put(Ontic.Fleet, Keyword.put(fleet, :heartbeat_ms, 50))
+    allow!(c.there, false)
+    view = closed!(c)
+    {%{id: id}, _staged} = proposed!(c, "make tides")
+    soon(view, ".o-terminals[data-unsure]")
+
+    # A row that asks for one all the same gets the reason.
+    render_hook(view, "open_workbench", %{"id" => nil})
+    view |> element(".o-terminals") |> render_hook("terminal", %{"id" => id})
+    soon(view, "#terminals-no-way[data-why=not_allowed]")
+    allow!(c.there, true)
+    # What it says once it may is the first that arrives.
+    soon(view, "#terminal-waits", "make tides")
+  end
+
+  @tag spec: "ontic.terminals.page_opened"
+  test "a list that changes there changes in an open workbench", c do
+    view = closed!(c)
+    render_hook(view, "open_workbench", %{"id" => nil})
+    open!(view)
+    {terminal, _id} = proposed!(c, "make")
+    soon(view, "#workbench-terminal-list", "checks")
+
+    # The rows of the messages go by the list, also once the workbench is closed.
+    render_hook(view, "close_workbench", %{})
+    refute has_element?(view, "#workbench-body[data-open]")
+    {%{id: id}, _staged} = proposed!(c, "make tides")
+    soon(view, ".o-terminals[data-listed*='#{id}']")
+    assert has_element?(view, ".o-terminals[data-listed*='#{terminal.id}']")
+  end
+
+  @tag spec: "ontic.terminals.page_opened"
+  test "the row where an agent opened a terminal comes over the link" do
+    terminal = %{id: "t-1", title: "tide server"}
+    at = ~U[2026-12-09 08:00:00Z]
+    answer = %{harness: :claude, name: "Triage PM", note: nil}
+    entry = %{id: "terminal-c-1", type: :terminal, terminal: terminal, head?: true, at: at}
+
+    json = entry |> Map.put(:answer, answer) |> Remote.entry_json() |> Jason.encode!()
+    assert [read] = json |> Jason.decode!() |> Remote.decoded("annex")
+    assert %{type: :terminal, terminal: ^terminal, head?: true, at: ^at} = read
+    assert read.answer.name == "Triage PM"
   end
 
   test "an Ontic there before the step that runs gets Paste alone", c do

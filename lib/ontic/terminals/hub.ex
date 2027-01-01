@@ -195,6 +195,13 @@ defmodule Ontic.Terminals.Hub do
   @spec around(Ecto.UUID.t()) :: %{proposal: %{command: String.t()} | nil, idle: boolean() | nil}
   def around(id), do: ask_running(id, :around) || %{proposal: nil, idle: nil}
 
+  @doc "Of terminals, each with its `around/1`, the commands of agents that wait for the owner."
+  @spec waits([{Terminals.Terminal.t(), map()}]) :: [map()]
+  def waits(read) do
+    for {%{id: id, title: title}, %{proposal: %{command: command}}} <- read,
+        do: %{id: id, title: title, command: command}
+  end
+
   @doc "The owner's answer to the proposed command `staged`. One that waits no more does nothing."
   @spec answer(pid(), String.t(), :run | :dismiss) :: :ok
   def answer(hub, staged, answer), do: GenServer.cast(hub, {:answer, staged, answer})

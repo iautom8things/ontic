@@ -34,20 +34,24 @@ defmodule OnticWeb.LinkedTerminals do
       term_asked?: false,
       term_busy?: false,
       term_tried?: false,
-      term_running: []
+      term_running: [],
+      term_wanted: nil
     ]
 
-  @doc "Whether the list may have changed there, or the way to it: nobody tells this machine."
+  @doc """
+  Whether the list may have changed there, or the way to it. The thread's stream tells of the list,
+  and nobody of the way.
+  """
   def again?(%{assigns: %{thread: nil, terminals: [_ | _]} = now}, before, anew?),
     do: anew? or is_nil(now.away) != is_nil(before.away)
 
   def again?(_socket, _before, _anew?), do: false
 
   @doc """
-  Asks for the terminals once the panel is open. A thread that has none there is not asked for again
-  and again.
+  Asks for the terminals once the panel is open, and then also while it is closed, since the rows
+  of the messages go by its list. A thread that has none there is not asked for again and again.
   """
-  def read(%{assigns: %{open: false}} = socket), do: socket
+  def read(%{assigns: %{open: false, terminals: nil}} = socket), do: socket
   def read(%{assigns: %{term_asked?: true, terminals: nil}} = socket), do: socket
   def read(socket), do: ask(socket, fn -> false end)
 
@@ -77,6 +81,16 @@ defmodule OnticWeb.LinkedTerminals do
   end
 
   def there(_left, socket), do: socket
+
+  defp listed(answer, tried?, %{assigns: %{term_wanted: "" <> _ = id}} = socket) do
+    socket = listed(answer, tried?, assign(socket, term_wanted: nil))
+
+    case {ThreadTerminals.one(socket, id), answer} do
+      {%{}, _answer} -> ThreadTerminals.open(socket, id)
+      {nil, {:ok, _list}} -> failed(:open, {:error, :no_such_terminal}, socket)
+      {nil, no} -> failed(:open, no, socket)
+    end
+  end
 
   defp listed({:ok, now}, _tried?, socket) do
     ids = Enum.map(now, & &1.id)
@@ -188,9 +202,12 @@ defmodule OnticWeb.LinkedTerminals do
   defp words({:refused, words}, _name), do: words
 
   @doc "An event of the panel that has to ask that machine."
+  # A row of the messages names one that this list may not have read yet.
   def event("terminal", %{"id" => id}, socket) do
     socket = ThreadTerminals.open(socket, id)
-    {:noreply, if(socket.assigns.term_way, do: read(socket), else: socket)}
+    there? = ThreadTerminals.one(socket, id) != nil
+    socket = if there?, do: socket, else: assign(socket, term_wanted: id, term_asked?: false)
+    {:noreply, if(there? and !socket.assigns.term_way, do: socket, else: read(socket))}
   end
 
   def event("terminal_new", _params, socket), do: {:noreply, create(socket, nil)}

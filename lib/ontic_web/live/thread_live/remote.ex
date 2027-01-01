@@ -1351,6 +1351,18 @@ defmodule OnticWeb.ThreadLive.Remote do
     [entry |> shown_json("part", what) |> Map.put("ref", entry.ref.id) |> Map.merge(measures)]
   end
 
+  # Where an agent opened a terminal (ontic.terminals.page_opened).
+  def entry_json(%{type: :terminal, terminal: %{id: id, title: title}} = entry),
+    do: [
+      entry
+      |> base("terminal")
+      |> Map.merge(%{
+        "terminal" => %{"id" => id, "title" => title},
+        "head" => entry[:head?] == true,
+        "answer" => answer_json(entry)
+      })
+    ]
+
   # What waits for the owner or was answered, where it was asked (`RemoteHolds.with_cards/3`).
   def entry_json(%{type: type, card: %{} = card}) when type in [:ask, :question, :hold],
     do: [card]
@@ -1835,6 +1847,10 @@ defmodule OnticWeb.ThreadLive.Remote do
       work: [],
       # The helpers it waits on.
       waits: [],
+      # The ids of its terminals, nil while that machine says nothing of them, and the commands of
+      # agents that wait beside them for the owner.
+      terminals: nil,
+      terminal_waits: [],
       # What its header there counts beside them, and by name what it started that still runs
       # after Stop, until the owner answers the offer.
       counts: @no_counts,
@@ -2903,7 +2919,7 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> put(projects: nil)
      |> put_limits()
      |> put_slash()
-     |> put(newer: nil, newer_loading: false)
+     |> put(newer: nil, newer_loading: false, terminals: nil, terminal_waits: [])
      |> put(status: nil, presence: :off, live: nil, work: [], waits: [], ended: nil, info: false)
      |> assign(msg_ctx: nil, forward_msg: nil)
      |> LiveReply.forget()
@@ -3348,6 +3364,18 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp on_event({"side", view}, socket), do: put(socket, side: SideChatLive.from_json(view))
 
   defp on_event({"usage", limits}, socket), do: socket |> put(limits: limits) |> put_limits()
+
+  # The terminals there, for the rows of the messages, and what waits beside them. The list of an open
+  # workbench is asked for again.
+  defp on_event({"terminals", news}, socket) do
+    waits =
+      for %{"id" => "" <> _ = id, "title" => title, "command" => "" <> _ = command} <-
+            List.wrap(news["waits"]),
+          do: %{id: id, title: to_string(title), command: command}
+
+    tell_panel(terminals_changed: true)
+    put(socket, terminals: news["open"], terminal_waits: waits)
+  end
 
   # How a command ended that the owner ran in a terminal of this thread there.
   defp on_event({"terminal_ran", %{"run" => "" <> _ = run, "ms" => ms} = ran}, socket)
@@ -4412,6 +4440,20 @@ defmodule OnticWeb.ThreadLive.Remote do
       at: time(json["at"])
     }
   end
+
+  defp decode(
+         "terminal",
+         %{"terminal" => %{"id" => "" <> _ = id, "title" => title}} = json,
+         _name
+       ),
+       do: %{
+         id: json["id"],
+         type: :terminal,
+         terminal: %{id: id, title: to_string(title)},
+         head?: json["head"] == true,
+         answer: answer(json["answer"]),
+         at: time(json["at"])
+       }
 
   defp decode("held", json, instance), do: RemoteHolds.decode(json, instance)
   defp decode("move", json, instance), do: RemoteMove.decode(json, instance)
@@ -7718,6 +7760,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           briefs={@briefs ++ @shows}
           thread={nil}
           thread_key={{@remote.instance, @remote.slug}}
+          term_there={@remote.terminals}
           ledger={Panel.ledger(%{remote: @remote})}
           info={
             %{
@@ -8348,6 +8391,10 @@ defmodule OnticWeb.ThreadLive.Remote do
                 subagents={@remote.work}
                 href={work?(@remote) && (&work_path(@remote, "latest", &1))}
                 selected={@remote.activity && @remote.activity.work && @remote.activity.work.work_id}
+              />
+              <OnticWeb.TerminalComponents.waiting_rows
+                :if={@remote.loaded and not @remote.offline}
+                waits={@remote.terminal_waits}
               />
               <div
                 :if={@remote.waits != [] and @remote.loaded and not @remote.offline and !@running}

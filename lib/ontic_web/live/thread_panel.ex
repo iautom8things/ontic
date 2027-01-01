@@ -224,6 +224,7 @@ defmodule OnticWeb.ThreadPanel do
        decisions: %{},
        names: %{},
        thread_key: nil,
+       term_there: nil,
        threads: %{},
        focus: :all,
        native: [],
@@ -247,7 +248,8 @@ defmodule OnticWeb.ThreadPanel do
     before = socket.assigns
 
     shown =
-      ~w(id open under phone covers logs artifacts asks thread thread_key owner agent stands scope)a
+      ~w(id open under phone covers logs artifacts asks thread thread_key term_there owner agent
+         stands scope)a
 
     socket = socket |> assign(Map.take(assigns, shown)) |> assign(full?: false)
     other? = socket.assigns.owner != before.owner
@@ -715,7 +717,12 @@ defmodule OnticWeb.ThreadPanel do
           <TerminalComponents.screens
             :if={@terminals || LinkedTerminals.offers?(@far)}
             open={@terminal && !@term_shut? && @terminal.id}
-            listed={if @term_shut?, do: [], else: Enum.map(@terminals || [], & &1.id)}
+            listed={
+              if @term_shut?,
+                do: [],
+                else: if(@terminals, do: Enum.map(@terminals, & &1.id), else: @term_there || [])
+            }
+            unsure={@far != nil and @terminals in [nil, []] and @term_there == nil}
             thread={if @far, do: LinkedTerminals.draft(@thread_key), else: @owner}
             place={LinkedTerminals.place(@thread_key) || "/chat/" <> @owner}
             away={@far != nil and @far.way == :offline}

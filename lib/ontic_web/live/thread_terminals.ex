@@ -131,11 +131,7 @@ defmodule OnticWeb.ThreadTerminals do
   end
 
   def facts({:ok, {thread_id, read}}, socket) do
-    waits =
-      for {%{id: id, title: title}, %{proposal: %{command: command}}} <- read,
-          do: %{id: id, title: title, command: command}
-
-    send(self(), {:terminals_wait, thread_id, waits})
+    send(self(), {:terminals_wait, thread_id, Hub.waits(read)})
 
     Enum.reduce(read, socket, fn {%{id: id}, %{idle: idle?}}, socket ->
       say(socket, id, %{idle?: idle?})
