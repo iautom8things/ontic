@@ -12,7 +12,7 @@ defmodule Ontic.Look.Pairs do
       inks on canvas, shelf, raised and their washes over canvas and raised;
       text on the orange and bubble
       fills; ink on a reference's fill; a diff's lines and signs on its
-      washes; canvas on ink and on a graded
+      washes; a terminal's six colors on shelf; canvas on ink and on a graded
       segment's fill; the harness colors
       and domain tints; the colors app.css derives; the safe set.
     * `:non_text`, 3:1 (WCAG 1.4.11). `edge` on every surface; the switch;
@@ -108,6 +108,11 @@ defmodule Ontic.Look.Pairs do
            for(
              fg <- ~w(syn-keyword syn-string syn-number syn-comment syn-type syn-func),
              do: {:text, fg, "well"}
+           ),
+           # What a program prints in color, on a terminal's ground.
+           for(
+             fg <- ~w(term-red term-green term-yellow term-blue term-magenta term-cyan),
+             do: {:text, fg, "shelf"}
            ),
            # A diff's lines on their washes, with their line numbers and signs,
            # and the added and removed counts in the drawer's file rows.
