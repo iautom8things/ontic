@@ -575,6 +575,7 @@ html[data-snapping] [data-snap-ui] * {
 @layer base {
   :root {
     color-scheme: light dark;
+    overscroll-behavior-y: none;
   }
 
   :root[data-theme=light] {
@@ -586,6 +587,7 @@ html[data-snapping] [data-snap-ui] * {
   }
 
   body {
+    overscroll-behavior-y: none;
     background: var(--o-canvas);
     color: var(--o-ink);
     font-family: var(--o-font-sans);
@@ -4734,6 +4736,13 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   display: none;
 }
 
+@media (width < 47.5625rem) {
+  :root:not([data-keyboard-open]) .o-workbench[data-state="open"]:not([data-under]) > #bench-shell-update {
+    display: block;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
 @media (width >= 47.5625rem) {
   :root {
     &:not([data-room]) {
@@ -4788,9 +4797,11 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   max-width: calc(var(--spacing) * 180);
 }
 
-/* It opens inside the workbench, which can be narrower than it. */
-#bench-update-sheet {
-  max-width: calc(100% - var(--spacing) * 5);
+/* It opens inside the workbench on the desk, which can be narrower than it. */
+@media (width >= 47.5625rem) {
+  #bench-update-sheet {
+    max-width: calc(100% - var(--spacing) * 5);
+  }
 }
 
 /* A marker's edge while its card is open. The button in it carries the ink bar. */

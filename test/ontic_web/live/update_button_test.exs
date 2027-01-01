@@ -104,6 +104,14 @@ defmodule OnticWeb.UpdateButtonTest do
     assert has_element?(view, "#{bench} #bench-update-all[data-early-tap]", "Update to 0.2.517")
     assert has_element?(view, "#rail #update-all[data-early-tap]")
 
+    css = File.read!("assets/css/app.css")
+
+    assert css =~
+             ~r/@media \(width < 47\.5625rem\) \{\s*:root:not\(\[data-keyboard-open\]\) \.o-workbench\[data-state="open"\]:not\(\[data-under\]\) > #bench-shell-update \{\s*display: block;/
+
+    assert css =~
+             ~r/@media \(width >= 47\.5625rem\) \{\s*#bench-update-sheet \{\s*max-width: calc\(100% - var\(--spacing\) \* 5\);/
+
     failed = state(:stopped, [machine("homebox", :done), machine("annex", :failed)])
     say(view, failed)
     assert has_element?(view, "#bench-update-says", "annex failed")
