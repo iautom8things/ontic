@@ -101,6 +101,17 @@ defmodule Ontic.Holds.Hold do
     timestamps()
   end
 
+  @by_ontic " Ontic settled this by itself."
+
+  @doc "The result of a decision that Ontic settled, and nobody answered."
+  def by_ontic(words), do: words <> @by_ontic
+
+  @doc "Whether Ontic settled it (`Ontic.Holds.settle_done/0`). A linked machine's result says it too."
+  def by_ontic?(%{status: :withdrawn, result: result}) when is_binary(result),
+    do: String.ends_with?(result, @by_ontic)
+
+  def by_ontic?(_hold), do: false
+
   # N-1 submits every pending draft on a tap. A local draft waits as withdrawn
   # without a result until approval. A real withdrawal always writes a receipt.
   def initial_status("mcpd"), do: :pending

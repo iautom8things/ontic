@@ -1042,9 +1042,9 @@ defmodule OnticWeb.ObjectComponents do
        when kind in [:decision_ask, :routine_proposal],
        do: "Dismissed"
 
-  defp decided_word(%Hold{kind: kind, status: :withdrawn})
+  defp decided_word(%Hold{kind: kind, status: :withdrawn} = hold)
        when kind in [:draft, :decision_ask, :routine_proposal],
-       do: "Withdrawn"
+       do: if(Hold.by_ontic?(hold), do: "Settled by Ontic", else: "Withdrawn")
 
   defp decided_word(%Hold{kind: :tool, result: "Run free let it run."}), do: "Run free"
   defp decided_word(%Hold{status: :approved}), do: "Approved"
@@ -2614,7 +2614,10 @@ defmodule OnticWeb.ObjectComponents do
         phx-value-id={@hold.id}
         phx-value-row={@remote}
         phx-value-choice={opt.label}
-        disabled={@down or (@away and KeptAnswers.acts?(@hold, opt.label))}
+        disabled={
+          @down or ThreadTrustComponents.option_off?(opt) or
+            (@away and KeptAnswers.acts?(@hold, opt.label))
+        }
         class={
           if @pinned,
             do: "max-w-full grow whitespace-normal",
@@ -2784,11 +2787,12 @@ defmodule OnticWeb.ObjectComponents do
 
   defp doing(_hold, _options), do: nil
 
-  defp decision_options(%Hold{payload: payload}) do
+  defp decision_options(%Hold{payload: payload, instance: from}) do
     payload = payload || %{}
 
     ThreadTrustComponents.normalize_decision_options(
-      payload["options"] || payload[:options] || []
+      payload["options"] || payload[:options] || [],
+      from
     )
   end
 
@@ -4714,7 +4718,7 @@ defmodule OnticWeb.ObjectComponents do
         phx-click="att_decide"
         phx-value-row={@row.id}
         phx-value-choice={opt.label}
-        disabled={@down}
+        disabled={@down or ThreadTrustComponents.option_off?(opt)}
       >
         {opt.label}
       </:actions>

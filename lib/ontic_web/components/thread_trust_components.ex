@@ -326,7 +326,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         question: About.words(non_empty(payload["question"] || payload[:question]), hold),
         impact: About.words(non_empty(payload["impact"] || payload[:impact]), hold),
         recommendation: non_empty(payload["recommendation"] || payload[:recommendation]),
-        options: normalize_decision_options(payload["options"] || payload[:options] || [])
+        options:
+          normalize_decision_options(
+            payload["options"] || payload[:options] || [],
+            Map.get(hold, :instance)
+          )
       )
 
     ~H"""
@@ -457,7 +461,13 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   defp hold_row_actions(%{hold: %{kind: :decision_ask} = hold} = assigns) do
     payload = hold.payload || %{}
-    options = normalize_decision_options(payload["options"] || payload[:options] || [])
+
+    options =
+      normalize_decision_options(
+        payload["options"] || payload[:options] || [],
+        Map.get(hold, :instance)
+      )
+
     recommendation = payload["recommendation"] || payload[:recommendation]
     assigns = assign(assigns, options: options, recommendation: recommendation)
 
@@ -472,6 +482,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         phx-click="answer_decision_ask"
         phx-value-id={@hold.id}
         phx-value-choice={opt.label}
+        disabled={option_off?(opt)}
       >
         {opt.label}
       </.button>
@@ -2072,7 +2083,12 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
   defp ledger_hold_card(%{hold: %{kind: :decision_ask} = hold} = assigns) do
     payload = hold.payload || %{}
-    options = normalize_decision_options(payload["options"] || payload[:options] || [])
+
+    options =
+      normalize_decision_options(
+        payload["options"] || payload[:options] || [],
+        Map.get(hold, :instance)
+      )
 
     assigns =
       assign(assigns,
@@ -2145,6 +2161,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             id={"ledger-dec-send-" <> @hold.id}
             size="sm"
             {choose(assigns, "")}
+            disabled={off?(@answer)}
             data-send-words
           >
             Send as my answer
@@ -2155,6 +2172,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
             size="sm"
             intent={option_intent(@options, @recommendation, opt.label)}
             {choose(assigns, opt.label)}
+            disabled={off?(@answer) or option_off?(opt)}
           >
             {opt.label}
           </.button>
@@ -2409,12 +2427,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     }
   end
 
-  defp choose(%{answer: answer, remote: remote}, choice) do
+  defp choose(%{remote: remote}, choice) do
     %{
       "phx-click": "att_decide",
       "phx-value-row": remote.id,
-      "phx-value-choice": choice,
-      disabled: off?(answer)
+      "phx-value-choice": choice
     }
   end
 
@@ -2764,10 +2781,16 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   defp decision_detail(%{reason: r}) when is_binary(r), do: r
   defp decision_detail(_), do: nil
 
-  def normalize_decision_options(options) when is_list(options) do
+  @doc """
+  The options of a decision as its cards draw them. `from` is the linked machine of the card, or nil
+  for one of this machine: an act that cannot be tapped here says in `off` where it can.
+  """
+  def normalize_decision_options(options, from \\ nil)
+
+  def normalize_decision_options(options, from) when is_list(options) do
     Enum.flat_map(options, fn
       %{"label" => label} = o when is_binary(label) ->
-        [%{label: label, summary: o["summary"], act: act(o["act"])}]
+        [%{label: label, summary: o["summary"], act: act(o["act"], from)}]
 
       %{label: label} = o when is_binary(label) ->
         [%{label: label, summary: o[:summary], act: nil}]
@@ -2780,13 +2803,30 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     end)
   end
 
-  def normalize_decision_options(_), do: []
+  def normalize_decision_options(_none, _from), do: []
 
   # What Ontic does itself on that answer, in the words it wrote (`Ontic.Cards.Act`).
-  defp act(%{"line" => line, "doing" => doing}) when is_binary(line) and is_binary(doing),
-    do: %{line: line, doing: doing}
+  defp act(%{"line" => line, "doing" => doing} = act, from)
+       when is_binary(line) and is_binary(doing) do
+    names = Ontic.Cards.Act.elsewhere(act, from)
 
-  defp act(_none), do: nil
+    %{
+      line: if(tap = act["tap"], do: String.replace_suffix(line, " " <> tap, ""), else: line),
+      doing: doing,
+      off: names && "Tap this on #{listed_or(names)}."
+    }
+  end
+
+  defp act(_none, _from), do: nil
+
+  defp listed_or([name]), do: name
+
+  defp listed_or(names),
+    do: Enum.join(Enum.drop(names, -1), ", ") <> " or " <> List.last(names)
+
+  @doc "Whether the button of `opt` is off, since what it does can only be tapped on another machine."
+  @spec option_off?(map()) :: boolean()
+  def option_off?(opt), do: is_map(opt.act) and opt.act.off != nil
 
   attr :id, :string, required: true
   attr :options, :list, required: true, doc: "as normalize_decision_options/1 gives them"
@@ -2801,7 +2841,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     >
       <.icon name="hero-bolt-micro" class="mt-0.5 size-3.5 shrink-0 text-icon" />
       <span class="min-w-0 wrap-anywhere">
-        <strong class="font-semibold">{opt.label}</strong> · {line}
+        <strong class="font-semibold">{opt.label}</strong>
+        · {line}
+        <strong :if={opt.act.off} id={"#{@id}-act-#{idx}-off"} class="block font-semibold text-ink">
+          {opt.act.off}
+        </strong>
       </span>
     </p>
     """

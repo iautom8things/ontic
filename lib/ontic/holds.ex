@@ -1049,14 +1049,17 @@ defmodule Ontic.Holds do
   end
 
   # An answer that acts is checked at the tap, and the card says why it cannot
-  # (ontic.attention.answer_acts).
+  # (ontic.attention.answer_acts). A tap on the wrong machine is told there and not kept, since
+  # the card shows on the right one too.
   defp can_act(actor, hold, answer) do
     with %{} = act <- Act.of(hold, answer),
-         {:error, why} <- with(:ok <- Act.tapped(act, answer), do: Act.check(act)) do
+         :ok <- with({:error, why} <- Act.tapped(act, answer), do: {:elsewhere, why}),
+         {:error, why} <- Act.check(act) do
       open = from h in Hold, where: h.id == ^hold.id, where: ^unanswered(), select: h
       refuse(actor, hold, open, answer["note"], why)
       {:error, {:refused, why}}
     else
+      {:elsewhere, why} -> {:error, {:refused, why}}
       _none_or_ok -> :ok
     end
   end
@@ -1419,13 +1422,53 @@ defmodule Ontic.Holds do
     end
   end
 
-  defp write_withdraw(ctx, hold) do
-    receipt = "Withdrawn by #{ctx.agent.name}."
+  @doc """
+  Settles each open decision whose answers would only do what came about some other way, such as
+  an update of machines that run that build by now (`Ontic.Cards.Act.done/1`). It counts as no
+  answer of the owner: nothing is recorded as agreed, and its agent hears who settled it.
+  """
+  @spec settle_done() :: [Hold.t()]
+  def settle_done do
+    open = from h in Hold, where: h.kind == :decision_ask, where: ^unanswered()
 
+    for hold <- Repo.all(open),
+        {:done, words} <- [Act.done(hold)],
+        receipt = Hold.by_ontic(words),
+        tell = &tell_settled(&1, words),
+        {:ok, settled} <- [close(hold, {:system, :updates}, "Settled", receipt, tell)],
+        do: settled
+  end
+
+  defp tell_settled(%Hold{session_id: nil}, _words), do: :ok
+
+  defp tell_settled(hold, words) do
+    owner = Ontic.Identity.display_name()
+
+    text =
+      "Decision #{hold.ref} for \"#{hold.payload["topic"] || hold.target || hold.ref}\" was settled by Ontic, " <>
+        "not by #{owner}: #{words} The card is gone. #{owner} picked none of the options and said nothing."
+
+    {:ok, _job} =
+      Oban.insert(
+        Ontic.Holds.Notify.new(%{
+          "session_id" => hold.session_id,
+          "text" => text,
+          "via" => "decision settled",
+          "message_id" => "decision-settled:" <> hold.id
+        })
+      )
+
+    :ok
+  end
+
+  defp write_withdraw(ctx, hold),
+    do: close(hold, ctx.actor, "Withdrew", "Withdrawn by #{ctx.agent.name}.")
+
+  defp close(hold, actor, did, receipt, tell \\ fn _hold -> :ok end) do
     # Ontic's own words, as for a draft: the reason is not screened.
-    ctx.actor
+    actor
     |> Ledger.transact(
-      "Withdrew #{hold.ref}",
+      "#{did} #{hold.ref}",
       fn change ->
         pending = from h in Hold, where: h.id == ^hold.id, where: ^unanswered(), select: h
 
@@ -1436,6 +1479,7 @@ defmodule Ontic.Holds do
             for item <- Pending.open_for(:hold, "hold_id", hold.id),
                 do: Pending.settle!(change, item, receipt)
 
+            :ok = tell.(withdrawn)
             {:ok, withdrawn}
 
           {0, []} ->

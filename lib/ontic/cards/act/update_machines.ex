@@ -45,29 +45,32 @@ defmodule Ontic.Cards.Act.UpdateMachines do
             "do" => "update_machines",
             "machines" => names,
             "version" => seen.version,
-            "line" => line(names, seen.version, there),
+            "line" => line(names, seen.version),
             "doing" => "Updating #{listed(names)}"
           }
 
           {:ok,
            if(there == [],
              do: act,
-             else: Map.merge(act, %{"there" => there, "thread" => ctx.session.thread_id})
+             else:
+               Map.merge(Act.tap_at(act, where(names, there)), %{
+                 "there" => there,
+                 "thread" => ctx.session.thread_id
+               })
            )}
         end
     end
   end
 
-  defp line(names, version, there) do
+  defp line(names, version) do
     whose = if match?([_], names), do: "Its", else: "Their"
 
     "Ontic updates #{listed(names)} to #{version} or newer. #{whose} agents have 30 minutes to pause, " <>
-      "then they are stopped and go on after it. Go back in Updates there undoes it." <>
-      if(there == [],
-        do: "",
-        else: " Tap this on #{listed(there, "or")}, which can update #{them(names)}."
-      )
+      "then they are stopped and go on after it. Go back in Updates there undoes it."
   end
+
+  defp where(names, there),
+    do: "Tap this on #{listed(there, "or")}, which can update #{them(names)}."
 
   defp them([_one]), do: "it"
   defp them([_, _]), do: "both"
@@ -196,6 +199,31 @@ defmodule Ontic.Cards.Act.UpdateMachines do
   defp behind?(machine, version), do: Wish.newer?(version, machine.runs)
 
   defp mine(seen, names), do: Enum.filter(seen.machines, &(&1.name in names))
+
+  # However each of them came to that build. One that is out of reach can have gone back since.
+  @impl Act
+  def done(%{"machines" => names, "version" => version} = act) do
+    callers = if act["there"], do: Callers.list(Callers.peers()), else: []
+
+    found =
+      for %{name: name, runs: runs} = machine <- Everywhere.state().machines ++ callers,
+          name in names and machine[:stage] != :offline,
+          into: %{},
+          do: {name, runs}
+
+    there? = Enum.all?(names, &(found[&1] == version or Wish.newer?(found[&1], version)))
+
+    if there?, do: {:done, done_words(Map.values(found), version)}, else: :open
+  end
+
+  defp done_words([runs], _version), do: "It runs #{runs} already."
+
+  defp done_words(runs, version) do
+    case Enum.uniq(runs) do
+      [same] -> "They run #{same} already."
+      _several -> "They run #{version} or newer already."
+    end
+  end
 
   @impl Act
   def start(%{"there" => [_ | _]} = act), do: check(act)
