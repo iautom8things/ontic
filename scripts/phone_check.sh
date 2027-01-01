@@ -105,7 +105,7 @@
 #                of one left edge
 set -u -o pipefail
 
-# ONTIC_LANE=<lane> [ONTIC_PROOF_DIR=<dir>] [ONTIC_PROBES=<name or prefix,...>] [ONTIC_BROWSER=webkit] scripts/phone_check.sh --probes
+# ONTIC_LANE=<lane> [ONTIC_PROOF_DIR=<dir>] [ONTIC_PROBES=<name or prefix,...>] [ONTIC_PROBE_HALF=<1|2>] [ONTIC_BROWSER=webkit] scripts/phone_check.sh --probes
 # Requires Node with playwright and its Chromium browser.
 if [[ ${1:-} == --probes ]]; then
   set -e

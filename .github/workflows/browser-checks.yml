@@ -55,7 +55,8 @@ jobs:
           path: ${{ runner.temp }}/night
           retention-days: 7
 
-  # Each page by itself, on the desk and the phone, with test data in Postgres.
+  # Each page by itself, on the desk and the phone, with test data in Postgres. All of them take
+  # about two hours, so each half has a job.
   pages:
     if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     # Chromium draws as Chrome does, WebKit as Safari and Ontic.app do.
@@ -63,6 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         browser: [chromium, webkit]
+        half: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     services:
@@ -98,11 +100,12 @@ jobs:
           NODE_PATH: ${{ runner.temp }}/node/node_modules
           ONTIC_PROOF_DIR: ${{ runner.temp }}/pages
           ONTIC_BROWSER: ${{ matrix.browser }}
+          ONTIC_PROBE_HALF: ${{ matrix.half }}
         run: scripts/phone_check.sh --probes
       - name: Keep the pictures and logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pages-${{ matrix.browser }}
+          name: pages-${{ matrix.browser }}-${{ matrix.half }}
           path: ${{ runner.temp }}/pages
           retention-days: 7

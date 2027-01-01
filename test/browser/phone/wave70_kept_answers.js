@@ -25,8 +25,9 @@ async (page, {act}) => {
       const said = () => row.getByText("It goes out when sparebox is back.").locator("visible=true").first().waitFor()
       // Home shows 25 rows at first.
       const reveal = async target => {
-        for (let n = 0; n < 6 && !await target.count(); n++) {
-          await tab.getByRole("button", {name: /^Show 25 of|^Show \d+ more/}).first().click()
+        const more = tab.locator("#home-more-waiting")
+        while (!await target.count() && await more.count()) {
+          await more.click()
           await tab.waitForTimeout(500)
         }
         await target.first().waitFor()

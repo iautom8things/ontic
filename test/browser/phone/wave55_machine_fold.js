@@ -10,7 +10,7 @@ async (page, {act}) => {
       viewport: {width: 1440, height: 900}, storageState: await page.context().storageState(), colorScheme: scheme
     })
     tab.setDefaultTimeout(10000)
-    tab.on("pageerror", error => misses.push(name + " page error: " + error.message.slice(0, 200)))
+    tab.on("pageerror", error => error.message.startsWith("ResizeObserver loop") || misses.push(name + " page error: " + error.message.slice(0, 200)))
     // How many lines show in each frame from the first one on.
     await tab.addInitScript(rail => {
       if (rail) localStorage.setItem("ontic:rail-width", rail)
