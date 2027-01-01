@@ -419,6 +419,10 @@ defmodule Ontic.Harness.GrokTest do
     assert [%{input: 111, output: 114, cache_read: 22_144, thinking: 52} = usage] =
              for({:usage, u} <- events, do: u)
 
+    # Grok says what the tokens cost in ticks.
+    assert_in_delta usage.cost_usd, 0.0075492, 1.0e-9
+    assert [%{model: "grok-4.5-build", input: 111, cost_usd: _}] = usage.parts
+
     assert usage |> Map.new(fn {key, n} -> {to_string(key), n} end) |> Ontic.Tokens.total() ==
              22_369
 

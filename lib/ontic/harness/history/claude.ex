@@ -416,19 +416,39 @@ defmodule Ontic.Harness.History.Claude do
   defp summary_text(_content), do: ""
 
   @doc """
-  What each model call of the main conversation used after `from`, newest
-  first, as `{model, usage}`. A call that wrote several records counts once.
-  A subagent's calls are in files of their own and stay out, as they do in the
-  usage of a turn's result.
+  What each model call used after `from`, newest first and the main conversation's
+  before its subagents', as `{model, usage}`. A call that wrote several records
+  counts once. Each subagent has a file of its own beside the conversation's.
   """
   @spec calls_since(Ontic.Sessions.Session.t() | map() | nil, DateTime.t()) ::
           {:ok, [{String.t(), map()}]} | {:error, term()}
   def calls_since(pointer, %DateTime{} = from) do
+    with {:ok, path} <- locate(pointer),
+         {:ok, main} <- calls_in(path, from) do
+      # One that cannot be read leaves the rest as it is.
+      subagents =
+        for file <-
+              path |> Path.rootname() |> Path.join("subagents/**/*.jsonl") |> Path.wildcard(),
+            changed_since?(file, from),
+            {:ok, calls} <- [calls_in(file, from)],
+            call <- calls,
+            do: call
+
+      {:ok, main ++ subagents}
+    end
+  end
+
+  defp calls_in(path, from) do
     step = fn line, offset, _stop, acc -> call_since(line, offset, from, acc) end
 
-    with {:ok, path} <- locate(pointer),
-         {:ok, {_seen, calls}, _cursor, _bytes} <- Backward.fold(path, nil, {%{}, []}, step) do
-      {:ok, Enum.reverse(calls)}
+    with {:ok, {_seen, calls}, _cursor, _bytes} <- Backward.fold(path, nil, {%{}, []}, step),
+         do: {:ok, Enum.reverse(calls)}
+  end
+
+  defp changed_since?(file, from) do
+    case File.stat(file, time: :posix) do
+      {:ok, %{type: :regular, mtime: at}} -> at >= DateTime.to_unix(from)
+      _gone -> false
     end
   end
 

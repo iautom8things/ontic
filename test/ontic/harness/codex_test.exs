@@ -1729,6 +1729,19 @@ defmodule Ontic.Harness.CodexTest do
     assert usage |> Enum.map(&(&1.input + &1.cache_read + &1.output)) |> Enum.sum() ==
              82_668 + 42_864
 
+    # The subagent's part stands apart, without the model and tier that Codex did not say.
+    turn =
+      Enum.reduce(usage, %{}, fn u, sum -> Map.update(sum, :parts, u.parts, &(&1 ++ u.parts)) end)
+
+    {own, child} = Enum.split_with(turn.parts, & &1[:service_tier])
+
+    whole = fn parts ->
+      parts |> Enum.map(&(&1.input + &1.cache_read + &1.output)) |> Enum.sum()
+    end
+
+    assert whole.(own) == 82_668 and whole.(child) == 42_864
+    assert Enum.all?(child, &(&1.model == nil))
+
     # Spawn's model and effort reach the subagent's start.
     spawn = %{
       "dir" => "in",

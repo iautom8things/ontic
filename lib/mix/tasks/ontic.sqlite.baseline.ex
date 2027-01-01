@@ -45,6 +45,7 @@ defmodule Mix.Tasks.Ontic.Sqlite.Baseline do
     "bytea" => "BLOB",
     "int4" => "INTEGER",
     "int8" => "INTEGER",
+    "float8" => "REAL",
     "text" => "TEXT",
     "varchar" => "TEXT",
     "uuid" => "TEXT",

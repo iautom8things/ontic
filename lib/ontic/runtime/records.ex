@@ -25,6 +25,7 @@ defmodule Ontic.Runtime.Records do
   alias Ontic.Runtime.Recovery.Background
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Tools.Tokens
+  alias Ontic.Usage.Entries
 
   # As many characters as a turn's error keeps.
   @stop_detail 500
@@ -99,21 +100,28 @@ defmodule Ontic.Runtime.Records do
   def apply!(session, {:turn_ended, turn}) do
     usage = if turn.usage == %{}, do: cut_usage(session.id, turn.seq), else: turn.usage
 
-    {count, _} =
-      Repo.update_all(
-        from(t in Turn,
-          where: t.session_id == ^session.id and t.seq == ^turn.seq and is_nil(t.ended_at)
-        ),
-        set: [
-          ended_at: turn.ended_at,
-          stop_reason: turn.stop_reason,
-          stop_detail: stop_detail(turn),
-          plan: plan(turn),
-          usage: usage,
-          tools: Map.get(turn, :tools),
-          updated_at: DateTime.utc_now()
-        ]
-      )
+    ended = [
+      ended_at: turn.ended_at,
+      stop_reason: turn.stop_reason,
+      stop_detail: stop_detail(turn),
+      plan: plan(turn),
+      usage: usage,
+      usage_counted: "live",
+      tools: Map.get(turn, :tools),
+      updated_at: DateTime.utc_now()
+    ]
+
+    open =
+      from t in Turn,
+        where: t.session_id == ^session.id and t.seq == ^turn.seq and is_nil(t.ended_at)
+
+    # The turn and its part of `usage_entries` are written together or not at all.
+    {:ok, count} =
+      Repo.transaction(fn ->
+        {count, _} = Repo.update_all(open, set: ended)
+        if count == 1, do: count_usage!(session.id, usage, turn.ended_at)
+        count
+      end)
 
     if count == 1 do
       :ok = Ontic.Agents.stir(session)
@@ -314,23 +322,40 @@ defmodule Ontic.Runtime.Records do
   def end_open_turn!(session, stop_reason, now) do
     open = open_turn(session.id)
     usage = if open, do: cut_usage(session.id, open.seq), else: %{}
+    still_open = from t in Turn, where: t.session_id == ^session.id and is_nil(t.ended_at)
 
-    Repo.update_all(
-      from(t in Turn, where: t.session_id == ^session.id and is_nil(t.ended_at)),
-      set: [ended_at: now, stop_reason: stop_reason, updated_at: DateTime.utc_now()]
-    )
+    ended = [
+      ended_at: now,
+      stop_reason: stop_reason,
+      usage_counted: "live",
+      updated_at: DateTime.utc_now()
+    ]
 
-    if usage != %{} do
-      # A copy that was made in between is made again, as it goes by this time.
-      Repo.update_all(from(t in Turn, where: t.id == ^open.id),
-        set: [usage: usage, updated_at: DateTime.utc_now()]
-      )
+    {:ok, :ok} =
+      Repo.transaction(fn ->
+        {cut, _} =
+          if usage == %{},
+            do: {0, nil},
+            else:
+              Repo.update_all(from(t in still_open, where: t.id == ^open.id),
+                set: [usage: usage] ++ ended
+              )
 
-      :ok = sum_usage!(session.id)
-    end
+        Repo.update_all(still_open, set: ended)
+
+        if cut == 1 do
+          count_usage!(session.id, usage, now)
+          sum_usage!(session.id)
+        else
+          :ok
+        end
+      end)
 
     Ontic.Fleet.Copies.changed()
   end
+
+  defp count_usage!(_id, usage, _at) when usage == %{}, do: :ok
+  defp count_usage!(id, usage, at), do: Entries.add!(Repo.get!(Session, id), usage, at)
 
   # Claude gives a turn's usage with its result alone, so a turn that a restart or a
   # crash cut has none. Its transcript holds each call's. The row is read again, since

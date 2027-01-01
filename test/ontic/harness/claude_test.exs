@@ -426,6 +426,33 @@ defmodule Ontic.Harness.ClaudeTest do
   end
 
   @tag spec: "ontic.harness.claude.req.stream_events"
+  @tag spec: "ontic.usage.parts"
+  test "a turn counts its subagents' tokens, whose price Claude counts too" do
+    result = fn line -> match?(%{"type" => "result"}, line) end
+
+    first =
+      "test/fixtures/claude/probe_cl2_stop_and_wake.jsonl"
+      |> File.stream!()
+      |> Stream.map(&Jason.decode!/1)
+      |> Stream.map(&(&1["msg"] || &1))
+      |> Enum.find(result)
+
+    {events, _lines, _state} = Claude.handle_line(Jason.encode!(first), state())
+    {:usage, usage} = Enum.find(events, &match?({:usage, _}, &1))
+
+    # The main conversation alone wrote 16,019 tokens to the cache, all for an hour.
+    assert %{input: 6, output: 538, cache_read: 42_630, cache_write: 33_199} = usage
+    assert %{cache_write_5m: 17_180, cache_write_1h: 16_019, thinking: 188} = usage
+    assert [%{model: "claude-haiku-5-5", output: 538, service_tier: "standard"}] = usage.parts
+
+    # Those counts at list prices are the cost Claude gives.
+    [part] = usage.parts
+    counts = Map.merge(part, %{tier: "standard", band: "short"})
+    assert {:ok, usd} = Ontic.Usage.Prices.price(part.model, counts, ~D[2027-01-01])
+    assert_in_delta usd, usage.cost_usd, 1.0e-9
+  end
+
+  @tag spec: "ontic.harness.claude.req.stream_events"
   @tag spec: "ontic.harness.claude.scn.unknown_line_type"
   test "unknown lines yield nothing, the stream continues, and only thinking blocks stream as thought" do
     state = state()

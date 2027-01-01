@@ -2162,6 +2162,8 @@ defmodule Ontic.Runtime.Session.Core do
   defp put_turn(s, key, value), do: %{s | turn: Map.put(s.turn, key, value)}
   defp update_turn({s, effects}, key, value), do: {put_turn(s, key, value), effects}
 
+  @part_of ~w(model service_tier band model_confirmed)
+
   defp add_usage(acc, usage) do
     usage
     |> Enum.reduce(acc, fn
@@ -2173,6 +2175,33 @@ defmodule Ontic.Runtime.Session.Core do
     end)
     |> answered_by(usage)
     |> tier(usage)
+    |> parts(usage)
+  end
+
+  # Parts of one model, tier and prompt length are one part of the turn.
+  defp parts(acc, %{parts: [_ | _] = parts}) do
+    Map.update(acc, "parts", join_parts([], parts), &join_parts(&1, parts))
+  end
+
+  defp parts(acc, _usage), do: acc
+
+  defp join_parts(known, parts) do
+    Enum.reduce(parts, known, fn part, known ->
+      part = for {key, value} <- part, value != nil, into: %{}, do: {to_string(key), value}
+      same? = &(Map.take(&1, @part_of) == Map.take(part, @part_of))
+
+      case Enum.find_index(known, same?) do
+        nil -> known ++ [part]
+        n -> List.update_at(known, n, &add_part(&1, part))
+      end
+    end)
+  end
+
+  defp add_part(one, other) do
+    Map.merge(one, other, fn
+      _key, a, b when is_number(a) and is_number(b) -> a + b
+      _key, _a, b -> b
+    end)
   end
 
   defp tier(acc, %{service_tier: tier}) when is_binary(tier),

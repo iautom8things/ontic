@@ -270,6 +270,7 @@ defmodule Ontic.Application do
           Ontic.Runtime.Recovery,
           Ontic.Runtime.Recovery.Report,
           Ontic.Ops.FileServerWatch,
+          Ontic.Usage.Filler,
           Ontic.Ops.DiskWatch,
           Ontic.Bw.Watcher,
           # Linked machines that read this one at the same time share one snapshot.
