@@ -61,6 +61,14 @@ defmodule Ontic.Fleet.Copies.Receipts do
     )
   end
 
+  @doc "How many records of `domain` there are, with a receipt or without."
+  @spec all(Served.domain()) :: non_neg_integer()
+  def all(domain) do
+    Enum.sum(
+      for {_name, kind} <- kinds(), do: Repo.aggregate(subquery(kind.rows(domain)), :count)
+    )
+  end
+
   @doc """
   Keeps the receipts of `keeper`, each with `kind`, `key`, `version` and `sha256`. One for a
   record that is not here in `domains` counts for nothing. Answers how many it kept.

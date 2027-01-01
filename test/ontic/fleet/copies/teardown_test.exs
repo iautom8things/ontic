@@ -22,7 +22,7 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
     TestEnv
   }
 
-  alias Ontic.Fleet.Copies.{Check, Preparing, Teardown}
+  alias Ontic.Fleet.Copies.{Check, Preparing, Receipts, Teardown}
   alias Ontic.Fleet.{FactSync, Outbox, Served, Store}
   alias Ontic.Harness.Antigravity
   alias Ontic.Repos.Catalog
@@ -72,6 +72,20 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
     %{check: id} = Check.wanted("annex")
     :ok = Check.answer("annex", id, [], %{after: nil, done?: true})
     :ok = Check.used("annex", :skipped)
+    records!()
+  end
+
+  # The other machine has every record there is now.
+  defp records! do
+    case Receipts.waiting("annex", @both, Map.keys(Receipts.kinds())) do
+      [] ->
+        :ok
+
+      rows ->
+        receipts = Enum.map(rows, &Map.take(&1, [:kind, :key, :version, :sha256]))
+        assert Receipts.confirm("annex", @both, receipts) == length(rows)
+        records!()
+    end
   end
 
   defp kinds(groups), do: groups |> Enum.map(& &1.kind) |> Enum.sort()
@@ -85,6 +99,28 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
 
     Served.learn_keeps("annex", ["no"])
     assert %{state: :safe, to: []} = Teardown.status()
+  end
+
+  test "a thread whose record is not there yet keeps the machine at copying" do
+    prepared!()
+    assert %{state: :safe} = Teardown.status()
+
+    {:ok, thread} =
+      Ontic.Threads.create_standalone(%{title: "Order the paint", harness: "claude"}, by: :owner)
+
+    assert %{state: :copying, left: %{records: 1}, lost: []} = Teardown.status()
+
+    # An older Ontic asks for the kinds it knows, and never gets this one.
+    :ok = Check.takes("annex", ["turn_use"])
+    assert %{state: :copying, waits: [%{kind: :older, words: words}]} = Teardown.status()
+    assert words =~ "Update annex first."
+
+    :ok = Check.takes("annex", Map.keys(Receipts.kinds()))
+    records!()
+    assert %{state: :safe, waits: []} = Teardown.status()
+
+    {:ok, _thread} = Ontic.Threads.update(thread, %{title: "Order more paint"})
+    assert %{state: :copying} = Teardown.status()
   end
 
   test "a look at Git from before the question does not count", %{root: root} do

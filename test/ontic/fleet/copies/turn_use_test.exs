@@ -1,5 +1,5 @@
 defmodule Ontic.Fleet.Copies.TurnUseTest do
-  # What is copied of a turn: its numbers and its session, and no words.
+  # What is copied of a turn: its numbers, its session and how it went.
   use Ontic.DataCase, async: true
 
   @moduletag :web_platform
@@ -84,7 +84,7 @@ defmodule Ontic.Fleet.Copies.TurnUseTest do
            } = body
 
     assert {slug, repo} == {ctx.project.slug, ctx.project.repo_key}
-    refute row.body =~ "crane"
+    assert %{"by" => "owner", "stop_detail" => "The crane is stuck.", "plan" => [_step]} = body
   end
 
   test "a turn that changes after its receipt waits again", ctx do

@@ -106,6 +106,11 @@ surface:
   - lib/ontic/fleet/copies/run.ex
   - lib/ontic/fleet/copies/room.ex
   - lib/ontic/fleet/copies/turn_use.ex
+  - lib/ontic/fleet/copies/row.ex
+  - lib/ontic/fleet/copies/thread_record.ex
+  - lib/ontic/fleet/copies/session_record.ex
+  - lib/ontic/fleet/copies/hold_record.ex
+  - lib/ontic/fleet/copies/artifact_record.ex
   - lib/ontic/fleet/copies/pieces.ex
   - lib/ontic/fleet/copies/check.ex
   - lib/ontic/fleet/copies/inventory.ex
@@ -883,13 +888,27 @@ decisions:
     machine whose copies are not kept here takes only what was used there
     (ontic.usage.linked). A temporary machine
     sends the event copies about 10 seconds after the first of a burst of
-    changes, and any other machine sends none. The one kind is turn_use
-    (Ontic.Fleet.Copies.TurnUse), a record for each finished turn: its session,
-    number, times, stop reason and the usage the program reported, with the
-    session's harness, model, profile, domain, kind, thread, ticket and
-    parents, and the project's id, slug and repository. It holds no text of a
-    conversation, no title, no path and not the words a failed turn ended with.
-    A turn that changes later is copied again.
+    changes, and any other machine sends none. The kinds are those of
+    ontic.platform.copy_records.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_records
+  statement: >-
+    A temporary machine gives five kinds of record. thread has the title, description,
+    project, agent, picks, pin and settled mark of each thread. session has the program's
+    own id of the conversation, which names its transcript, with its thread, parents and
+    what it ran on, but no answer in a council, no last output of a failed program and no
+    use. turn_use has each finished turn: its session, number, times, who began it, its
+    step list, tool counts, stop reason with its words and the use the program reported.
+    hold has each decided hold with what was asked and the answer. artifact_record has the
+    name, place and project of each artifact and the sessions that made it. No message of
+    a conversation is in them. Projects go along with id, slug, name and repository. A
+    record that changes, or turns personal, goes again. A thread is personal also when
+    one of its sessions was, a session, hold or artifact also when its project is, and a
+    message to the other domain always. What says no domain counts as personal where the
+    machine has both, so none is left out unseen. While one of them waits, the machine is
+    not safe to tear down. When the machine that keeps copies asks for fewer kinds, as an
+    older Ontic does, the check says to update it first.
   priority: must
   stability: evolving
 - id: ontic.platform.copy_transcripts
