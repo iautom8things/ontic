@@ -50,6 +50,20 @@ defmodule Ontic.Fleet.Copies.RunnerTest do
     refute_received {:run, "attic", _run}
   end
 
+  @tag spec: "ontic.usage.linked"
+  test "a machine that only connects here is due once it tells what it used" do
+    for {name, number} <- [{"attic", 16}, {"annex", 17}] do
+      online!(name, number)
+      Store.update(name, &Map.merge(&1, %{line: true, they_connect: true}))
+    end
+
+    start!()
+    assert_receive {:run, "annex", run}
+    send(run, {:result, {:ok, :done}})
+    :sys.get_state(@runner)
+    refute_received {:run, "attic", _run}
+  end
+
   test "one run goes at a time, and what came meanwhile makes one more" do
     start!()
     Runner.told("annex", @runner)

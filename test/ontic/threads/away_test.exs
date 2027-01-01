@@ -8,8 +8,9 @@ defmodule Ontic.Threads.AwayTest do
 
   alias Ontic.{ClaudeTranscript, FakeHarness, FleetStub, Projects, Repo, Runtime, Threads}
   alias Ontic.Jobs.ThreadAway
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.{Away, Place}
+  alias Ontic.Usage.Entry
 
   @at "2026-12-09T09:00:00Z"
 
@@ -83,6 +84,11 @@ defmodule Ontic.Threads.AwayTest do
 
     assert {:ok, %{id: ^move}} = Away.arrive(move, pack, project, file, "studio")
     assert Repo.aggregate(Session, :count) == 1
+
+    # What was used before the move counts on studio alone: the session here is a new one, and
+    # no turn and no use came along.
+    refute was.id == id
+    assert {Repo.aggregate(Turn, :count), Repo.aggregate(Entry, :count)} == {0, 0}
 
     new = talk!(thread)
     await_status(new, :idle)

@@ -224,6 +224,7 @@ defmodule OnticWeb.Peer.Scope do
     {SchedulesController, :command} => :narrowed,
     {SchedulesController, :act} => :narrowed,
     {UsageController, :index} => :narrowed,
+    {UsageController, :entries} => :narrowed,
     {UsageController, :measure} => :narrowed,
     {RepoController, :index} => :narrowed,
     {RepoController, :show} => :narrowed,

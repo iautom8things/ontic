@@ -12,7 +12,8 @@ defmodule Ontic.Fleet.Copies.Runner do
   that could not be copied is left out until the next hour or until the link opens again. After
   20 of them on one machine, the rest waits as long.
 
-  While no link here keeps copies, each run ends at once and asks nobody.
+  With a machine whose copies are not kept here, a run takes only what was used there
+  (`Ontic.Usage.Linked`).
   """
   use GenServer
 
@@ -100,14 +101,20 @@ defmodule Ontic.Fleet.Copies.Runner do
   defp links(state) do
     online =
       for %{status: :online} = peer <- Store.list(),
-          Store.opens?(peer),
-          Protocol.knows?(peer, :copies),
+          asks?(peer),
           into: MapSet.new(),
           do: peer.name
 
     opened = MapSet.difference(online, state.online)
     Enum.reduce(opened, %{state | online: online}, &open/2)
   end
+
+  # Copies go only over a link that this machine opens. What was used there is a read, which a
+  # machine that only connects here answers too.
+  defp asks?(peer),
+    do:
+      (Store.opens?(peer) and Protocol.knows?(peer, :copies)) or
+        (peer.enabled and Protocol.knows?(peer, :usage_entries))
 
   defp open(name, state),
     do: due(%{state | held: Map.delete(state.held, name)}, name, cfg(:settle_ms, @settle_ms))

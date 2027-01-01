@@ -8,6 +8,9 @@ defmodule Ontic.Usage.WorkLinks do
   good. A watch of a pull request goes 60 days after it ended, so its end and its title are kept
   here. The ticket of a session is not in it: its worker says that.
 
+  What linked machines tell of their sessions is in a table of its own with the same columns
+  (`Ontic.Usage.LinkedWork`). `log/1` reads both.
+
   `spans/1` is the rule for time. Use counts for the pull request that is open at that moment, the
   one touched last when there are several. With none open it counts for the next one the session
   opens, as it is being written. What fits none has none, and no use counts twice.
@@ -183,20 +186,27 @@ defmodule Ontic.Usage.WorkLinks do
 
   ## The rule for time
 
-  @doc "What `sessions` did and the ends of those pull requests, the oldest first."
+  @doc """
+  What `sessions`, here or of a linked machine, did and the ends of those pull requests, the
+  oldest first.
+  """
   @spec log([Ecto.UUID.t()]) :: [t()]
   def log(sessions) do
-    own = Repo.all(from l in __MODULE__, where: one_of(l.session_id, ^sessions))
+    own = everywhere(&from(l in &1, where: one_of(l.session_id, ^sessions)))
     pulls = MapSet.new(own, &pull/1)
     numbers = own |> Enum.map(& &1.pr_number) |> Enum.uniq()
 
     ends =
-      from l in __MODULE__, where: l.event in [:merged, :closed] and l.pr_number in ^numbers
+      everywhere(&from(l in &1, where: l.event in [:merged, :closed] and l.pr_number in ^numbers))
 
     Enum.sort_by(
-      own ++ Enum.filter(Repo.all(ends), &(pull(&1) in pulls)),
+      own ++ Enum.filter(ends, &(pull(&1) in pulls)),
       &{DateTime.to_unix(&1.at, :microsecond), &1.id}
     )
+  end
+
+  defp everywhere(query) do
+    Repo.all(query.(__MODULE__)) ++ Repo.all(query.({"usage_linked_work", __MODULE__}))
   end
 
   @doc """

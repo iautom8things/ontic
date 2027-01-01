@@ -242,7 +242,7 @@ defmodule Ontic.Usage.Entries do
   def unfill! do
     {:ok, _} =
       Repo.transaction(fn ->
-        Repo.delete_all(from e in Entry, where: e.filled)
+        Repo.delete_all(from e in Entry, where: e.filled and is_nil(e.machine))
 
         Repo.update_all(from(t in Turn, where: t.usage_counted == "filled"),
           set: [usage_counted: nil]
