@@ -17,7 +17,7 @@ defmodule Ontic.Fleet.Transport.Line do
   alias OnticWeb.Peer.LineRoutes
 
   @registry Ontic.Runtime.Registry
-  @forwarded ~w(accept if-none-match x-ontic-serves x-ontic-keeps-copies) ++
+  @forwarded ~w(accept if-none-match x-ontic-serves x-ontic-keeps-copies x-ontic-temporary) ++
                Ontic.Stamp.header_names()
   # An answer takes the way through the other machine's stream first, so a call may take longer
   # than over a tunnel. A live thread sends a heartbeat every 15 seconds.

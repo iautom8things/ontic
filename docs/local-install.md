@@ -124,9 +124,9 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
 
 ## Tear down a temporary machine
 
-Mark a machine temporary with `"lifetime": "temporary"` in its instance file, and
-let another one keep its copies with `"accepts_offload": true` in the link there.
-Before you delete the temporary machine, open it under Instances and tap Prepare
+On the machine you will delete, open Instances and turn on Temporary. On the one
+that stays, open the link to it, choose Change this link and tick Keep copies.
+Both are off until you do that, and neither needs a restart. Before you delete the temporary machine, open it under Instances and tap Prepare
 for teardown. It then starts nothing new, and its page says what is still being
 copied and what would be lost.
 

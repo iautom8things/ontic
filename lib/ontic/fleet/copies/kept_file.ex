@@ -101,6 +101,23 @@ defmodule Ontic.Fleet.Copies.KeptFile do
     ) || 0
   end
 
+  @doc "As `total/0`, for each machine whose files or records are kept here."
+  @spec by_machine() :: [{String.t(), non_neg_integer()}]
+  def by_machine do
+    files =
+      from(k in Kept,
+        where: k.kind in ^Files.kinds(),
+        group_by: k.machine,
+        select: {k.machine, type(sum(fragment("CAST(? AS BIGINT)", k.version)), :integer)}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    for machine <-
+          Repo.all(from k in Kept, distinct: true, order_by: k.machine, select: k.machine),
+        do: {machine, files[machine] || 0}
+  end
+
   @doc "The text of a list. The order of its fields is fixed, so that its sha256 is too."
   @spec text(contents()) :: String.t()
   def text(list) do

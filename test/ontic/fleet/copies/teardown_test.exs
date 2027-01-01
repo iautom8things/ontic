@@ -22,7 +22,7 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
     TestEnv
   }
 
-  alias Ontic.Fleet.Copies.{Check, Own, Preparing, Receipts, Teardown}
+  alias Ontic.Fleet.Copies.{Check, Kept, Own, Preparing, Receipts, Teardown}
   alias Ontic.Evals.{Experiment, Suite, Trial}
   alias Ontic.Events.{Source, Subscription, Wish}
   alias Ontic.Fleet.{FactSync, Outbox, Served, Store}
@@ -449,6 +449,24 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
       next_attempt_at: next,
       expires_at: DateTime.add(DateTime.utc_now(), 1, :hour)
     })
+  end
+
+  test "copies that this machine keeps for another one would go with it" do
+    prepared!()
+
+    Repo.insert!(%Kept{
+      machine: "oldbox",
+      kind: "transcript",
+      key: "claude:1",
+      domain: :work,
+      version: "5000000",
+      sha256: "x",
+      body: "{}",
+      at: DateTime.utc_now()
+    })
+
+    assert %{state: :would_lose, lost: [%{kind: :kept_here, words: words}]} = Teardown.status()
+    assert words == "The copies of oldbox that this machine keeps, 5 MB."
   end
 
   test "a domain that no machine keeps is named with its sessions", %{s: s} do

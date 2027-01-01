@@ -14,7 +14,18 @@ defmodule Ontic.Fleet.Copies.Teardown do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.{Copies, FactSync, Outbox, Remote, Store}
-  alias Ontic.Fleet.Copies.{Check, Commits, Folders, Inventory, Own, Preparing, Receipts}
+
+  alias Ontic.Fleet.Copies.{
+    Check,
+    Commits,
+    Folders,
+    Inventory,
+    KeptFile,
+    Own,
+    Preparing,
+    Receipts
+  }
+
   alias Ontic.Fleet.FactSync.Match
   alias Ontic.{Pending, Projects, Repo, Stamp}
   alias Ontic.Ontology.Fact
@@ -106,7 +117,14 @@ defmodule Ontic.Fleet.Copies.Teardown do
     lost =
       commits(check.commits || [], check.pushes) ++
         files(check.lost) ++
-        domains() ++ holds() ++ parked ++ unsent() ++ live() ++ alone(check) ++ facts_lost
+        domains() ++
+        holds() ++
+        parked ++
+        unsent() ++
+        live() ++
+        alone(check) ++
+        facts_lost ++
+        kept_here()
 
     state =
       cond do
@@ -296,6 +314,14 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
       words = what <> "No linked machine keeps #{label(domain)} from here."
       group(:uncovered_sessions, domain, count, words)
+    end
+  end
+
+  # Copies are of no session here, so nobody else has those that this machine keeps for others.
+  defp kept_here do
+    for {machine, bytes} <- KeptFile.by_machine() do
+      words = "The copies of #{machine} that this machine keeps, #{size(bytes)}."
+      %{group(:kept_here, machine, 1, words) | bytes: bytes}
     end
   end
 

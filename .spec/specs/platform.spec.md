@@ -848,9 +848,8 @@ decisions:
   stability: evolving
 - id: ontic.platform.temporary_machine
   statement: >-
-    The owner marks a machine they will delete with lifetime temporary in its
-    instance file, and lets a machine that stays keep its copies with
-    accepts_offload true in that machine's peers.json entry for it. Both are
+    The owner marks a machine they will delete as temporary, and lets a machine
+    that stays keep its copies (ontic.platform.copy_switches). Both are
     off until the owner sets them. A machine that is
     temporary itself keeps no copies. Each machine tells the other one in the
     header x-ontic-keeps-copies, yes or no, wherever x-ontic-serves goes
@@ -1129,6 +1128,20 @@ decisions:
     once a minute and a tenth of the time. Until the first look the machine is not
     safe, and after it each of these is would_lose. Nothing is pushed, committed or
     changed for it.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_switches
+  statement: >-
+    The owner alone marks a machine as temporary, with a switch on that machine's own
+    /instances, and lets another one keep its copies, with a box in the link to it there.
+    Both are off until then, count without a restart, and no agent's tool and no frame on
+    a linked machine has them. The switch is the workspace setting temporary, and until
+    it was used "lifetime" in the instance file counts. The box is accepts_offload in the
+    link's entry. It shows only for a machine that says it is temporary, in the header
+    x-ontic-temporary wherever x-ontic-serves goes (ontic.domains.req.uneven_link), or
+    where it is ticked already. While a machine is prepared or retired the switch does
+    not go off and says which button ends that first. Copies that a machine keeps for
+    others are named as what would be lost when it is temporary itself.
   priority: must
   stability: evolving
 - id: ontic.platform.copy_folders
