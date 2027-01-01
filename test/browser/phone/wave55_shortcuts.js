@@ -160,14 +160,8 @@ async page => {
   })
   await step("expanded widget", async () => {
     // A session's page draws its widgets in place.
-    await go("/sessions")
-    const paths = await tab.evaluate(() => [...new Set([...document.querySelectorAll("#main a[href^='/sessions/']")].map(a => a.getAttribute("href")))])
+    await go("/sessions/" + process.env.ONTIC_REVIEW_SESSION)
     const expand = tab.locator("[data-widget-act=expand]").first()
-    for (const path of paths) {
-      await go(path)
-      if (await expand.count()) break
-    }
-    if (!await expand.count()) throw Error("no session of " + paths.length + " has a widget")
     await expand.scrollIntoViewIfNeeded()
     await expand.click()
     await tab.locator("dialog:modal iframe").waitFor()

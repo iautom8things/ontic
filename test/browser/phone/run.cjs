@@ -9,6 +9,8 @@ process.env.ONTIC_TREE = path.join(__dirname, "../../..")
 const legacy = ["keyboard_viewport", "composer_craft", "reading_flow", "overlays_search"]
 // ONTIC_PROBES=wave11_workers_sweep,wave7 runs the probes whose names start with one of these.
 const only = (process.env.ONTIC_PROBES || "").split(",").filter(Boolean)
+// All of them share one install, in this order. So a probe names what it makes after itself, and
+// finds its rows by opening them or with Show more, since others stand there too.
 const probes = [
   ...legacy.map(name => path.join(__dirname, "..", name + ".js")),
   ...fs.readdirSync(__dirname).filter(name => name.endsWith(".js")).sort().map(name => path.join(__dirname, name))
@@ -18,10 +20,11 @@ const last = "wave19_rail_split.js"
 probes.sort((a, b) => a.endsWith(last) - b.endsWith(last))
 
 // Asks the fixture to change its data, and waits until it has.
-const act = name => new Promise(resolve => {
-  process.stdin.once("data", () => {
+const act = name => new Promise((resolve, reject) => {
+  process.stdin.once("data", said => {
     process.stdin.pause()
-    resolve()
+    if (String(said).startsWith("done")) resolve()
+    else reject(Error("The fixture could not " + name))
   })
   process.stdin.resume()
   console.log(name)

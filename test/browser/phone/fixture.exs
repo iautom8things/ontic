@@ -90,6 +90,7 @@ defmodule Ontic.PhoneProbes do
       "seed-draft" => &seed_wave36/0,
       "drop-drafts" => &drop_wave36/0,
       "seed-workbench" => fn -> seed_wave21("paint-shop", %{pace: true}) end,
+      "seed-update-button" => fn -> seed_wave21("sign-shop", %{pace: true}) end,
       "seed-full-screen" => fn -> seed_wave21("boat-shed", %{pace: true}) end,
       "seed-workbench-rail" => fn -> seed_wave21("rope-walk", %{pace: true}) end,
       "seed-card-chat" => &seed_card_chat/0,
@@ -197,8 +198,7 @@ defmodule Ontic.PhoneProbes do
   defp run_probes(node, acts) do
     receive do
       {^node, {:data, {:eol, line}}} when is_map_key(acts, line) ->
-        acts[line].()
-        Port.command(node, "done\n")
+        Port.command(node, act(acts[line]))
         run_probes(node, acts)
 
       {^node, {:data, {_, line}}} ->
@@ -208,6 +208,16 @@ defmodule Ontic.PhoneProbes do
       {^node, {:exit_status, code}} ->
         code
     end
+  end
+
+  # One that fails ends its own probe, and the ones after it still run.
+  defp act(fun) do
+    fun.()
+    "done\n"
+  catch
+    kind, reason ->
+      IO.puts(Exception.format(kind, reason, __STACKTRACE__))
+      "failed\n"
   end
 
   defp seed_workers(seeds, tmp) do
@@ -544,20 +554,23 @@ defmodule Ontic.PhoneProbes do
         said("file-ready", "This is the part that waits.", at)
       ])
 
-    ToolsHelpers.session!(seeds.pm, %{
-      thread_id: thread.id,
-      project_id: seeds.triage.id,
-      harness: :claude,
-      profile: "personal",
-      domain: :personal,
-      turn: 0,
-      status: :ended,
-      end_reason: :idle,
-      harness_session_id: id,
-      pointer: pointer,
-      started_at: ~U[2026-12-09 06:00:00.000000Z],
-      ended_at: ~U[2026-12-09 06:01:00.000000Z]
-    })
+    session =
+      ToolsHelpers.session!(seeds.pm, %{
+        thread_id: thread.id,
+        project_id: seeds.triage.id,
+        harness: :claude,
+        profile: "personal",
+        domain: :personal,
+        turn: 0,
+        status: :ended,
+        end_reason: :idle,
+        harness_session_id: id,
+        pointer: pointer,
+        started_at: ~U[2026-12-09 06:00:00.000000Z],
+        ended_at: ~U[2026-12-09 06:01:00.000000Z]
+      })
+
+    System.put_env("ONTIC_REVIEW_SESSION", session.id)
   end
 
   defp seed_wave10(%{seeds: seeds}) do
@@ -1231,8 +1244,10 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
-  # A thread whose agent is at work. The probe asks for its turns one by one.
+  # A thread whose agent is at work. The probe asks for its turns one by one. All probes share
+  # one install, so each takes an agent of its own.
   defp seed_wave21(slug, limits \\ %{}) do
+    if Agents.get(slug), do: raise("Another probe has the agent #{slug}. Give this one its own.")
     fake = Ontic.FakeHarness
     fake.setup(keep_paths: true)
     TestEnv.put(Ontic.Harness, modules: %{codex: fake, claude: Ontic.Harness.Claude})
@@ -2385,7 +2400,7 @@ defmodule Ontic.PhoneProbes do
   @crane_there "01a2cd00-0000-7000-8000-000000000065"
   # The thread that Check the crane goes on as on sparebox.
   defp seed_wave65 do
-    seed_wave60()
+    if Ontic.Threads.get(@crane_thread) == nil, do: seed_wave60()
     project = Ontic.Projects.get_by_slug("cedar", as: :owner)
 
     {:ok, thread} =
@@ -2708,8 +2723,10 @@ defmodule Ontic.PhoneProbes do
   # Projects of two linked machines: with names, one opened by hand for the link, one that this
   # machine has too, and one on an older Ontic that sends slugs alone.
   defp seed_wave44 do
-    for name <- ~w(Cedar Harbor) do
-      slug = String.downcase(name)
+    # Several probes start from here, all in one install.
+    for name <- ~w(Cedar Harbor),
+        slug = String.downcase(name),
+        Ontic.Projects.get_by_slug(slug, as: :owner) == nil do
       {:ok, project} = Ontic.Projects.create(:owner, %{name: name, slug: slug, domain: :work})
       {:ok, project} = Ontic.Projects.update(:owner, project, %{rail_pinned: true})
       {:ok, _lead} = Ontic.Projects.Lead.ensure(:owner, project)

@@ -92,6 +92,7 @@ async page => {
         await mark(a)
         await shot("threads")
         await mark(peer)
+        await unfold("#thread-row-operator")
         await press("#thread-row-operator")
       } else {
         await visible(a + "[aria-current=page]")

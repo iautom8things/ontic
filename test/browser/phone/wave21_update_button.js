@@ -3,7 +3,7 @@
 // the phone on the tab bar. There is one at a time, whatever comes or goes there, and nothing
 // moves when it comes.
 async (page, {act}) => {
-  await act("seed-workbench")
+  await act("seed-update-button")
   await act("ask-workbench")
   await act("update-on")
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
@@ -181,7 +181,7 @@ async (page, {act}) => {
         await tab.waitForTimeout(700)
         await holds("the Inspector closed")
         // A card keeps its buttons in sight over it, also in full screen, which covers the sidebar.
-        for (const [what, path] of [["a card", "/chat/paint-shop?workbench=all"], ["a linked card", "/instances/sparebox/chat/triage-pm?item=h-8"]]) {
+        for (const [what, path] of [["a card", "/chat/sign-shop?workbench=all"], ["a linked card", "/instances/sparebox/chat/triage-pm?item=h-8"]]) {
           await open(path)
           if (what === "a card") await tab.locator("#workbench-rows [data-item]").first().click()
           const card = tab.locator(".o-workbench-item:not([hidden])")

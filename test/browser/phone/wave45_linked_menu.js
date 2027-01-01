@@ -32,14 +32,20 @@ async (page, {act}) => {
     }
     try {
       await tab.goto(new URL(phone ? "/threads" : "/projects", page.url()).href)
+      await tab.locator(".phx-connected").first().waitFor()
       const open = async slug => {
         const row = tab.locator("#peer-thread-sparebox--" + slug)
+        // Other checks leave newer threads, so it can stand behind Older or Show more.
+        for (let n = 0; n < 12 && !await row.count(); n++) {
+          const shut = tab.locator("[id$=-older-toggle][aria-expanded=false]:visible, #threads-page-more:visible, #threads-more[aria-expanded=false]:visible")
+          if (await shut.count()) await shut.first().click()
+          await tab.waitForTimeout(700)
+        }
         await row.scrollIntoViewIfNeeded()
         if (phone) await tab.locator("#peer-thread-sparebox--" + slug + "-menu").click()
         else await row.click({button: "right"})
         await tab.locator("#rail-ctx-copy-id").waitFor()
       }
-      await tab.locator(".phx-connected #peer-thread-sparebox--quay-rota").waitFor()
       await open("quay-rota")
       for (const id of ["suggest-name", "move", "group", "new", "handoff"])
         want(await tab.locator("#rail-ctx-" + id).isVisible(), "no " + id)
