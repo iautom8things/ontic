@@ -162,6 +162,33 @@ defmodule OnticWeb.KeptAnswersTest do
     assert Attention.state().count > 0
   end
 
+  test "behind a full first page Show more leads to every answer that waits", %{conn: conn} do
+    annex!([item()])
+
+    cards =
+      for n <- 101..126 do
+        item()
+        |> Map.put("id", "decision-h-#{n}")
+        |> put_in(["detail", "hold", "ref"], "h-#{n}")
+      end
+
+    Store.update("annex", &put_in(&1.snapshot["waiting"], cards))
+    away!()
+
+    # Two cards stand here already, so 25 are open once three of annex have an answer.
+    answered = for n <- 101..103, do: "peer-annex--decision-h-#{n}"
+    opts = [decision: "decide", choice: "Move them"]
+    for id <- answered, do: assert({:ok, {:waits, _}} = KeptAnswers.answer(row(id), opts))
+    assert length(Attention.state().rows) == 25
+
+    {:ok, view, _html} = live(conn, "/")
+    shown? = &has_element?(view, "#waiting-row-#{&1}-answered", "It goes out when annex is back.")
+    refute Enum.all?(answered, shown?)
+    view |> element("#home-more-waiting", "Show 3 more items") |> render_click()
+    assert Enum.all?(answered, shown?)
+    refute has_element?(view, "#home-more-waiting")
+  end
+
   test "in the thread the card takes the answer too and shows it", %{conn: conn} do
     annex!([item()])
     away!()

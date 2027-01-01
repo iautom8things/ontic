@@ -1257,7 +1257,13 @@ defmodule OnticWeb.ThreadLive.Home do
       home_shelves: Map.new(rows, &{&1.id, &1.shelf}),
       # An empty list has no pointer on it, and cannot say when one leaves.
       home_held: socket.assigns.home_held and rows != [],
-      home_lead: Map.merge(lead, %{kept?: kept?, batch: batch, row_projects: row_projects})
+      home_lead:
+        Map.merge(lead, %{
+          kept?: kept?,
+          kept_rows: map_size(kept),
+          batch: batch,
+          row_projects: row_projects
+        })
     )
     |> stream_waiting(mode, items, was, drawn)
   end
@@ -3480,7 +3486,7 @@ defmodule OnticWeb.ThreadLive.Home do
             open={@open}
             names={@names}
             check_labels={@check_labels}
-            remaining={length(@rows) - @waiting_limit}
+            remaining={length(@rows) + (@lead[:kept_rows] || 0) - @waiting_limit}
           />
           <.flagged
             :if={@attention.flagged != []}
