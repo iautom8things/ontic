@@ -17,7 +17,7 @@ defmodule OnticWeb.UsageLive.Spend do
   alias Ontic.{Diagnose, Instances, Logins, Repo, Tokens}
   alias Ontic.PrWatcher.Watch
   alias Ontic.Threads.Thread
-  alias Ontic.Usage.{Breakdown, Report, Spend}
+  alias Ontic.Usage.{Breakdown, Report, Specs, Spend}
   alias Ontic.Workers.Worker
   alias OnticWeb.Components.Marks
   alias OnticWeb.DomainFocus
@@ -29,6 +29,7 @@ defmodule OnticWeb.UsageLive.Spend do
     {"projects", "Projects", :project},
     {"tickets", "Tickets", :ticket},
     {"prs", "Pull requests", :pull},
+    {"specs", "Specs", :spec},
     {"models", "Models", :model},
     {"harnesses", "Harnesses", :harness},
     {"logins", "Subscriptions", :login},
@@ -180,12 +181,30 @@ defmodule OnticWeb.UsageLive.Spend do
 
   @impl Phoenix.LiveComponent
   def handle_async(:read, {:ok, {asked, data}}, %{assigns: %{asked: asked}} = socket),
-    do: {:noreply, assign(socket, data: data)}
+    do:
+      {:noreply,
+       socket |> assign(data: Map.put(data, :specs, :asked)) |> read_specs(asked, data.rows)}
 
   def handle_async(:read, {:ok, _late}, socket), do: {:noreply, socket}
 
   def handle_async(:read, {:exit, reason}, socket),
     do: {:noreply, assign(socket, failed: reason, data: nil)}
+
+  def handle_async(:specs, {:ok, {asked, specs}}, %{assigns: %{data: %{for: asked}}} = socket),
+    do: {:noreply, update(socket, :data, &%{&1 | specs: specs})}
+
+  def handle_async(:specs, {:exit, _reason}, %{assigns: %{data: %{}}} = socket),
+    do: {:noreply, update(socket, :data, &%{&1 | specs: :failed})}
+
+  def handle_async(:specs, _late, socket), do: {:noreply, socket}
+
+  # Git knows which pull request was for which spec, and the page does not wait for it.
+  defp read_specs(socket, {period, _thread, _only} = asked, rows) do
+    start_async(socket, :specs, fn ->
+      {from, _to} = range(period)
+      {asked, Specs.read(rows, from)}
+    end)
+  end
 
   @impl Phoenix.LiveComponent
   def handle_event("pick", params, %{assigns: %{picks: picks}} = socket) do
@@ -215,14 +234,14 @@ defmodule OnticWeb.UsageLive.Spend do
     assigns =
       assign(assigns,
         periods: periods(picks.period),
-        tables: @tables,
+        tables: shown(data, picks.by),
         few: @few,
         title: title,
         field: field,
         total: Breakdown.total(rows),
         # The logins stay whole, so that another one can be picked.
-        table: data && table(if(field == :login, do: all, else: rows), field, names),
-        logins: data && field == :project && !picks.login && table(all, :login, names),
+        table: data && table(if(field == :login, do: all, else: rows), field, data),
+        logins: data && field == :project && !picks.login && table(all, :login, data),
         login: picks.login && data && login(names.login[picks.login]),
         old?: data != nil and data.for != assigns.asked
       )
@@ -382,6 +401,7 @@ defmodule OnticWeb.UsageLive.Spend do
             </:item>
           </.menu>
           <.sums
+            :if={@table != []}
             id="spend-table"
             title={@title}
             rows={if @all?, do: @table, else: Enum.take(@table, @few)}
@@ -404,6 +424,8 @@ defmodule OnticWeb.UsageLive.Spend do
           </.button>
         </div>
 
+        <.specs_note :if={@field == :spec && @total.all > 0} specs={@data.specs} />
+
         <div :if={@logins && @total.all > 0} class="grid min-w-0 grid-cols-1 gap-2">
           <h2 class="px-1 text-body-sm font-semibold text-ink">Subscriptions</h2>
           <.sums
@@ -416,6 +438,37 @@ defmodule OnticWeb.UsageLive.Spend do
         </div>
       </div>
     </section>
+    """
+  end
+
+  # Specs is there once a project of these rows keeps some.
+  defp shown(data, picked) do
+    case data do
+      %{specs: %{repos: [_ | _]}} -> @tables
+      _none -> Enum.reject(@tables, fn {by, _, _} -> by == "specs" and by != picked end)
+    end
+  end
+
+  attr :specs, :any, required: true
+
+  defp specs_note(assigns) do
+    ~H"""
+    <p id="spend-specs-note" class="flex items-center gap-2 px-1 text-meta text-graphite">
+      <.spinner :if={@specs == :asked} />
+      {case @specs do
+        :asked ->
+          "Reading the specs"
+
+        :failed ->
+          "Could not read the specs of the projects."
+
+        %{repos: []} ->
+          "No project in this time keeps specs on this machine."
+
+        _read ->
+          "Only projects that keep specs are in this list. A pull request counts once it is merged."
+      end}
+    </p>
     """
   end
 
@@ -661,7 +714,7 @@ defmodule OnticWeb.UsageLive.Spend do
     rows = if login, do: Enum.filter(data.rows, &(&1.login == login)), else: data.rows
 
     for {_by, title, field} <- @tables do
-      rows = for row <- table(rows, field, data.names), do: %{name: full(row), sum: row.sum}
+      rows = for row <- table(rows, field, data), do: %{name: full(row), sum: row.sum}
       %{title: title, rows: rows}
     end
   end
@@ -673,10 +726,19 @@ defmodule OnticWeb.UsageLive.Spend do
     do: "#{name} (#{repo} ##{number})"
 
   defp full(%{field: :ticket, more: "" <> _ = ref, name: name}), do: "#{name} (#{ref})"
+
+  defp full(%{field: :spec, sum: %{key: {_repo, id}}, name: name}) when name != id,
+    do: "#{name} (#{id})"
+
   defp full(row), do: row.name
 
   # What has no name of its own stands last, and Ontic's own work after it.
-  defp table(rows, field, names) do
+  defp table(_rows, :spec, %{specs: none}) when is_atom(none), do: []
+
+  defp table(rows, field, data) do
+    rows = if field == :spec, do: Specs.split(rows, data.specs), else: rows
+    names = if field == :spec, do: data.specs.names, else: data.names
+
     rows
     |> Breakdown.by(field)
     |> Enum.map(fn sum ->
@@ -709,6 +771,8 @@ defmodule OnticWeb.UsageLive.Spend do
     %{name: names.pull[pull] || ref, more: names.pull[pull] && "##{number}"}
   end
 
+  defp named(:spec, nil, _names), do: %{name: "No spec"}
+  defp named(:spec, spec, names), do: %{name: names[spec]}
   defp named(:model, nil, _names), do: %{name: "Model not known"}
   defp named(:model, model, _names), do: %{name: Models.label(model)}
 

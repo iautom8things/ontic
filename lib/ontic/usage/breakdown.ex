@@ -411,10 +411,11 @@ defmodule Ontic.Usage.Breakdown do
 
   @doc """
   What each value of `field` used, the dearest first, with its `share` of the price of all rows.
-  The share is nil when no row has a price. Tokens without a price are in no share.
+  The share is nil when no row has a price. Tokens without a price are in no share. Rows that
+  `Ontic.Usage.Specs.split/2` gave have `:spec` too.
   """
-  @spec by([row()], field()) :: [sum()]
-  def by(rows, field) when field in @fields do
+  @spec by([row()], field() | :spec) :: [sum()]
+  def by(rows, field) when field in @fields or field == :spec do
     usd = total(rows).usd
 
     rows
@@ -436,17 +437,20 @@ defmodule Ontic.Usage.Breakdown do
           all: non_neg_integer()
         }
   def total(rows) do
-    tokens = Map.new(@tokens, fn t -> {t, Enum.reduce(rows, 0, &(&1.tokens[t] + &2))} end)
+    # A row can be a part of one.
+    tokens = Map.new(@tokens, fn t -> {t, count(rows, & &1.tokens[t])} end)
 
     %{
       usd: Enum.reduce(rows, 0.0, &(&1.usd + &2)),
-      unpriced: Enum.reduce(rows, 0, &(&1.unpriced + &2)),
-      turns: Enum.reduce(rows, 0, &(&1.turns + &2)),
+      unpriced: count(rows, & &1.unpriced),
+      turns: count(rows, & &1.turns),
       sessions: length(ids(rows)),
       tokens: tokens,
       all: tokens.input + tokens.cache_read + tokens.cache_write + tokens.output
     }
   end
+
+  defp count(rows, fun), do: rows |> Enum.reduce(0, &(fun.(&1) + &2)) |> round()
 
   defp ids(rows),
     do: for(%{sessions: ids} <- rows, id <- ids, id != nil, uniq: true, do: id)
