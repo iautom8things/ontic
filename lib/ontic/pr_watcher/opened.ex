@@ -15,7 +15,9 @@ defmodule Ontic.PrWatcher.Opened do
   require Logger
 
   alias Ontic.{PrWatcher, ThreadGroups, Workers, Worktrees}
+  alias Ontic.PrWatcher.Watch
   alias Ontic.Sessions.Session
+  alias Ontic.Usage.WorkLinks
   alias Ontic.Workers.Track
 
   @git_timeout 5_000
@@ -65,8 +67,16 @@ defmodule Ontic.PrWatcher.Opened do
           error -> {:error, Exception.message(error)}
         end
 
-      with {:error, why} <- result,
-           do: Logger.warning("no PR watch for a gh pr create in session #{session.id}: #{why}")
+      case result do
+        {:error, why} ->
+          Logger.warning("no PR watch for a gh pr create in session #{session.id}: #{why}")
+
+        {:ok, %Watch{repo_slug: repo, pr_number: number}} ->
+          WorkLinks.opened!(session.id, repo, number, DateTime.utc_now())
+
+        _watched ->
+          :ok
+      end
     end)
   end
 

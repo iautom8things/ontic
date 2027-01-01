@@ -14,6 +14,7 @@ surface:
   - lib/ontic/usage/entry.ex
   - lib/ontic/usage/filler.ex
   - lib/ontic/usage/prices.ex
+  - lib/ontic/usage/work_links.ex
   - lib/ontic/usage/spend.ex
   - priv/pricing.json
 decisions:
@@ -33,6 +34,9 @@ decisions:
 - id: ontic.usage.prices
   priority: must
   statement: "priv/pricing.json holds dollars for a million tokens from each maker's own page, with the page and the day it was read. A price goes by model, tier, prompt length, kind of token and, where a maker announced a change, the day. The effort or release day behind a model's name changes nothing. A model, tier, length or kind of token the file does not have makes the whole price unknown. No price is taken from a model like it. What a program itself reports comes first."
+- id: ontic.usage.work_links
+  priority: must
+  statement: "`usage_work_links` keeps when a session opened or touched a pull request and when that one merged or closed, so that use counts for the pull request it was for. A touch is a `gh pr` command that changes or checks out the one it names, or a push of its branch, and is kept only when the session worked on another one before. `Ontic.Usage.WorkLinks.spans/1` is the rule for time: what is used counts for the pull request that is open at that moment, the one touched last when there are several, and with none open for the next one the session opens. What fits none has none, and no use counts twice. The session's turn never waits for it. What the watches know of ends, titles and the workers' pull requests is kept after the start and before old watches go."
 - id: ontic.usage.spend
   priority: must
   statement: "`Ontic.Usage.Spend.conversation/3` says what a conversation used at API prices, with every helper it asked and every worker it started, also through one of them (`Ontic.Threads.Lineage.family/2`), on this machine. How many helpers and workers they started on other machines are not in the sum is said beside it, never left out silently. Tokens with no known price are counted apart and never stand behind a price. Before the first turn with a price it says nothing. A conversation that began more than 30 days ago shows this month alone, and says so. What the domain focus hides and what a link may not know is not in the sum. About in the workbench ends with it: whole dollars from $10, cents below. It changes only as a turn ends, and a tap opens Usage in Logs. A linked machine sends its own sum, and an older Ontic sends none."
@@ -45,5 +49,6 @@ decisions:
     - ontic.usage.parts
     - ontic.usage.filled_once
     - ontic.usage.prices
+    - ontic.usage.work_links
     - ontic.usage.spend
 ```
