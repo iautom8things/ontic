@@ -296,7 +296,8 @@ defmodule Ontic.Attention.LeftWaiting do
   @doc """
   How it went since `since`, by the program of the thread: how often a thread came on Home
   (`rows`) and its agent was asked (`asked`), what the model said of all it read, and how the
-  threads left. `tapped` is the owner's Nothing waits.
+  threads left. `tapped` is the owner's Nothing waits. Where the agent said that nothing waits
+  though the model had said yes, the words name both.
   """
   @spec counts(DateTime.t()) :: %{String.t() => %{String.t() => pos_integer()}}
   def counts(since) do
@@ -328,11 +329,13 @@ defmodule Ontic.Attention.LeftWaiting do
 
   defp left(%{status: :open}), do: "still open"
 
-  defp left(%{receipt: receipt}) do
+  defp left(%{receipt: receipt, refs: refs}) do
     cond do
       receipt == receipt(:card) -> "card"
       receipt == receipt(:wrote) -> "owner wrote"
       receipt == receipt(:away) -> "put away"
+      # The two disagree here: one of them is wrong.
+      receipt == @nothing and refs["read"] == "yes" -> "agent said nothing, model yes"
       receipt == @nothing -> "agent said nothing"
       receipt == @anew -> "said anew"
       true -> "tapped"
@@ -343,7 +346,7 @@ defmodule Ontic.Attention.LeftWaiting do
   @spec log_counts(DateTime.t()) :: :ok
   def log_counts(now \\ DateTime.utc_now()) do
     for {harness, counts} <- now |> DateTime.add(-14, :day) |> counts() |> Enum.sort() do
-      words = counts |> Enum.sort() |> Enum.map_join(", ", fn {what, n} -> "#{what} #{n}" end)
+      words = counts |> Enum.sort() |> Enum.map_join("; ", fn {what, n} -> "#{what}: #{n}" end)
       Logger.info("Threads that said they wait, 14 days, #{harness}: #{words}")
     end
 
