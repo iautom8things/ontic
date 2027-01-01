@@ -29,14 +29,20 @@ defmodule Ontic.Attention.LeftWaitingTest do
 
   # Only this test's own tasks, since others run beside it.
   defp settle_tasks do
-    for pid <- Task.Supervisor.children(Ontic.Attention.Tasks),
-        {:dictionary, words} <- [Process.info(pid, :dictionary)],
-        self() in List.wrap(words[:"$callers"]) do
+    for pid <- Task.Supervisor.children(Ontic.Attention.Tasks), self() in callers(pid) do
       ref = Process.monitor(pid)
       assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 10_000
     end
 
     :ok
+  end
+
+  # A task names its callers once it runs, so one that has not begun is asked again.
+  defp callers(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, words} -> words[:"$callers"] || callers(pid)
+      nil -> []
+    end
   end
 
   # Ontic's own model, which answers `said` and tells the test what it read.
