@@ -324,6 +324,12 @@ defmodule OnticWeb.UsageLive.SpendTest do
     FleetStub.peer!("annex")
     assert has_element?(open!(conn, @month <> "&by=machines"), "#spend-table li", "annex")
     refute has_element?(open!(conn, @month <> "&by=machines"), "#spend-table", "Retired")
+
+    # Retired the normal way it keeps its entry, with the link off. Off alone is not retired.
+    FleetStub.peer!("annex", %{enabled: false})
+    refute has_element?(open!(conn, @month <> "&by=machines"), "#spend-table", "Retired")
+    Repo.insert!(%Ontic.Projects.Instance{name: "annex", domains: [:work], retired_at: at(0)})
+    assert has_element?(open!(conn, @month <> "&by=machines"), "#spend-table li", "annex Retired")
   end
 
   test "a program that only a linked machine knows has its name alone", %{conn: conn} do
