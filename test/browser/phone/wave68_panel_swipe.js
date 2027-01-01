@@ -24,6 +24,7 @@ async (page, {act}) => {
       } else await tab.evaluate(points => {
         const on = document.elementFromPoint(points[0].x, points[0].y)
         points.forEach(({x, y}, n) => on.dispatchEvent(Object.assign(new Event(n ? "touchmove" : "touchstart", {bubbles: true}), {touches: [{clientX: x, clientY: y}]})))
+        on.dispatchEvent(Object.assign(new Event("touchend", {bubbles: true}), {touches: []}))
       }, Array.from({length: steps + 1}, (_, n) => point(n)))
     }
     const pad = async (x, y, dx, dy, times = 6) => {
