@@ -193,7 +193,8 @@ defmodule OnticWeb.RailContextMenuTest do
     render_async(view)
     row = "thread-row-" <> thread.id
 
-    assert has_element?(view, "#threads-menus[phx-hook$=RowMenu][data-tap-only] ##{row}")
+    assert has_element?(view, "#threads-menus[phx-hook$=RowMenu] ##{row}")
+    refute has_element?(view, "#threads-menus[data-tap-only]")
     assert has_element?(view, "##{row}-menu[data-row-menu='#{row}'][aria-haspopup=menu]")
 
     # A row with its own buttons has no room for the dots, and the sidebar has none.

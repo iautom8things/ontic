@@ -245,6 +245,42 @@ defmodule OnticWeb.RowMenusTest do
     end
   end
 
+  describe "/projects" do
+    @tag spec: "ontic.web.shell.req.row_menus"
+    test "project rows open a context menu with Archive and Undo", %{conn: conn} do
+      u = System.unique_integer([:positive])
+
+      {:ok, project} =
+        Projects.create(:owner, %{name: "Swipe Proj #{u}", slug: "swipe-proj-#{u}", domain: :work})
+
+      {:ok, view, _html} = live(conn, ~p"/projects")
+      row = "project-row-" <> project.slug
+
+      assert has_element?(
+               view,
+               "#projects-menus[phx-hook$=RowMenu][data-rows*='[id^=project-row-]'] ##{row}"
+             )
+
+      refute has_element?(view, "#projects-ctx-menu")
+
+      open(view, row)
+      assert has_element?(view, "#projects-ctx-menu[data-opener='#{row}']")
+      assert has_element?(view, "#projects-ctx-new", "New thread in #{project.name}")
+      assert has_element?(view, "#projects-ctx-edit[href='/projects/#{project.slug}/edit']")
+      assert has_element?(view, "#projects-ctx-copy-slug[data-copy-menu='#{project.slug}']")
+      assert has_element?(view, "#projects-ctx-archive", "Archive project")
+      assert has_element?(view, "#projects-ctx-menu-annotate", "Annotate page")
+      assert has_element?(view, "#projects-ctx-menu-part", "Comment on a part")
+
+      view |> element("#projects-ctx-archive") |> render_click()
+      assert Repo.reload!(project).archived_at
+      assert has_element?(view, "#archive-project-toast-undo")
+
+      view |> element("#archive-project-toast-undo") |> render_click()
+      refute Repo.reload!(project).archived_at
+    end
+  end
+
   describe "ticket rows" do
     setup do
       u = System.unique_integer([:positive])

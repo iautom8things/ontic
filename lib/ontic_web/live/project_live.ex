@@ -2129,6 +2129,184 @@ defmodule OnticWeb.ProjectLive do
     end
   end
 
+  def handle_event(
+        "ctx_archive_project",
+        %{"id" => id},
+        %{assigns: %{live_action: :index}} = socket
+      ) do
+    case Projects.get(id, as: :owner) do
+      %Project{} = project ->
+        case Projects.archive(:owner, project) do
+          {:ok, archived} ->
+            toast_id = System.unique_integer([:positive])
+            Process.send_after(self(), {:archive_toast_expired, toast_id}, @toast_ms)
+
+            {:noreply,
+             socket
+             |> assign(
+               ctx: nil,
+               archive_toast: %{id: toast_id, project_id: archived.id, name: archived.name}
+             )
+             |> load_index()}
+
+          error ->
+            {:noreply, socket |> assign(:ctx, nil) |> refused(error)}
+        end
+
+      nil ->
+        {:noreply, assign(socket, :ctx, nil)}
+    end
+  end
+
+  def handle_event("ctx_open", %{"row" => "project-row-" <> slug} = params, socket) do
+    ctx =
+      case Projects.get_by_slug(slug, as: :owner) do
+        %Project{archived_at: nil} = project ->
+          tickets? = Ontic.Workers.Tickets.project_boards(project) != []
+          path = "/projects/" <> project.slug
+
+          items =
+            [
+              %{label: "Open project", icon: "hero-arrow-right-mini", navigate: path},
+              %{
+                id: "projects-ctx-new",
+                label: "New thread in " <> project.name,
+                icon: "hero-pencil-square-mini",
+                on_pick:
+                  JS.push(OnticWeb.Live.Shell.new_thread_event(),
+                    value: %{project_id: project.id, pick: "machine"}
+                  )
+              },
+              tickets? &&
+                %{
+                  id: "projects-ctx-tickets",
+                  label: "Tickets",
+                  icon: "hero-ticket-mini",
+                  navigate: path <> "?tab=tickets"
+                },
+              %{
+                id: "projects-ctx-worktrees",
+                label: "Worktrees",
+                icon: "hero-square-3-stack-3d-mini",
+                navigate: path <> "?tab=worktrees"
+              },
+              %{
+                id: "projects-ctx-edit",
+                label: "Edit project",
+                icon: "hero-pencil-mini",
+                navigate: path <> "/edit"
+              },
+              %{
+                id: "projects-ctx-copy-slug",
+                label: "Copy slug",
+                icon: "hero-hashtag-mini",
+                copy: project.slug,
+                on_pick: JS.push("shell_copied", value: %{what: "slug"})
+              },
+              %{
+                id: "projects-ctx-copy-link",
+                label: "Copy link",
+                icon: "hero-link-mini",
+                copy: path,
+                copy_here: true,
+                on_pick: JS.push("shell_copied", value: %{what: "link"})
+              },
+              %{
+                id: "projects-ctx-archive",
+                label: "Archive project",
+                group: :danger,
+                icon: "hero-archive-box-mini",
+                on_pick: JS.push("ctx_archive_project", value: %{id: project.id})
+              }
+            ]
+            |> Enum.filter(& &1)
+
+          row_context(params, project.name, items)
+
+        %Project{} = project ->
+          path = "/projects/" <> project.slug
+
+          row_context(params, project.name, [
+            %{label: "Open project", icon: "hero-arrow-right-mini", navigate: path},
+            %{
+              id: "projects-ctx-restore",
+              label: "Restore project",
+              icon: "hero-arrow-uturn-left-mini",
+              on_pick: JS.push("restore-project", value: %{id: project.id})
+            },
+            %{
+              id: "projects-ctx-copy-slug",
+              label: "Copy slug",
+              icon: "hero-hashtag-mini",
+              copy: project.slug,
+              on_pick: JS.push("shell_copied", value: %{what: "slug"})
+            },
+            %{
+              id: "projects-ctx-copy-link",
+              label: "Copy link",
+              icon: "hero-link-mini",
+              copy: path,
+              copy_here: true,
+              on_pick: JS.push("shell_copied", value: %{what: "link"})
+            }
+          ])
+
+        nil ->
+          nil
+      end
+
+    {:noreply, assign(socket, :ctx, ctx)}
+  end
+
+  def handle_event("ctx_open", %{"row" => "repo-row-" <> dom} = params, socket) do
+    ctx =
+      with {:repo, entry} <-
+             Enum.find(socket.assigns[:repos] || [], fn
+               {:repo, e} -> OnticWeb.ProjectComponents.repo_dom(e.repo_key) == dom
+               _ -> false
+             end) do
+        path = "/projects?" <> URI.encode_query(%{repo: entry.repo_key})
+
+        row_context(params, entry.display_name, [
+          %{label: "Review repo", icon: "hero-arrow-right-mini", patch: path},
+          %{
+            id: "projects-ctx-chat",
+            label: "Chat",
+            icon: "hero-chat-bubble-left-right-mini",
+            on_pick: JS.push("chat-repo", value: %{key: entry.repo_key})
+          },
+          %{
+            id: "projects-ctx-copy-repo",
+            label: "Copy repo key",
+            icon: "hero-hashtag-mini",
+            copy: entry.repo_key,
+            on_pick: JS.push("shell_copied", value: %{what: "slug"})
+          }
+        ])
+      end
+
+    {:noreply, assign(socket, :ctx, ctx)}
+  end
+
+  def handle_event("ctx_open", %{"row" => "peer-project-row-" <> key} = params, socket) do
+    ctx =
+      with %{} = peer <- Enum.find(socket.assigns[:shown_peers] || [], &(&1.key == key)) do
+        row_context(params, peer.name, [
+          %{label: "Open project", icon: "hero-arrow-right-mini", navigate: peer.path},
+          %{
+            id: "projects-ctx-copy-link",
+            label: "Copy link",
+            icon: "hero-link-mini",
+            copy: peer.path,
+            copy_here: true,
+            on_pick: JS.push("shell_copied", value: %{what: "link"})
+          }
+        ])
+      end
+
+    {:noreply, assign(socket, :ctx, ctx)}
+  end
+
   def handle_event("ctx_open", %{"row" => "fact-row-" <> ref} = params, socket) do
     sections = Enum.flat_map(socket.assigns[:sections] || [], & &1.facts)
 
@@ -3782,85 +3960,91 @@ defmodule OnticWeb.ProjectLive do
             else: "#{@hidden} projects and repos are hidden."}
         </.empty_state>
 
-        <section :if={@shown_projects != []} aria-labelledby="projects-h" class="mb-6">
-          <h2 id="projects-h" class="mb-2 flex items-center gap-2 px-1 text-body font-semibold">
-            Projects
-            <.badge tone={:quiet}>{length(@shown_projects)}</.badge>
-          </h2>
-          <ul id="projects" class="flex flex-col gap-2 max-desk:gap-0">
-            <.project_row
-              :for={project <- @shown_projects}
-              project={project}
-              pm={@pms[project.id]}
-              there={@led[project.id]}
-            />
-          </ul>
-        </section>
-
-        <section :if={@repos != []} aria-labelledby="repos-h">
-          <h2 id="repos-h" class="mb-2 flex items-center gap-2 px-1 text-body font-semibold">
-            Repos
-            <.badge tone={:quiet}>{@repo_total}</.badge>
-          </h2>
-          <ul id="repos" class="flex flex-col gap-2 max-desk:gap-0">
-            <%= for row <- @repos do %>
-              <%= case row do %>
-                <% {:project, project} -> %>
-                  <.project_row
-                    project={project}
-                    pm={@pms[project.id]}
-                    there={@led[project.id]}
-                    chat
-                  />
-                <% {:repo, entry} -> %>
-                  <.repo_row entry={entry} />
-              <% end %>
-            <% end %>
-          </ul>
-          <.button
-            :if={length(@repos) < @repo_total}
-            intent={:tertiary}
-            id="repos-show-all"
-            phx-click="show-all-repos"
-            class="mt-2"
-          >
-            Show all {@repo_total} repos
-          </.button>
-        </section>
-        <section
-          :if={@show_archived?}
-          id="projects-archived"
-          aria-labelledby="projects-archived-h"
-          class="mt-6"
+        <.row_menus
+          id="projects-menus"
+          rows="[id^=project-row-], [id^=repo-row-], [id^=peer-project-row-]"
         >
-          <h2
-            id="projects-archived-h"
-            class="mb-2 flex items-center gap-2 px-1 text-body font-semibold"
+          <section :if={@shown_projects != []} aria-labelledby="projects-h" class="mb-6">
+            <h2 id="projects-h" class="mb-2 flex items-center gap-2 px-1 text-body font-semibold">
+              Projects
+              <.badge tone={:quiet}>{length(@shown_projects)}</.badge>
+            </h2>
+            <ul id="projects" class="flex flex-col gap-2 max-desk:gap-0">
+              <.project_row
+                :for={project <- @shown_projects}
+                project={project}
+                pm={@pms[project.id]}
+                there={@led[project.id]}
+              />
+            </ul>
+          </section>
+
+          <section :if={@repos != []} aria-labelledby="repos-h">
+            <h2 id="repos-h" class="mb-2 flex items-center gap-2 px-1 text-body font-semibold">
+              Repos
+              <.badge tone={:quiet}>{@repo_total}</.badge>
+            </h2>
+            <ul id="repos" class="flex flex-col gap-2 max-desk:gap-0">
+              <%= for row <- @repos do %>
+                <%= case row do %>
+                  <% {:project, project} -> %>
+                    <.project_row
+                      project={project}
+                      pm={@pms[project.id]}
+                      there={@led[project.id]}
+                      chat
+                    />
+                  <% {:repo, entry} -> %>
+                    <.repo_row entry={entry} />
+                <% end %>
+              <% end %>
+            </ul>
+            <.button
+              :if={length(@repos) < @repo_total}
+              intent={:tertiary}
+              id="repos-show-all"
+              phx-click="show-all-repos"
+              class="mt-2"
+            >
+              Show all {@repo_total} repos
+            </.button>
+          </section>
+          <section
+            :if={@show_archived?}
+            id="projects-archived"
+            aria-labelledby="projects-archived-h"
+            class="mt-6"
           >
-            Archived projects
-            <.badge :if={@shown_archived != []} tone={:quiet}>{length(@shown_archived)}</.badge>
-          </h2>
-          <.empty_state
-            :if={@shown_archived == []}
-            id="projects-archived-empty"
-            icon="hero-archive-box"
-          >
-            No archived projects.
-          </.empty_state>
-          <ul
-            :if={@shown_archived != []}
-            id="archived-projects"
-            class="flex flex-col gap-2 max-desk:gap-0"
-          >
-            <.project_row
-              :for={project <- @shown_archived}
-              project={project}
-              pm={@pms[project.id]}
-              archived
-            />
-          </ul>
-        </section>
-        <.peer_projects projects={@shown_peers} />
+            <h2
+              id="projects-archived-h"
+              class="mb-2 flex items-center gap-2 px-1 text-body font-semibold"
+            >
+              Archived projects
+              <.badge :if={@shown_archived != []} tone={:quiet}>{length(@shown_archived)}</.badge>
+            </h2>
+            <.empty_state
+              :if={@shown_archived == []}
+              id="projects-archived-empty"
+              icon="hero-archive-box"
+            >
+              No archived projects.
+            </.empty_state>
+            <ul
+              :if={@shown_archived != []}
+              id="archived-projects"
+              class="flex flex-col gap-2 max-desk:gap-0"
+            >
+              <.project_row
+                :for={project <- @shown_archived}
+                project={project}
+                pm={@pms[project.id]}
+                archived
+              />
+            </ul>
+          </section>
+          <.peer_projects projects={@shown_peers} />
+        </.row_menus>
+        <.row_context id="projects-ctx-menu" ctx={@ctx} />
         <ReposThere.list state={@repos_there} repos={@shown_repos_there} />
         <%!-- The phone keeps the page's secondary actions in one row at the
              end of the list (docs/design/STYLE.md, Phone rows). --%>

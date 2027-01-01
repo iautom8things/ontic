@@ -90,6 +90,9 @@ export const PageSnap = {
     // Annotate page itself. A text field, selected text and Shift
     // keep the browser's menu.
     window.addEventListener("contextmenu", e => this.menu(e), options)
+    // Global two-finger tap on touch screens opens the page context menu
+    // (Annotate page + Comment on a part) on every screen.
+    window.addEventListener("ontic:page-menu", e => this.touchMenu(e.detail), options)
     this.el.addEventListener("annotator:captured", () => {
       this.page = {...this.page, full: false, element: null, viewport: {w: innerWidth, h: innerHeight}}
       this.pushEventTo(this.el, "captured", {})
@@ -132,6 +135,18 @@ export const PageSnap = {
     const r = t.getBoundingClientRect()
     const x = pointer ? e.clientX : r.left + 16, y = pointer ? e.clientY : Math.min(r.bottom, innerHeight)
     this.pushEventTo(this.el, "menu", {x: Math.round(x), y: Math.round(y), href: t.closest("a[href]")?.href || null, image: imageAt(t), thread: !t.closest("#rail")})
+  },
+  touchMenu({x, y, target} = {}) {
+    if (this.stopPick || document.getElementById("annotator")) return
+    const t = target instanceof Element ? target : document.body
+    if (t.closest("[data-snap-ui], [role=menu]")) return
+    this.pushEventTo(this.el, "menu", {
+      x: Math.round(x || innerWidth / 2),
+      y: Math.round(y || innerHeight / 2),
+      href: t.closest("a[href]")?.href || null,
+      image: imageAt(t),
+      thread: !t.closest("#rail"),
+    })
   },
   // The picker over the page. data-picking tells .Keys that Escape
   // is the picker's, so it neither closes a sheet nor stops a turn.
