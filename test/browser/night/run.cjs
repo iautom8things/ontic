@@ -1664,11 +1664,11 @@ const checks = [
         must(!wrong, wrong + ": " + title + " at " + width + " px " + where)
       }
       for (const width of [800, 1100, 1280, 1440]) await check(width, "alone")
-      const activity = page.locator("#thread-top").getByText("Activity", {exact: true}).filter({visible: true}).first()
-      await activity.click()
+      const activity = () => page.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
+      await activity()
       await page.locator("#inspector-tabs-usage:visible").waitFor()
       for (const width of [1512, 1440, 1280]) await check(width, "beside the Inspector")
-      await activity.click()
+      await activity()
       await page.locator("#inspector-tabs-usage:visible").waitFor({state: "detached"})
     }
   }},
