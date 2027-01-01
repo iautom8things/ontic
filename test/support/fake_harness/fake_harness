@@ -31,7 +31,9 @@ sets one, else replies "ok", and ends:
   !hidden_child child|loose DIR     the same with an empty environment, in DIR; a
                      loose one has let go of its parent too
   !replay PATH       prints each line of a JSONL fixture; a {"sleep": MS} line
-                     waits MS ms instead, so a fixture can stream at a pace
+                     waits MS ms instead, so a fixture can stream at a pace, and
+                     an {"until": PATH} line waits until that file is there,
+                     for 60 s at most
 
   !command_env       runs a shell command and logs the names of its variables
   !write PATH TEXT   writes TEXT to a file in the working folder
@@ -346,6 +348,12 @@ class Fake:
                 if line.startswith('{"sleep":'):
                     sys.stdout.flush()
                     time.sleep(json.loads(line)["sleep"] / 1000)
+                    continue
+                if line.startswith('{"until":'):
+                    sys.stdout.flush()
+                    deadline = time.monotonic() + 60
+                    while not os.path.exists(json.loads(line)["until"]) and time.monotonic() < deadline:
+                        time.sleep(0.02)
                     continue
                 sys.stdout.write(line.rstrip("\n") + "\n")
         sys.stdout.flush()
