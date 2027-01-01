@@ -239,6 +239,9 @@ defmodule OnticWeb.ThreadCraftTest do
     assert css =~
              ~r/:root\[data-keyboard-open\] \.o-workbench-stage:not\(\[data-foot-flows\]\) \.o-workbench-item \[data-card-foot\] \{\s*max-height: calc\(var\(--o-vv-h, 100dvh\) \* 0\.36\);/
 
+    assert css =~
+             ~r/:root\[data-keyboard-open\] \.o-sheet\.o-workbench\[data-fullscreen="true"\] \{\s*inset-block: var\(--o-vv-top, 0px\) auto;\s*min-height: var\(--o-vv-h, 100dvh\);\s*max-height: var\(--o-vv-h, 100dvh\);/
+
     # Lock document overscroll so pulling at the top of a thread never reloads Safari.
     assert css =~ ~r/:root \{\s*color-scheme: light dark;\s*overscroll-behavior-y: none;/
     assert css =~ ~r/body \{\s*overscroll-behavior-y: none;/

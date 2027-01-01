@@ -5165,6 +5165,12 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
       display: none;
     }
   }
+
+  :root[data-keyboard-open] .o-sheet.o-workbench[data-fullscreen="true"] {
+    inset-block: var(--o-vv-top, 0px) auto;
+    min-height: var(--o-vv-h, 100dvh);
+    max-height: var(--o-vv-h, 100dvh);
+  }
 }
 
 /* From here the thread's commands stand beside it, and their tips show over it. */
