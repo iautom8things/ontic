@@ -1820,7 +1820,8 @@ defmodule Ontic.Attention do
       from s in Ontic.Schedules.Schedule,
         join: r in Ontic.Schedules.Run,
         on: r.schedule_id == s.id,
-        where: s.enabled and is_nil(s.deleted_at) and r.status == :failed
+        where: s.enabled and is_nil(s.deleted_at),
+        where: r.status == :failed and not is_nil(r.finished_at)
 
     pr_watches =
       from w in Ontic.PrWatcher.Watch,
@@ -2017,7 +2018,8 @@ defmodule Ontic.Attention do
     end
   end
 
-  # A routine whose newest run failed, unless they dismissed that run.
+  # A routine whose newest run failed, unless they dismissed that run. A run without an end is
+  # still on its way: its job hands it over, or tries again.
   defp failed_routine_pairs do
     newest = Repo.newest(Ontic.Schedules.Run, [:schedule_id], desc: :started_at)
 
@@ -2027,7 +2029,8 @@ defmodule Ontic.Attention do
         as: :run,
         on: r.schedule_id == s.id,
         where: r.id in subquery(newest),
-        where: s.enabled and is_nil(s.deleted_at) and r.status == :failed,
+        where: s.enabled and is_nil(s.deleted_at),
+        where: r.status == :failed and not is_nil(r.finished_at),
         where:
           not exists(
             from k in QuotaAck,

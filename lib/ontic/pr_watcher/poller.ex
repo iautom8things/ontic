@@ -36,7 +36,9 @@ defmodule Ontic.PrWatcher.Poller do
 
   GitHub's PR-level `NOT_FOUND` pauses a watch; a 401, a PR-level `FORBIDDEN`,
   or an org SSO refusal errors it. A network failure, 5xx, rate limit, or
-  field-level GraphQL error leaves every watch active for the next tick.
+  field-level GraphQL error leaves every watch active for the next tick. Only
+  the third such check in a row writes an error on the watch, so one that the
+  next tick makes good shows nowhere. A login that gives no token says so at once.
   """
   import Ecto.Query, only: [from: 2]
 
@@ -51,6 +53,8 @@ defmodule Ontic.PrWatcher.Poller do
 
   @batch 50
   @last_look 300
+  # A minute lies between two checks.
+  @failing_after 3
 
   @doc """
   Polls `account`'s active watches at `now`, and writes on them that `next` is their next
@@ -105,7 +109,12 @@ defmodule Ontic.PrWatcher.Poller do
 
           {:error, reason} ->
             Logger.warning("pr watcher has no token for #{account}: #{inspect(reason)}")
-            note(watches, "Ontic could not read a GitHub token for #{account}.", now, next)
+            words = "Ontic could not read a GitHub token for #{account}."
+
+            if reason == :timeout,
+              do: missed(watches, words, now, next),
+              else: note(watches, words, now, next)
+
             %{checked: 0, woke: 0}
         end
     end
@@ -253,13 +262,15 @@ defmodule Ontic.PrWatcher.Poller do
 
       {:error, {:transient, reason}} ->
         Logger.warning("pr watcher request failed: #{inspect(reason)}")
-        note(chunk_watches, "GitHub did not answer. Ontic tries again on the next check.", now)
+        missed(chunk_watches, "GitHub did not answer. Ontic tries again on the next check.", now)
         {%{checked: 0, woke: 0}, nil}
     end
   end
 
   defp safe_apply_result(watch, pr_result, now) do
-    {1, apply_result(watch, pr_result, now)}
+    woke = apply_result(watch, pr_result, now)
+    answered(watch)
+    {1, woke}
   rescue
     e ->
       if Atom.to_string(e.__struct__) in [
@@ -273,7 +284,7 @@ defmodule Ontic.PrWatcher.Poller do
         "pr watch #{watch.id} (#{watch.repo_slug}##{watch.pr_number}) apply failed: #{Exception.message(e)}"
       )
 
-      note([watch], "PR watch check failed. Ontic tries again on the next check.", now)
+      missed([watch], "PR watch check failed. Ontic tries again on the next check.", now)
       {0, 0}
   end
 
@@ -297,6 +308,25 @@ defmodule Ontic.PrWatcher.Poller do
   defp next_check(nil), do: []
   defp next_check(at), do: [next_check_at: at]
 
+  # Ontic tries such a check again by itself, so only several in a row are an error.
+  defp missed(watches, error, now, next \\ nil) do
+    ids = Enum.map(watches, & &1.id)
+    active = from w in Watch, where: w.id in ^ids and w.status == :active
+
+    Repo.update_all(active,
+      inc: [failed_checks: 1],
+      set: [last_checked_at: now] ++ next_check(next)
+    )
+
+    failing = Repo.all(from w in active, where: w.failed_checks >= @failing_after)
+    if failing != [], do: note(failing, error, now)
+  end
+
+  defp answered(%Watch{failed_checks: 0}), do: :ok
+
+  defp answered(%Watch{id: id}),
+    do: Repo.update_all(from(w in Watch, where: w.id == ^id), set: [failed_checks: 0])
+
   defp note(watches, error, now, next \\ nil) do
     ids = Enum.map(watches, & &1.id)
 
@@ -313,7 +343,7 @@ defmodule Ontic.PrWatcher.Poller do
   @doc false
   @spec record_poll_error([Watch.t()], String.t(), DateTime.t()) :: :ok
   def record_poll_error(watches, error, now) do
-    note(watches, error, now)
+    missed(watches, error, now)
     :ok
   end
 

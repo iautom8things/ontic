@@ -429,7 +429,9 @@ defmodule Ontic.Workers.HandoffsTest do
       Handoffs.reconcile(fail)
       refute_received :delivery
       reloaded = Repo.reload!(row)
-      assert %{attempts: ^expected, failure: "PM delivery failed"} = reloaded
+      # Two that the next try can make good are no failure for Home.
+      failure = if expected > 2, do: "PM delivery failed"
+      assert %{attempts: ^expected, failure: ^failure} = reloaded
       assert reloaded.retry_at != nil
       due(row)
     end

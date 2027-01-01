@@ -65,6 +65,8 @@ defmodule Ontic.PrWatcher.Watch do
     # Times Ontic asked GitHub, since it was made or since `checks_since`.
     field :checks_count, :integer, default: 0
     field :checks_since, :utc_datetime_usec
+    # Checks in a row that got no answer. From the third on, `error` says so.
+    field :failed_checks, :integer, default: 0
     field :last_succeeded_at, :utc_datetime_usec
     field :state_changed_at, :utc_datetime_usec
     field :pending_delivery, :map

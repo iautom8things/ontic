@@ -10,7 +10,7 @@ defmodule Ontic.SchedulesTest do
 
   import Ecto.Query
 
-  alias Ontic.{Agents, Domains, Projects, Repo, Schedules, ToolsHelpers}
+  alias Ontic.{Agents, Attention, Domains, Projects, Repo, Schedules, ToolsHelpers}
   alias Ontic.Jobs.ScheduleTick
   alias Ontic.Runtime.Inbox
   alias Ontic.Schedules.{Cadence, Reconcile, Run, Schedule}
@@ -222,6 +222,8 @@ defmodule Ontic.SchedulesTest do
     File.touch!(Ontic.Ops.Quiet.drain_file())
     assert {:snooze, 30} = ScheduleTick.perform(job)
     assert [%{finished_at: nil} = run] = Schedules.runs(schedule.id)
+    # It still goes out by itself, so Home has no failure.
+    assert Attention.state(cards: [], agents: false, fleet: false).failed_routines == []
 
     File.rm!(Ontic.Ops.Quiet.drain_file())
     assert {:ok, :sent} = ScheduleTick.perform(job)

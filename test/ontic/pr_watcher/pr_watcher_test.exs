@@ -14,12 +14,17 @@ defmodule Ontic.PrWatcherTest do
   import Ecto.Query
   import Ontic.WorkersHelpers, only: [insert_worker!: 1, worker_session!: 2]
 
-  alias Ontic.{PrWatcher, Projects, Repo, Threads, Watches, Workers}
+  alias Ontic.{Attention, PrWatcher, Projects, Repo, Threads, Watches, Workers}
   alias Ontic.Jobs.PrWatchPoll
   alias Ontic.PrWatcher.{GitHub, Poller, RateLimit, Watch}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
+
+  defmodule SignedOut do
+    @behaviour Ontic.PrWatcher.Token
+    def fetch(_account), do: {:error, {:gh_exit, 1}}
+  end
 
   @slug "octocat/ontic"
   @account "personal-account"
@@ -267,7 +272,7 @@ defmodule Ontic.PrWatcherTest do
 
     Req.Test.stub(Ontic.Req, &Plug.Conn.send_resp(&1, 502, ""))
     assert Poller.run(@account, now) == %{checked: 0, woke: 0}
-    assert %{status: :active, error: "GitHub did not answer." <> _} = Repo.reload!(watch)
+    assert %{status: :active, error: nil} = Repo.reload!(watch)
 
     Req.Test.stub(Ontic.Req, fn conn ->
       Req.Test.json(conn, %{
@@ -292,6 +297,41 @@ defmodule Ontic.PrWatcherTest do
 
     assert Poller.run(@account, now) == %{checked: 1, woke: 0}
     assert %{status: :errored, error: "GitHub refused this account" <> _} = Repo.reload!(other)
+  end
+
+  @tag spec: "ontic.workers.pr_watch"
+  @tag spec: "ontic.attention.real_downtime"
+  test "a check that got no answer shows on Home only when it is the third in a row" do
+    worker!("bw-9k1")
+    watch = opened!("bw-9k1")
+    start = DateTime.utc_now()
+    down = fn conn -> Req.Test.transport_error(conn, :timeout) end
+
+    check = fn minute, answer ->
+      if is_function(answer), do: Req.Test.stub(Ontic.Req, answer), else: github!(answer)
+      Poller.run(@account, DateTime.add(start, minute, :minute))
+      home = Attention.state(now: start)
+      {Repo.reload!(watch).error, for(row <- home.errored_pr_watches, do: row.data.pr_watch.id)}
+    end
+
+    # Two, then a good one. The next row of them starts anew.
+    for {minute, answer} <- [{1, down}, {2, down}, {3, pr("PENDING")}, {4, down}, {5, down}],
+        do: assert(check.(minute, answer) == {nil, []})
+
+    assert {"GitHub did not answer." <> _, [id]} = check.(6, down)
+    assert id == watch.id
+    assert check.(7, pr("PENDING")) == {nil, []}
+    assert check.(8, down) == {nil, []}
+  end
+
+  @tag spec: "ontic.workers.pr_watch"
+  test "a login without a token is said at the first check" do
+    worker!("bw-9k1")
+    watch = opened!("bw-9k1")
+    config = Ontic.Env.get(PrWatcher, [])
+    Ontic.TestEnv.put(PrWatcher, Keyword.put(config, :token, SignedOut))
+    Poller.run(@account, DateTime.utc_now())
+    assert Repo.reload!(watch).error =~ "could not read a GitHub token"
   end
 
   @tag spec: "ontic.workers.pr_watch"

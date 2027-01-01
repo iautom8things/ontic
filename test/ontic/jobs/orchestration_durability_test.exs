@@ -295,7 +295,7 @@ defmodule Ontic.Jobs.OrchestrationDurabilityTest do
       updated = Repo.get!(Commitment, row.id)
       assert updated.attempts == expected
       assert updated.retry_at != nil
-      assert updated.failure == "PM delivery failed"
+      assert updated.failure == if(expected > 2, do: "PM delivery failed")
 
       Repo.update_all(from(c in Commitment, where: c.id == ^row.id),
         set: [retry_at: DateTime.add(DateTime.utc_now(), -1, :second)]
