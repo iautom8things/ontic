@@ -525,6 +525,15 @@ defmodule OnticWeb.AgentRouter do
     post "/things", FactsController, :things, log: false
   end
 
+  # The machine that keeps the copies of this temporary one takes what it has not confirmed
+  # (OnticWeb.Peer.CopiesController). What stands in them stays out of the request log.
+  scope "/peer/v1/operator/copies", OnticWeb.Peer do
+    pipe_through :peer_operator
+
+    post "/waiting", CopiesController, :waiting, log: false
+    post "/receipts", CopiesController, :receipts, log: false
+  end
+
   @doc """
   The ops bearer check every /ops route passes through. A missing, empty or
   wrong bearer gets 401 and halts, so the route never runs.

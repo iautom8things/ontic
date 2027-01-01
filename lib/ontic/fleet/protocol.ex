@@ -27,7 +27,8 @@ defmodule Ontic.Fleet.Protocol do
      "It fetches a thread of another machine when its owner taps a card of it here."},
     {10, :card_update,
      "It says which machines its Update covers, and does it for a card of another machine."},
-    {11, :restarting, "It takes from a machine that connects to it that this one restarts."}
+    {11, :restarting, "It takes from a machine that connects to it that this one restarts."},
+    {12, :copies, "A temporary machine gives its records to the one that keeps its copies."}
   ]
 
   @version @steps |> List.last() |> elem(0)

@@ -99,6 +99,9 @@ surface:
   - lib/ontic/instances.ex
   - lib/ontic/fleet/store.ex
   - lib/ontic/fleet/copies.ex
+  - lib/ontic/fleet/copies/kind.ex
+  - lib/ontic/fleet/copies/receipts.ex
+  - lib/ontic/fleet/copies/pull.ex
   - lib/ontic/fleet/transport.ex
   - lib/ontic/fleet/reach.ex
   - lib/ontic/fleet/restarting.ex
@@ -828,6 +831,28 @@ decisions:
     machines that keep each domain it serves, by the domains that both entries
     of the link have, and uncovered/0 the domains that none keeps. A machine
     that is away still counts, one whose link is off does not.
+- id: ontic.platform.copy_receipts
+  statement: >-
+    The machine that keeps the copies of a temporary one takes them over the
+    link it opens, with Ontic.Fleet.Copies.Pull.run/1, for each kind of record
+    that both know (Ontic.Fleet.Copies.Kind). There is no kind yet, and nothing
+    starts a run. It asks POST /peer/v1/operator/copies/waiting for
+    the next records without its receipt, at most 200 of one kind and 4 MB,
+    each with its key, version, domain, JSON text and the sha256 of that text.
+    It refuses a batch with a text that does not match or a domain that the
+    two entries of the link do not share, and stores nothing of it. It stores a
+    batch in kept_copies, waits until the disk has it
+    (Ontic.Repo.Dialect.flush!/1), and only then sends kind, key, version and
+    sha256 of each to POST /peer/v1/operator/copies/receipts. The temporary
+    machine keeps these in copy_receipts, by the machine that sent them, and a
+    record whose version has no receipt waits again. So no position is kept,
+    a run that breaks off loses nothing, and a record that comes twice changes
+    nothing. Both routes answer 409 unless this machine is temporary and the
+    asking one said that it keeps its copies. A receipt for a record that is
+    not here in the link's domains counts for nothing. Nothing deletes a kept
+    copy by itself. An older Ontic is not asked.
+  priority: must
+  stability: evolving
 - id: ontic.platform.peer_registry
   statement: >-
     Ontic.Instances shall read the other machines the owner runs Ontic on
@@ -2262,6 +2287,7 @@ decisions:
     - ontic.platform.local_mcp_servers
     - ontic.platform.peer_registry
     - ontic.platform.temporary_machine
+    - ontic.platform.copy_receipts
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

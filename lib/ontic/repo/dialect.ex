@@ -428,6 +428,33 @@ defmodule Ontic.Repo.Dialect do
     repo.query!("PRAGMA query_only = OFF")
   end
 
+  @doc """
+  Puts on the disk what `repo` has committed, so that a power cut cannot take it back. Postgres
+  does it with each commit. SQLite leaves its last commits in the write-ahead log, which the
+  system writes when it likes. A log that is gone was written into the database before.
+  """
+  @spec flush!(module(), :postgres | :sqlite) :: :ok
+  def flush!(repo, db \\ @db)
+  def flush!(_repo, :postgres), do: :ok
+
+  def flush!(repo, :sqlite) do
+    path = Keyword.fetch!(repo.config(), :database)
+    # A wrong path must not read as a log that is gone.
+    true = File.regular?(path)
+
+    case :file.open(path <> "-wal", [:read, :raw]) do
+      {:ok, log} ->
+        try do
+          :ok = :file.sync(log)
+        after
+          :file.close(log)
+        end
+
+      {:error, :enoent} ->
+        :ok
+    end
+  end
+
   @doc "How many bytes the database of `repo` takes, with its indexes."
   @spec database_size(module(), :postgres | :sqlite) :: non_neg_integer()
   def database_size(repo, db \\ @db)
