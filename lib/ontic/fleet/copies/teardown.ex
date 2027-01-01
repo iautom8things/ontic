@@ -1,0 +1,349 @@
+defmodule Ontic.Fleet.Copies.Teardown do
+  @moduledoc """
+  Whether this temporary machine can be torn down (ontic.platform.copy_teardown): what
+  `Ontic.Fleet.Copies.Check` says of its files and records, and what else would end with it.
+
+    * `waits` is what goes on by itself: turns that run, messages on their way to another
+      machine, facts and usage that the other machine takes next.
+    * `lost` is what would be lost, in groups, with what it is and why: what nobody copies, and
+      what waits for the owner or for work to start again.
+
+  It is `:safe` only when both are empty. What was deleted here before it could be copied is
+  `gone` and apart, since the end of the machine loses nothing of it. It only reads.
+  """
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.Fleet.{Copies, FactSync, Outbox, Remote, Store}
+  alias Ontic.Fleet.Copies.{Check, Inventory, Preparing}
+  alias Ontic.Fleet.FactSync.Match
+  alias Ontic.{Pending, Projects, Repo, Stamp}
+  alias Ontic.Ontology.Fact
+  alias Ontic.Ops.Quiet
+  alias Ontic.Runtime.Inbox
+  alias Ontic.Sessions.Session
+  alias Ontic.Workers.Worker
+
+  @typedoc """
+  One group. `about` is what it is of: a domain, a folder, a machine, a project or a hold.
+  `items` are the files, when it is of files.
+  """
+  @type group :: %{
+          kind: atom(),
+          about: term(),
+          count: pos_integer(),
+          bytes: non_neg_integer(),
+          words: String.t(),
+          items: [Inventory.item()]
+        }
+
+  @type status :: %{
+          state: :off | :copying | :would_lose | :safe,
+          at: DateTime.t(),
+          since: DateTime.t() | nil,
+          to: [String.t()],
+          left: %{files: non_neg_integer(), bytes: non_neg_integer(), records: non_neg_integer()},
+          read: %{done: non_neg_integer(), bytes: non_neg_integer()},
+          waits: [group()],
+          lost: [group()],
+          gone: non_neg_integer()
+        }
+
+  @doc "How it stands now. `:off` unless this machine is being prepared."
+  @spec status() :: status()
+  def status do
+    check = Check.status()
+    on? = Preparing.on?() and check.state != :off
+
+    status = %{
+      state: :off,
+      at: check.at,
+      since: Preparing.since(),
+      to: to(),
+      left: check.left,
+      read: check.read,
+      waits: [],
+      lost: [],
+      gone: length(check.gone)
+    }
+
+    if on?, do: judge(status, check), else: status
+  end
+
+  defp judge(status, check) do
+    {facts_wait, facts_lost} = facts()
+    {sent, parked} = outbox()
+    waits = running() ++ sent ++ facts_wait ++ machines(check)
+    lost = files(check.lost) ++ domains() ++ holds() ++ parked ++ unsent() ++ facts_lost
+
+    state =
+      cond do
+        check.state == :copying or waits != [] -> :copying
+        lost != [] -> :would_lose
+        true -> :safe
+      end
+
+    %{status | state: state, waits: waits, lost: lost}
+  end
+
+  ## What goes on by itself
+
+  defp running do
+    for words <- Quiet.report().waiting_on, do: group(:running, nil, 1, words <> ".")
+  end
+
+  # One that is away can take nothing, so its line says only that.
+  defp machines(check) do
+    open? = check.left.files > 0 or check.left.records > 0
+
+    for name <-
+          Enum.uniq(check.waits_for ++ check.usage_waits_for ++ if(open?, do: to(), else: [])),
+        group = machine(name, Store.get(name), check),
+        do: group
+  end
+
+  defp machine(name, peer, check) do
+    cond do
+      peer != nil and Remote.down?(peer) ->
+        heard = if at = Remote.heard_at(peer), do: " Last heard #{Stamp.ago(at)}."
+        group(:away, name, 1, "#{name} is away.#{heard}")
+
+      name in check.waits_for ->
+        group(:check, name, 1, "#{name} has yet to read its copies.")
+
+      name in check.usage_waits_for ->
+        group(:usage, name, 1, "#{name} has yet to take what the last turns used.")
+
+      true ->
+        nil
+    end
+  end
+
+  defp to, do: Copies.keepers() |> Map.values() |> List.flatten() |> Enum.uniq()
+
+  ## What nobody copies
+
+  defp files(lost) do
+    lost
+    |> Enum.group_by(&{&1.why, about(&1)})
+    |> Enum.sort_by(fn {{why, about}, _items} -> {why, inspect(about)} end)
+    |> Enum.map(fn {{why, about}, items} ->
+      count = length(items)
+      bytes = items |> Enum.map(& &1.size) |> Enum.sum()
+      words = words(why, about, count)
+      %{group(why, about, count, words) | bytes: bytes, items: items}
+    end)
+  end
+
+  defp about(%{why: :uncovered, domain: domain}), do: domain
+  defp about(%{why: :unknown} = item), do: item[:place]
+  defp about(%{why: :failed, words: words}), do: words
+  defp about(_item), do: nil
+
+  defp words(:uncovered, domain, n),
+    do:
+      "#{n(n, "file")} of your #{domain} work. No linked machine keeps #{domain} work of this one."
+
+  defp words(:unknown, "antigravity", n),
+    do:
+      "#{n(n, "conversation")} with Antigravity from outside Ontic. " <>
+        "Ontic does not know if they are work or personal."
+
+  defp words(:unknown, "/" <> _ = folder, n),
+    do:
+      "#{n(n, "conversation")} in #{folder} from outside Ontic. " <>
+        "Ontic does not know if they are work or personal."
+
+  defp words(:unknown, _none, n),
+    do: "#{n(n, "file")} of which Ontic does not know if they are work or personal."
+
+  defp words(:large, _none, n), do: "#{n(n, "file")} too large to be copied."
+
+  defp words(:closed, _none, n),
+    do:
+      "Files that Claude saved beside #{n(n, "conversation")}, such as links, which are not copied."
+
+  defp words(:lost_there, _none, n),
+    do: "#{n(n, "file")} that the other machine had and lost. They are not here any more either."
+
+  defp words(:failed, why, n), do: "#{n(n, "file")} could not be copied. #{why}"
+
+  # Records alone name no file, so a domain is listed once here when it has no files.
+  defp domains do
+    for domain <- (Copies.unheard() == [] && Copies.uncovered()) || [],
+        count = Repo.aggregate(from(s in Session, where: s.domain == ^domain), :count),
+        count > 0 do
+      words =
+        "What #{n(count, "session")} of your #{domain} work used and did. " <>
+          "No linked machine keeps #{domain} work of this one."
+
+      group(:uncovered_sessions, domain, count, words)
+    end
+  end
+
+  ## What waits for the owner, or for work to start again
+
+  defp holds do
+    for item <- Pending.list_open(DateTime.utc_now(), kind: :hold),
+        do: group(:hold, item.id, 1, "It waits for your answer: #{item.summary}")
+  end
+
+  defp outbox do
+    rows =
+      Repo.all(
+        from o in Outbox,
+          where: o.status == :queued,
+          group_by: [o.target_instance, is_nil(o.next_attempt_at)],
+          select: {o.target_instance, is_nil(o.next_attempt_at), count(o.id)}
+      )
+
+    {for {name, parked?, count} <- rows, not yes?(parked?) do
+       group(:outbox, name, count, "#{n(count, "message")} on the way to #{name}.")
+     end,
+     for {name, parked?, count} <- rows, yes?(parked?) do
+       words = "#{n(count, "message")} to #{name}, which you have yet to allow."
+       group(:outbox_parked, name, count, words)
+     end}
+  end
+
+  # SQLite answers 1.
+  defp yes?(value), do: value in [true, 1]
+
+  defp unsent do
+    messages =
+      Repo.one(
+        from r in Inbox.Row,
+          join: s in Session,
+          on: s.id == r.session_id,
+          where: is_nil(r.delivered_at) and not is_nil(r.text) and s.status != :ended,
+          select: count(r.id)
+      ) + kept()
+
+    workers = Repo.aggregate(from(w in Worker, where: w.status == :queued), :count)
+
+    some(:message, messages, "#{n(messages, "message")} to agents here, which wait meanwhile.") ++
+      some(:worker, workers, "#{n(workers, "worker")} in the queue, not started yet.")
+  end
+
+  # The owner's messages that no session has yet (`OnticWeb.ThreadLive.Kept`).
+  defp kept do
+    Repo.one(
+      from j in Oban.Job,
+        where: j.worker == "OnticWeb.ThreadLive.Kept",
+        where: j.state in ["available", "scheduled", "retryable", "executing"],
+        select: count(j.id)
+    )
+  end
+
+  defp some(_kind, 0, _words), do: []
+  defp some(kind, count, words), do: [group(kind, nil, count, words)]
+
+  ## Facts
+
+  defp facts do
+    keepers = Copies.keepers()
+    projects = Map.new(Projects.list(include_archived: true), &{&1.id, &1})
+
+    counts =
+      Repo.all(
+        from f in Fact,
+          where: not is_nil(f.project_id),
+          group_by: f.project_id,
+          select: {f.project_id, count(f.id), max(f.updated_at)}
+      )
+
+    told =
+      for {id, count, changed} <- counts,
+          project = projects[id],
+          names = Map.get(keepers, project.domain, []),
+          names != [] do
+        standing = FactSync.standing(id)
+
+        names
+        |> Enum.map(fn name ->
+          stands(Enum.find(standing, &(&1.machine == name)), name, project, count, time(changed))
+        end)
+        |> best(project, hd(names))
+      end
+
+    told = List.flatten(told)
+    Enum.split_with(told, &(&1.kind == :facts))
+  end
+
+  # One machine that has them all is enough.
+  defp best(all, project, name) do
+    cond do
+      :same in all ->
+        []
+
+      :waits in all ->
+        group(:facts, project.slug, 1, "#{name} has yet to take the facts of #{project.name}.")
+
+      true ->
+        hd(all)
+    end
+  end
+
+  defp stands(nil, name, project, count, _changed) do
+    cond do
+      not FactSync.on?() ->
+        left(project, count, "Facts are not shared between machines here.")
+
+      project.archived_at ->
+        left(project, count, "The project is archived.")
+
+      not FactSync.allowed?(name, project.domain) ->
+        left(project, count, Match.words(:closed_here, name))
+
+      true ->
+        :waits
+    end
+  end
+
+  defp stands(%{state: :apart, reason: reason}, name, project, count, _changed)
+       when reason != nil,
+       do: left(project, count, Match.words(reason, name))
+
+  defp stands(%{at: nil}, _name, _project, _count, _changed), do: :waits
+
+  defp stands(%{at: at} = one, name, project, count, changed) do
+    cond do
+      changed && DateTime.compare(changed, at) == :gt ->
+        if project.archived_at, do: left(project, count, "The project is archived."), else: :waits
+
+      home = home(one, project, name) ->
+        left(project, home, "They stay here, such as one with a secret in it.")
+
+      true ->
+        :same
+    end
+  end
+
+  # What the other machine did not take. What this one refused of the other's is there.
+  defp home(%{held: held}, project, name) do
+    here = project |> FactSync.at_home(name) |> Map.delete("secret") |> Map.values() |> Enum.sum()
+    left = (held |> Map.values() |> Enum.sum()) - here
+    if left > 0, do: left
+  end
+
+  defp left(project, count, why),
+    do: group(:facts_lost, project.slug, count, "#{n(count, "fact")} of #{project.name}. #{why}")
+
+  # SQLite answers the newest time as text.
+  defp time(nil), do: nil
+  defp time(%DateTime{} = at), do: at
+  defp time(%NaiveDateTime{} = at), do: DateTime.from_naive!(at, "Etc/UTC")
+
+  defp time(text) when is_binary(text) do
+    text
+    |> String.replace(" ", "T")
+    |> String.trim_trailing("Z")
+    |> NaiveDateTime.from_iso8601!()
+    |> time()
+  end
+
+  defp group(kind, about, count, words),
+    do: %{kind: kind, about: about, count: count, bytes: 0, words: words, items: []}
+
+  defp n(1, one), do: "1 #{one}"
+  defp n(n, one), do: "#{n} #{one}s"
+end

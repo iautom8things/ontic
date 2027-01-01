@@ -19,6 +19,7 @@ defmodule Ontic.Fleet.Copies.Check do
   alias Ontic.Fleet.Copies
   alias Ontic.Fleet.Copies.{Files, Inventory, Preparing, Receipt, Receipts}
   alias Ontic.Repo
+  alias Ontic.Usage.ForLink
 
   # New files are looked for this often while a check is on.
   @pass_ms to_timeout(second: 15)
@@ -29,6 +30,7 @@ defmodule Ontic.Fleet.Copies.Check do
           left: %{files: non_neg_integer(), bytes: non_neg_integer(), records: non_neg_integer()},
           read: %{done: non_neg_integer(), bytes: non_neg_integer()},
           waits_for: [String.t()],
+          usage_waits_for: [String.t()],
           lost: [Inventory.item()],
           gone: [Inventory.item()]
         }
@@ -66,6 +68,10 @@ defmodule Ontic.Fleet.Copies.Check do
          do: %{check: id, after: last},
          else: (_none_or_answered -> nil)
   end
+
+  @doc "`keeper` has what was used here up to `mark`, or `:skipped` when it takes none of this machine."
+  @spec used(String.t(), ForLink.mark() | :skipped, GenServer.server()) :: :ok
+  def used(keeper, mark, check \\ named()), do: GenServer.cast(check, {:used, keeper, mark})
 
   @doc "Keeps what `keeper` read of its copies. With `done?` that was all."
   @spec answer(
@@ -120,6 +126,7 @@ defmodule Ontic.Fleet.Copies.Check do
       left: %{files: 0, bytes: 0, records: 0},
       read: %{done: 0, bytes: 0},
       waits_for: [],
+      usage_waits_for: [],
       lost: [],
       gone: []
     }
@@ -157,9 +164,11 @@ defmodule Ontic.Fleet.Copies.Check do
         Enum.map(failed, &Map.merge(&1, %{why: :failed, words: failed(&1, data)})) ++
         lost_there(receipts, files, data)
 
+    behind = for name <- named, behind?(data, name), do: name
+
     state =
       cond do
-        left != [] or records > 0 or waits_for != [] -> :copying
+        left != [] or records > 0 or waits_for != [] or behind != [] -> :copying
         lost != [] -> :would_lose
         true -> :safe
       end
@@ -170,6 +179,7 @@ defmodule Ontic.Fleet.Copies.Check do
         left: %{files: length(left), bytes: bytes(left), records: records},
         read: %{done: bytes(read), bytes: bytes(files)},
         waits_for: waits_for,
+        usage_waits_for: behind,
         lost: lost,
         gone: gone
     }
@@ -177,6 +187,14 @@ defmodule Ontic.Fleet.Copies.Check do
 
   defp bytes(items), do: items |> Enum.map(& &1.size) |> Enum.sum()
   defp answered?(data, name), do: match?(%{done?: true}, data.answers[name])
+
+  defp behind?(data, name) do
+    case data.usage[name] do
+      :skipped -> false
+      nil -> true
+      mark -> not ForLink.read?(mark)
+    end
+  end
 
   defp read?(item, data),
     do: match?(%{item: %{stamp: stamp}} when stamp == item.stamp, data.read[item.key])
@@ -284,6 +302,9 @@ defmodule Ontic.Fleet.Copies.Check do
   def handle_cast({:failed, _keeper, key, why}, %{data: %{}} = state),
     do: {:noreply, put_in(state.data.failed[key], why)}
 
+  def handle_cast({:used, keeper, mark}, %{data: %{}} = state),
+    do: {:noreply, put_in(state.data.usage[keeper], mark)}
+
   def handle_cast(_no_check, state), do: {:noreply, state}
 
   @impl GenServer
@@ -295,8 +316,10 @@ defmodule Ontic.Fleet.Copies.Check do
 
   def handle_info({ref, read?}, %{task: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
-    # What was read now may have to go once more.
-    if read?, do: Copies.changed()
+    # What was read now may have to go once more, and a turn can be counted after the last run.
+    if read? or (state.data && Enum.any?(Map.keys(state.data.usage), &behind?(state.data, &1))),
+      do: Copies.changed()
+
     {:noreply, later(%{state | task: nil})}
   end
 
@@ -307,7 +330,11 @@ defmodule Ontic.Fleet.Copies.Check do
 
   defp begin(state) do
     Copies.changed()
-    pass(%{state | data: %{id: Ecto.UUID.generate(), read: %{}, answers: %{}, failed: %{}}})
+
+    pass(%{
+      state
+      | data: %{id: Ecto.UUID.generate(), read: %{}, answers: %{}, failed: %{}, usage: %{}}
+    })
   end
 
   defp later(%{data: nil} = state), do: state
