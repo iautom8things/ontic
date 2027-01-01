@@ -310,6 +310,10 @@ defmodule OnticWeb.ThreadLive.Act do
     end
   end
 
+  # The job of a tap on a linked machine asks how its answer stands, and says how the update goes.
+  def run(%Thread{record: %Record{} = record}, "card_run", params, _domains),
+    do: Ontic.Jobs.UpdateHere.asked(record, params)
+
   # The projects the thread can move to: those a linked machine may start a thread in.
   def run(%Thread{record: %Record{} = record} = thread, "projects", _params, domains) do
     projects =

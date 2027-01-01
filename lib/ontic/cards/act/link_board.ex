@@ -91,7 +91,7 @@ defmodule Ontic.Cards.Act.LinkBoard do
   end
 
   @impl Act
-  def stand(act) do
+  def stand(act, _answer) do
     with {:ok, project, board, link} <- find(act) do
       if link == :linked,
         do: {:done, "#{board.name} is linked to #{project.name}.", path(project)},

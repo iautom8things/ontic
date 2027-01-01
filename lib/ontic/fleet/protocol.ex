@@ -24,7 +24,9 @@ defmodule Ontic.Fleet.Protocol do
     {7, :project_clone, "It clones the repository of a project that is set up there."},
     {8, :answered_cards, "It lists what was answered in a thread, a page at a time."},
     {9, :card_move,
-     "It fetches a thread of another machine when its owner taps a card of it here."}
+     "It fetches a thread of another machine when its owner taps a card of it here."},
+    {10, :card_update,
+     "It says which machines its Update covers, and does it for a card of another machine."}
   ]
 
   @version @steps |> List.last() |> elem(0)

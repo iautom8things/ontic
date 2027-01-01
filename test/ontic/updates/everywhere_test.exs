@@ -475,4 +475,22 @@ defmodule Ontic.Updates.EverywhereTest do
     assert %{version: "0.2.52", news: ["Change 52"]} = shows!(&(&1.show == :offer))
     assert [%{version: "0.2.51", ended_at: nil}] = Repo.all(Wish)
   end
+
+  @tag spec: "ontic.web.shell.req.update_from_card"
+  test "it says which machines its Update covers, and none that only connects here" do
+    UpdaterStub.everywhere!()
+    link!("pine", there("0.2.50"))
+    Store.update("pine", &put_in(&1.snapshot["instance_id"], "the-id-of-pine"))
+
+    FleetStub.peer!("cedar", %{
+      they_connect: true,
+      line: true,
+      status: :online,
+      snapshot: %{"instance_id" => "the-id-of-cedar", "updates" => json(there("0.2.50"))}
+    })
+
+    changed("pine")
+    covers = Enum.sort([Instances.local!().id, "the-id-of-pine"])
+    assert eventually(fn -> Enum.sort(Everywhere.here()["reaches"] || []) == covers end)
+  end
 end

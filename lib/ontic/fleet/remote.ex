@@ -41,7 +41,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Fleet.{Starters, Store}
   alias Ontic.Holds.{DraftRevision, Hold}
   alias Ontic.HostCatalog.Mcp
-  alias Ontic.Jobs.ThreadAway
+  alias Ontic.Jobs.{ThreadAway, UpdateHere}
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.{LeadPin, Project, Repository}
@@ -2871,16 +2871,17 @@ defmodule Ontic.Fleet.Remote do
     end
   end
 
-  # That machine cannot send its thread here, so this one fetches it once the answer began there.
+  # That machine does not reach this one, so what the answer does is done from here once it began
+  # there: this one fetches its thread, or updates the machines.
   defp fetching(instance, {:decision_ask, id}, opts) do
     peer = List.wrap(Store.get(instance))
 
     with "decide" <- opts[:decision],
          %Row{data: %{hold: %Hold{} = hold}} <-
            Enum.find(rows(peer) ++ snoozed(peer), &(&1.data.remote_id == id)),
-         %{"do" => "move_thread", "there" => true} = act <-
-           Act.of(hold, %{"choice" => opts[:choice]}) do
-      run = ThreadAway.fetch(instance, String.replace_prefix(id, "decision-", ""), act)
+         %{} = act <- Act.of(hold, %{"choice" => opts[:choice]}),
+         run when run != nil <-
+           runs_here(act, instance, String.replace_prefix(id, "decision-", "")) do
       Keyword.put(opts, :runs, run)
     else
       _none -> opts
@@ -2888,6 +2889,14 @@ defmodule Ontic.Fleet.Remote do
   end
 
   defp fetching(_instance, _target, opts), do: opts
+
+  defp runs_here(%{"do" => "move_thread", "there" => true} = act, instance, ref),
+    do: ThreadAway.fetch(instance, ref, act)
+
+  defp runs_here(%{"do" => "update_machines", "there" => [_ | _]} = act, instance, ref),
+    do: UpdateHere.begin(instance, ref, act)
+
+  defp runs_here(_act, _instance, _ref), do: nil
 
   # The thread's own Retry there, which offers the logins that may serve it and decides.
   defp retry_turn(instance, {:quota, "quota-" <> session}, opts) do

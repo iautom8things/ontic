@@ -4,7 +4,7 @@ defmodule Ontic.Cards.Act.MoveThread do
   in the menu under its message field does (`Ontic.Threads.Away`, `Ontic.Jobs.ThreadAway`). An
   agent may offer it for its own thread, and the lead of a project for the threads of that project.
 
-  The id of the move is made with the offer, so `stand/1` finds this move in the thread's `away`
+  The id of the move is made with the offer, so `stand/2` finds this move in the thread's `away`
   and never another one.
 
   A machine that only connects to this one fetches the thread itself, since it alone reaches
@@ -194,7 +194,7 @@ defmodule Ontic.Cards.Act.MoveThread do
   defp adds({:clone, _how}), do: "repo"
 
   @impl Act
-  def stand(%{"move" => move, "machine" => name} = act) do
+  def stand(%{"move" => move, "machine" => name} = act, _answer) do
     case Threads.get(act["thread"]) do
       %Thread{away: %{"move" => ^move, "state" => "gone", "slug" => slug}} ->
         {:done, "It runs on #{name} now.", Remote.thread_path(name, slug)}

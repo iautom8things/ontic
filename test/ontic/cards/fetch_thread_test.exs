@@ -11,7 +11,7 @@ defmodule Ontic.Cards.FetchThreadTest do
   import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2]
 
   alias Ontic.{FleetStub, Holds, Instances, Projects, Repo, Threads, Tools}
-  alias Ontic.Fleet.{Protocol, Remote, Store}
+  alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.{Hold, Notify}
   alias Ontic.Jobs.{DecisionAnswer, ThreadAway}
   alias Ontic.Threads.Away
@@ -161,7 +161,7 @@ defmodule Ontic.Cards.FetchThreadTest do
     end
 
     test "a machine that is away or on an older Ontic is not offered", c do
-      Store.update("annex", &put_in(&1.snapshot["protocol_version"], Protocol.version() - 1))
+      Store.update("annex", &put_in(&1.snapshot["protocol_version"], 8))
       assert {:error, "Opened no card. annex needs a newer Ontic for that."} = ask(c)
       Store.update("annex", &%{&1 | status: :offline})
       assert {:error, "Opened no card. annex: Cannot be reached now."} = ask(c)
