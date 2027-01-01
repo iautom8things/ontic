@@ -68,6 +68,10 @@ if config_env() == :test do
     downloads: Path.join(test_root, "downloads"),
     vault: Path.join(test_root, "vault")
 
+  # A session that a test never ends leaves its folder, and Plug the one of each upload.
+  config :ontic, Ontic.Runtime.SessionTmp, root: test_root
+  System.put_env("PLUG_TMPDIR", test_root)
+
   config :ontic, Ontic.ExternalSessions, home: Path.join(test_root, "home")
 
   # Nor does a scan read this machine's own settings.

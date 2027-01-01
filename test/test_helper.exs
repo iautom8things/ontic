@@ -8,6 +8,9 @@ Ontic.FleetStub.keep_meters!()
 # What killed runs left in the tmp directory.
 Ontic.TestTmp.sweep()
 
+# The folders of sessions go straight into this run's own.
+File.mkdir_p!(Ontic.TestTmp.run_root())
+
 # Process-scoped config overrides for async tests (Ontic.Env reads this table).
 Ontic.TestEnv.init()
 
