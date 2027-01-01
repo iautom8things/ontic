@@ -274,6 +274,7 @@ defmodule OnticWeb.Peer.Scope do
     {FactsController, :things} => :narrowed,
     {CopiesController, :waiting} => :narrowed,
     {CopiesController, :receipts} => :narrowed,
+    {CopiesController, :next} => :narrowed,
     {CopiesController, :look} => :narrowed,
     {CopiesController, :piece} => :narrowed,
     {CopiesController, :receipt} => :narrowed,

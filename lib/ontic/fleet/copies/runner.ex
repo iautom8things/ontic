@@ -1,12 +1,16 @@
 defmodule Ontic.Fleet.Copies.Runner do
   @moduledoc """
   When the machine that keeps the copies takes what is new on a temporary one
-  (ontic.platform.copy_runs). `Ontic.Fleet.Copies.Pull` does one run.
+  (ontic.platform.copy_runs). `Ontic.Fleet.Copies.Run` does one run.
 
   A run starts when the link opens, when that machine says over its event stream that there is
   something new (the event `copies`, about 10 seconds after a turn ended), and once an hour. One
   goes at a time. One that fails is a line in the log and starts again after a minute, then
   after two, four and so on up to an hour.
+
+  A run that has more to take starts again at once, after those of other machines. A transcript
+  that could not be copied is left out until the next hour or until the link opens again. After
+  20 of them on one machine, the rest waits as long.
 
   While no link here keeps copies, each run ends at once and asks nobody.
   """
@@ -15,27 +19,29 @@ defmodule Ontic.Fleet.Copies.Runner do
   require Logger
 
   alias Ontic.Fleet.{Peer, Protocol, Store}
-  alias Ontic.Fleet.Copies.Pull
+  alias Ontic.Fleet.Copies.Run
 
   # The snapshot that says what the other machine can do comes right after its stream.
   @settle_ms to_timeout(second: 2)
   @hourly_ms to_timeout(hour: 1)
   @again_ms to_timeout(minute: 1)
+  @most_held 20
   @tasks __MODULE__.Tasks
 
-  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  def start_link(opts \\ []),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
   @doc "What the application starts."
   @spec children() :: [{module(), term()} | module()]
   def children, do: [{Task.Supervisor, name: @tasks}, __MODULE__]
 
   @doc "The machine `name` said that it has something new."
-  @spec told(String.t()) :: :ok
-  def told(name), do: GenServer.cast(__MODULE__, {:due, name, 0})
+  @spec told(String.t(), GenServer.server()) :: :ok
+  def told(name, runner \\ __MODULE__), do: GenServer.cast(runner, {:due, name, 0})
 
   @doc "The event stream of `name` opened, also after a restart too short to read as offline."
-  @spec opened(String.t()) :: :ok
-  def opened(name), do: GenServer.cast(__MODULE__, {:due, name, cfg(:settle_ms, @settle_ms)})
+  @spec opened(String.t(), GenServer.server()) :: :ok
+  def opened(name, runner \\ __MODULE__), do: GenServer.cast(runner, {:opened, name})
 
   ## Server
 
@@ -44,12 +50,23 @@ defmodule Ontic.Fleet.Copies.Runner do
     Ontic.Env.adopt_callers(Keyword.get(opts, :callers, []))
     Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
     hourly()
-    state = %{online: MapSet.new(), due: %{}, wanted: [], task: nil, name: nil, failed: %{}}
+
+    state = %{
+      online: MapSet.new(),
+      due: %{},
+      wanted: [],
+      task: nil,
+      name: nil,
+      failed: %{},
+      held: %{}
+    }
+
     {:ok, links(state)}
   end
 
   @impl GenServer
   def handle_cast({:due, name, wait}, state), do: {:noreply, due(state, name, wait)}
+  def handle_cast({:opened, name}, state), do: {:noreply, open(name, state)}
 
   @impl GenServer
   def handle_info({:fleet_changed, _name, :load}, state), do: {:noreply, state}
@@ -57,7 +74,7 @@ defmodule Ontic.Fleet.Copies.Runner do
 
   def handle_info(:hourly, state) do
     hourly()
-    {:noreply, Enum.reduce(state.online, state, &due(&2, &1, 0))}
+    {:noreply, Enum.reduce(state.online, %{state | held: %{}}, &due(&2, &1, 0))}
   end
 
   def handle_info({:due, name}, state) do
@@ -89,8 +106,11 @@ defmodule Ontic.Fleet.Copies.Runner do
           do: peer.name
 
     opened = MapSet.difference(online, state.online)
-    Enum.reduce(opened, %{state | online: online}, &due(&2, &1, cfg(:settle_ms, @settle_ms)))
+    Enum.reduce(opened, %{state | online: online}, &open/2)
   end
+
+  defp open(name, state),
+    do: due(%{state | held: Map.delete(state.held, name)}, name, cfg(:settle_ms, @settle_ms))
 
   # The sooner of two counts.
   defp due(state, name, wait) do
@@ -107,8 +127,9 @@ defmodule Ontic.Fleet.Copies.Runner do
   end
 
   defp next(%{task: nil, wanted: [name | wanted]} = state) do
-    run = cfg(:run, &Pull.run/1)
-    task = Task.Supervisor.async_nolink(@tasks, fn -> run.(name) end)
+    run = cfg(:run, &Run.run/2)
+    held = Map.get(state.held, name, [])
+    task = Task.Supervisor.async_nolink(@tasks, fn -> run.(name, held) end)
     %{state | task: task, name: name, wanted: wanted}
   end
 
@@ -121,8 +142,17 @@ defmodule Ontic.Fleet.Copies.Runner do
     due(put_in(state.failed[name], n + 1), name, wait)
   end
 
-  defp done(state, name, _taken_or_skipped),
-    do: %{state | failed: Map.delete(state.failed, name)}
+  defp done(state, name, {:held, key, why}) do
+    Logger.warning("Could not copy the transcript #{key} of #{name}: #{why}")
+    held = [key | Map.get(state.held, name, [])]
+    state = put_in(well(state, name).held[name], held)
+    if length(held) < @most_held, do: due(state, name, 0), else: state
+  end
+
+  defp done(state, name, {:ok, :more}), do: state |> well(name) |> due(name, 0)
+  defp done(state, name, _done_or_skipped), do: well(state, name)
+
+  defp well(state, name), do: %{state | failed: Map.delete(state.failed, name)}
 
   defp now, do: System.monotonic_time(:millisecond)
 

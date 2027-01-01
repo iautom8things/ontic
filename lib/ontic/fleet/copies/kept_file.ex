@@ -14,6 +14,8 @@ defmodule Ontic.Fleet.Copies.KeptFile do
   alias Ontic.{Paths, Repo}
   alias Ontic.Repo.Dialect
 
+  @copies 5
+
   @type contents :: %{
           harness: String.t(),
           domain: :work | :personal,
@@ -42,6 +44,23 @@ defmodule Ontic.Fleet.Copies.KeptFile do
       }
     end
   end
+
+  @doc """
+  The copies of `key`, the oldest first, each with the key it stands under. A file that was
+  changed and not only longer gets another copy beside the first: `key`, then `key#2` and so on,
+  #{@copies} at most.
+  """
+  @spec copies(String.t(), String.t(), String.t()) :: [{String.t(), contents()}]
+  def copies(machine, kind, key) do
+    for name <- names(key), list = list(machine, kind, name), do: {name, list}
+  end
+
+  @doc "The key for one more copy of `key`, or nil when there are #{@copies}."
+  @spec beside(String.t(), String.t(), String.t()) :: String.t() | nil
+  def beside(machine, kind, key),
+    do: Enum.find(names(key), &(list(machine, kind, &1) == nil))
+
+  defp names(key), do: [key | for(n <- 2..@copies, do: "#{key}##{n}")]
 
   @doc """
   Keeps `list`, whose pieces are all here, and waits until the disk has it. Answers the sha256

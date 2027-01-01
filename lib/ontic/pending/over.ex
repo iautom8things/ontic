@@ -3,7 +3,7 @@ defmodule Ontic.Pending.Over do
   Settles the notes that tell of something that is over
   (ontic.attention.note_over). The reliability sweep runs it.
 
-    * a disk has room again;
+    * a disk has room again, or copying from a temporary machine goes on;
     * a thread took the answer after all;
     * a project rule is again as a patch expected it;
     * a loop of links is broken;
@@ -41,6 +41,9 @@ defmodule Ontic.Pending.Over do
 
   defp receipt(%Item{refs: %{"about" => "low_disk"} = refs}, _now, _taken),
     do: if(refs["over"], do: "The disk has room again.")
+
+  defp receipt(%Item{refs: %{"about" => "copies_paused"} = refs}, _now, _taken),
+    do: if(refs["over"], do: "Copying goes on.")
 
   defp receipt(%Item{refs: %{"about" => "undelivered", "message_id" => id}}, _now, taken),
     do: if(id in taken, do: "A thread took it after all.")

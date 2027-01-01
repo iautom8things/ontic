@@ -9,8 +9,9 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
     3. It stores the list of the pieces, and only then sends the receipt.
 
   A run that breaks off goes on with the pieces that are missing. The file may grow meanwhile:
-  the copy is of the size it had at the start. When what was copied before has changed, the run
-  ends with `:changed`, and the copy here stays as it was. Nothing starts a run yet.
+  the copy is of the size it had at the start. When what was copied before has changed, the file
+  gets a second copy beside the first, which stays as it was (`KeptFile.copies/3`).
+  `Ontic.Fleet.Copies.Run` says which transcript is next.
   """
   alias Ontic.Fleet.{Answer, Peer, Protocol, Served, Store}
   alias Ontic.Fleet.Copies.{KeptFile, Pieces, Transcripts}
@@ -24,10 +25,9 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
   def run(machine, key) do
     with {:ok, _harness, _id} <- Transcripts.parse(key),
          %{status: :online} = peer <- Store.get(machine),
-         true <- Store.opens?(peer) and Protocol.knows?(peer, :copy_transcripts),
+         true <- Store.opens?(peer) and Protocol.knows?(peer, :copy_next),
          true <- Instances.accepts_offload?(machine) do
-      kept = KeptFile.list(machine, @kind, key)
-      copy(machine, key, kept, from(machine, key, kept))
+      {:ok, take(machine, key, List.last(KeptFile.copies(machine, @kind, key)))}
     else
       _off_older_or_not_kept -> {:error, :skipped}
     end
@@ -35,43 +35,76 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
     {:stop, why} -> {:error, why}
   end
 
+  @doc """
+  The transcript of `machine` that waits, without those in `skip`, or nil. With `more` and no
+  key the other machine still searches.
+  """
+  @spec next(String.t(), [String.t()]) ::
+          {:ok, %{key: String.t() | nil, more: boolean()}} | {:error, :skipped | String.t()}
+  def next(machine, skip) do
+    case machine |> ask("next", %{skip: skip}) |> Jason.decode() do
+      {:ok, %{"key" => key, "more" => more}}
+      when (is_nil(key) or is_binary(key)) and is_boolean(more) ->
+        {:ok, %{key: key, more: more}}
+
+      _other ->
+        {:error, unreadable(machine)}
+    end
+  catch
+    {:stop, :gone} -> {:error, unreadable(machine)}
+    {:stop, why} -> {:error, why}
+  end
+
+  defp take(machine, key, nil), do: copy(machine, key, key, nil, 0)
+
+  # What is not the same file any more gets a copy of its own, and the one before stays.
+  defp take(machine, key, {as, kept}) do
+    copy(machine, key, as, kept, from(machine, as, kept))
+  catch
+    :other_file ->
+      as =
+        KeptFile.beside(machine, @kind, key) ||
+          throw({:stop, "#{key} of #{machine} was changed too often to keep each copy."})
+
+      copy(machine, key, as, nil, 0)
+  end
+
   # The last whole piece is asked for again, and has to be the same. With one missing here, the
   # run goes on from there.
-  defp from(_machine, _key, nil), do: 0
-
-  defp from(machine, key, kept) do
+  defp from(machine, as, kept) do
     whole = div(kept.size, Pieces.bytes())
-    missing = Enum.find(0..(whole - 1)//1, &(not KeptFile.piece?(machine, @kind, key, &1)))
+    missing = Enum.find(0..(whole - 1)//1, &(not KeptFile.piece?(machine, @kind, as, &1)))
     max((missing || whole) - 1, 0)
   end
 
-  defp copy(machine, key, kept, from) do
+  # `as` is the key of the copy here. Answers how many bytes came over the link.
+  defp copy(machine, key, as, kept, from) do
     look = look(machine, key, from, nil)
-    if kept && look.size < kept.size, do: throw({:stop, :changed})
+    if kept && look.size < kept.size, do: throw(:other_file)
 
     before = if kept, do: Enum.take(kept.pieces, from), else: []
-    {hashes, bytes} = pieces(machine, key, kept, look, from)
+    {hashes, bytes} = pieces(machine, key, {as, kept}, look, from)
     list = %{look | pieces: before ++ hashes}
-    sha = KeptFile.keep!(machine, @kind, key, list)
-    ask(machine, "receipt", %{key: key, size: list.size, sha256: sha})
-    {:ok, bytes}
+    sha = KeptFile.keep!(machine, @kind, as, list)
+    ask(machine, "receipt", %{key: key, size: list.size, sha256: sha, at: look.at})
+    bytes
   end
 
   # One look names at most some pieces. The next one asks of the same size.
-  defp pieces(machine, key, kept, look, from) do
+  defp pieces(machine, key, copy, look, from) do
     unless look.pieces != [] or look.size == 0, do: throw({:stop, unreadable(machine)})
 
     bytes =
       look.pieces
       |> Enum.with_index(from)
-      |> Enum.map(fn {sha, n} -> piece(machine, key, kept, look.size, n, sha) end)
+      |> Enum.map(fn {sha, n} -> piece(machine, key, copy, look.size, n, sha) end)
       |> Enum.sum()
 
     next = from + length(look.pieces)
 
     if next < Pieces.count(look.size) do
       more = look(machine, key, next, look.size)
-      {hashes, later} = pieces(machine, key, kept, more, next)
+      {hashes, later} = pieces(machine, key, copy, more, next)
       {look.pieces ++ hashes, bytes + later}
     else
       {look.pieces, bytes}
@@ -79,15 +112,15 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
   end
 
   # Answers how many bytes it took over the link.
-  defp piece(machine, key, kept, size, n, sha) do
-    here = KeptFile.piece(machine, @kind, key, n)
+  defp piece(machine, key, {as, kept}, size, n, sha) do
+    here = KeptFile.piece(machine, @kind, as, n)
 
     if here && Pieces.sha(here) == sha do
       0
     else
       {packed, bytes} = fetch(machine, key, size, n, sha)
-      unless goes_on?(kept, n, bytes), do: throw({:stop, :changed})
-      KeptFile.put_piece!(machine, @kind, key, n, bytes)
+      unless goes_on?(kept, n, bytes), do: throw(:other_file)
+      KeptFile.put_piece!(machine, @kind, as, n, bytes)
       byte_size(packed)
     end
   end
@@ -113,10 +146,19 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
     with {:ok, %{"size" => size, "name" => name, "folder" => folder, "pieces" => pieces} = look}
          when is_integer(size) and size >= 0 and is_binary(name) and is_binary(folder) and
                 is_list(pieces) <- answer,
+         %{"at" => at} when is_binary(at) <- look,
          domain when domain != nil <- Enum.find(domains, &(to_string(&1) == look["domain"])),
          {:ok, harness, _id} <- Transcripts.parse(key),
          true <- Enum.all?(pieces, &is_binary/1) do
-      %{harness: harness, domain: domain, name: name, folder: folder, size: size, pieces: pieces}
+      %{
+        harness: harness,
+        domain: domain,
+        name: name,
+        folder: folder,
+        size: size,
+        pieces: pieces,
+        at: at
+      }
     else
       _other -> throw({:stop, unreadable(machine)})
     end
