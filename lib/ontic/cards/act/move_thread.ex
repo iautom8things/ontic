@@ -46,7 +46,13 @@ defmodule Ontic.Cards.Act.MoveThread do
         "doing" => "Moving #{called(thread, own)} to #{name}"
       }
 
-      {:ok, Map.put(act, "line", line(thread, own, act, add))}
+      act = Map.put(act, "line", line(thread, own, act, add))
+
+      {:ok,
+       if(act["there"],
+         do: Act.tap_at(act, "Tap this on #{name}, which fetches the thread."),
+         else: act
+       )}
     end
   end
 
@@ -87,10 +93,7 @@ defmodule Ontic.Cards.Act.MoveThread do
       "Work that is not committed or not pushed stays here."
       | PlaceAct.changes(thread, act["project"])
     ]
-    |> Enum.concat([
-      "You can move it back.",
-      if(act["there"], do: "Tap this on #{act["machine"]}, which fetches the thread.")
-    ])
+    |> Enum.concat(["You can move it back."])
     |> Enum.reject(&is_nil/1)
     |> Enum.join(" ")
   end

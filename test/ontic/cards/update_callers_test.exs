@@ -12,11 +12,13 @@ defmodule Ontic.Cards.UpdateCallersTest do
   import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2]
 
   alias Ontic.{FleetStub, Holds, Instances, Projects, Repo, Threads, Tools}
+  alias Ontic.Cards.Act
   alias Ontic.Cards.Act.UpdateMachines
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Holds.{Hold, Notify}
   alias Ontic.Jobs.{DecisionAnswer, UpdateHere}
   alias Ontic.Updates.Wish
+  alias OnticWeb.Components.ThreadTrustComponents
 
   @annex {:owner, "peer:annex"}
   @annex_id "0197a000-0000-7000-8000-00000000000a"
@@ -160,6 +162,8 @@ defmodule Ontic.Cards.UpdateCallersTest do
       end
 
       assert Hold.asking?(Holds.get(hold.id))
+      # Nor is it kept: the card shows on annex too.
+      assert Holds.get(hold.id).answer == nil
 
       assert {:ok, _kept} = tap(hold, @annex, "r-1")
       assert {:error, :decided} = tap(hold, @annex, "r-2")
@@ -174,6 +178,59 @@ defmodule Ontic.Cards.UpdateCallersTest do
       assert [_told] = all_enqueued(worker: Notify)
       assert heard(c, hold, "r-1") == "none"
       assert asked(c) == []
+    end
+
+    test "its button is off here, and the card says where it works", c do
+      hold = card!(c)
+      [update, later] = ThreadTrustComponents.normalize_decision_options(hold.payload["options"])
+      assert update.act.off == "Tap this on annex."
+      refute update.act.line =~ "Tap this"
+      assert ThreadTrustComponents.option_off?(update)
+      refute ThreadTrustComponents.option_off?(later)
+    end
+
+    test "settles itself once all of them run that build or a newer one, as no word of the owner",
+         c do
+      hold = card!(c)
+      new = %{"runs" => %{"version" => "0.2.51", "commit" => "c"}}
+      caller!("annex", @annex_id, [@annex_id], new)
+      caller!("barn", @barn_id, [@barn_id], new)
+      assert Holds.settle_done() == []
+
+      shows(c, [line(Instances.name(), "0.2.52", :current)])
+      # One that is out of reach can have gone back since.
+      Store.update("barn", &%{&1 | status: :offline})
+      assert Holds.settle_done() == []
+      Store.update("barn", &%{&1 | status: :online})
+
+      assert [settled] = Holds.settle_done()
+      assert settled.id == hold.id
+      assert Hold.by_ontic?(settled)
+      assert settled.result =~ "They run 0.2.51 or newer already."
+      assert settled.payload["decision"] == nil
+      assert Ontic.Pending.open_for(:hold, "hold_id", hold.id) == []
+      refute Enum.any?(Ontic.Attention.state(agents: false).rows, &(&1.data[:hold] != nil))
+
+      assert [%{args: %{"text" => text}}] = all_enqueued(worker: Notify)
+      assert text =~ "was settled by Ontic, not by"
+      assert Holds.settle_done() == []
+    end
+
+    test "stays open while an answer is on its way, and with an answer that does something else",
+         c do
+      hold = card!(c)
+      new = %{"runs" => %{"version" => "0.2.51", "commit" => "c"}}
+      {:ok, _kept} = tap(hold, @annex, "r-1")
+      caller!("annex", @annex_id, [@annex_id], new)
+      caller!("barn", @barn_id, [@barn_id], new)
+      shows(c, [line(Instances.name(), "0.2.51", :current)])
+      assert Holds.settle_done() == []
+
+      other = %{"label" => "Move it", "act" => %{"do" => "move_thread", "machine" => "annex"}}
+      options = hold.payload["options"]
+      assert {:done, "They run 0.2.51 already."} = Act.done(hold)
+      assert Act.done(%{hold | payload: %{"options" => [other | options]}}) == :open
+      assert Act.done(%{hold | payload: %{"options" => [%{"label" => "Later"}]}}) == :open
     end
 
     test "Undo ends the tap", c do
@@ -286,6 +343,26 @@ defmodule Ontic.Cards.UpdateCallersTest do
       end)
 
       answers
+    end
+
+    test "has the button, and says nothing of where to tap it" do
+      quay!(%{})
+      words = "Tap this on shed, which can update all of them."
+
+      act =
+        Act.tap_at(%{"there" => ["shed"], "line" => "It updates.", "doing" => "Updating"}, words)
+
+      draw =
+        &ThreadTrustComponents.normalize_decision_options(
+          [%{"label" => "Go", "act" => &1}],
+          "quay"
+        )
+
+      assert [%{act: %{line: "It updates.", off: nil}}] = draw.(act)
+      # Pine is the one that quay calls fir, so its button is off here.
+      assert [%{act: %{off: "Tap this on fir."}}] = draw.(%{act | "there" => ["fir"]})
+      # A name that this machine cannot place may be tapped, and quay decides.
+      assert [%{act: %{off: nil}}] = draw.(%{act | "there" => ["oak"]})
     end
 
     defp decide do
