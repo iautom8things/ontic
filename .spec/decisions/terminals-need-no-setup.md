@@ -25,4 +25,4 @@ The switch on the link was off because a terminal is a shell. But a machine that
 ## Consequences
 
 - A link for one domain has terminals too when it may start work here. It reaches only the threads of its domain, but the shell in one reaches every file of the account, as an agent's shell does. The box on the link says so.
-- A build from before this decision stored an off whenever the sheet of a link was saved while terminals were on. Nothing tells that from an off the owner meant, so it stays off.
+- The first builds with terminals stored `may_terminal_here` false whenever the sheet of a link was saved. So a false alone counts as nothing said, also where the owner meant it in those few hours. An off of the owner now has `terminals_off` true beside the false. An older build reads the false and passes over the mark.

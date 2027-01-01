@@ -214,8 +214,18 @@ defmodule Ontic.Fleet.Links do
     end)
   end
 
+  # A nil takes the field out of the entry.
   defp change(before, entry),
-    do: before |> Map.merge(entry) |> Map.reject(&(&1 == {"may_terminal_here", nil}))
+    do: before |> Map.merge(entry) |> Map.reject(fn {_field, value} -> value == nil end)
+
+  # An older Ontic reads the false, and this one the mark (`Ontic.Instances.may_terminal_here?/1`).
+  defp terminals(%{may_terminal_here: false}),
+    do: %{"may_terminal_here" => false, "terminals_off" => true}
+
+  defp terminals(%{may_terminal_here: yes_or_nil}),
+    do: %{"may_terminal_here" => yes_or_nil, "terminals_off" => nil}
+
+  defp terminals(_not_shown), do: %{}
 
   defp entry(link) do
     ssh =
@@ -223,13 +233,11 @@ defmodule Ontic.Fleet.Links do
         do: %{},
         else: %{"ssh_target" => link.ssh_target, "ssh_key_path" => ssh_key_path(link)}
 
-    shown =
-      link
-      |> Map.take([:may_terminal_here, :accepts_offload])
-      |> Map.new(fn {key, on?} -> {Atom.to_string(key), on?} end)
+    copies = for {:accepts_offload, on?} <- link, into: %{}, do: {"accepts_offload", on?}
 
     ssh
-    |> Map.merge(shown)
+    |> Map.merge(copies)
+    |> Map.merge(terminals(link))
     |> Map.merge(%{
       "name" => link.name,
       "remote_port" => String.to_integer(link.remote_port),

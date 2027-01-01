@@ -69,7 +69,8 @@ defmodule OnticWeb.Peer.RelayTest do
   end
 
   # As the owner's editor would.
-  defp terminals!(there, on?), do: change!(there, &Map.put(&1, "may_terminal_here", on?))
+  defp terminals!(there, on?),
+    do: change!(there, &Map.merge(&1, %{"may_terminal_here" => on?, "terminals_off" => not on?}))
 
   defp change!(there, change) do
     SecondInstall.at(there, fn ->
@@ -184,7 +185,7 @@ defmodule OnticWeb.Peer.RelayTest do
 
   test "the look every 15 seconds finds a file that was changed by hand", c do
     for change <- [
-          &Map.put(&1, "may_terminal_here", false),
+          &Map.merge(&1, %{"may_terminal_here" => false, "terminals_off" => true}),
           &Map.put(&1, "allowed_domains", ["personal"])
         ] do
       {browser, socket} = opened(c.port)

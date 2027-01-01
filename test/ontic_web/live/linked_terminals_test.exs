@@ -52,7 +52,12 @@ defmodule OnticWeb.LinkedTerminalsTest do
 
   defp allow!(there, on?) do
     SecondInstall.at(there, fn ->
-      change = &{:ok, Enum.map(&1, fn link -> Map.put(link, "may_terminal_here", on?) end)}
+      change =
+        &{:ok,
+         Enum.map(&1, fn link ->
+           Map.merge(link, %{"may_terminal_here" => on?, "terminals_off" => not on?})
+         end)}
+
       :ok = HostFiles.update_json(Instances.peers_path(), [], change)
       Manager.check_now()
     end)

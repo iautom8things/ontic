@@ -48,8 +48,12 @@ defmodule Ontic.Instances.PeersTest do
     refute may?.(reads)
     refute may?.(%{"may_call_here" => false})
 
+    # A false alone came from a save and not from the owner.
+    assert may?.(%{"may_terminal_here" => false})
+    refute may?.(Map.put(reads, "may_terminal_here", false))
+
     # The owner's word wins over both.
-    refute may?.(%{"may_terminal_here" => false})
+    refute may?.(%{"may_terminal_here" => false, "terminals_off" => true})
     assert may?.(Map.put(reads, "may_terminal_here", true))
 
     refute Instances.may_terminal_here?("unlisted")

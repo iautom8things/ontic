@@ -1240,8 +1240,10 @@ decisions:
     (ontic.workers.admission). may_terminal_here says whether the
     owner on that machine may open and use the terminals here. Without it they
     may where that machine may call here and may start work here or manages this
-    one (ontic.decision.terminals_need_no_setup). A save of the link's sheet
-    writes it only when the owner ticked or unticked its box.
+    one (ontic.decision.terminals_need_no_setup). A false counts only with
+    terminals_off true beside it, since the first builds stored one unasked. A
+    save of the link's sheet writes them only when the owner ticked or unticked
+    its box.
     Ontic.Instances.may_call_here?/1 reads the file on each use, and
     answers false while the file cannot be read or for a refused entry.
     A missing file is no peers. An entry whose name is not lowercase

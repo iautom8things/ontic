@@ -369,11 +369,33 @@ defmodule OnticWeb.InstancesLinkTest do
       save(view)
       refute Instances.may_terminal_here?(c.name)
       assert_received :links_changed
+      assert [%{"may_terminal_here" => false, "terminals_off" => true}] = entries()
+
+      # A later save of something else keeps the off.
+      view |> sheet(c.name) |> tick(%{spillover_here: "true"})
+      save(view)
+      refute Instances.may_terminal_here?(c.name)
+      assert [%{"spillover_here" => true, "terminals_off" => true}] = entries()
 
       view |> sheet(c.name) |> tick(%{may_terminal_here: "true"})
       save(view)
       assert Instances.may_terminal_here?(c.name)
       assert_received :links_changed
+      assert [%{"may_terminal_here" => true} = entry] = entries()
+      refute is_map_key(entry, "terminals_off")
+    end
+
+    test "is on where an earlier build stored an off by itself, and a save takes that away", c do
+      [entry] = entries()
+      old = [Map.put(entry, "may_terminal_here", false)]
+      File.write!(Instances.peers_path(), Jason.encode!(old))
+      {:ok, _} = Instances.load_peers()
+      view = c.conn |> open() |> sheet(c.name)
+      assert has_element?(view, "#link-may-terminal-here[checked]")
+      save(view)
+      assert Instances.may_terminal_here?(c.name)
+      [entry] = entries()
+      refute is_map_key(entry, "may_terminal_here")
     end
 
     test "goes and comes with the right to start work, and an off stays off", c do
