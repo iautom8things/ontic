@@ -295,10 +295,17 @@ defmodule Ontic.Attention.LeftWaitingTest do
     since = DateTime.add(DateTime.utc_now(), -1, :minute)
     model(%{answer: "yes", sentence: "It waits for your review."})
 
-    [card, wrote, tapped, stays] =
-      for _n <- 1..4, do: session!(c.pm, %{thread_id: thread!(c.project).id})
+    [card, wrote, tapped, stays, denied, unsure] =
+      for _n <- 1..6, do: session!(c.pm, %{thread_id: thread!(c.project).id})
 
-    for session <- [card, wrote, tapped, stays], do: ends(session, @reply)
+    for session <- [card, wrote, tapped, stays, denied], do: ends(session, @reply)
+    model(%{answer: "unsure"})
+    ends(unsure, @reply)
+
+    for session <- [denied, unsure] do
+      Repo.insert!(asked_turn(session, 2))
+      ends(session, "Nothing waits.", 2)
+    end
 
     card!(card)
     writes(wrote, :owner)
@@ -308,12 +315,15 @@ defmodule Ontic.Attention.LeftWaitingTest do
     ends(c.session, @reply)
 
     assert LeftWaiting.counts(since)[to_string(card.harness)] == %{
-             "rows" => 4,
+             "rows" => 6,
              "card" => 1,
              "owner wrote" => 1,
              "tapped" => 1,
              "still open" => 1,
-             "model yes" => 4,
+             "agent said nothing, model yes" => 1,
+             "agent said nothing" => 1,
+             "model yes" => 5,
+             "model unsure" => 1,
              "model no" => 1
            }
   end
