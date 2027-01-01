@@ -39,6 +39,16 @@ defmodule Ontic.Desktop do
     end
   end
 
+  @doc """
+  Whether this Mac has the driver and none of a session's `servers` gives it as a tool, so that
+  its agent uses the command line.
+  """
+  @spec by_command?([map()]) :: boolean()
+  def by_command?(servers) do
+    driver() != nil and
+      not Enum.any?(servers, &(&1[:foreign?] != true and &1.name =~ ~r/cua[-_ ]?driver/i))
+  end
+
   @doc "What an agent reads in place of its first raw command, with the `driver` to use."
   @spec pointer(Path.t()) :: String.t()
   def pointer(driver) do

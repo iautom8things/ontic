@@ -573,6 +573,9 @@ defmodule OnticWeb.SessionComponents do
           </span>
         </li>
       </ul>
+      <p :if={@status && @status[:desktop?]} id={@id <> "-desktop"} class="text-graphite">
+        cua-driver is on this Mac but not loaded as a tool here. The agent uses its command line for desktop apps.
+      </p>
       <p :if={@status && @status[:error]} id={@id <> "-error"} class="text-graphite">
         {@status.error} The list shows its last report.
       </p>
