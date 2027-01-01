@@ -98,15 +98,16 @@ defmodule OnticWeb.LinkedTerminals do
 
   defp no_way(%{assigns: %{term_way: before, term: term}} = socket, why) do
     if why == :not_allowed and before != why and term != nil,
-      do:
-        send_update_after(
-          ThreadPanel,
-          [id: socket.assigns.id, terminals_changed: true],
-          @look_again_ms
-        )
+      do: look_again_later(socket.assigns)
 
     socket |> assign(term_way: why) |> update(:terminals, &(&1 || []))
   end
+
+  defp look_again_later(%{window?: true}),
+    do: Process.send_after(self(), :look_again, @look_again_ms)
+
+  defp look_again_later(%{id: id}),
+    do: send_update_after(ThreadPanel, [id: id, terminals_changed: true], @look_again_ms)
 
   defp did(:new, like, {:ok, terminal}, socket) do
     socket = if like, do: ThreadTerminals.leave(socket, like), else: socket
@@ -203,7 +204,7 @@ defmodule OnticWeb.LinkedTerminals do
 
       look? =
         is_map_key(now, "closed") or now["line"] == false or
-          (now["line"] == true and socket.assigns.term_way != nil)
+          ((now["line"] == true or now["out"] == false) and socket.assigns.term_way != nil)
 
       {:noreply, if(look?, do: read(socket), else: socket)}
     else
@@ -240,6 +241,10 @@ defmodule OnticWeb.LinkedTerminals do
       end)
 
   ## For the page
+
+  @doc "The path of a linked thread's page, or nil for a thread here."
+  def place({name, slug}), do: Fleet.Remote.thread_path(name, slug)
+  def place(_here), do: nil
 
   @doc """
   The machine of a linked thread and how it can be reached, or nil for a thread here. `change` is

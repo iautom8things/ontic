@@ -58,6 +58,7 @@ defmodule OnticWeb.TerminalComponents do
     required: true,
     doc: "the slug, for the words that go to its message field"
 
+  attr :place, :string, required: true, doc: "the path of the thread's page"
   attr :window, :boolean, default: false, doc: "whether this is the terminal's own window"
   attr :linked, :boolean, default: false, doc: "whether a linked machine has them"
   attr :away, :boolean, default: false, doc: "whether the linked machine that has them is away"
@@ -74,6 +75,7 @@ defmodule OnticWeb.TerminalComponents do
       data-listed={Jason.encode!(@listed)}
       data-room={@room}
       data-thread={@thread}
+      data-place={@place}
       data-window={@window}
       data-linked={@linked}
       data-away={@away}
@@ -267,7 +269,7 @@ defmodule OnticWeb.TerminalComponents do
           const view = this.views.get(id)?.view
           if (act === "back") return this.channel.postMessage({back: id})
           if (act === "close") return window.close()
-          if (act === "window") return window.open(path + "/chat/" + this.el.dataset.thread + "/terminal/" + id, "ontic-terminal-" + id, "popup,width=960,height=640")
+          if (act === "window") return window.open(path + this.el.dataset.place + "/terminal/" + id, "ontic-terminal-" + id, "popup,width=960,height=640")
           if (act === "retry") view ? view.connect() : this.sync()
           if (!view) return
           if (act === "fit") view.ask("take")
@@ -284,7 +286,9 @@ defmodule OnticWeb.TerminalComponents do
           if (act === "select") return document.getElementById("terminal-select-text").textContent = view.text()
           if (act === "message") {
             const text = "```console\n" + view.text() + "\n```"
-            addToDraft({thread: this.el.dataset.thread, text})
+            const {thread} = this.el.dataset, form = document.getElementById("composer")
+            if (form?.dataset.thread !== thread) return addToDraft({thread, text})
+            document.getElementById("composer-input").dispatchEvent(new CustomEvent("ontic:prefill", {detail: {text, after: true}}))
           }
           if (act !== "message") view.focus()
         },
@@ -492,6 +496,54 @@ defmodule OnticWeb.TerminalComponents do
     """
   end
 
+  attr :terminal, Terminal, required: true
+  attr :now, :map, required: true
+  attr :far, :map, required: true
+  attr :screens, :string, default: "#workbench-terminals"
+  attr :target, :any, default: nil
+
+  # The machine is away, and its last screen stays.
+  defp away_bar(assigns) do
+    ~H"""
+    <div
+      :if={@now.way == :offline and is_nil(@terminal.closed_at)}
+      id="terminal-machine-away"
+      role="status"
+      class="flex shrink-0 items-center gap-2 border-b border-line bg-well px-4 py-1.5 text-meta text-ink-2"
+    >
+      <p class="min-w-0 flex-1 text-pretty">{away(@far)} This is its last screen.</p>
+      <.button
+        id="terminal-machine-try"
+        type="button"
+        size="xs"
+        phx-click={
+          JS.push("terminal_try", target: @target) |> JS.concat(act("retry", @terminal, @screens))
+        }
+      >
+        Try now
+      </.button>
+    </div>
+    """
+  end
+
+  attr :why, :atom, required: true
+  attr :far, :map, required: true
+  attr :target, :any, default: nil
+
+  @doc "What stands in the place of a screen that may not be there."
+  def no_room(assigns) do
+    ~H"""
+    <div
+      id="terminal-no-way"
+      role="status"
+      data-why={@why}
+      class="grid flex-1 place-content-center justify-items-center gap-3 p-4 text-center"
+    >
+      <.no_way why={@why} far={@far} target={@target} />
+    </div>
+    """
+  end
+
   attr :why, :atom, required: true, values: [:offline, :one_way, :updating, :not_allowed]
   attr :far, :map, required: true
   attr :target, :any, required: true
@@ -598,37 +650,12 @@ defmodule OnticWeb.TerminalComponents do
           Dismiss
         </.button>
       </div>
-      <div
-        :if={@now.way == :offline and is_nil(@terminal.closed_at)}
-        id="terminal-machine-away"
-        role="status"
-        class="flex shrink-0 items-center gap-2 border-b border-line bg-well px-4 py-1.5 text-meta text-ink-2"
-      >
-        <p class="min-w-0 flex-1 text-pretty">
-          {away(@far)} This is its last screen.
-        </p>
-        <.button
-          id="terminal-machine-try"
-          type="button"
-          size="xs"
-          phx-click={JS.push("terminal_try", target: @target) |> JS.concat(act("retry", @terminal))}
-        >
-          Try now
-        </.button>
-      </div>
+      <.away_bar :if={!@now.out} terminal={@terminal} now={@now} far={@far} target={@target} />
       <.opened
         :if={@native && @native.id == @terminal.id}
         {Map.take(assigns, [:terminal, :native, :far, :target])}
       />
-      <div
-        :if={@shut?}
-        id="terminal-no-way"
-        role="status"
-        data-why={@now.way}
-        class="grid flex-1 place-content-center justify-items-center gap-3 p-4 text-center"
-      >
-        <.no_way why={@now.way} far={@far} target={@target} />
-      </div>
+      <.no_room :if={@shut?} why={@now.way} far={@far} target={@target} />
       <div
         :if={@now.out and !@shut?}
         id="terminal-out"
@@ -892,7 +919,7 @@ defmodule OnticWeb.TerminalComponents do
   def acts(assigns) do
     ~H"""
     <.button
-      :if={@place == :full and @far == nil}
+      :if={@place == :full}
       id="terminal-pop"
       type="button"
       size="sm"
@@ -904,7 +931,7 @@ defmodule OnticWeb.TerminalComponents do
       <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" /> Pop out
     </.button>
     <.icon_button
-      :if={@place != :full and @far == nil}
+      :if={@place != :full}
       id="terminal-pop"
       icon="hero-arrow-top-right-on-square-mini"
       label="Pop out"
@@ -1130,6 +1157,62 @@ defmodule OnticWeb.TerminalComponents do
 
   defp ended(nil), do: "Ended"
   defp ended(code), do: "Ended · Exit #{code}"
+
+  ## Its own window
+
+  attr :terminal, Terminal, required: true
+  attr :now, :map, required: true
+  attr :place, :string, required: true
+  attr :thread, :string, required: true
+  attr :agent, :string, default: nil
+  attr :far, :map, default: nil
+
+  @doc "A terminal alone: one bar over the screen, and the workbench's foot below it."
+  def window(assigns) do
+    shut? = assigns.now.way not in [nil, :offline]
+    assigns = assign(assigns, shut?: shut?, screens: "#terminal-screens")
+
+    ~H"""
+    <main id="terminal-window" class="relative flex h-dvh flex-col bg-canvas">
+      <.screens
+        id="terminal-screens"
+        open={if !@shut?, do: @terminal.id}
+        listed={if @shut?, do: [], else: [@terminal.id]}
+        place={@place}
+        thread={@thread}
+        linked={@far != nil}
+        away={@now.way == :offline}
+        window
+      />
+      <header
+        id="terminal-window-bar"
+        class="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-raised px-4"
+      >
+        <h1 class="min-w-0 truncate text-body-sm font-semibold text-ink">{@terminal.title}</h1>
+        <span :if={@agent} class="truncate text-meta text-graphite">{@agent}</span>
+        <.machine :if={@far} far={@far} />
+        <.instance_tag :if={!@far} name={Ontic.Instances.name()} variant={:pill} />
+        <OnticWeb.Components.Marks.domain_tag domain={@terminal.domain} />
+        <.standing terminal={@terminal} live={@now} />
+        <span class="flex-1"></span>
+        <.button
+          id="terminal-window-close"
+          type="button"
+          size="sm"
+          phx-click={act("close", @terminal, @screens)}
+        >
+          Close and bring back
+        </.button>
+      </header>
+      <.away_bar terminal={@terminal} now={@now} far={@far} screens={@screens} />
+      <.no_room :if={@shut?} why={@now.way} far={@far} />
+      <div :if={!@shut?} id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
+      <.width_bar :if={!@shut?} terminal={@terminal} now={@now} screens={@screens} />
+      <.tray :if={!@shut?} terminal={@terminal} now={@now} screens={@screens} />
+      <.foot :if={!@shut?} terminal={@terminal} now={@now} agent={@agent} screens={@screens} window />
+    </main>
+    """
+  end
 
   ## Below the screen
 

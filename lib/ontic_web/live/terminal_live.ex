@@ -84,49 +84,13 @@ defmodule OnticWeb.TerminalLive do
 
   def render(assigns) do
     ~H"""
-    <main id="terminal-window" class="relative flex h-dvh flex-col bg-canvas">
-      <TerminalComponents.screens
-        id="terminal-screens"
-        open={@terminal.id}
-        listed={[@terminal.id]}
-        thread={@thread.slug}
-        window
-      />
-      <header
-        id="terminal-window-bar"
-        class="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-raised px-4"
-      >
-        <h1 class="min-w-0 truncate text-body-sm font-semibold text-ink">{@terminal.title}</h1>
-        <span class="truncate text-meta text-graphite">{@thread.name}</span>
-        <OnticWeb.Components.Marks.instance_tag name={Ontic.Instances.name()} variant={:pill} />
-        <OnticWeb.Components.Marks.domain_tag domain={@terminal.domain} />
-        <TerminalComponents.standing terminal={@terminal} live={@now} />
-        <span class="flex-1"></span>
-        <.button
-          id="terminal-window-close"
-          type="button"
-          size="sm"
-          phx-click={
-            JS.dispatch("ontic:terminal",
-              to: "#terminal-screens",
-              detail: %{act: "close", id: @terminal.id}
-            )
-          }
-        >
-          Close and bring back
-        </.button>
-      </header>
-      <div id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
-      <TerminalComponents.width_bar terminal={@terminal} now={@now} screens="#terminal-screens" />
-      <TerminalComponents.tray terminal={@terminal} now={@now} screens="#terminal-screens" />
-      <TerminalComponents.foot
-        terminal={@terminal}
-        now={@now}
-        agent={@thread.name}
-        screens="#terminal-screens"
-        window
-      />
-    </main>
+    <TerminalComponents.window
+      terminal={@terminal}
+      now={@now}
+      place={"/chat/" <> @thread.slug}
+      thread={@thread.slug}
+      agent={@thread.name}
+    />
     """
   end
 end
