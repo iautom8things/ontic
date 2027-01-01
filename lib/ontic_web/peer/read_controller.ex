@@ -65,6 +65,7 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Cards.{Asks, Place}
 
   alias Ontic.Fleet.{
+    Copies,
     FactSync,
     Line,
     MachineNames,
@@ -2007,6 +2008,7 @@ defmodule OnticWeb.Peer.ReadController do
           &Phoenix.PubSub.subscribe(Ontic.PubSub, &1)
         )
 
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Copies.topic())
     gone = Watch.gone_since()
 
     conn =
@@ -2041,7 +2043,8 @@ defmodule OnticWeb.Peer.ReadController do
             step?: false,
             artifacts: nil,
             tickets: nil,
-            facts: nil
+            facts: nil,
+            copies: nil
           })
 
         unless line? do
@@ -2156,6 +2159,17 @@ defmodule OnticWeb.Peer.ReadController do
         stream(conn, queue_tickets(timers))
 
       # Facts changed here or a page asked. The reading machine opened the link, so it runs the sync.
+      # Once per burst, for the machine that keeps the copies of this one.
+      :copies_changed when timers.copies == nil ->
+        copies = Process.send_after(self(), :peer_copies, Copies.quiet_ms())
+        stream(conn, %{timers | copies: copies})
+
+      :copies_changed ->
+        stream(conn, timers)
+
+      :peer_copies ->
+        send_event(conn, "event: copies\ndata: {}\n\n", %{timers | copies: nil})
+
       :peer_facts ->
         send_event(conn, "event: facts\ndata: {}\n\n", %{timers | facts: nil})
 
