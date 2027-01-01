@@ -1,4 +1,5 @@
 import {pushAside} from "./push_aside.js"
+import {setWords} from "./set_words.js"
 const NEAR = 8
 const PILL_SHOW_DELAY_MS = 150
 const SAVE_DELAY_MS = 1000
@@ -1302,7 +1303,7 @@ export const ThreadScroll = {
     this.unread = n
     const button = this.pill.querySelector("button")
     const words = n ? n + (n === 1 ? " new message" : " new messages") : ""
-    button.querySelector("[data-words]").textContent = words
+    setWords(button.querySelector("[data-words]"), words)
     button.setAttribute("aria-label", (words && words + ". ") + "Jump to latest message")
   },
   viewingHome() {

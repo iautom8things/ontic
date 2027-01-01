@@ -5827,6 +5827,7 @@ defmodule OnticWeb.ThreadComponents do
         <.clock id="work-row-clock" since={@since} />
       </span>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Clock">
+        import {setWords} from "@/js/set_words.js"
         const clocks = new Set()
         let timer
 
@@ -5949,21 +5950,17 @@ defmodule OnticWeb.ThreadComponents do
           },
           tick(now) {
             if (this.el.dataset.since) {
-              const text = words(this.el.dataset.format || "clock", Math.max(0, now - Date.parse(this.el.dataset.since)))
-              if (this.el.textContent !== text) this.el.textContent = text
+              setWords(this.el, words(this.el.dataset.format || "clock", Math.max(0, now - Date.parse(this.el.dataset.since))))
             }
             if (this.el.dataset.until) {
-              const text = countdown(Date.parse(this.el.dataset.until) - now)
-              if (this.el.textContent !== text) this.el.textContent = text
+              setWords(this.el, countdown(Date.parse(this.el.dataset.until) - now))
             }
             for (const binding of this.targets) {
               const update = this.checks[binding.source]
               const since = Math.max(Date.parse(binding.since), Date.parse(update || binding.since))
               const text = words(binding.format, Math.max(0, now - since))
 
-              for (const target of targetsFor(binding)) {
-                if (target.textContent !== text) target.textContent = text
-              }
+              for (const target of targetsFor(binding)) setWords(target, text)
             }
           },
         }
