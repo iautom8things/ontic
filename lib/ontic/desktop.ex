@@ -44,7 +44,7 @@ defmodule Ontic.Desktop do
   def pointer(driver) do
     "#{@mark} This command did not run. For a desktop app use cua-driver: its tools, or `#{driver}` in a shell. " <>
       "A raw command makes macOS ask the owner to give Ontic control of the machine. " <>
-      "If cua-driver lacks a permission, stop and tell the owner. Ontic says this once: run the same command again and it goes through."
+      "If cua-driver lacks a permission, stop and tell the owner. Repeat the command only if the owner asked for exactly this one."
   end
 
   @doc "Whether `reason` is `pointer/1`."
