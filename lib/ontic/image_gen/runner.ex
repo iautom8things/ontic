@@ -20,8 +20,10 @@ defmodule Ontic.ImageGen.Runner do
   The image is the newest image file the run left in its folder; else an
   image path its output names (Codex's `savedPath`, Grok's saved file)
   that is a plain file under the profile's home, made during the run and
-  not one `Ontic.Tools.Thread.secret?/1` refuses; else Codex's inline
-  base64 `result`. Any other path its output names, such as one an echoed
+  not one `Ontic.Tools.Thread.secret?/1` refuses; else the newest image in
+  the folder that Codex keeps for the run's own thread under that home,
+  since it may neither copy nor name it; else Codex's inline base64
+  `result`. Any other path its output names, such as one an echoed
   prompt carries, is never read. This is Ontic's own process, not an
   agent's shell, so `Ontic.Runtime.Gate` does not apply to it.
   """
@@ -134,13 +136,14 @@ defmodule Ontic.ImageGen.Runner do
   The bytes of the image a run made: the newest image file in `dir`; else
   the last image path `stdout` names that is a plain file under `run.home`,
   changed at or after `run.since` (Unix seconds) and not a secret path;
-  else the last inline base64 `result` of a Codex image item.
+  else the newest such file that Codex kept for the run's thread; else the last inline base64 `result` of a Codex image item.
   """
   @spec found(Path.t(), String.t(), %{home: Path.t() | nil, since: integer()}) ::
           {:ok, binary()} | {:error, String.t()}
   def found(dir, stdout, run) do
     with nil <- in_dir(dir),
-         nil <- named(stdout, run) do
+         nil <- named(stdout, run),
+         nil <- kept(stdout, run) do
       inline(stdout)
     else
       path -> read(path)
@@ -152,7 +155,23 @@ defmodule Ontic.ImageGen.Runner do
     |> File.ls!()
     |> Enum.map(&Path.join(dir, &1))
     |> Enum.filter(&image_file?/1)
-    |> Enum.max_by(&File.stat!(&1, time: :posix).mtime, fn -> nil end)
+    |> newest()
+  end
+
+  defp newest(paths), do: Enum.max_by(paths, &File.stat!(&1, time: :posix).mtime, fn -> nil end)
+
+  # Codex keeps each image in generated_images/THREAD and says its thread in the first event.
+  defp kept(_stdout, %{home: nil}), do: nil
+
+  defp kept(stdout, %{home: home} = run) do
+    with [_all, id] <-
+           Regex.run(~r/"type":"thread\.started","thread_id":"([0-9a-f-]{36})"/, stdout),
+         dir = Path.join([home, "generated_images", id]),
+         {:ok, names} <- File.ls(dir) do
+      names |> Enum.map(&Path.join(dir, &1)) |> Enum.filter(&made_by_run?(&1, run)) |> newest()
+    else
+      _none -> nil
+    end
   end
 
   # Each word of the output that holds a `/` and ends in an image
