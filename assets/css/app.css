@@ -4615,6 +4615,10 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
    (ontic.web.threads.req.panel_tabs). Close and Full screen stand at the row's end. */
 .o-phone-tabs {
   display: none;
+
+  /* A sheet that comes back would fade from the tab it was left on. */
+  button { transition: none; }
+  button.phx-click-loading { opacity: 1; }
 }
 
 @media (width < 47.5625rem) {
@@ -4655,6 +4659,43 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
   .o-scrim:has(+ .o-workbench[data-under]) {
     display: none;
+  }
+}
+
+/* The two tabs under a finger (assets/js/panel_slide.js). They lie over the open sheet, below its
+   tab row, and nothing in them moves by itself. */
+@media (width < 47.5625rem) {
+  #thread-workbench,
+  .o-inspector,
+  :is(#thread-workbench, .o-inspector) .overflow-y-auto {
+    touch-action: pan-y pinch-zoom;
+  }
+}
+
+.o-slide:not([hidden]) {
+  position: fixed;
+  inset-inline: 0;
+  overflow: clip;
+  background: var(--o-raised);
+
+  > div {
+    position: absolute;
+    inset: 0;
+    overflow: clip;
+    background: var(--o-raised);
+    box-shadow: 0 0 0 1px var(--o-line);
+    will-change: translate;
+
+    > p { @apply px-4 py-3 text-body font-semibold text-ink; }
+    > * { animation: none; transition: none; }
+    > * * { animation: none; transition: none; }
+  }
+
+  &[data-settles] > div { transition: translate var(--o-dur-enter) var(--o-ease-out); }
+
+  &[data-leaves] {
+    opacity: 0;
+    transition: opacity var(--o-dur-fast) var(--o-ease-out);
   }
 }
 
