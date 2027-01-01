@@ -619,6 +619,10 @@ defmodule Ontic.Runtime do
   @spec cancel_queued(String.t(), String.t()) :: {:ok, String.t()} | :gone | {:error, :not_live}
   def cancel_queued(session_id, message_id), do: call(session_id, {:cancel_queued, message_id})
 
+  @doc "Takes back an agent's message that the session has not read, when its reader knows it already."
+  @spec drop_peer(String.t(), String.t()) :: :ok | :gone | {:error, :not_live}
+  def drop_peer(session_id, message_id), do: call(session_id, {:drop_peer, message_id})
+
   @doc "Send now: stops the running turn and makes the waiting message the next turn."
   @spec send_now(String.t(), String.t()) :: :ok | {:error, :not_live}
   def send_now(session_id, message_id), do: call(session_id, {:command, {:send_now, message_id}})

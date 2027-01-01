@@ -47,6 +47,9 @@ defmodule Ontic.Terminals.Hub do
   """
   use GenServer, restart: :temporary
 
+  require Logger
+
+  alias Ontic.Jobs.ProposalEnded
   alias Ontic.Terminals
   alias Ontic.Terminals.{Backend, InputChunker, Policy, QueryFilter, ShellMarks}
 
@@ -62,8 +65,13 @@ defmodule Ontic.Terminals.Hub do
           id: String.t(),
           command: String.t(),
           state: :waits | :dismissed | :replaced | :runs | :ended,
-          code: 0..255 | nil
+          code: 0..255 | nil,
+          session: Ecto.UUID.t(),
+          read?: boolean()
         }
+
+  @typedoc "The agent that proposes, and the session it does so in, which hears of the end."
+  @type proposer :: %{id: Ecto.UUID.t(), session: Ecto.UUID.t()}
 
   @flush_ms 8
   @flush_bytes 64 * 1024
@@ -155,24 +163,28 @@ defmodule Ontic.Terminals.Hub do
 
   @doc """
   Puts a proposed command beside the terminal, in place of one that waits there. Its id is also the
-  `run` of the message about its end, once the owner ran it.
+  `run` of the message about its end, once the owner ran it. `agent` is told of that end
+  (`Ontic.Jobs.ProposalEnded`).
   """
-  @spec stage(Ecto.UUID.t(), String.t(), String.t(), String.t() | nil) ::
+  @spec stage(Ecto.UUID.t(), String.t(), String.t(), proposer() | nil) ::
           {:ok, String.t()} | {:error, term()}
   def stage(id, command, by, agent \\ nil), do: ask(id, {:stage, command, by, agent})
 
   @doc """
   What became of the last command that the agent with the id `agent` proposed in the terminal `id`,
-  or nil.
+  or nil. An end that is answered here counts as read.
   It starts no Hub, and the one that took the proposal stays for the answer.
   """
   @spec proposed(Ecto.UUID.t(), String.t()) :: proposal() | nil
-  def proposed(id, agent) do
-    with hub when is_pid(hub) <- Terminals.Supervisor.whereis(id),
-         do: GenServer.call(hub, {:proposed, agent}, 15_000)
-  catch
-    :exit, _ended -> nil
-  end
+  def proposed(id, agent), do: ask_running(id, {:proposed, agent})
+
+  @doc "Whether the agent that proposed the command `run` has read its end."
+  @spec read?(Ecto.UUID.t(), String.t()) :: boolean()
+  def read?(id, run), do: ask_running(id, {:read?, run}) || false
+
+  @doc "The proposed command that ran as `run` and has ended, or nil when its Hub is gone."
+  @spec ended_command(Ecto.UUID.t(), String.t()) :: String.t() | nil
+  def ended_command(id, run), do: ask_running(id, {:ended_command, run})
 
   @doc "The owner's answer to the proposed command `staged`. One that waits no more does nothing."
   @spec answer(pid(), String.t(), :run | :dismiss) :: :ok
@@ -185,6 +197,14 @@ defmodule Ontic.Terminals.Hub do
   @doc "The owner gives the keyboard back to the agent."
   @spec hand_back(pid()) :: :ok
   def hand_back(hub), do: GenServer.cast(hub, :hand_back)
+
+  # Without a Hub nothing is known, and none starts for the question.
+  defp ask_running(id, message) do
+    with hub when is_pid(hub) <- Terminals.Supervisor.whereis(id),
+         do: GenServer.call(hub, message, 15_000)
+  catch
+    :exit, _ended -> nil
+  end
 
   defp ask(id, message) do
     with {:ok, hub} <- Terminals.Supervisor.hub(id), do: GenServer.call(hub, message, 15_000)
@@ -238,6 +258,8 @@ defmodule Ontic.Terminals.Hub do
          staged: nil,
          # What each agent proposed last, by its id.
          proposals: %{},
+         # The proposed commands that have ended, by the id of their run.
+         ended_commands: %{},
          owner?: false,
          agent_at: nil,
          idle: idle()
@@ -288,13 +310,24 @@ defmodule Ontic.Terminals.Hub do
     id = Ecto.UUID.generate()
     state = if state.staged, do: became(state, state.staged.id, %{state: :replaced}), else: state
     state = stage_now(state, %{id: id, command: command, by: by, why: nil})
-    proposal = %{id: id, command: command, state: :waits, code: nil}
-
-    {:reply, {:ok, id}, if(agent, do: put_in(state.proposals[agent], proposal), else: state)}
+    {:reply, {:ok, id}, if(agent, do: proposes(state, agent, id, command), else: state)}
   end
 
-  def handle_call({:proposed, agent}, _from, state),
-    do: {:reply, state.proposals[agent], state}
+  def handle_call({:proposed, agent}, _from, state) do
+    case state.proposals[agent] do
+      %{id: id, state: :ended} = proposal ->
+        {:reply, proposal, became(state, id, %{read?: true})}
+
+      proposal ->
+        {:reply, proposal, state}
+    end
+  end
+
+  def handle_call({:read?, run}, _from, state),
+    do: {:reply, match?(%{read?: true}, proposal(state, run)), state}
+
+  def handle_call({:ended_command, run}, _from, state),
+    do: {:reply, state.ended_commands[run], state}
 
   def handle_call({:run, command}, _from, state) do
     id = Ecto.UUID.generate()
@@ -335,8 +368,13 @@ defmodule Ontic.Terminals.Hub do
 
   def handle_cast({:answer, id, :run}, %{staged: %{id: id} = staged} = state) do
     case run_now(state, id, staged.command) do
-      {:ok, state} -> {:noreply, state |> stage_now(nil) |> became(id, %{state: :runs})}
-      _not_at_its_prompt -> {:noreply, stage_now(state, %{staged | why: @not_idle})}
+      # The agent can propose another one while this one runs, so the run knows whom to tell.
+      {:ok, state} ->
+        state = put_in(state.run.proposal, proposal(state, id))
+        {:noreply, state |> stage_now(nil) |> became(id, %{state: :runs})}
+
+      _not_at_its_prompt ->
+        {:noreply, stage_now(state, %{staged | why: @not_idle})}
     end
   end
 
@@ -496,6 +534,22 @@ defmodule Ontic.Terminals.Hub do
     %{state | staged: staged}
   end
 
+  defp proposes(state, %{id: agent, session: session}, id, command) do
+    proposal = %{
+      id: id,
+      command: command,
+      state: :waits,
+      code: nil,
+      session: session,
+      read?: false
+    }
+
+    put_in(state.proposals[agent], proposal)
+  end
+
+  defp proposal(state, id),
+    do: Enum.find_value(state.proposals, fn {_agent, p} -> if p.id == id, do: p end)
+
   defp became(state, id, now) do
     proposals =
       Map.new(state.proposals, fn
@@ -517,6 +571,7 @@ defmodule Ontic.Terminals.Hub do
     run = %{
       id: id,
       tell: tell,
+      proposal: nil,
       sent: now(),
       started: nil,
       code: nil,
@@ -576,7 +631,18 @@ defmodule Ontic.Terminals.Hub do
     )
 
     if run.tell, do: send(run.tell, {run.tell, {:ran, code}})
+    state = if run.proposal, do: tell_proposer(state, run.proposal, code), else: state
     became(%{state | run: nil}, run.id, %{state: :ended, code: code})
+  end
+
+  # The job is kept in the database, so the command stays here.
+  defp tell_proposer(state, %{id: id, session: session, command: command}, code) do
+    ended = %{terminal: state.id, run: id, session: session, code: code}
+
+    with {:error, why} <- ProposalEnded.enqueue(ended),
+         do: Logger.warning("end of the proposed command #{id} not told: #{inspect(why)}")
+
+    put_in(state.ended_commands[id], command)
   end
 
   ## Output

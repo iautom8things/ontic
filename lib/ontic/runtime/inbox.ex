@@ -445,6 +445,16 @@ defmodule Ontic.Runtime.Inbox do
     match?({1, _}, skip!(pending, "cancelled"))
   end
 
+  @doc "Called by the session while it still holds another agent's message that its reader knows."
+  def drop_peer(session_id, id) do
+    pending =
+      from r in Row,
+        where: r.session_id == ^session_id and r.id == ^id,
+        where: r.by == :peer and is_nil(r.delivered_at)
+
+    match?({1, _}, skip!(pending, "known"))
+  end
+
   defp skip!(pending, reason) do
     now = DateTime.utc_now()
 

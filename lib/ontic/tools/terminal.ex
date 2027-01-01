@@ -15,7 +15,8 @@ defmodule Ontic.Tools.Terminal do
 
   import Ontic.Tools.Schema
 
-  alias Ontic.{Repo, Secrets, Terminals}
+  alias Ontic.{Repo, Runtime, Secrets, Terminals}
+  alias Ontic.Jobs.ProposalEnded
   alias Ontic.Runtime.Gate
   alias Ontic.Runtime.Gate.{Normalize, Rows}
   alias Ontic.Terminals.{Hub, Policy, Terminal}
@@ -66,7 +67,7 @@ defmodule Ontic.Tools.Terminal do
       ),
       tool(
         "terminal.run",
-        "Run a command in a terminal you opened, and read what it prints and its exit code. In one the owner shares it only proposes the command: they run it or not, and terminal.read tells you later. The rules of your shell tool hold here too.",
+        "Run a command in a terminal you opened, and read what it prints and its exit code. In one the owner shares it only proposes the command: they run it or not, and a message tells you when it has ended. The rules of your shell tool hold here too.",
         Map.merge(@terminal, %{
           "command" => str("The command, as you would type it."),
           "wait_ms" =>
@@ -149,7 +150,7 @@ defmodule Ontic.Tools.Terminal do
     with {:ok, terminal} <- find(args, ctx),
          {:ok, text} <- read(terminal, args, row) do
       answer = %{terminal: terminal.id, untrusted_terminal_output: text}
-      {:ok, Map.merge(answer, proposed(Hub.proposed(terminal.id, ctx.agent.id)))}
+      {:ok, Map.merge(answer, proposed(Hub.proposed(terminal.id, ctx.agent.id), ctx))}
     else
       error -> said(error)
     end
@@ -255,14 +256,16 @@ defmodule Ontic.Tools.Terminal do
   end
 
   defp propose(terminal, command, ctx) do
-    case Hub.stage(terminal.id, command, ctx.agent.name, ctx.agent.id) do
+    proposer = %{id: ctx.agent.id, session: ctx.session.id}
+
+    case Hub.stage(terminal.id, command, ctx.agent.name, proposer) do
       {:ok, _id} ->
         {:ok,
          %{
            terminal: terminal.id,
            proposed: command,
            message:
-             "The command waits beside the terminal. It has not run. The owner runs or dismisses it, and nothing wakes you then: terminal.read tells what became of it."
+             "The command waits beside the terminal. It has not run. The owner runs or dismisses it. When it ran and has ended, a message tells you its exit code. Nothing tells you that it was dismissed or replaced: terminal.read does."
          }}
 
       error ->
@@ -278,9 +281,11 @@ defmodule Ontic.Tools.Terminal do
     ended: "the owner ran it, and it ended"
   }
 
-  defp proposed(nil), do: %{}
+  defp proposed(nil, _ctx), do: %{}
 
-  defp proposed(%{command: command, state: state, code: code}) do
+  defp proposed(%{id: id, command: command, state: state, code: code}, ctx) do
+    # The message about the end may wait for the next turn. The agent knows it now.
+    if state == :ended, do: Runtime.drop_peer(ctx.session.id, ProposalEnded.message_id(id))
     told = %{command: command, state: @became[state]}
     %{proposed: if(code, do: Map.put(told, :exit_code, code), else: told)}
   end

@@ -103,6 +103,11 @@ defmodule Ontic.Host.TerminalToolsHostTest do
     assert %{state: "waits" <> _} = read.()
     Ontic.Terminals.Hub.answer(hub, id, :run)
     assert eventually(fn -> match?(%{exit_code: 3}, read.()) end)
+
+    # What wakes the agent is on its way too.
+    assert [%{args: %{"run" => ^id, "code" => 3}}] =
+             Repo.all(from j in Oban.Job, where: j.worker == "Ontic.Jobs.ProposalEnded")
+
     :ok = Ontic.Terminals.close(terminal)
   end
 end
