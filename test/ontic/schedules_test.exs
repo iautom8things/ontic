@@ -223,7 +223,10 @@ defmodule Ontic.SchedulesTest do
     assert {:snooze, 30} = ScheduleTick.perform(job)
     assert [%{finished_at: nil} = run] = Schedules.runs(schedule.id)
     # It still goes out by itself, so Home has no failure.
-    assert Attention.state(cards: [], agents: false, fleet: false).failed_routines == []
+    home = &Attention.state(cards: [], agents: false, fleet: false, now: &1).failed_routines
+    assert home.(DateTime.utc_now()) == []
+    # One whose job is lost does not stay unseen.
+    assert [_lost] = home.(DateTime.add(DateTime.utc_now(), 61, :minute))
 
     File.rm!(Ontic.Ops.Quiet.drain_file())
     assert {:ok, :sent} = ScheduleTick.perform(job)
