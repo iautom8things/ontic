@@ -15,7 +15,7 @@ defmodule Ontic.Fleet.Copies.FilePullTest do
   alias Ontic.Ontology.Node
   alias Ontic.Pending.Item
   alias Ontic.Sessions.Session
-  alias Ontic.Fleet.Copies.{FilePull, Files, Kept, KeptFile, Outside, OutsideDomain}
+  alias Ontic.Fleet.Copies.{FilePull, Files, Inventory, Kept, KeptFile, Outside, OutsideDomain}
   alias Ontic.Fleet.Copies.{Pieces, Receipt, Room, Run}
   alias Ontic.Fleet.{Protocol, Served}
 
@@ -529,6 +529,34 @@ defmodule Ontic.Fleet.Copies.FilePullTest do
       assert kept("artifact") == []
       for {why, node} <- nodes, do: assert(look_at(node) == to_string(why))
       assert receipt("artifact:#{personal.id}") == nil
+    end
+
+    test "what a widget was drawn from goes once, with the domain of its session" do
+      [work, personal] =
+        for domain <- [:work, :personal],
+            do: session!(Agents.get("triage-pm"), %{domain: domain, status: :idle, turn: 0})
+
+      [part, letter, lost] =
+        for id <- [work.id, personal.id, Ecto.UUID.generate()] do
+          path = Path.join(Paths.part_inputs_dir(id), Pieces.sha(id) <> ".json")
+          File.mkdir_p!(Path.dirname(path))
+          File.write!(path, ~s({"html":"#{id}"}))
+          "part:#{id}:#{Path.basename(path)}"
+        end
+
+      link!(%{allowed_domains: [:work]})
+      online!()
+      assert Run.run("annex", []) == {:ok, :done}
+      assert kept("part") == [{part, ~s({"html":"#{work.id}"})}]
+      pieces_asked()
+      assert Run.run("annex", []) == {:ok, :done}
+      assert pieces_asked() == []
+
+      assert Files.find(letter, [:work]) == {:error, :closed}
+      assert Files.find(lost, @both) == {:error, :unknown}
+      items = Map.new(Inventory.all(), &{&1.key, &1})
+      assert %{domain: :personal, stamp: _} = items[letter]
+      assert %{why: :unknown} = items[lost]
     end
 
     test "an Ontic that names no kinds hears of transcripts alone" do

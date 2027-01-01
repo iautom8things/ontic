@@ -118,6 +118,7 @@ surface:
   - lib/ontic/fleet/copies/session_files.ex
   - lib/ontic/fleet/copies/artifact_files.ex
   - lib/ontic/fleet/copies/attachment_files.ex
+  - lib/ontic/fleet/copies/part_files.ex
   - lib/ontic/fleet/copies/kept_file.ex
   - lib/ontic/fleet/copies/file_pull.ex
   - lib/ontic/fleet/transport.ex
@@ -969,12 +970,15 @@ decisions:
   stability: evolving
 - id: ontic.platform.copy_files
   statement: >-
-    After what belongs to a conversation a run takes the local artifacts of threads and then
-    their attachments, with the routes, pieces and receipts of
+    After what belongs to a conversation a run takes the local artifacts of threads, then
+    what their widgets and charts were drawn from
+    (ontic.artifacts.kept_inputs), then their attachments, with the routes, pieces and receipts of
     ontic.platform.copy_transcripts (Ontic.Fleet.Copies.Files). The asking
     machine names the kinds it knows, and one that names none gets transcripts
-    alone. Both kinds go by the sha256 of their content, so each goes once and
-    nothing takes the place of an older one. An attachment is
+    alone. What a widget was drawn from is part:SESSION:NAME, with the domain of
+    its session. It never changes and goes once. The other two go by the sha256
+    of their content, so each goes once too and nothing takes the place of an
+    older one. An attachment is
     attachment:DOMAIN:THREAD:SHA256.EXT, and the smaller pictures Ontic drew of
     it are left out. An artifact is artifact:NODE:SHA256, for a page, a note or
     a picture that Ontic opens from the disk. It is looked at again when a turn

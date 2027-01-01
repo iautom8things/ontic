@@ -2,12 +2,13 @@ defmodule Ontic.Fleet.Copies.Files do
   @moduledoc """
   The files of this temporary machine, for the one that keeps its copies
   (ontic.platform.copy_files_run). A file goes by its key and never by a path. Each kind of
-  file is a module with this behaviour: transcripts, what Claude saved beside one, artifacts and
-  attachments.
+  file is a module with this behaviour: transcripts, what Claude saved beside one, artifacts, what
+  widgets were drawn from, and attachments.
   """
   alias Ontic.Fleet.Copies.{
     ArtifactFiles,
     AttachmentFiles,
+    PartFiles,
     Pieces,
     Receipts,
     SessionFiles,
@@ -17,7 +18,7 @@ defmodule Ontic.Fleet.Copies.Files do
   alias Ontic.Fleet.Served
 
   # In the order in which they are copied.
-  @sources [Transcripts, SessionFiles, ArtifactFiles, AttachmentFiles]
+  @sources [Transcripts, SessionFiles, ArtifactFiles, PartFiles, AttachmentFiles]
   # 1 GiB is hashed in a few seconds, and a reader waits 45.
   @most 256
   # A reader waits 45 seconds for an answer.
