@@ -1076,6 +1076,20 @@ decisions:
     changed for it.
   priority: must
   stability: evolving
+- id: ontic.platform.copy_retire
+  statement: >-
+    Only the owner retires a temporary machine, and only on the machine that keeps its
+    copies, over the link. The temporary one answers after a look at its files and Git
+    that began after the tap, and it is retired when nothing would be lost, or when the
+    owner ticked every line that would be: each by what it is, its count, all its
+    names, and a branch by its last commit. Else it says what is new. It keeps by which machine and when, and goes on to
+    start nothing new. Then Ontic.Fleet.Copies.Retire.keep/2 writes retired_at here and
+    switches the link off in its entry, both or none, so a second tap ends what a broken
+    one began. Nothing is deleted on either side. The link switched on again undoes it,
+    and the next run tells the temporary machine. Keep using it on that machine's own
+    page undoes it there and leaves the link as it is.
+  priority: must
+  stability: evolving
 - id: ontic.platform.copy_keep_status
   statement: >-
     `ontic keep status` prints what Ontic.Fleet.Copies.Teardown says, from GET /ops/keep

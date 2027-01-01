@@ -12,7 +12,7 @@ defmodule OnticWeb.Peer.SettingsController do
     * `POST /peer/v1/operator/settings/github` - one tap on its GitHub accounts or on the sign-in
       to one (`OnticWeb.LinkedGithub.run/2`), with `errors` as well.
     * `POST /peer/v1/operator/settings/teardown` - how a temporary machine stands before its end,
-      and one tap on that (`OnticWeb.LinkedTeardown.run/1`), with `errors` as well.
+      and one tap on that (`OnticWeb.LinkedTeardown.run/2`), with `errors` as well.
   """
   use OnticWeb, :controller
 
@@ -33,7 +33,7 @@ defmodule OnticWeb.Peer.SettingsController do
   end
 
   def servers(conn, params), do: done(conn, LinkedServers.run(params, Scope.one(conn)))
-  def teardown(conn, params), do: done(conn, LinkedTeardown.run(params))
+  def teardown(conn, params), do: done(conn, LinkedTeardown.run(params, conn.assigns.peer_name))
   def github(conn, params), do: done(conn, LinkedGithub.run(params, Scope.one(conn)))
 
   defp done(conn, {:ok, answer}), do: json(conn, answer)

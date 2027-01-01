@@ -30,6 +30,7 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
   alias Ontic.Sessions.Turn
   alias Ontic.Usage.ForLink
   alias Ontic.Workers.Worker
+  alias OnticWeb.LinkedTeardown
 
   @both [:work, :personal]
   @check __MODULE__.Check
@@ -101,6 +102,88 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
     assert words == "Ontic looks once more for commits and files that are only here."
     assert eventually(fn -> not Teardown.status(since).looking end)
     assert %{state: :would_lose, lost: [%{kind: :changes}]} = Teardown.status(since)
+  end
+
+  describe "the owner retires it" do
+    setup %{root: root} do
+      repo = Path.join(root, "birch")
+      git!(root, ["init", "-q", "-b", "main", repo])
+      git!(repo, ["commit", "-q", "--allow-empty", "-m", "Start"])
+
+      trees =
+        for name <- ~w(moon reef) do
+          tree = Path.join(root, name)
+          git!(repo, ["worktree", "add", "-q", "-b", name, tree])
+          tree
+        end
+
+      {:ok, repo: repo, trees: trees}
+    end
+
+    defp git!(dir, args) do
+      who = [
+        "-c",
+        "user.name=Jo",
+        "-c",
+        "user.email=jo@example.com",
+        "-c",
+        "commit.gpgsign=false"
+      ]
+
+      {_out, 0} = System.cmd("git", who ++ ["-C", dir | args], stderr_to_stdout: true)
+    end
+
+    # As the page does: it asks again with the time it got until the later look is done.
+    defp retire(accept) do
+      tap = %{"set" => "retire", "accept" => accept}
+      assert {:ok, %{"since" => since}} = LinkedTeardown.run(tap, "annex")
+      tap = Map.put(tap, "since", DateTime.to_iso8601(since))
+
+      ask = fn -> tap |> LinkedTeardown.run("annex") |> elem(1) end
+      assert eventually(fn -> ask.()["since"] == nil end)
+      ask.()
+    end
+
+    test "only after a look that began later, and once", ctx do
+      prepared!()
+      assert %{"state" => :retired, "retired" => %{by: "annex", at: at}} = retire([])
+      assert %{"state" => :retired, "retired" => %{at: ^at}} = LinkedTeardown.answer()
+      again = %{"set" => "retire", "accept" => []}
+      assert {:ok, %{"retired" => %{at: ^at}}} = LinkedTeardown.run(again, "annex")
+      assert Ontic.Ops.Quiet.draining?()
+
+      assert {:ok, %{"state" => :off, "retired" => nil}} = LinkedTeardown.run(%{"set" => "stop"})
+      refute Ontic.Ops.Quiet.draining?()
+
+      prepared!()
+      Catalog.put_for_test(%{repo_key: "b", display_name: "b", domain: :work, path: ctx.repo})
+      assert %{"state" => :would_lose, "retired" => nil} = retire([])
+      # Its own page cannot, since it writes nothing where the copies are.
+      assert {:error, _why} = LinkedTeardown.run(again)
+    end
+
+    test "a line is lost only as the owner saw it, by its names too", ctx do
+      [moon, reef] = ctx.trees
+      Catalog.put_for_test(%{repo_key: "b", display_name: "b", domain: :work, path: ctx.repo})
+      File.write!(Path.join(moon, "a.txt"), "not committed")
+      prepared!()
+      assert %{"state" => :would_lose, "lost" => seen} = LinkedTeardown.answer()
+      marks = Enum.map(seen, & &1["mark"])
+
+      assert %{"state" => :would_lose} = retire(tl(marks))
+
+      # One went and another came, so the count is the same.
+      File.rm!(Path.join(moon, "a.txt"))
+      File.write!(Path.join(reef, "a.txt"), "not committed")
+      assert %{"state" => :would_lose, "lost" => lost} = retire(marks)
+      assert length(lost) == length(seen)
+
+      # The same branch with one more commit.
+      git!(ctx.repo, ["commit", "-q", "--allow-empty", "-m", "More"])
+      assert %{"state" => :would_lose, "lost" => lost} = retire(Enum.map(lost, & &1["mark"]))
+
+      assert %{"state" => :retired} = retire(Enum.map(lost, & &1["mark"]))
+    end
   end
 
   test "what waits for the owner or for work to start again would be lost", %{s: s} do

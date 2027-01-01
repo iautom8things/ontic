@@ -73,6 +73,28 @@ defmodule Ontic.Fleet.Links do
     end
   end
 
+  @doc "Switches the link to `name` off in its entry, which stays. `reconnect/1` makes it count."
+  @spec switch_off(String.t()) :: :ok | {:error, String.t()}
+  def switch_off(name) do
+    HostFiles.update_json(Instances.peers_path(), [], fn entries ->
+      off = &if(named?(&1, name), do: Map.put(&1, "enabled", false), else: &1)
+      {:ok, Enum.map(entries, off)}
+    end)
+  end
+
+  @doc "Whether the entry of `name` is there and on, as the file says now."
+  @spec on?(String.t()) :: boolean()
+  def on?(name) do
+    with {:ok, entries} <- HostFiles.read_json(Instances.peers_path(), []),
+         %{} = entry <- Enum.find(entries, &named?(&1, name)),
+         do: entry["enabled"] != false,
+         else: (_none -> false)
+  end
+
+  @doc "Goes by what the entry of `name` says now."
+  @spec reconnect(String.t()) :: :ok
+  def reconnect(name), do: Manager.check_now(name)
+
   @doc "Unlinks a machine: its entry and its keys go, and it can no longer call here."
   @spec remove(String.t()) :: :ok | {:error, String.t()}
   def remove(name) do

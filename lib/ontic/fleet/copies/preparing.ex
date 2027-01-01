@@ -10,6 +10,9 @@ defmodule Ontic.Fleet.Copies.Preparing do
   A file in the state folder says so. So it holds across a restart, and
   `Ontic.Fleet.Copies.Check` starts again with it. On a machine that is not marked as temporary
   the file counts for nothing.
+
+  Once the owner retired it (ontic.platform.copy_retire), a second file says by which machine and
+  when. It goes on to start nothing new, and `stop/0` takes both files away.
   """
   alias Ontic.Fleet.Copies.{AntigravityStores, Check}
   alias Ontic.{Instances, Paths}
@@ -34,8 +37,9 @@ defmodule Ontic.Fleet.Copies.Preparing do
   @doc "Stops to prepare it. What waited starts again within seconds."
   @spec stop() :: :ok
   def stop do
-    with {:error, why} when why != :enoent <- File.rm(path()),
-         do: raise(File.Error, reason: why, action: "remove", path: path())
+    for path <- [retired_path(), path()],
+        {:error, why} when why != :enoent <- [File.rm(path)],
+        do: raise(File.Error, reason: why, action: "remove", path: path)
 
     Check.stop()
     AntigravityStores.clear()
@@ -55,5 +59,28 @@ defmodule Ontic.Fleet.Copies.Preparing do
          else: (_no -> nil)
   end
 
+  @doc "Keeps that the owner retired this machine on the machine `by`. The first time counts."
+  @spec retire(String.t()) :: :ok
+  def retire(by) do
+    if on?() and retired() == nil do
+      text = Jason.encode!(%{by: by, at: DateTime.utc_now()})
+      File.write!(retired_path(), text)
+    end
+
+    :ok
+  end
+
+  @doc "By which machine and when it was retired, or nil."
+  @spec retired() :: %{by: String.t(), at: DateTime.t()} | nil
+  def retired do
+    with true <- on?(),
+         {:ok, text} <- File.read(retired_path()),
+         {:ok, %{"by" => by, "at" => at}} <- Jason.decode(text),
+         {:ok, at, _offset} <- DateTime.from_iso8601(at),
+         do: %{by: by, at: at},
+         else: (_no -> nil)
+  end
+
+  defp retired_path, do: Path.join(Paths.state_dir(), "retired-for-end")
   defp path, do: Path.join(Paths.state_dir(), "preparing-for-end")
 end

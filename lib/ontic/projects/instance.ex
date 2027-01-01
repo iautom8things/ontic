@@ -13,6 +13,8 @@ defmodule Ontic.Projects.Instance do
     field :self, :boolean, default: false
     field :domains, {:array, Ecto.Enum}, values: [:work, :personal], default: []
     field :last_seen_at, :utc_datetime_usec
+    # Only on the machine that keeps its copies (`Ontic.Fleet.Copies.Retire`).
+    field :retired_at, :utc_datetime_usec
     timestamps()
   end
 
