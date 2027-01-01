@@ -82,6 +82,8 @@ defmodule OnticWeb.ArtifactsDrawer do
     preview: nil,
     read: nil,
     newer: nil,
+    # What a link in the thread asked for, until a list has it.
+    seek: nil,
     ctx: nil
   }
 
@@ -92,6 +94,13 @@ defmodule OnticWeb.ArtifactsDrawer do
       do: send_update(__MODULE__, id: "artifacts-drawer", open: true)
 
     socket
+  end
+
+  @doc "Opens in a thread's tab the artifact that `/artifacts?item=` would open."
+  @spec open_item(String.t()) :: :ok
+  def open_item(item) do
+    send_update(__MODULE__, id: "artifacts-drawer", item: item)
+    :ok
   end
 
   @doc "Reads the count again after a turn made something."
@@ -118,6 +127,15 @@ defmodule OnticWeb.ArtifactsDrawer do
        true -> socket
      end}
   end
+
+  # A link in a message names it, as /artifacts?item= does.
+  def update(%{item: item}, socket),
+    do:
+      {:ok,
+       socket
+       |> clear_preview()
+       |> assign(query: "", filter: "all", find?: false, seek: item)
+       |> seek()}
 
   def update(%{list: true}, socket), do: {:ok, clear_preview(socket)}
 
@@ -465,6 +483,46 @@ defmodule OnticWeb.ArtifactsDrawer do
     end
   end
 
+  # The artifact a link named can be of this thread or of the whole project. The page of all
+  # artifacts has what neither list does.
+  defp seek(%{assigns: %{seek: nil}} = socket), do: socket
+
+  defp seek(%{assigns: %{seek: item, of: of, scope: scope} = a} = socket) do
+    wider = of |> scopes() |> Enum.drop_while(&(&1.value != scope)) |> Enum.at(1)
+
+    cond do
+      key = sought(rows(socket), item, of) ->
+        socket |> assign(seek: nil) |> pick(key)
+
+      a.older? or asking?(a.there) ->
+        socket
+
+      wider ->
+        socket |> assign(scope: wider.value, rows: nil, cut?: false, shown: @page_rows) |> load()
+
+      true ->
+        send(self(), {:artifact_elsewhere, item})
+        assign(socket, seek: nil)
+    end
+  end
+
+  # A link names it by its key or by the reference an agent gets, with its machine in front.
+  defp sought(rows, item, of) do
+    home = with({:linked, %{instance: name}} <- of, do: name, else: (_here -> nil))
+
+    Enum.find_value(rows, fn row ->
+      there = machine(row) || home
+
+      Enum.find_value([row | row[:versions] || []], fn one ->
+        named = for id <- [one.key, one[:part_ref]], is_binary(id), do: named(id, there)
+        if item in named, do: one.key
+      end)
+    end)
+  end
+
+  defp named(id, there),
+    do: if(there && !LinkedArtifacts.split(id), do: there <> "--" <> id, else: id)
+
   # The picked artifact was made again. A frame says first whether somebody typed in it
   # (`ArtifactComponents.preview/1`).
   defp renew(%{assigns: %{read: %{} = row, preview: preview, rows: %{result: rows}}} = socket) do
@@ -572,7 +630,8 @@ defmodule OnticWeb.ArtifactsDrawer do
      |> ask_there()
      |> drop_hidden_pick()
      |> renew()
-     |> start_async({:older, seq}, fn -> older_of(scope, rows) end)}
+     |> start_async({:older, seq}, fn -> older_of(scope, rows) end)
+     |> seek()}
   end
 
   def handle_async({:rows, seq}, {:exit, _reason}, %{assigns: %{load_seq: seq}} = socket),
@@ -587,12 +646,13 @@ defmodule OnticWeb.ArtifactsDrawer do
      socket
      |> assign(rows: AsyncResult.ok(sort(rows ++ older)), older?: false)
      |> drop_hidden_pick()
-     |> renew()}
+     |> renew()
+     |> seek()}
   end
 
   # What older sessions hold is extra: their rows are missing, not the list.
   def handle_async({:older, seq}, _result, %{assigns: %{load_seq: seq}} = socket) do
-    {:noreply, socket |> assign(older?: false) |> drop_hidden_pick()}
+    {:noreply, socket |> assign(older?: false) |> drop_hidden_pick() |> seek()}
   end
 
   def handle_async(
@@ -613,7 +673,8 @@ defmodule OnticWeb.ArtifactsDrawer do
      socket
      |> assign(rows: AsyncResult.ok(rows), there: Map.put(socket.assigns.there, name, why))
      |> drop_hidden_pick()
-     |> renew()}
+     |> renew()
+     |> seek()}
   end
 
   def handle_async({:thumbs, theme, _keys}, {:ok, read}, socket),
@@ -643,7 +704,7 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   defp rows_failed(socket, words) do
     rows = AsyncResult.failed(socket.assigns.rows || AsyncResult.loading(), words)
-    assign(socket, rows: rows, older?: false, cut?: false)
+    socket |> assign(rows: rows, older?: false, cut?: false) |> seek()
   end
 
   @impl Phoenix.LiveComponent
@@ -801,6 +862,7 @@ defmodule OnticWeb.ArtifactsDrawer do
       <header
         :if={@row}
         id="artifacts-item-head"
+        phx-mounted={height("large")}
         data-sheet-step
         class="flex min-h-(--o-hit) shrink-0 items-center gap-1 border-b border-line px-3 desk:min-h-(--o-sp-12) desk:pl-4"
       >
@@ -877,9 +939,7 @@ defmodule OnticWeb.ArtifactsDrawer do
   defp pane_tile(assigns) do
     {name, folder} = row_title(assigns.row.name)
 
-    show =
-      height("large") |> JS.push("pick", value: %{key: assigns.row.key}, target: assigns.myself)
-
+    show = JS.push("pick", value: %{key: assigns.row.key}, target: assigns.myself)
     assigns = assign(assigns, name: name, folder: folder, show: show)
 
     ~H"""

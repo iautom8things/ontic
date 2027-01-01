@@ -6090,6 +6090,18 @@ defmodule OnticWeb.ThreadLive do
     {:noreply, update(socket, :workbench, &Map.put(&1, :view, view))}
   end
 
+  # A link in a message names an artifact. Without the tab, the page of all artifacts has it.
+  def handle_event("open_artifact", %{"item" => item}, socket) when is_binary(item) do
+    case socket.assigns.thread do
+      %{agent: %{}} ->
+        OnticWeb.ArtifactsDrawer.open_item(item)
+        {:noreply, inspect_tab(socket, "artifacts")}
+
+      _none ->
+        {:noreply, push_navigate(socket, to: ~p"/artifacts?#{%{item: item}}")}
+    end
+  end
+
   def handle_event("one_card", _params, socket), do: {:noreply, clear_side(socket)}
 
   # Beside the text it stays.
@@ -8865,6 +8877,9 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_info({:stop_one, {act, machine, ref}}, socket),
     do: {:noreply, WorkerCards.operate(socket, machine, act, ref)}
+
+  def handle_info({:artifact_elsewhere, item}, socket),
+    do: {:noreply, push_navigate(socket, to: ~p"/artifacts?#{%{item: item}}")}
 
   def handle_info({:inspect_artifacts, open?}, socket),
     do: {:noreply, if(open?, do: inspect_tab(socket, "artifacts"), else: close_side(socket))}

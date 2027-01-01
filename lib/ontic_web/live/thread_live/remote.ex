@@ -2960,6 +2960,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     do:
       {:noreply, if(takes?(socket, "artifacts"), do: open_tab(socket, "artifacts"), else: socket)}
 
+  def handle_info({:artifact_elsewhere, item}, socket),
+    do: {:noreply, push_navigate(socket, to: ~p"/artifacts?#{%{item: item}}")}
+
   def handle_info({:inspect_artifacts, false}, socket),
     do: {:noreply, socket |> Panel.close_diff() |> put(tab: nil) |> close_sheet_whole()}
 
@@ -5787,6 +5790,15 @@ defmodule OnticWeb.ThreadLive.Remote do
 
     socket = put(socket, workbench: Map.put(socket.assigns.remote.workbench, :view, view))
     {:noreply, if(socket.assigns.both?, do: socket, else: leave_activity(socket, remote))}
+  end
+
+  def handle_event("open_artifact", %{"item" => item}, socket) when is_binary(item) do
+    if takes?(socket, "artifacts") do
+      ArtifactsDrawer.open_item(item)
+      {:noreply, open_tab(socket, "artifacts")}
+    else
+      {:noreply, push_navigate(socket, to: ~p"/artifacts?#{%{item: item}}")}
+    end
   end
 
   def handle_event("one_card", _params, %{assigns: %{remote: remote}} = socket),

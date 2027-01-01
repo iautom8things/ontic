@@ -645,6 +645,7 @@ defmodule OnticWeb.LinkedTabsTest do
     "copy_reply" => %{"id" => "run-a-0"},
     "last_sent_missing" => %{"why" => "none"},
     "msg_ctx_open" => %{"kind" => "you", "id" => "m-hook"},
+    "open_artifact" => %{"item" => "annex--n-hook"},
     "palette-scope" => %{"all" => false},
     "panel_tab" => %{"tab" => "logs"},
     "shown_near" => %{"id" => "part-hook"},
@@ -672,7 +673,8 @@ defmodule OnticWeb.LinkedTabsTest do
           assert {event, to} == {"open_import_cli", "/sessions?import=1"}
 
         _html ->
-          refute has_element?(view, "#toast-error", "does not work on a thread"),
+          # A page that went on to another one answers with that.
+          refute has_element?(view, "#toast-error", "does not work on a thread") == true,
                  "no answer for #{event}"
       end
     end

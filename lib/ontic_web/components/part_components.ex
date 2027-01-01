@@ -704,7 +704,8 @@ defmodule OnticWeb.PartComponents do
           window.dispatchEvent(new CustomEvent("ontic:snap", {detail: {widget}}))
         },
         // A row of the Artifacts tab, or a link in a message, that names what stands in this
-        // thread: a widget opens beside it, a chart comes into view, a picture opens.
+        // thread: a widget opens beside it, a chart comes into view, a picture opens. A link to
+        // another artifact opens it in the tab.
         link(e) {
           if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
           const from = e.target.closest?.("[data-side-for], a[data-entity=page]")
@@ -721,6 +722,13 @@ defmodule OnticWeb.PartComponents do
           const shown = ref && entries?.querySelector(`[data-part-ref="${CSS.escape(ref)}"]:not([hidden])`)
           const open = shown?.querySelector(":scope > [aria-controls=thread-workbench]") ||
             (picture && entries?.querySelector(`[data-picture="${CSS.escape(picture)}"]`))
+          // What does not stand in the thread opens in its tab Artifacts, where it has one.
+          const item = !shown && !open && !from.dataset.sideFor && ref && new URL(from.href).searchParams.get("item")
+          if (item && document.getElementById("workbench-panel-tabs-artifacts")) {
+            e.preventDefault()
+            e.stopImmediatePropagation()
+            return this.pushEvent("open_artifact", {item})
+          }
           if (!open && (!shown || from.dataset.sideFor)) return
           e.preventDefault()
           e.stopImmediatePropagation()

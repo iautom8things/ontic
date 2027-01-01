@@ -101,6 +101,28 @@ async (page, {act}) => {
         want(await el("#artifacts-list").evaluate(el => el.scrollTop) === top, "the way back loses the place in the list")
         await el("#artifacts-list").evaluate(el => el.scrollTo(0, 0))
 
+        // A link in a message opens it in the same place, and the page stays.
+        const key = await sheet.locator("[id^=artifact-pick-]", {hasText: "rounding-rule.md"}).getAttribute("id")
+        await el("#artifacts-close").click()
+        await el("#artifacts-sheet").waitFor({state: "detached"})
+        await tab.evaluate(item => {
+          window.stays = true
+          const a = Object.assign(document.createElement("a"), {id: "wave64-link", href: "/artifacts?item=" + item, textContent: "The rounding rule"})
+          a.dataset.entity = "page"
+          a.style.position = "fixed" // so the text stays where it is
+          document.getElementById("thread-col").prepend(a)
+          a.click() // at once, since a patch of the page takes it away
+        }, (where === "linked" ? "sparebox--" : "") + key.replace("artifact-pick-", ""))
+        await el("#artifact-name", {hasText: "rounding-rule.md"}).waitFor()
+        want(await tab.evaluate(() => window.stays === true && location.pathname !== "/artifacts"), "the link left the thread")
+        if (phone) {
+          await tab.waitForTimeout(500)
+          want((await el("#artifacts-sheet").boundingBox()).height > height * 0.88, "the artifact has " + (await el("#artifacts-sheet").boundingBox()).height + " px on the phone")
+        }
+        await el("#wave64-link").evaluateAll(all => all.forEach(a => a.remove()))
+        await el("#artifacts-back").click()
+        await el("#artifacts-item-head").waitFor({state: "detached"})
+
         await pick("invoice-totals.html")
         await el("#artifacts-preview iframe").waitFor()
         want((await el("#artifacts-place").innerText()).trim() === "1 / 17", "the place reads " + await el("#artifacts-place").innerText())
@@ -154,6 +176,9 @@ async (page, {act}) => {
         } else {
           await el("#artifacts-close").tap()
           await el("#artifacts-sheet").waitFor({state: "detached"})
+          // It gives its step of the browser's history back.
+          await tab.waitForFunction(() => !history.state?.onticSheet)
+          await tab.waitForTimeout(300)
         }
       }
     } catch (error) {
