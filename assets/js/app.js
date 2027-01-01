@@ -146,7 +146,7 @@ if (viewport) {
       restingHeight = innerHeight
     }
     const keyboard = Math.max(innerHeight - height, restingHeight - innerHeight)
-    const open = touch.matches && !!editing && scale <= 1.05 && keyboard > 120
+    const open = touch.matches && !!editing && scale <= 1.05 && keyboard > 120 && height >= 80
     root.toggleAttribute("data-composer-focus", open && active.id === "composer-input")
     if (open && (applied?.height !== height || applied.offsetTop !== offsetTop || applied.keyboard !== keyboard)) {
       applied = {height, offsetTop, keyboard}
@@ -154,11 +154,13 @@ if (viewport) {
       root.style.setProperty("--o-vv-top", offsetTop + "px")
       root.style.setProperty("--o-kb-h", keyboard + "px")
       root.toggleAttribute("data-keyboard-open", true)
+      window.dispatchEvent(new Event("ontic:viewport"))
     } else if (!open && applied) {
       applied = null
       root.removeAttribute("data-keyboard-open")
       for (const name of ["--o-vv-h", "--o-vv-top", "--o-kb-h"]) root.style.removeProperty(name)
       if (!root.style.length) root.removeAttribute("style")
+      window.dispatchEvent(new Event("ontic:viewport"))
     }
     debug?.(keyboard, open)
   }

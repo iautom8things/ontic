@@ -57,11 +57,11 @@ defmodule OnticWeb.LoginLive do
     ~H"""
     <main
       id="login"
-      class="flex min-h-dvh justify-center bg-canvas px-4 pt-14 pb-9 text-ink desk:px-5 desk:pt-24 desk:pb-12"
+      class="flex min-h-dvh justify-center bg-canvas px-4 pt-14 pb-9 text-ink in-data-keyboard-open:pt-3 in-data-keyboard-open:pb-24 desk:px-5 desk:pt-24 desk:pb-12"
     >
       <div class="w-full max-w-86">
-        <header class="mb-7 flex flex-col items-center gap-1 text-center">
-          <span class="mb-2"><.brand size="lg" /></span>
+        <header class="mb-7 flex flex-col items-center gap-1 text-center in-data-keyboard-open:mb-3">
+          <span class="mb-2 in-data-keyboard-open:mb-0"><.brand size="lg" /></span>
           <h1 class="text-title font-bold tracking-tight">Ontic</h1>
           <p id="login-instance" class="text-body-sm text-graphite">{@instance}</p>
         </header>
