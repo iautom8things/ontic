@@ -14,7 +14,7 @@ defmodule Ontic.Accounts do
 
   import Ecto.Query, warn: false
 
-  alias Ontic.Accounts.{SetupClaim, User, UserToken}
+  alias Ontic.Accounts.{Devices, SetupClaim, User, UserToken}
   alias Ontic.Repo
 
   @owner_lock "accounts:owner"
@@ -269,27 +269,27 @@ defmodule Ontic.Accounts do
 
   ## Session
 
-  @doc "Stores a new session token for `user` and returns the raw token."
-  @spec generate_user_session_token(User.t()) :: binary()
-  def generate_user_session_token(%User{} = user) do
-    {token, user_token} = UserToken.build_session_token(user)
+  @doc """
+  Stores a new session token for `user` and returns the raw token. A browser that swaps its token
+  names its device. A new one gets a device with its first page (`Ontic.Accounts.Devices.meet/2`).
+  """
+  @spec generate_user_session_token(User.t(), Ecto.UUID.t() | nil) :: binary()
+  def generate_user_session_token(%User{} = user, device_id \\ nil) do
+    {token, user_token} = UserToken.build_session_token(user, device_id)
     Repo.insert!(user_token)
     token
   end
 
   @doc """
-  `{user, token_inserted_at}` for a session token that still authenticates,
+  `{user, row}` for a session token that still authenticates,
   or nil for an unknown or expired one.
   """
-  @spec get_user_by_session_token(binary()) :: {User.t(), DateTime.t()} | nil
+  @spec get_user_by_session_token(binary()) :: {User.t(), UserToken.t()} | nil
   def get_user_by_session_token(token) when is_binary(token) do
     token |> UserToken.verify_session_token_query() |> Repo.one()
   end
 
-  @doc "Deletes a session token, so the cookies that carry it stop authenticating."
+  @doc "Ends a session token with its device, so the cookies that carry it stop authenticating."
   @spec delete_user_session_token(binary()) :: :ok
-  def delete_user_session_token(token) when is_binary(token) do
-    Repo.delete_all(UserToken.by_token_query(token))
-    :ok
-  end
+  def delete_user_session_token(token) when is_binary(token), do: Devices.sign_out(token)
 end

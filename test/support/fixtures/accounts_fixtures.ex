@@ -47,7 +47,7 @@ defmodule Ontic.AccountsFixtures do
     at = DateTime.add(DateTime.utc_now(), amount, unit)
 
     Ontic.Repo.update_all(
-      from(t in Accounts.UserToken, where: t.token == ^token),
+      from(t in Accounts.UserToken, where: t.token == ^Accounts.UserToken.hash(token)),
       set: [inserted_at: at]
     )
   end

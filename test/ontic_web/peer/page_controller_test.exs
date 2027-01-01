@@ -88,7 +88,10 @@ defmodule OnticWeb.Peer.PageControllerTest do
     html = ask() |> html_response(200) |> LazyHTML.from_document()
     links = html |> LazyHTML.query("#settings-list a") |> LazyHTML.attribute("href")
     tabs = for tab <- ~w(profiles mcp skills), do: "/instances?tab=" <> tab
-    assert links == ["/settings/services"] ++ tabs ++ ["/domains", "/instances", "/updates"]
+
+    assert links ==
+             ["/settings/devices", "/settings/services"] ++
+               tabs ++ ["/domains", "/instances", "/updates"]
 
     for {path, page} <- [{"/settings/services", "#services-page"}, {"/domains", "#domains-page"}] do
       {:ok, view, html} = live(ask(build_conn(), "/peer/v1/page" <> path))

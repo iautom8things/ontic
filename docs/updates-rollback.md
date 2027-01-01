@@ -90,6 +90,10 @@ Run `ontic stop`, `ontic rollback`, then `ontic start`. Rollback checks the
 previous release against the current schema and keeps the active database.
 If you need older data, restore a verified backup into a fresh home.
 
+Ontic keeps only a hash of each sign-in since it lists your devices in
+**Settings → Devices**. A release from before that cannot read the hashes, so after
+a step back to one each browser asks for your password once.
+
 ## Move from Postgres to SQLite
 
 New releases use SQLite. An older install keeps its Postgres database until it

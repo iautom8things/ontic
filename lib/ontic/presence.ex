@@ -33,22 +33,43 @@ defmodule Ontic.Presence do
   @spec connected?() :: boolean()
   def connected?, do: Registry.count(@registry) > 0
 
+  @doc "The devices that have a page connected now."
+  @spec devices() :: MapSet.t(Ecto.UUID.t())
+  def devices,
+    do:
+      for(
+        {_page, id} when id != nil <- Registry.lookup(@registry, :page),
+        into: MapSet.new(),
+        do: id
+      )
+
+  @doc """
+  Closes the connection of each page of the device `id`. The page connects again by itself, and
+  sign-in decides whether it goes on.
+  """
+  @spec close(Ecto.UUID.t()) :: :ok
+  def close(id) do
+    for {page, ^id} <- Registry.lookup(@registry, :page), do: drain(page)
+    :ok
+  end
+
   @doc """
   Closes the connection of each signed-in page as a restart does, so the page keeps what
   is typed in it and connects again by itself.
   """
   @spec drain() :: :ok
   def drain do
-    for {page, _} <- Registry.lookup(@registry, :page),
-        do: send(page, %Phoenix.Socket.Broadcast{event: "phx_drain"})
-
+    for {page, _} <- Registry.lookup(@registry, :page), do: drain(page)
     :ok
   end
+
+  defp drain(page), do: send(page, %Phoenix.Socket.Broadcast{event: "phx_drain"})
 
   @doc false
   def handle_event(_event, _measurements, %{socket: socket}, _config) do
     if Phoenix.LiveView.connected?(socket) and signed_in?(socket.assigns[:current_scope]) do
-      {:ok, _} = Registry.register(@registry, :page, nil)
+      device = Map.get(socket.assigns.current_scope, :device_id)
+      {:ok, _} = Registry.register(@registry, :page, device)
     end
 
     :ok

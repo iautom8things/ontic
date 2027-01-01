@@ -12,6 +12,7 @@ defmodule OnticWeb.PeerUi do
   import Plug.Conn
 
   alias Ontic.{Accounts, Fleet}
+  alias Ontic.Accounts.Devices
   alias OnticWeb.Plugs.ThemeCookie
   alias OnticWeb.{PageLinks, SetupPages}
 
@@ -28,7 +29,7 @@ defmodule OnticWeb.PeerUi do
     conn = read(conn, session)
 
     cond do
-      not signed_in?(conn) -> refuse(conn, 401, "Sign in first.")
+      sign_in(conn) == nil -> refuse(conn, 401, "Sign in first.")
       upgrade?(conn) and not own_origin?(conn) -> refuse(conn, 403, "Forbidden")
       upgrade?(conn) -> socket(conn, name, path)
       conn.method not in ~w(GET HEAD) -> refuse(conn, 405, "Not allowed")
@@ -53,9 +54,10 @@ defmodule OnticWeb.PeerUi do
     |> fetch_cookies()
   end
 
-  defp signed_in?(conn) do
-    token = get_session(conn, :user_token)
-    is_binary(token) and Accounts.get_user_by_session_token(token) != nil
+  defp sign_in(conn) do
+    with token when is_binary(token) <- get_session(conn, :user_token),
+         {_user, row} <- Accounts.get_user_by_session_token(token),
+         do: row
   end
 
   defp upgrade?(conn), do: get_req_header(conn, "upgrade") != []
@@ -110,7 +112,11 @@ defmodule OnticWeb.PeerUi do
     with {:ok, set} <- SetupPages.pass(name, cookies(conn)),
          headers = passed(conn, set) ++ SetupPages.serves(),
          {:ok, there} <- Fleet.Dial.open(name, there(conn, path), headers) do
-      state = Map.put(there, :signed_in, get_session(conn, "live_socket_id"))
+      # What says that this sign-in ended.
+      device =
+        with %{device_id: "" <> id} <- sign_in(conn), do: Devices.topic(id), else: (_ -> nil)
+
+      state = Map.put(there, :signed_in, [get_session(conn, "live_socket_id"), device])
 
       conn
       |> WebSockAdapter.upgrade(OnticWeb.PeerUi.Socket, state,

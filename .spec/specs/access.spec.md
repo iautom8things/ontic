@@ -53,6 +53,8 @@ surface:
   - lib/ontic/accounts/setup_claim.ex
   - lib/ontic/accounts/user.ex
   - lib/ontic/accounts/user_token.ex
+  - lib/ontic/accounts/device.ex
+  - lib/ontic/accounts/devices.ex
   - lib/ontic/accounts/scope.ex
   - config/runtime.exs
 decisions:
@@ -63,6 +65,7 @@ decisions:
   - ontic.decision.test_tiers
   - ontic.decision.one_shared_project
   - ontic.decision.peer_ui_embed
+  - ontic.decision.trusted_devices
 ```
 
 ```spec-requirements
@@ -137,7 +140,10 @@ decisions:
   statement: "The release reads its secret key base, the ops key and the ontic_app password from files in ~/.config/ontic/ (mode 600), and the tailnet login and URL from ~/.config/ontic/tailnet_login and ~/.config/ontic/tailnet_url. Booting runs no `op` command, so a reboot needs no Touch ID. A missing secret key base or ontic_app password file stops the boot with a message that names the file and holds no secret value."
 - id: ontic.access.req.sign_out
   priority: must
-  statement: "DELETE /logout deletes the session's token at any age, so the cookie it set no longer authenticates, and disconnects the session's open live pages. The next page request with that cookie redirects to /login."
+  statement: "DELETE /logout deletes the session's token at any age, so the cookie it set no longer authenticates, and disconnects the open live pages of its device (ontic.access.req.device_list). When the token cannot be deleted the request fails, so nobody believes they signed out. The next page request with that cookie redirects to /login."
+- id: ontic.access.req.device_list
+  priority: must
+  statement: "Each browser, phone and app that signs in is one device (Ontic.Accounts.Devices): the devices row its session token points to, with a name made from the user agent, such as 'Safari on iPhone' or 'Ontic app on Mac', or the owner's own. A fresh token of the same browser keeps its device. A sign-in from before the list gets its device with its next page, so an update signs nobody out. When a device was last seen is written at most once an hour. users_tokens holds only the SHA-256 of a token. The migration hashes the tokens that are there, and each start hashes those an older release wrote meanwhile. An older release knows no hashed token, so after a step back each browser signs in once with the password. Removing a device deletes its tokens, disconnects its open pages, also the frame of a linked machine, and touches no other device. The hashes of removed tokens stay for 60 days in removed-sign-ins.json (mode 600) in the state directory, and each start deletes those tokens before it serves a page, so a restored backup brings no removed device back. A restore into a new home has no such file, so there the devices removed after the backup are back until the owner removes them again. A device leaves with its last token, 60 days after that began. Nothing here stops a sign-in or a start: when the list or the file cannot be read or written, Ontic logs one line without the token and goes on. The token of a page capture is no device."
 - id: ontic.access.req.sign_in_states
   priority: should
   statement: "The sign-in page renders outside the shell, with the owner's email read only, one Sign in button and the line 'You stay signed in on this device for 60 days.' While posting, the button reads 'Signing in' and is disabled. An empty password shows 'Enter your password.' and attempts no sign-in. A wrong password shows provider-neutral recovery guidance ('Wrong password. Check your password manager or reset it from this machine.'). A signed-out deep link's stored target shows above the form as 'Sign in to open the link you followed: <path>', and sign-in lands on it. A signed-in owner who opens /login lands on /. Before the owner exists the page says so and shows no form. It directs the owner to run `ontic setup-code` for launcher installs, `mix ontic.dev.setup` in public development checkouts or `ontic-bootstrap` on other hosts and open the printed loopback address. Both steps happen on the computer running Ontic."
@@ -477,6 +483,7 @@ decisions:
     - ontic.access.req.db_setup_idempotent
     - ontic.access.req.secrets_at_rest
     - ontic.access.req.sign_out
+    - ontic.access.req.device_list
     - ontic.access.req.sign_in_states
     - ontic.access.req.peer_bearer
     - ontic.access.req.link_without_domain

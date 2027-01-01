@@ -105,6 +105,7 @@ defmodule OnticWeb.Router do
       live "/settings", SettingsLive, :index
       live "/settings/services", ServicesLive, :index
       live "/settings/shortcuts", ShortcutsLive, :index
+      live "/settings/devices", DevicesLive, :index
       live "/look", LookLive, :index
       live "/domains", DomainsLive, :index
       live "/projects", ProjectLive, :index

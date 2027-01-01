@@ -16,7 +16,7 @@ defmodule OnticWeb.PeerUi.Socket do
 
   @impl WebSock
   def init(state) do
-    if id = state.signed_in, do: OnticWeb.Endpoint.subscribe(id)
+    for id <- state.signed_in, id != nil, do: OnticWeb.Endpoint.subscribe(id)
     {:ok, state}
   end
 

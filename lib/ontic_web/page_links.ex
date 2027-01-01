@@ -27,6 +27,7 @@ defmodule OnticWeb.PageLinks do
     "/instances" => [],
     "/settings" => [],
     "/settings/services" => [],
+    "/settings/devices" => [],
     "/settings/shortcuts" => [],
     "/updates" => ["build"]
   }

@@ -221,6 +221,8 @@ defmodule Ontic.Application do
       ] ++
       if(background?, do: [Ontic.Fleet.ManagedLinks], else: []) ++
       [
+        # Before the first page is served, also of a restored database that starts quietly.
+        Ontic.Accounts.Devices,
         OnticWeb.Endpoint,
         %{
           id: OnticWeb.PageEndpoint,
