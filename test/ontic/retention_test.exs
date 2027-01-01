@@ -85,11 +85,14 @@ defmodule Ontic.RetentionTest do
     watch.("shop-2", "young", 50, 29, [])
     watch.("shop-2", "newest", 10, 5, [])
     watch.("shop-2", "elsewhere", 50, 40, peer: "attic")
+    # A later start that never ran there is no reason to forget the one that did.
+    watch.("shop-3", "ran", 50, 40, [])
+    watch.("shop-3", "lost", 45, 40, [])
 
     assert Retention.clean(@now) == :ok
 
     assert names(RemoteNotify, :last_state) ==
-             ["active", "elsewhere", "last", "newest", "stop waits", "unanswered", "young"]
+             ~w(active elsewhere last lost newest ran) ++ ["stop waits", "unanswered", "young"]
   end
 
   test "of the messages to other machines only Ontic's own wakes go" do
