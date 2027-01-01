@@ -14,6 +14,9 @@ defmodule Ontic.Terminals.Fence do
   @interpreters ~w(sh bash zsh fish python python3 perl ruby node)
   @most 8_000
 
+  @doc "Whom the Hub names for a command that comes from a message."
+  def from, do: "From the chat"
+
   @doc "Whether a fence in `lang` holds commands."
   @spec shell?(String.t()) :: boolean()
   def shell?(lang), do: lang in @shells

@@ -167,6 +167,7 @@ defmodule OnticWeb.AgentRouter do
     get "/operator/threads/:slug/preview", ThreadTabsController, :preview, log: false
     get "/operator/threads/:slug/terminals", TerminalsController, :index, log: false
     post "/operator/threads/:slug/terminals", TerminalsController, :create, log: false
+    post "/operator/threads/:slug/terminals/code", TerminalsController, :code, log: false
     get "/operator/threads/:slug/terminals/:id/ws", TerminalsController, :ws, log: false
     post "/operator/threads/:slug/terminals/:id/:act", TerminalsController, :act, log: false
     get "/operator/threads/:slug/councils/:id", ThreadTabsController, :council, log: false

@@ -65,7 +65,6 @@ defmodule OnticWeb.TerminalComponents do
     doc: "whether a program runs in the terminal that the code of a message would go to"
 
   attr :window, :boolean, default: false, doc: "whether this is the terminal's own window"
-  attr :linked, :boolean, default: false, doc: "whether a linked machine has them"
   attr :away, :boolean, default: false, doc: "whether the linked machine that has them is away"
   attr :target, :any, default: nil
 
@@ -82,7 +81,6 @@ defmodule OnticWeb.TerminalComponents do
       data-thread={@thread}
       data-place={@place}
       data-window={@window}
-      data-linked={@linked}
       data-away={@away}
       data-busy={@busy}
       data-script={OnticWeb.Endpoint.static_path("/assets/js/terminal.js")}
@@ -126,12 +124,9 @@ defmodule OnticWeb.TerminalComponents do
           if (this.el.dataset.window === undefined) this.codes()
           this.sync()
         },
-        // The messages offer a terminal for their code (app.css), but for one on a linked machine.
+        // The messages offer a terminal for their code (app.css).
         offer() {
-          if (!this.code) return
-          const {linked, busy} = this.el.dataset, root = document.documentElement.dataset
-          if (linked !== undefined) delete root.terminals
-          else root.terminals = busy === undefined ? "" : "busy"
+          if (this.code) document.documentElement.dataset.terminals = this.el.dataset.busy === undefined ? "" : "busy"
         },
         codes() {
           this.ran = new Map()
@@ -1322,7 +1317,6 @@ defmodule OnticWeb.TerminalComponents do
         listed={if @shut?, do: [], else: [@terminal.id]}
         place={@place}
         thread={@thread}
-        linked={@far != nil}
         away={@now.way == :offline}
         window
       />

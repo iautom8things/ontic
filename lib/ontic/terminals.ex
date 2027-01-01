@@ -68,6 +68,16 @@ defmodule Ontic.Terminals do
         order_by: [asc: t.inserted_at]
       )
 
+  @doc """
+  Which of `terminals` gets the code of a message: the one the owner is `at`, else the last that is
+  theirs, and never one that an agent opened.
+  """
+  @spec theirs([Terminal.t()], Ecto.UUID.t() | nil) :: Terminal.t() | nil
+  def theirs(terminals, at) do
+    theirs = Enum.filter(terminals, &(&1.closed_at == nil and &1.origin != :agent))
+    Enum.find(theirs, &(&1.id == at)) || List.last(theirs)
+  end
+
   @doc "The title of the next terminal the owner opens: shell, then shell 2."
   @spec next_title([Terminal.t()]) :: String.t()
   def next_title(terminals) do

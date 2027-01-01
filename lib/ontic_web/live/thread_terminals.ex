@@ -20,9 +20,6 @@ defmodule OnticWeb.ThreadTerminals do
   alias OnticWeb.{LinkedTerminals, TerminalComponents, TerminalSocket, ThreadPanel}
   alias OnticWeb.ThreadLive.Thread
 
-  # Whom the Hub names for a command that comes from a message.
-  @from_chat "From the chat"
-
   # What has to ask the machine of the thread.
   @asks ~w(terminal terminal_new terminal_code terminal_again terminal_end terminal_share terminal_native
            terminal_token terminal_now terminal_try)
@@ -310,7 +307,7 @@ defmodule OnticWeb.ThreadTerminals do
   defp staged?(_other), do: false
 
   defp staged(%{"id" => id, "command" => command, "by" => by} = staged),
-    do: %{id: id, command: command, by: by, why: staged["why"], own?: by == @from_chat}
+    do: %{id: id, command: command, by: by, why: staged["why"], own?: by == Fence.from()}
 
   @doc "Keeps what the page learned of a terminal."
   def say(socket, id, more) do
@@ -319,10 +316,7 @@ defmodule OnticWeb.ThreadTerminals do
     end)
   end
 
-  defp theirs(%{terminals: terminals, term: at}) do
-    theirs = Enum.filter(terminals, &(&1.closed_at == nil and &1.origin != :agent))
-    Enum.find(theirs, &(&1.id == at)) || List.last(theirs)
-  end
+  defp theirs(%{terminals: terminals, term: at}), do: Terminals.theirs(terminals, at)
 
   # The reason that none opened stands in the list already.
   defp send_code(socket, nil, _command, _key, _now?), do: socket
@@ -332,8 +326,11 @@ defmodule OnticWeb.ThreadTerminals do
       ran = if now? and Fence.safe?(command, cwd(terminal)), do: Hub.run(terminal.id, command)
 
       case ran do
-        {:ok, run} -> {:ran, run, key, terminal.id}
-        _it_waits -> {:waits, Hub.stage(terminal.id, command, @from_chat), key, terminal.id, now?}
+        {:ok, run} ->
+          {:ran, run, key, terminal.id}
+
+        _it_waits ->
+          {:waits, Hub.stage(terminal.id, command, Fence.from()), key, terminal.id, now?}
       end
     end)
   end
