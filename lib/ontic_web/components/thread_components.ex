@@ -7037,7 +7037,19 @@ defmodule OnticWeb.ThreadComponents do
     end
   end
 
-  defp turn_words(_run, calls), do: Activity.run_text(calls)
+  # The step that failed, else the first that is not routine, in the words of its own line.
+  defp turn_words(_run, calls) do
+    ran = calls |> Activity.named() |> Enum.filter(&Activity.ran?/1)
+
+    case Enum.find(ran, &(&1.status == :failed)) || Enum.find(ran, &(not routine?(&1))) do
+      nil -> Activity.run_text(calls)
+      call -> step_words(call)
+    end
+  end
+
+  # A described command reads as its description, and its line adds the command itself.
+  defp step_words(%{shell?: true, said: "" <> _} = call), do: Activity.verb(call)
+  defp step_words(call), do: Activity.words(call)
 
   @doc """
   Leaves Logs for the address `to`, on which no turn is open. The diff can wait under the turn,

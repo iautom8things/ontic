@@ -3236,11 +3236,26 @@ defmodule OnticWeb.ThreadLiveTest do
       %{message_id: id, role: role, text: text, tools: tools, at: DateTime.to_iso8601(at)}
     end
 
-    ran = %{call_id: "c-old", name: "Bash", input: %{"command" => "mix test"}, output: "ok"}
+    ran = fn id, name, input ->
+      %{call_id: id, name: name, input: input, output: "ok"}
+    end
+
+    read = ran.("c-read", "Read", %{"file_path" => "tides.csv"})
+    list = ran.("c-list", "Bash", %{"command" => "ls", "description" => "List the tables"})
+    test = ran.("c-test", "Bash", %{"command" => "mix test", "description" => "Run the tests"})
+    look = ran.("c-look", "Read", %{"file_path" => "rota.csv"})
 
     before = [
+      said.("u-look", :user, "Read the rota", []),
+      said.("a-look", :assistant, "Read.", [look]),
+      said.("u-list", :user, "List them", []),
+      said.("a-list", :assistant, "Two tables.", [%{read | call_id: "c-first"}, list]),
       said.("u-old", :user, "Run the tests", []),
-      said.("a-old", :assistant, "They pass.", [ran]),
+      said.("a-old", :assistant, "One fails.", [
+        read,
+        %{list | call_id: "c-again"},
+        Map.put(test, :error, true)
+      ]),
       said.("u-talk", :user, "Thanks", []),
       said.("a-talk", :assistant, "You are welcome.", [])
     ]
@@ -3254,12 +3269,17 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#activity-turns-title", "Latest turn")
     assert has_element?(view, "#activity-turns #call-toolu_01UXQ01", "REM-4127")
     # A turn that only talked has no line.
-    assert view |> doc() |> LazyHTML.query("#activity-older > li") |> Enum.count() == 1
-    assert has_element?(view, "#activity-older #activity-turn-run-c-old", "Ran a command")
+    assert view |> doc() |> LazyHTML.query("#activity-older > li") |> Enum.count() == 3
+    # Each line names the step that failed, else the first that is not routine.
+    assert has_element?(view, "#activity-turn-run-c-read", "Ran the tests")
+    assert has_element?(view, "#activity-turn-run-c-read", "1 failed")
+    refute has_element?(view, "#activity-turn-run-c-read", "tables")
+    assert has_element?(view, "#activity-turn-run-c-first", "Listed the tables")
+    assert has_element?(view, "#activity-turn-run-c-look", "Read rota.csv")
 
-    view |> element("#activity-turn-run-c-old") |> render_click()
-    assert_patch(view, "/chat/triage-pm?evidence=run-c-old")
-    assert has_element?(view, "#evidence-work #call-c-old")
+    view |> element("#activity-turn-run-c-read") |> render_click()
+    assert_patch(view, "/chat/triage-pm?evidence=run-c-read")
+    assert has_element?(view, "#evidence-work #call-c-test")
     view |> element("#evidence-all") |> render_click()
     assert has_element?(view, "#activity-turns #call-toolu_01UXQ01")
     refute has_element?(view, "#evidence-drawer-title")

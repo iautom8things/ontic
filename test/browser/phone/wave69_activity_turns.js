@@ -36,6 +36,7 @@ async (page, {act}) => {
           const lines = el("#activity-older > li > a")
           want(await lines.count() > 0, "there are no older turns")
           want(await lines.count() === (work ? 3 : 2), "there are " + await lines.count() + " older turns")
+          if (where === "here") want((await el("#activity-older").innerText()).includes("Ran the table tests"), "no line names the tests that failed")
           if (phone) for (const h of await lines.evaluateAll(all => all.map(el => el.getBoundingClientRect().height))) want(h >= 44, "a line is " + h + " px high")
           if (work) {
             const row = await el("[id^=insp-helper-]").first().innerText()
