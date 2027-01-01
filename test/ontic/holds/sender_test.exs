@@ -10,6 +10,7 @@ defmodule Ontic.Holds.SenderTest do
   @moduletag :holds
 
   import ExUnit.CaptureLog
+  import Ontic.RuntimeCase, only: [eventually: 1]
   import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2, ctx: 1, use_secrets: 1]
 
   alias Ontic.{Ledger, Pending, Projects, Repo, Tools}
@@ -93,6 +94,14 @@ defmodule Ontic.Holds.SenderTest do
       assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
     end
 
+    forgotten()
+  end
+
+  # The registry of calls hears by itself that one ended, maybe after this test does. Until then
+  # `Sender.reconcile/1` takes the call as running and leaves its hold alone.
+  defp forgotten do
+    calls = fn -> Registry.select(Sender.Calls, [{{:_, :"$1", :_}, [], [:"$1"]}]) end
+    assert eventually(fn -> Enum.all?(calls.(), &Process.alive?/1) end)
     :ok
   end
 
@@ -105,6 +114,7 @@ defmodule Ontic.Holds.SenderTest do
     ref = Process.monitor(pid)
     send(pid, {:release, result})
     assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
+    forgotten()
   end
 
   defp outcome(ref, via, modified \\ false) do
