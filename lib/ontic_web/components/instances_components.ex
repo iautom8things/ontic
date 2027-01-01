@@ -1116,7 +1116,9 @@ defmodule OnticWeb.InstancesComponents do
           >
             Build <span class="font-mono text-ink-2">{@peer_build.sha}</span>
           </span>
-          <span id="peer-sheet-state" class="text-body-sm text-ink-2">{state_line(@peer)}</span>
+          <span :if={line = state_line(@peer)} id="peer-sheet-state" class="text-body-sm text-ink-2">
+            {line}
+          </span>
         </div>
         <.follower_lamp peer={@peer} id="peer-sheet-follower" />
         <.live_component
@@ -1387,6 +1389,8 @@ defmodule OnticWeb.InstancesComponents do
       Restarting.now?(peer) -> "It should be back shortly, by itself."
       peer.status in [:auth_error, :degraded] -> problem_line(peer)
       why = Reach.why(peer) -> "#{seen_line(peer)}. #{why}"
+      # Online says it. When it was last written down is older, and reads as if it were away.
+      peer.status == :online -> nil
       true -> seen_line(peer)
     end
   end

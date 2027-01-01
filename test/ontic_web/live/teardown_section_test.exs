@@ -88,6 +88,9 @@ defmodule OnticWeb.TeardownSectionTest do
     told = linked!(@off)
     view = open!(conn)
     assert words(view, "#teardown-summary") =~ "copies to studio"
+    # Online is enough, and when it was last seen stands there once it is away.
+    assert has_element?(view, "#peer-sheet-lamp", "Online")
+    refute has_element?(view, "#peer-sheet-state")
     assert has_element?(view, "#peer-instance-buildbox-temporary", "Temporary")
     assert has_element?(view, "#instance-copies", "0 MB from temporary machines")
 
