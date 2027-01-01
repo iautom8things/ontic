@@ -1,6 +1,7 @@
 defmodule OnticWeb.ThreadTerminalsTest do
   use OnticWeb.ConnCase, async: true
 
+  import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
   alias Ontic.FakeTerminals, as: Fake
@@ -133,8 +134,9 @@ defmodule OnticWeb.ThreadTerminalsTest do
     view = page!(c)
     Terminals.closed(bad.id, 2)
     Terminals.closed(good.id, 0)
-    assert has_element?(view, "#terminal-row-#{bad.id}", "Exit 2")
-    assert has_element?(view, "#terminal-row-#{good.id}", "Exit 0")
+    # The page hands the change on to its panel, so it is there a moment later.
+    assert eventually(fn -> has_element?(view, "#terminal-row-#{bad.id}", "Exit 2") end)
+    assert eventually(fn -> has_element?(view, "#terminal-row-#{good.id}", "Exit 0") end)
 
     again = page!(c)
     refute has_element?(again, "#terminal-row-#{good.id}")
