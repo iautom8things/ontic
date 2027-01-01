@@ -370,6 +370,7 @@ defmodule OnticWeb.AgentRouter do
     pipe_through :peer_operator
 
     get "/", UsageController, :index, log: false
+    get "/entries", UsageController, :entries, log: false
     post "/measure", UsageController, :measure, log: false
   end
 

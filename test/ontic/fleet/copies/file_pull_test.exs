@@ -83,13 +83,18 @@ defmodule Ontic.Fleet.Copies.FilePullTest do
   defp online!(change \\ fn _act, _asked, answer -> answer end) do
     test = self()
 
-    FleetStub.online!("annex", %{"protocol_version" => Protocol.version()}, fn conn ->
-      "/peer/v1/operator/copies/" <> act = conn.request_path
-      act = Path.basename(act)
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      asked = Jason.decode!(body)
-      send(test, {:asked, act, asked["n"]})
-      change.(act, asked, as_temporary(conn, body))
+    FleetStub.online!("annex", %{"protocol_version" => Protocol.version()}, fn
+      # What was used is no part of these tests: both ends are one install here.
+      %{request_path: "/peer/v1/operator/usage/entries"} = conn ->
+        who = %{machine: Instances.local!().id, domains: @both}
+        Plug.Conn.send_resp(conn, 200, Jason.encode!(who))
+
+      %{request_path: "/peer/v1/operator/copies/" <> act} = conn ->
+        act = Path.basename(act)
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        asked = Jason.decode!(body)
+        send(test, {:asked, act, asked["n"]})
+        change.(act, asked, as_temporary(conn, body))
     end)
   end
 

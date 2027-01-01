@@ -876,7 +876,8 @@ decisions:
     its event stream that it has something new, and once an hour. One run goes
     at a time. One that fails is a line in the log and starts again after a
     minute, then after twice as long each time up to an hour. A run with a
-    machine whose copies are not kept here asks nothing. A temporary machine
+    machine whose copies are not kept here takes only what was used there
+    (ontic.usage.linked). A temporary machine
     sends the event copies about 10 seconds after the first of a burst of
     changes, and any other machine sends none. The one kind is turn_use
     (Ontic.Fleet.Copies.TurnUse), a record for each finished turn: its session,

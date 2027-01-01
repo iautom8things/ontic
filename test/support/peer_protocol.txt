@@ -258,3 +258,4 @@
 15 POST /peer/v1/operator/copies/transcripts/next
 16 GET /peer/v1/operator/threads/:slug/usage
 16 GET /peer/v1/operator/thread_usage
+17 GET /peer/v1/operator/usage/entries

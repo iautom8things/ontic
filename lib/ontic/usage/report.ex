@@ -122,7 +122,7 @@ defmodule Ontic.Usage.Report do
   defp exact_from do
     Repo.one(
       from e in Entry,
-        where: not e.filled,
+        where: not e.filled and is_nil(e.machine),
         order_by: e.bucket_at,
         limit: 1,
         select: e.bucket_at

@@ -6,7 +6,8 @@ defmodule Ontic.Usage.Entry do
   change the price, and are nil where nobody said. `assumed` is true when the program did
   not name the model itself. `reported_usd` is what the program said the tokens cost, and
   nil when it said nothing. `filled` marks a row made from turns that ended before Ontic
-  kept this table: those keep the faults their turns were counted with.
+  kept this table: those keep the faults their turns were counted with. `machine` is the id of the
+  linked install that counted it, whose session is then in `linked_session_id`, and nil on an own row.
   """
   use Ecto.Schema
 
@@ -19,6 +20,8 @@ defmodule Ontic.Usage.Entry do
   schema "usage_entries" do
     field :bucket_at, :utc_datetime_usec
     field :session_id, Ecto.UUID
+    field :machine, Ecto.UUID
+    field :linked_session_id, Ecto.UUID
     field :harness, :string
     field :source_session_id, :string
     field :profile, :string

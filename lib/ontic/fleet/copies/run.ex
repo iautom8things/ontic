@@ -1,6 +1,7 @@
 defmodule Ontic.Fleet.Copies.Run do
   @moduledoc """
-  One run with a temporary machine, for `Ontic.Fleet.Copies.Runner`. First all records that
+  One run with a linked machine, for `Ontic.Fleet.Copies.Runner`. With every one it first takes
+  what was used there (`Ontic.Usage.Linked`). The rest is for a temporary one: all records that
   wait (`Ontic.Fleet.Copies.Pull`), then its files one at a time: the
   transcripts, the one used last first, then artifacts and attachments
   (ontic.platform.copy_files_run).
@@ -11,6 +12,7 @@ defmodule Ontic.Fleet.Copies.Run do
   """
   alias Ontic.Fleet.{Protocol, Store}
   alias Ontic.Fleet.Copies.{FilePull, Pull, Room}
+  alias Ontic.Usage.Linked
 
   @long_ms to_timeout(second: 10)
 
@@ -20,6 +22,24 @@ defmodule Ontic.Fleet.Copies.Run do
   @doc "One run with `machine`, without the files in `held`."
   @spec run(String.t(), [String.t()]) :: result()
   def run(machine, held) do
+    used = used(machine)
+
+    case copies(machine, held) do
+      done when done in [{:ok, :done}, {:error, :skipped}] ->
+        if match?({:error, "" <> _}, used), do: used, else: done
+
+      more_or_failed ->
+        more_or_failed
+    end
+  end
+
+  defp used(machine) do
+    Linked.run(machine)
+  rescue
+    error -> {:error, Exception.message(error)}
+  end
+
+  defp copies(machine, held) do
     with {:ok, _count} <- Pull.run(machine) do
       if Protocol.knows?(Store.get(machine), :copy_next),
         do: files(machine, held, now() + @long_ms),
