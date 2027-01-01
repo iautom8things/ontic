@@ -101,6 +101,38 @@ async page => {
         }
       }, {values: {height, offsetTop, scale}, strips})
 
+      // The page gets lower and as tall as before again, before the browser tells of the scroll in
+      // between. That is no scroll of theirs, so the thread stays at its end.
+      const left = await tab.evaluate(async () => {
+        const main = document.getElementById("main"), frame = () => new Promise(requestAnimationFrame)
+        // After the callbacks of a frame, and before the scroll event that the next one brings.
+        const after = () => new Promise(resolve => {
+          const {port1, port2} = new MessageChannel()
+          port1.onmessage = resolve
+          requestAnimationFrame(() => port2.postMessage(0))
+        })
+        const gap = () => main.scrollHeight - main.clientHeight - main.scrollTop
+        const filler = document.createElement("div")
+        filler.style.height = "90px"
+        document.getElementById("thread-col").append(filler)
+        for (let n = 0; n < 60 && gap() > 1; n++) await frame()
+        await new Promise(resolve => setTimeout(resolve, 300))
+        const from = main.scrollTop
+        main.style.maxHeight = main.clientHeight - 300 + "px"
+        filler.style.display = "none"
+        for (let n = 0; n < 60 && main.scrollTop <= from; n++) await after()
+        const low = main.scrollTop
+        main.style.maxHeight = ""
+        const pulled = main.scrollTop
+        filler.style.display = ""
+        for (let n = 0; n < 60 && gap() > 1; n++) await frame()
+        const end = Math.round(gap())
+        filler.remove()
+        for (let n = 0; n < 60 && gap() > 1; n++) await frame()
+        return {from, low, pulled, end}
+      })
+      check(left.low > left.from && left.pulled < left.low, "The page did not get lower", left)
+      check(left.end <= 1, "The thread left its end with the page's height", left)
       const before = await measure(844)
       const unchanged = state => check(!state.open && !state.writing && state.vars.every(v => !v) &&
         state.style === before.style && JSON.stringify(state.shell) === JSON.stringify(before.shell) &&
