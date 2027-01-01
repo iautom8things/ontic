@@ -33,6 +33,19 @@ defmodule Ontic.Terminals.TerminalTest do
     end
   end
 
+  @tag spec: "ontic.terminals.native_app"
+  test "only a backend with an app of its own shows a terminal there", %{thread: thread} do
+    backends = [{"fake", Ontic.FakeTerminals}, {"tmux", Ontic.Terminals.Backend.Tmux}]
+    Ontic.TestEnv.put(Ontic.Terminals, backends: backends)
+    attrs = %{origin: :human, cwd: "/work/app"}
+    {:ok, terminal} = Ontic.Terminals.create(thread, :work, attrs)
+
+    assert Ontic.Terminals.native?(terminal)
+    assert :ok = Ontic.Terminals.open_native(terminal)
+    refute Ontic.Terminals.native?(%{terminal | backend: "tmux"})
+    refute Ontic.Terminals.native?(%{terminal | backend: "unknown"})
+  end
+
   @tag spec: "ontic.terminals.rows"
   test "a terminal keeps the id its backend got as a key, and leaves with its thread", %{
     thread: thread

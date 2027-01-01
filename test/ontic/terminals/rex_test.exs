@@ -162,6 +162,63 @@ defmodule Ontic.Terminals.RexTest do
     assert :ok = Rex.close(ref)
   end
 
+  describe "Rex's own app" do
+    defp native!(clients, perform \\ %{}) do
+      block = RexReplay.recorded()["replies"]["session.new_window"]["block_ids"] |> hd()
+      placed = %{"block_id" => block, "placement" => "placed", "window_id" => "window:1"}
+
+      RexReplay.start!(
+        replies: %{
+          "session.list_blocks" => %{"blocks" => [%{"block_id" => "block:0"}, placed]},
+          "client.list" => %{"clients" => clients},
+          "client.perform" => perform
+        }
+      )
+
+      {:ok, ref} = Rex.create(@spec_)
+      ref
+    end
+
+    defp app(id, platform, more \\ %{}),
+      do:
+        Map.merge(
+          %{"client_id" => id, "info" => %{"name" => "Rex.app", "platform" => platform}},
+          more
+        )
+
+    test "goes to the terminal's window, on a desktop before a phone and the newest first" do
+      ontic = %{"client_id" => "me", "info" => %{"name" => "ontic", "platform" => "linux"}}
+      lost = app("lost", "macos", %{"connection_state" => "lost"})
+      apps = [app("old", "macos"), app("new", "macos"), app("phone", "ios"), lost, ontic]
+      ref = native!(apps)
+      assert :ok = Rex.open_native(ref)
+
+      assert_received {:rex, :asked, "client.list", %{"kinds" => ["app"]}}
+      assert_received {:rex, :asked, "session.focus_block", focus}
+      assert focus == %{"session_id" => ref["session"], "block_id" => ref["block"]}
+      assert_received {:rex, :asked, "client.perform", ask}
+      assert %{"client_id" => "new", "action" => "session.select", "args" => place} = ask
+      assert place == %{"session_id" => ref["session"], "window_id" => "window:1"}
+      refute_received {:rex, :asked, "client.perform", _}
+    end
+
+    test "asks the next one when an app does not do it, and an app that left is no end" do
+      gone = %{"error" => %{"code" => "not_found", "message" => "no such client"}}
+      answer = fn %{"client_id" => id} -> if id == "here", do: %{}, else: gone end
+      assert :ok = Rex.open_native(native!([app("here", "ios"), app("left", "macos")], answer))
+    end
+
+    test "without one it says so, and moves no focus" do
+      assert {:error, :no_app} = Rex.open_native(native!([]))
+      refute_received {:rex, :asked, "session.focus_block", _}
+    end
+
+    test "an app that left before it was asked counts as none" do
+      gone = %{"error" => %{"code" => "not_found", "message" => "no such client"}}
+      assert {:error, :no_app} = Rex.open_native(native!([app("left", "macos")], gone))
+    end
+  end
+
   test "where a message ends makes no difference, and a program cannot speak for Rex" do
     recorded = RexReplay.recorded()["stream"]
     part = &for(%{"op" => "binary", "data" => data} <- recorded[&1], do: Base.decode64!(data))

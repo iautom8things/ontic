@@ -17,6 +17,7 @@ defmodule Ontic.Terminals.Backend.Rex do
   # The most Rex answers at once.
   @most 983_040
   @text_bytes 256 * 1024
+  @app_ms 5_000
   @shells ~w(sh bash zsh fish dash ksh tcsh csh nu elvish xonsh pwsh)
 
   @doc "The socket of this machine's Rex, when there is one."
@@ -196,6 +197,49 @@ defmodule Ontic.Terminals.Backend.Rex do
     case Link.request("block.close", block(ref)) do
       {:error, :gone} -> :ok
       {:ok, _} -> :ok
+      error -> error
+    end
+  end
+
+  # Rex starts no app. It asks one that is connected to this server, here or on another machine.
+  @impl true
+  def open_native(%{"session" => session, "block" => block} = ref) do
+    with {:ok, %{"blocks" => blocks}} <-
+           Link.request("session.list_blocks", %{session_id: session}),
+         %{"window_id" => window} when window != nil <-
+           Enum.find(blocks || [], {:error, :gone}, &(&1["block_id"] == block)),
+         {:ok, %{"clients" => clients}} <- Link.request("client.list", %{kinds: ["app"]}),
+         [_ | _] = apps <- apps(clients || []),
+         # The window can hold more than this terminal, and the app goes to the window.
+         {:ok, _} <- Link.request("session.focus_block", block(ref)) do
+      go(apps, %{session_id: session, window_id: window})
+    else
+      [] -> {:error, :no_app}
+      %{} -> {:error, "This terminal stands in no window of Rex."}
+      error -> error
+    end
+  end
+
+  # Ontic calls itself an app too. A desktop comes before a phone, and the newest first.
+  defp apps(clients) do
+    for(
+      %{"client_id" => id, "info" => %{"name" => name} = info} = client <- Enum.reverse(clients),
+      name != "ontic" and client["connection_state"] != "lost",
+      do: {info["platform"] == "ios", id}
+    )
+    |> Enum.sort_by(fn {phone?, _id} -> phone? end)
+    |> Enum.map(fn {_phone?, id} -> id end)
+  end
+
+  # The first app that does it counts.
+  defp go([app | others], place) do
+    ask = %{client_id: app, action: "session.select", args: place, timeout_ms: @app_ms}
+
+    case Link.request("client.perform", ask) do
+      {:ok, _} -> :ok
+      {:error, _why} when others != [] -> go(others, place)
+      # The app left, and not the terminal.
+      {:error, :gone} -> {:error, :no_app}
       error -> error
     end
   end
