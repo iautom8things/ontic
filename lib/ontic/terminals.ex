@@ -33,6 +33,10 @@ defmodule Ontic.Terminals do
   @spec on?() :: boolean()
   def on?, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :on?, false)
 
+  @doc "Whether the owner on the linked machine `name` may reach the terminals here."
+  @spec for_link?(String.t()) :: boolean()
+  def for_link?(name), do: on?() and Ontic.Instances.may_terminal_here?(name)
+
   @doc "The name of the app in which a backend's terminals can be open too, or nil."
   @spec app(Terminal.t()) :: String.t() | nil
   def app(%Terminal{backend: "rex"}), do: "Rex"

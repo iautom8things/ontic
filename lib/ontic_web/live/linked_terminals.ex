@@ -8,7 +8,9 @@ defmodule OnticWeb.LinkedTerminals do
   that: a socket that closes only makes the page ask again.
   """
   import Phoenix.Component, only: [assign: 2, update: 3]
-  import Phoenix.LiveView, only: [connected?: 1, send_update_after: 3, start_async: 3]
+
+  import Phoenix.LiveView,
+    only: [push_event: 3, connected?: 1, send_update_after: 3, start_async: 3]
 
   alias Ontic.{Fleet, Terminals}
   alias Ontic.Terminals.Linked
@@ -26,7 +28,14 @@ defmodule OnticWeb.LinkedTerminals do
   @look_again_ms 3_000
 
   @doc "What a panel starts with, beside `ThreadTerminals.none/0`."
-  def none, do: [term_way: nil, term_asked?: false, term_busy?: false, term_tried?: false]
+  def none,
+    do: [
+      term_way: nil,
+      term_asked?: false,
+      term_busy?: false,
+      term_tried?: false,
+      term_running: []
+    ]
 
   @doc "Whether the list may have changed there, or the way to it: nobody tells this machine."
   def again?(%{assigns: %{thread: nil, terminals: [_ | _]} = now}, before, anew?),
@@ -109,9 +118,39 @@ defmodule OnticWeb.LinkedTerminals do
   defp look_again_later(%{id: id}),
     do: send_update_after(ThreadPanel, [id: id, terminals_changed: true], @look_again_ms)
 
-  defp did(act, like, {:ok, %{id: id} = terminal}, socket) when act in [:new, :code] do
-    socket = if like, do: ThreadTerminals.leave(socket, like), else: socket
+  defp did(:new, like, {:ok, terminal}, socket),
+    do: shown(if(like, do: ThreadTerminals.leave(socket, like), else: socket), terminal)
 
+  defp did(:code, {key, now?}, {:ok, %{terminal: %{id: id} = terminal} = sent}, socket) do
+    socket = shown(socket, terminal)
+
+    case sent do
+      # An older Ontic does not say which run it is, so nobody hears of its end.
+      %{run: nil} ->
+        socket
+
+      %{ran?: true, run: run} ->
+        socket = update(socket, :term_running, &[run | &1])
+        ThreadTerminals.code({:ok, {:ran, run, key, id}}, socket)
+
+      %{run: run} ->
+        ThreadTerminals.code({:ok, {:waits, {:ok, run}, key, id, now?}}, socket)
+    end
+  end
+
+  # The words stand in the workbench, which a click on Run did not open.
+  defp did(:code, {_key, now?}, {:error, _why} = no, socket) do
+    socket = failed(:code, no, socket)
+    if now?, do: push_event(socket, "terminal_waits", %{}), else: socket
+  end
+
+  defp did(:close, id, answer, socket) when answer in [:ok, {:error, :no_such_terminal}],
+    do: ThreadTerminals.leave(socket, id)
+
+  defp did(:share, _id, :ok, socket), do: read(socket)
+  defp did(act, _id, {:error, _why} = no, socket), do: failed(act, no, socket)
+
+  defp shown(socket, %{id: id} = terminal) do
     socket
     |> assign(term_busy?: false, term_way: nil)
     |> update(:terminals, &(Enum.reject(&1 || [], fn one -> one.id == id end) ++ [terminal]))
@@ -119,12 +158,7 @@ defmodule OnticWeb.LinkedTerminals do
     |> read()
   end
 
-  defp did(:close, id, answer, socket) when answer in [:ok, {:error, :no_such_terminal}],
-    do: ThreadTerminals.leave(socket, id)
-
-  defp did(:share, _id, :ok, socket), do: read(socket)
-
-  defp did(act, _id, {:error, why}, socket) do
+  defp failed(act, {:error, why}, socket) do
     socket =
       socket
       |> assign(term_busy?: false, term_failed: refusal(act, why, socket))
@@ -162,9 +196,11 @@ defmodule OnticWeb.LinkedTerminals do
   def event("terminal_new", _params, socket), do: {:noreply, create(socket, nil)}
 
   # That machine picks the terminal, so the code goes to none here, and the list need not be read.
-  def event("terminal_code", %{"text" => text, "lang" => lang}, socket)
+  def event("terminal_code", %{"text" => text, "lang" => lang} = params, socket)
       when is_binary(text) and is_binary(lang) do
-    code = %{text: text, lang: lang, at: socket.assigns.term}
+    now? = params["now"] == true
+    key = if is_binary(params["key"]), do: params["key"]
+    code = %{text: text, lang: lang, at: socket.assigns.term, now: now?}
 
     if socket.assigns.term_busy?,
       do: {:noreply, socket},
@@ -172,7 +208,7 @@ defmodule OnticWeb.LinkedTerminals do
         {:noreply,
          socket
          |> assign(term_busy?: true, term_failed: nil)
-         |> send_off(:code, nil, &Linked.code(&1, &2, code))}
+         |> send_off(:code, {key, now?}, &Linked.code(&1, &2, code))}
   end
 
   def event("terminal_again", %{"id" => id}, socket) do
@@ -261,6 +297,15 @@ defmodule OnticWeb.LinkedTerminals do
         {place, act, id, ask.(instance, slug)}
       end)
 
+  @doc "The stream that tells of the end of a command had a gap, so nobody knows of those that ran."
+  def gap(%{assigns: %{term_runs: runs, term_running: running}} = socket) do
+    socket = assign(socket, term_running: [])
+
+    for run <- running, {key, id} <- [runs[run]], reduce: socket do
+      socket -> ThreadTerminals.mark(socket, key, id, "See its terminal", false)
+    end
+  end
+
   ## For the page
 
   @doc "The path of a linked thread's page, or nil for a thread here."
@@ -304,6 +349,10 @@ defmodule OnticWeb.LinkedTerminals do
   way there shows once they ask.
   """
   def offers?(far), do: far != nil and Terminals.on?()
+
+  @doc "Whether the code of a message can only wait in a terminal there."
+  def paste_only?(nil), do: false
+  def paste_only?(%{machine: name}), do: not Linked.runs?(name)
 
   @doc "Whether nothing of that machine's terminals may stay on the page."
   def shut?(far), do: far != nil and far.way in (@ways -- [:offline])

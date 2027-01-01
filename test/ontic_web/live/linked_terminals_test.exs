@@ -146,11 +146,82 @@ defmodule OnticWeb.LinkedTerminalsTest do
     assert Enum.all?(Terminals.list(c.thread.id), &(Fake.inputs(&1.backend_ref) == []))
   end
 
+  defp run(view, text, key \\ "e-1 0") do
+    code = %{"text" => text, "lang" => "sh", "now" => true, "key" => key}
+    view |> element(".o-terminals") |> render_hook("terminal_code", code)
+  end
+
+  @tag spec: "ontic.terminals.page_chat"
+  test "one plain line runs there at once, and the stream says how it ended", c do
+    view = page!(c)
+    assert has_element?(view, ".o-terminals:not([data-busy])")
+    run(view, "mix test")
+    assert_push_event(view, "terminal_ran", %{key: "e-1 0", words: "Running"}, 10_000)
+    [terminal] = Terminals.list(c.thread.id)
+    assert {:paste, "mix test"} in Fake.inputs(terminal.backend_ref)
+    assert_push_event(view, "terminal_ran", %{words: words, failed: false}, 10_000)
+    assert words =~ ~r/^[\d.]+s$/
+  end
+
+  defp ended!(c, terminal, run, code \\ 2) do
+    ran = %{terminal: terminal.id, run: run, code: code, ms: 61_000}
+    told = {:terminal_ran, c.thread.id, ran}
+
+    SecondInstall.at(c.there, fn ->
+      Phoenix.PubSub.broadcast(Ontic.PubSub, Terminals.topic(), told)
+    end)
+  end
+
+  @tag spec: "ontic.terminals.page_chat"
+  test "a line that may not run there waits, and one that waits says how it ended", c do
+    view = page!(c)
+    run(view, "rm -rf ~/quay", "e-2 1")
+    assert_push_event(view, "terminal_waits", %{}, 10_000)
+    [terminal] = Terminals.list(c.thread.id)
+    {:ok, _hub} = Terminals.Hub.join(terminal.id)
+    assert_receive {:terminal, {:staged, %{id: run, command: "rm -rf ~/quay"}}}
+    assert Fake.inputs(terminal.backend_ref) == []
+    ended!(c, terminal, run)
+    words = "Exit 2 · 1:01"
+    assert_push_event(view, "terminal_ran", %{key: "e-2 1", words: ^words, failed: true}, 5_000)
+  end
+
+  test "without the switch a run opens the workbench with the reason, and no end is told", c do
+    view = page!(c)
+    run(view, "rm -rf ~/quay")
+    assert_push_event(view, "terminal_waits", %{}, 10_000)
+    [terminal] = Terminals.list(c.thread.id)
+    {:ok, _hub} = Terminals.Hub.join(terminal.id)
+    assert_receive {:terminal, {:staged, %{id: run}}}
+    allow!(c.there, false)
+    ended!(c, terminal, run)
+    refute_push_event(view, "terminal_ran", %{words: "Exit 2 · 1:01"}, 300)
+
+    run(view, "ls")
+    assert_push_event(view, "terminal_waits", %{}, 5_000)
+    soon(view, "#terminal-no-way[data-why=not_allowed]")
+  end
+
+  test "after a gap in the stream a run that nobody heard of names its terminal", c do
+    view = page!(c)
+    run(view, "mix test")
+    assert_push_event(view, "terminal_ran", %{words: "Running"}, 10_000)
+    LinkInMiddle.down(c.middle)
+    assert eventually(fn -> Terminals.Linked.way("annex") == {:error, :offline} end)
+    LinkInMiddle.up(c.middle)
+    assert_push_event(view, "terminal_ran", %{words: "See its terminal"}, 20_000)
+  end
+
+  test "an Ontic there before the step that runs gets Paste alone", c do
+    Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 20))
+    view = page!(c)
+    soon(view, ".o-terminals[data-busy]")
+  end
+
   test "code that cannot go there says why, and a closed panel asks nothing", c do
     Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 19))
     {:ok, view, _html} = live(c.conn, "/instances/annex/chat/#{c.thread.id}")
-    # Each code there has Paste, and none Run.
-    assert has_element?(view, ".o-terminals[data-busy]")
+    assert has_element?(view, ".o-terminals")
     refute has_element?(view, "#terminals-first")
     render_hook(view, "workbench_room", %{"room" => "one"})
     paste(view, "ls")

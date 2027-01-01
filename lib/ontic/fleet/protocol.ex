@@ -36,7 +36,9 @@ defmodule Ontic.Fleet.Protocol do
     {17, :usage_entries, "It gives what its sessions used, for sums over several machines."},
     {18, :pull_usage, "It says what the work on a pull request used there."},
     {19, :copy_check, "It checks what another machine has of it, and hears what was not copied."},
-    {20, :terminal_code, "It puts the code of a message beside a terminal of the thread."}
+    {20, :terminal_code, "It puts the code of a message beside a terminal of the thread."},
+    {21, :terminal_run,
+     "It runs that code at once where it may, and a thread's stream says how it ended."}
   ]
 
   @version @steps |> List.last() |> elem(0)
