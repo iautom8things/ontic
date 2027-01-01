@@ -77,14 +77,16 @@ else
     Ontic.Ontology.Seeds.run!()
     Ontic.AccountsFixtures.seed_owner!()
 
-    # The note of each domain for what is remembered without a project. A test that
-    # inserts one holds its place in the unique index until it ends, and every other
-    # test that needs it waits.
-    for domain <- [:work, :personal] do
+    # The note for what is remembered without a project. A test that inserts it holds its
+    # place in the unique index until it ends, and every other test that needs it waits.
+    # Some tests run `mix test` on this same database, so a second run commits nothing:
+    # a test that counts all changes would see it.
+    note = %{kind_key: "note", name: "Everywhere", domain: :work}
+
+    unless Ontic.Repo.get_by(Ontic.Ontology.Node, Map.to_list(note)) do
       {:ok, _} =
-        Ontic.Ledger.transact({:system, :seed}, "Seeded the shared notes", fn _change ->
-          {:ok,
-           Ontic.Ontology.insert_node!(%{kind_key: "note", name: "Everywhere", domain: domain})}
+        Ontic.Ledger.transact({:system, :seed}, "Seeded the shared note", fn _change ->
+          {:ok, Ontic.Ontology.insert_node!(note)}
         end)
     end
 

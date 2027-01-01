@@ -167,8 +167,6 @@ defmodule Ontic.Ledger.TransactTest do
 
   @tag spec: "ontic.ledger.screens_before_transaction"
   test "archive text with a secret is refused naming the field, with no transaction" do
-    changes = count("changes")
-
     assert {:error, {:archive_text_refused, ["ledger_probe_candidates.value"], :secret_found}} =
              Ledger.transact(
                {:backfill, "run-1"},
@@ -180,7 +178,7 @@ defmodule Ontic.Ledger.TransactTest do
 
     assert_received {:screened, false}
     assert count("ledger_probe_candidates") == [[0]]
-    assert count("changes") == changes
+    assert count("changes WHERE reason = 'candidate from the archive'") == [[0]]
   end
 
   @tag spec: "ontic.ledger.change_id_scoped_to_call"
@@ -209,8 +207,6 @@ defmodule Ontic.Ledger.TransactTest do
 
   @tag spec: "ontic.ledger.nesting_refused"
   test "nested transact without within: raises and rolls back; with within: shares the outer change" do
-    changes = count("changes")
-
     assert_raise ArgumentError, ~r/inside another transact/, fn ->
       Ledger.transact({:system, :ops}, "outer", fn _c1 ->
         {:ok, _fact} = insert(Fact, status: "current")
@@ -219,7 +215,7 @@ defmodule Ontic.Ledger.TransactTest do
     end
 
     assert count("ledger_probe_facts") == [[0]]
-    assert count("changes") == changes
+    assert count("changes WHERE reason IN ('outer', 'inner')") == [[0]]
 
     project_id = Ecto.UUID.generate()
     fact = ledgered!(fn -> insert(Fact, project_id: project_id, status: "triage") end)
