@@ -700,7 +700,8 @@ defmodule Ontic.PhoneProbes do
     File.write!(usage, Jason.encode!([other | windows]))
   end
 
-  # Home's first page holds short rows, and the tall notes wait below it.
+  # Home's first page holds short rows, and the tall notes wait below it. They are about a full disk,
+  # since Home folds plain notes away and keeps these among its rows (ontic.attention.notes_line).
   defp seed_wave14(%{seeds: seeds, board: board}) do
     now = DateTime.utc_now()
     # A report that lists no fact is a note, with no Thumbs up.
@@ -711,8 +712,9 @@ defmodule Ontic.PhoneProbes do
     end
 
     for n <- 1..30 do
-      summary = String.duplicate("Note #{n} covers the dates in the import. ", 18)
-      waiting_item!(seeds, summary, %{}, DateTime.add(now, n - 30, :minute))
+      summary = String.duplicate("The disk of batch #{n} is almost full. ", 18)
+      refs = %{"about" => "low_disk", "disk" => "/batch-#{n}"}
+      waiting_item!(seeds, summary, refs, DateTime.add(now, n - 30, :minute))
     end
 
     tickets =

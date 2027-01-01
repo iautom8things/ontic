@@ -62,7 +62,7 @@ async page => {
       await find("#composer-input").fill(draft)
       await tab.waitForFunction(() => JSON.parse(localStorage.getItem("ontic:draft:triage-pm"))?.text === "A private unsent note")
       const a = "#thread-row-triage-pm"
-      const peer = 'a[id^="peer-thread-"][id$="--triage-pm"]'
+      const peer = "#peer-thread-sparebox--triage-pm"
       if (phone) await goto("/threads")
       await visible(peer)
       check(!await find(peer + " [data-draft]").count(), "Local draft marked the peer")
