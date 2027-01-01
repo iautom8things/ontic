@@ -233,6 +233,20 @@ defmodule Ontic.Ontology.PutAwayTest do
   end
 
   @tag spec: "ontic.ontology.req.put_away"
+  test "Undo leaves away what an agent wrote again, and brings back the other notes", c do
+    ticket = node!(c, :ticket, "Poller stops")
+    done = fact!(c, ticket, "moved to done")
+    passes = fact!(c, ticket, "tests pass")
+    %{change_id: change_id} = away!(c)
+
+    again = fact!(c, ticket, "tests pass", by: c.pm)
+    assert again.id != passes.id
+
+    assert {:ok, _} = Ontology.undo(:owner, change_id)
+    assert found(c) == Enum.sort([done.id, again.id])
+  end
+
+  @tag spec: "ontic.ontology.req.put_away"
   @tag timeout: 120_000
   test "ten thousand facts go in one change and one Undo brings back every row", c do
     ids = collect!(c, 10_000)
