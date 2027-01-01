@@ -372,6 +372,31 @@ defmodule Ontic.Runtime.Gate.ClassifyTest do
              ) ==
                {:hold, :unreadable}
     end
+
+    @tag spec: "ontic.runtime.floor.wrapped_and_unreadable"
+    test "a PowerShell command is read as a command the parser gave up on" do
+      for {command, verdict} <- [
+            {~S(rm -Recurse -Force C:\Users\example\notes), {:hold, :unreadable}},
+            {"Invoke-Sqlcmd -Query 'DELETE FROM cases'", {:hold, :unreadable}},
+            {"claude -p 'review this'", {:hold, :outside_agent}},
+            {"Get-ChildItem | Select-Object Name", :allow}
+          ] do
+        assert tool("PowerShell", %{"command" => command}, worker()) == verdict, command
+        assert tool("PowerShell", %{"command" => command}, worker(mode: :run_free)) == :allow
+      end
+    end
+
+    @tag spec: "ontic.runtime.floor.wrapped_and_unreadable"
+    test "Allow for this session on a PowerShell command covers that command only" do
+      key = fn command ->
+        %{tool: "PowerShell", input: %{"command" => command}, cwd: @w}
+        |> Normalize.call(worker())
+        |> Call.session_key()
+      end
+
+      assert key.("Get-Date") == key.("Get-Date")
+      refute key.("Get-Date") == key.("Remove-Item -Recurse notes")
+    end
   end
 
   describe "a command with no rule of its own" do

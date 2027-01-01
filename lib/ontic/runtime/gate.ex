@@ -69,7 +69,7 @@ defmodule Ontic.Runtime.Gate do
       `agents close`, `hc list`, `hc run make test` and `hc run grep
       claude README.md` are allowed. Ontic's own `helpers.ask` and
       `workers.start` start agents inside it.
-    * `:unreadable`: a command the parser cannot read, or an inline
+    * `:unreadable`: a command the parser cannot read, any of PowerShell, or an inline
       interpreter program (`python -c`, `node -e`, a heredoc fed to one),
       that carries a floor token as a word (`floor_token?/1`). Without one it
       is allowed.

@@ -64,6 +64,7 @@ defmodule Ontic.Runtime.Gate.Normalize do
       server != nil -> %{call | words: [tool, canonical(input)]}
       tool in ["Bash", "Monitor"] and is_binary(command) -> shell(call, command, env)
       tool == "apply_patch" and is_binary(command) -> patch(call, command, env)
+      tool == "PowerShell" and is_binary(command) -> unreadable(call, command)
       true -> %{call | words: [tool, canonical(input)]}
     end
   end
@@ -142,9 +143,14 @@ defmodule Ontic.Runtime.Gate.Normalize do
         }
 
       :error ->
-        %{call | command: command, unreadable: command, words: String.split(command)}
+        unreadable(call, command)
     end
   end
+
+  # No parser here reads PowerShell, so its command stays text, as one of Bash does that
+  # the parser gives up on.
+  defp unreadable(call, command),
+    do: %{call | command: command, unreadable: command, words: String.split(command)}
 
   defp expand(parsed, cwd, env, depth) do
     {cmds, _cwd} =

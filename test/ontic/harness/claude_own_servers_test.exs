@@ -225,7 +225,9 @@ defmodule Ontic.Harness.ClaudeOwnServersTest do
     [recorded] =
       for %{"msg" => %{"request" => %{"hooks" => hooks}}} <- records(), do: hooks["PreToolUse"]
 
-    assert [%{"matcher" => ^matcher}] = recorded
+    # The recording is older than PowerShell in the matcher.
+    assert [%{"matcher" => older}] = recorded
+    assert older == String.replace(matcher, "PowerShell|", "")
 
     assert %{"permissionDecision" => "deny"} = answer(evil, state)
 
@@ -359,7 +361,7 @@ defmodule Ontic.Harness.ClaudeOwnServersTest do
   test "with the switch off the same servers are strangers and nothing of theirs runs" do
     %{state: state, events: events, servers: servers, initialize: initialize} = session!(nil)
     assert [%{"matcher" => matcher}] = initialize["request"]["hooks"]["PreToolUse"]
-    assert matcher == "Bash|Monitor|CronCreate|ScheduleWakeup|mcp__(?!ontic__).*"
+    assert matcher == "Bash|Monitor|PowerShell|CronCreate|ScheduleWakeup|mcp__(?!ontic__).*"
     refute Enum.any?(servers, &Map.has_key?(&1, :own?))
 
     assert Enum.any?(events, fn
