@@ -218,6 +218,8 @@ defmodule Ontic.Application do
         # detached, so stopping these never touches it (Ontic.CommandRoutines).
         {Registry, keys: :unique, name: Ontic.CommandRoutines.Registry},
         {DynamicSupervisor, name: Ontic.CommandRoutines.Keepers, strategy: :one_for_one},
+        # The terminals somebody watches. None runs until one is opened (Ontic.Terminals).
+        Ontic.Terminals.Supervisor,
         # Each minds the Operator's session of one open ask window.
         {Task.Supervisor, name: OnticWeb.AskOperator.Tasks}
       ] ++

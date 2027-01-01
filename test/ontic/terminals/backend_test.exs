@@ -61,11 +61,18 @@ defmodule Ontic.Terminals.BackendTest do
   test "a seed covers what came before it and nothing after" do
     {ref, conn} = open!()
     Fake.print(ref, "one\r\n")
-    assert {:ok, %{vt: "one\r\n", size: {80, 24}}} = Fake.seed(conn, 1_000)
-    assert_received {:terminal_bytes, "one\r\n"}
+    assert :ok = Fake.seed(conn, 1_000)
     Fake.print(ref, "two")
-    assert_received {:terminal_bytes, "two"}
-    assert {:ok, %{vt: "two"}} = Fake.seed(conn, 3)
+
+    assert {:messages,
+            [
+              {:terminal_bytes, "one\r\n"},
+              {:terminal_seed, {:ok, %{vt: "one\r\n", size: {80, 24}}}},
+              {:terminal_bytes, "two"}
+            ]} = Process.info(self(), :messages)
+
+    assert :ok = Fake.seed(conn, 3)
+    assert_received {:terminal_seed, {:ok, %{vt: "two"}}}
     assert {:ok, "one\ntwo"} = Fake.read_text(ref, lines: 10)
   end
 

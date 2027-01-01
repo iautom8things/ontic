@@ -1,0 +1,138 @@
+defmodule OnticWeb.TerminalSocket do
+  @moduledoc """
+  The socket of one terminal on a page, at /live/terminal/websocket (ontic.terminals.socket).
+  Terminal output is its own socket, not the page's: compressed, a burst of it inflates more than
+  25 times, which Bandit takes for a zip bomb, and a page's patches would wait behind it.
+
+  The page gets a token from `token/2` and connects with it within a minute. The token names the
+  device, the thread, the terminal and the domain. The row in the database says whether they
+  still belong together. It closes when the device is signed out.
+
+  Binary frames are the terminal's bytes, both ways. Text frames are JSON with a `type`:
+
+    * to the page: `seed_start` (`cols`, `rows`), `seed_end`, `size` (`cols`, `rows`, `owner`),
+      `state` (`access`, `foreground`, `hidden_input`)
+    * from the page: `ack` (`bytes`), `resize` (`cols`, `rows`, `mode`: `request` or `take`),
+      `paste` (`text`), and `ping`, since a page that says nothing for 60 seconds is cut off
+
+  It closes with 4401 when the token or the sign-in no longer counts, 4404 when the terminal is
+  gone, 4410 when its program ended, 4408 when the page fell too far behind, and 4400 for a frame
+  it does not know. Only 4408 is worth another try.
+  """
+  @behaviour Phoenix.Socket.Transport
+
+  alias Ontic.Accounts.{Devices, Scope}
+  alias Ontic.Terminals
+  alias Ontic.Terminals.{Hub, Terminal}
+  alias Phoenix.Socket.Broadcast
+
+  @salt "terminal socket"
+  @token_s 60
+  @max_input 256 * 1024
+  @max_side 1_000
+
+  @refused 4401
+  @gone 4404
+  @ended 4410
+  @slow 4408
+  @unknown 4400
+  @too_big 1009
+
+  @doc "What the page connects with, or :error for a visitor whose device is not known."
+  @spec token(Scope.t(), Terminal.t()) :: {:ok, String.t()} | :error
+  def token(%Scope{device_id: nil}, _terminal), do: :error
+
+  def token(%Scope{device_id: device}, %Terminal{} = terminal) do
+    claims = {device, terminal.thread_id, terminal.id, terminal.domain}
+    {:ok, Phoenix.Token.sign(OnticWeb.Endpoint, @salt, claims)}
+  end
+
+  @impl true
+  def child_spec(_opts), do: :ignore
+
+  @impl true
+  def connect(%{params: %{"token" => token}}) when is_binary(token) do
+    case Phoenix.Token.verify(OnticWeb.Endpoint, @salt, token, max_age: @token_s) do
+      {:ok, claims} -> {:ok, %{claims: claims, hub: nil}}
+      {:error, _why} -> :error
+    end
+  end
+
+  def connect(_info), do: :error
+
+  # It listens for the sign-out before it asks, so one in between is not missed.
+  @impl true
+  def init(%{claims: {device, thread, id, domain}} = state) do
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Devices.topic(device))
+
+    with {:device, true} <- {:device, Devices.signed_in?(device)},
+         %Terminal{thread_id: ^thread, domain: ^domain} <- Terminals.get(id),
+         {:ok, hub} <- Hub.join(id) do
+      Process.monitor(hub)
+      {:ok, %{state | hub: hub}}
+    else
+      {:device, false} -> close(@refused, state)
+      _gone -> close(@gone, state)
+    end
+  end
+
+  @impl true
+  def handle_in({bytes, opcode: :binary}, state) when byte_size(bytes) > @max_input,
+    do: close(@too_big, state)
+
+  def handle_in({"", opcode: :binary}, state), do: {:ok, state}
+
+  def handle_in({bytes, opcode: :binary}, state) do
+    Hub.input(state.hub, {:bytes, bytes})
+    {:ok, state}
+  end
+
+  def handle_in({text, opcode: :text}, state) do
+    with {:ok, message} <- Jason.decode(text),
+         :ok <- take(message, state.hub) do
+      {:ok, state}
+    else
+      _unknown -> close(@unknown, state)
+    end
+  end
+
+  defp take(%{"type" => "ack", "bytes" => bytes}, hub) when is_integer(bytes) and bytes > 0,
+    do: Hub.ack(hub, bytes)
+
+  defp take(%{"type" => "resize", "cols" => cols, "rows" => rows, "mode" => mode}, hub)
+       when cols in 1..@max_side and rows in 1..@max_side and mode in ["request", "take"],
+       do: Hub.resize(hub, {cols, rows}, if(mode == "take", do: :take, else: :request))
+
+  defp take(%{"type" => "paste", "text" => text}, hub)
+       when is_binary(text) and byte_size(text) <= @max_input,
+       do: Hub.input(hub, {:paste, text})
+
+  defp take(%{"type" => "ping"}, _hub), do: :ok
+  defp take(_message, _hub), do: :error
+
+  @impl true
+  def handle_info({:terminal, {:output, bytes}}, state), do: {:push, {:binary, bytes}, state}
+
+  def handle_info({:terminal, {:seed_start, {cols, rows}}}, state),
+    do: push(%{type: :seed_start, cols: cols, rows: rows}, state)
+
+  def handle_info({:terminal, :seed_end}, state), do: push(%{type: :seed_end}, state)
+
+  def handle_info({:terminal, {:size, cols, rows, owner}}, state),
+    do: push(%{type: :size, cols: cols, rows: rows, owner: owner}, state)
+
+  def handle_info({:terminal, {:state, now}}, state), do: push(Map.put(now, :type, :state), state)
+
+  def handle_info({:terminal, {:closed, :exited}}, state), do: close(@ended, state)
+  def handle_info({:terminal, {:closed, :gone}}, state), do: close(@gone, state)
+  def handle_info({:terminal, {:closed, :slow}}, state), do: close(@slow, state)
+  def handle_info(%Broadcast{event: "disconnect"}, state), do: close(@refused, state)
+  def handle_info({:DOWN, _, :process, hub, _}, %{hub: hub} = state), do: close(@gone, state)
+  def handle_info(_other, state), do: {:ok, state}
+
+  @impl true
+  def terminate(_why, _state), do: :ok
+
+  defp push(message, state), do: {:push, {:text, Jason.encode!(message)}, state}
+  defp close(code, state), do: {:stop, :normal, {code, ""}, state}
+end

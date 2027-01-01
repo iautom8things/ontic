@@ -1,0 +1,115 @@
+defmodule Ontic.Terminals do
+  @moduledoc """
+  The terminals of a thread (ontic.terminals). A backend keeps the program and its screen
+  (`Ontic.Terminals.Backend`), a row says whose it is (`Ontic.Terminals.Terminal`), and a Hub
+  brings it to everybody who watches (`Ontic.Terminals.Hub`).
+
+  `config :ontic, Ontic.Terminals, backends: [{"name", Module}]` lists the backends, the one to
+  prefer first. There is none yet.
+  """
+  import Ecto.Query
+
+  alias Ontic.Repo
+  alias Ontic.Terminals.Terminal
+  alias Ontic.Threads.Thread
+
+  @size {80, 24}
+
+  @typedoc """
+  What a new terminal needs beside its thread: who opened it, and the folder it starts in.
+  `:launch` is the owner's shell unless it names a program.
+  """
+  @type attrs :: %{
+          required(:origin) => :human | :run_in_terminal | :agent,
+          required(:cwd) => String.t(),
+          optional(:title) => String.t(),
+          optional(:launch) => :shell | {:command, [String.t(), ...]}
+        }
+
+  @doc "The open terminals of a thread, the oldest first."
+  @spec list(Ecto.UUID.t()) :: [Terminal.t()]
+  def list(thread_id) do
+    Repo.all(
+      from t in Terminal,
+        where: t.thread_id == ^thread_id and is_nil(t.closed_at),
+        order_by: [asc: t.inserted_at]
+    )
+  end
+
+  @doc "The open terminal `id`, or nil."
+  @spec get(Ecto.UUID.t()) :: Terminal.t() | nil
+  def get(id), do: Repo.one(from t in Terminal, where: t.id == ^id and is_nil(t.closed_at))
+
+  @doc """
+  Opens a terminal in `thread`, whose domain is `domain`, on the first backend that can be used
+  here. `:unavailable` says that there is none.
+  """
+  @spec create(Thread.t(), :work | :personal, attrs()) ::
+          {:ok, Terminal.t()} | {:error, :unavailable | term()}
+  def create(%Thread{} = thread, domain, attrs) do
+    id = Ecto.UUID.generate(version: 7)
+
+    spec = %{
+      idempotency_key: id,
+      domain: domain,
+      title: attrs[:title],
+      cwd: attrs.cwd,
+      launch: Map.get(attrs, :launch, :shell),
+      size: @size
+    }
+
+    with {:ok, name, backend} <- usable(),
+         {:ok, ref} <- backend.create(spec) do
+      row = %{
+        id: id,
+        thread_id: thread.id,
+        project_id: thread.project_id,
+        domain: domain,
+        backend: name,
+        backend_ref: ref,
+        origin: attrs.origin,
+        title: attrs[:title],
+        cwd: attrs.cwd
+      }
+
+      # A program without a row would run on with nobody who knows of it.
+      with {:error, _} = error <- row |> Terminal.new() |> Repo.insert() do
+        backend.close(ref)
+        error
+      end
+    end
+  end
+
+  @doc "Ends the program of a terminal and closes its row."
+  @spec close(Terminal.t()) :: :ok | {:error, term()}
+  def close(%Terminal{} = terminal) do
+    with {:ok, backend} <- backend(terminal),
+         :ok <- backend.close(terminal.backend_ref),
+         do: closed(terminal.id, nil)
+  end
+
+  @doc "Notes that the program of the terminal `id` ended with `code`. The first note counts."
+  @spec closed(Ecto.UUID.t(), integer() | nil) :: :ok
+  def closed(id, code) do
+    open = from t in Terminal, where: t.id == ^id and is_nil(t.closed_at)
+    Repo.update_all(open, set: [closed_at: DateTime.utc_now(), last_exit_code: code])
+    :ok
+  end
+
+  @doc "The module of the backend that a terminal runs on."
+  @spec backend(Terminal.t()) :: {:ok, module()} | {:error, :unavailable}
+  def backend(%Terminal{backend: name}) do
+    case List.keyfind(backends(), name, 0) do
+      {_name, module} -> {:ok, module}
+      nil -> {:error, :unavailable}
+    end
+  end
+
+  defp usable do
+    Enum.find_value(backends(), {:error, :unavailable}, fn {name, module} ->
+      if module.available?(), do: {:ok, name, module}
+    end)
+  end
+
+  defp backends, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :backends, [])
+end

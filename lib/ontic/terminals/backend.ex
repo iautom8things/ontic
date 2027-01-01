@@ -17,6 +17,9 @@ defmodule Ontic.Terminals.Backend do
 
     * `{:terminal_bytes, bytes}` - what the program wrote, in order. A chunk may end inside an
       escape sequence or a character. Framing of the backend's own is taken out.
+    * `{:terminal_seed, {:ok, seed} | {:error, why}}` - the answer to `c:seed/2`, in order with the
+      bytes. The seed covers every `:terminal_bytes` before this message and none after it. So a new
+      viewer gets the seed and then only what follows.
     * `{:terminal_size, cols, rows, owner}` - the size changed, or who decides it did.
     * `{:terminal_exit, code}` - the program ended. `code` is nil when the backend cannot tell.
       No other message follows.
@@ -97,6 +100,9 @@ defmodule Ontic.Terminals.Backend do
           size_owner: size_owner() | :unknown
         }
 
+  @typedoc "Escape sequences that draw the screen on an empty terminal of `size`."
+  @type seed :: %{vt: binary(), size: size()}
+
   @typedoc "`:gone` when the terminal is no more, `:unavailable` when the backend does not answer."
   @type error :: {:error, :gone | :unavailable | String.t()}
 
@@ -111,14 +117,10 @@ defmodule Ontic.Terminals.Backend do
   @callback open(ref(), sink :: pid()) :: {:ok, conn()} | {:error, :already_open} | error()
 
   @doc """
-  The screen with as much scrollback as fits in `max_bytes`, as escape sequences that draw it on
-  an empty terminal of `size`. Only the sink calls it.
-
-  The seed covers every `:terminal_bytes` that reached the sink before this returns, and none that
-  comes after. So a new viewer gets the seed and then only what arrives later.
+  Asks for the screen with as much scrollback as fits in `max_bytes`. Only the sink calls it. After
+  `:ok` the sink gets one `:terminal_seed`, unless the terminal ends first.
   """
-  @callback seed(conn(), max_bytes :: pos_integer()) ::
-              {:ok, %{vt: binary(), size: size()}} | error()
+  @callback seed(conn(), max_bytes :: pos_integer()) :: :ok | error()
 
   @doc "Sends input. Calls from one process arrive in order."
   @callback input(conn(), input()) :: :ok | error()
