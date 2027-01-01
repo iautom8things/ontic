@@ -17,7 +17,8 @@ defmodule Ontic.Fleet.Line do
 
   The reader of a stream says which kinds it answers (`?asks=`). An older Ontic says none,
   so it is never asked and nobody waits for it. The reader also names its Operator
-  (`?operator=`), as nothing reads the snapshot of a machine that only connects here.
+  (`?operator=`) and the id of its machine (`?id=`), since this one may have no snapshot of a
+  machine that only connects here.
 
   Agents' tools reach this module, so it names no part of the fleet that holds the operator
   key (ontic.tools.agent_key_only).
@@ -77,11 +78,17 @@ defmodule Ontic.Fleet.Line do
 
   @doc """
   Notes that this process writes the event stream of `peer`, which answers `kinds` and has
-  its Operator at `operator`, or named none.
+  its Operator at `:operator` and the id of its machine in `:id`, or said neither.
   """
-  @spec open(String.t(), [kind()], String.t() | nil) :: :ok
-  def open(peer, kinds, operator \\ nil) do
-    said = %{at: System.monotonic_time(), kinds: kinds, operator: operator}
+  @spec open(String.t(), [kind()], operator: String.t() | nil, id: Ecto.UUID.t() | nil) :: :ok
+  def open(peer, kinds, who \\ []) do
+    said = %{
+      at: System.monotonic_time(),
+      kinds: kinds,
+      operator: who[:operator],
+      id: who[:id]
+    }
+
     {:ok, _} = Registry.register(@registry, stream_key(peer, self()), said)
 
     :ok
@@ -104,6 +111,10 @@ defmodule Ontic.Fleet.Line do
   @doc "The Operator's slug that `peer` named when it opened its stream, or nil."
   @spec operator(String.t()) :: String.t() | nil
   def operator(peer), do: with({_stream, %{operator: slug}} <- newest(peer), do: slug)
+
+  @doc "The id of its machine that `peer` named when it opened its stream, or nil."
+  @spec id(String.t()) :: Ecto.UUID.t() | nil
+  def id(peer), do: with({_stream, %{id: id}} <- newest(peer), do: id)
 
   @doc """
   Asks `peer` and waits at most `wait_ms`. Answers the status and body its agent route would

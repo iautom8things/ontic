@@ -43,7 +43,7 @@ defmodule OnticWeb.Peer.ReadController do
       here queues a message for the reading machine
       (`Ontic.Fleet.Outbox`), `artifacts` and `tickets` when some here changed, `ask` with a question for the reading machine
       when it named the kind in `?asks=` (`Ontic.Fleet.Line`, which also keeps
-      the reader's `?operator=`), `database` when
+      the reader's `?operator=` and `?id=`), `database` when
       this machine's database is gone or back (`Ontic.Repo.Watch`), and a comment
       heartbeat every 15 s. It
       never listens on `fleet`, so a peer's own updates never come back
@@ -2062,7 +2062,7 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp line_opened(peer, params) do
     asks = asks(params["asks"])
-    :ok = Line.open(peer, asks, params["operator"])
+    :ok = Line.open(peer, asks, operator: params["operator"], id: machine_id(params["id"]))
     Manager.line_opened(peer, asks)
     stream_changed(peer)
   end
@@ -2074,6 +2074,14 @@ defmodule OnticWeb.Peer.ReadController do
          true <- Instances.connects?(entry) do
       Store.update(peer, &Map.put(&1, :last_seen_at, DateTime.utc_now()))
       Phoenix.PubSub.broadcast(Ontic.PubSub, Peer.topic(), {:fleet_changed, peer, :status})
+    end
+  end
+
+  # An older release says no id.
+  defp machine_id(said) do
+    case Ecto.UUID.cast(said) do
+      {:ok, id} -> id
+      :error -> nil
     end
   end
 

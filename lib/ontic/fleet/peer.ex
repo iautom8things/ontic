@@ -674,11 +674,24 @@ defmodule Ontic.Fleet.Peer do
       nil
   end
 
+  # Which machine this is, for the same one, so that it can name this one to others
+  # (`Ontic.Fleet.MachineNames`).
+  defp id_here do
+    Ontic.Instances.local!().id
+  rescue
+    _no_database -> nil
+  end
+
   # That machine asks nothing over a stream that comes over its own.
   defp events_params(state) do
     if line?(state),
       do: [load: 1, line: 1],
-      else: [load: 1, asks: asks(state.name), operator: operator_here(state.name)]
+      else: [
+        load: 1,
+        asks: asks(state.name),
+        operator: operator_here(state.name),
+        id: id_here()
+      ]
   end
 
   # With "May connect here" off the owner's pages there reach nothing here, so no group is named.

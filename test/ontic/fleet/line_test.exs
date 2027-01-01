@@ -35,7 +35,7 @@ defmodule Ontic.Fleet.LineTest do
     ToolsHelpers
   }
 
-  alias Ontic.Fleet.{AgentRpc, Line, Outbox, Peer, Remote, Tickets}
+  alias Ontic.Fleet.{AgentRpc, Line, MachineNames, Outbox, Peer, Remote, Tickets}
   alias Ontic.Tools.Context
   alias Ontic.Tools.Workers, as: WorkerTools
 
@@ -163,6 +163,18 @@ defmodule Ontic.Fleet.LineTest do
     entry!(%{"may_write_here" => false})
     reconnect.()
     assert named.() == nil
+  end
+
+  @tag spec: ["ontic.platform.open_line", "ontic.access.req.machine_names"]
+  test "a machine that only connects here says which one it is, so that its name travels" do
+    refute Map.has_key?(MachineNames.json(:work), "annex")
+
+    connect!(snapshot: false)
+    # Its stream counts as open a moment before it is set up. After an answer it is.
+    assert {:ok, _} = ask(:get, "/threads")
+
+    assert MachineNames.json(:work)["annex"] == Instances.local!().id
+    assert MachineNames.json(:personal)["annex"] == nil
   end
 
   @tag spec: ["ontic.platform.open_line", "ontic.web.shell.req.linked_tickets"]
