@@ -1,6 +1,7 @@
 defmodule OnticWeb.ThreadTerminalsTest do
   use OnticWeb.ConnCase, async: true
 
+  import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
   alias Ontic.FakeTerminals, as: Fake
@@ -59,13 +60,37 @@ defmodule OnticWeb.ThreadTerminalsTest do
     assert {:error, :full} = Terminals.create(c.thread, :work, %{origin: :human, cwd: "/"})
   end
 
-  @tag spec: "ontic.terminals.page_list"
-  test "one without a backend says so and opens nothing", c do
+  @tag spec: "ontic.terminals.setup"
+  test "a machine without tmux says what to install, and Check again opens the terminal", c do
+    missing = %{tmux: nil, os: {:unix, :linux}, release: "ID=debian\n"}
     Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [])
+    Ontic.TestEnv.put(Ontic.Terminals.Setup, facts: missing)
+    view = page!(c)
+    view |> element("#terminals-first") |> render_click()
+    assert has_element?(view, "#terminals-setup", Ontic.Instances.name())
+    assert has_element?(view, "#terminals-setup-command-copy[data-copy='sudo apt install tmux']")
+    refute has_element?(view, "#terminals-setup [role=status]")
+    view |> element("#terminals-setup-again") |> render_click()
+    assert has_element?(view, "#terminals-setup [role=status]", "Nothing changed yet")
+    assert Terminals.list(c.thread.id) == []
+
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"fake", Fake}])
+    view |> element("#terminals-setup-again") |> render_click()
+    refute has_element?(view, "#terminals-setup")
+    assert [%{title: "shell"}] = Terminals.list(c.thread.id)
+  end
+
+  @tag spec: "ontic.terminals.setup"
+  test "with a good tmux that cannot be used the page blames nothing it does not know", c do
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [])
+
+    Ontic.TestEnv.put(Ontic.Terminals.Setup,
+      facts: %{tmux: "3.4", os: {:unix, :linux}, release: ""}
+    )
+
     view = page!(c)
     view |> element("#terminals-first") |> render_click()
     assert has_element?(view, "#terminals-refused", "no terminal program")
-    assert Terminals.list(c.thread.id) == []
   end
 
   @tag spec: "ontic.terminals.page_docked"
@@ -109,8 +134,9 @@ defmodule OnticWeb.ThreadTerminalsTest do
     view = page!(c)
     Terminals.closed(bad.id, 2)
     Terminals.closed(good.id, 0)
-    assert has_element?(view, "#terminal-row-#{bad.id}", "Exit 2")
-    assert has_element?(view, "#terminal-row-#{good.id}", "Exit 0")
+    # The page hands the change on to its panel, so it is there a moment later.
+    assert eventually(fn -> has_element?(view, "#terminal-row-#{bad.id}", "Exit 2") end)
+    assert eventually(fn -> has_element?(view, "#terminal-row-#{good.id}", "Exit 0") end)
 
     again = page!(c)
     refute has_element?(again, "#terminal-row-#{good.id}")

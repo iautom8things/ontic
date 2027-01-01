@@ -9,7 +9,8 @@ defmodule OnticWeb.ThreadTerminals do
   import Phoenix.Component, only: [assign: 2, update: 3]
   import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1, send_update: 2, start_async: 3]
 
-  alias Ontic.{Terminals, Threads}
+  alias Ontic.{Instances, Terminals, Threads}
+  alias Ontic.Terminals.Setup
   alias OnticWeb.{TerminalComponents, TerminalSocket, ThreadPanel}
   alias OnticWeb.ThreadLive.Thread
 
@@ -211,14 +212,24 @@ defmodule OnticWeb.ThreadTerminals do
          {:ok, terminal} <- Terminals.create(thread.record, domain, attrs) do
       socket |> read(false) |> open(terminal.id)
     else
+      {:error, :unavailable} -> assign(socket, term_failed: unusable(socket.assigns.term_failed))
       why -> assign(socket, term_failed: refusal(why))
     end
   end
 
-  # What a person can act on reads quietly. What broke offers the Operator.
-  defp refusal({:error, :unavailable}),
-    do: %{words: "This machine has no terminal program that Ontic can use.", failure: nil}
+  # A second look that finds the same has to show that it looked.
+  defp unusable(before) do
+    case Setup.card(Instances.name()) do
+      nil ->
+        %{words: "This machine has no terminal program that Ontic can use.", failure: nil}
 
+      card ->
+        again = if match?(%{setup: ^card}, before), do: "Checked again. Nothing changed yet."
+        %{setup: card, again: again}
+    end
+  end
+
+  # What a person can act on reads quietly. What broke offers the Operator.
   defp refusal({:error, :full}),
     do: %{
       words: "This thread has #{Terminals.most()} terminals. End one to open another.",

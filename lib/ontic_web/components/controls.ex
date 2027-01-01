@@ -232,6 +232,30 @@ defmodule OnticWeb.Components.Controls do
     """
   end
 
+  @doc "A command or a path on one line in mono, with Copy at its end."
+  attr :id, :string, required: true
+  attr :text, :string, required: true
+
+  def copy_line(assigns) do
+    ~H"""
+    <div class="flex items-center gap-2 rounded-md bg-well py-1 pr-1 pl-3">
+      <code id={@id} class="min-w-0 flex-1 font-mono text-meta wrap-anywhere text-ink">{@text}</code>
+      <.button
+        id={@id <> "-copy"}
+        type="button"
+        intent={:tertiary}
+        size="xs"
+        data-copy={@text}
+        aria-label={"Copy " <> @text}
+        class="shrink-0"
+      >
+        <.icon name="hero-document-duplicate-micro" class="size-3.5" />
+        <span data-copy-label>Copy</span>
+      </.button>
+    </div>
+    """
+  end
+
   @doc """
   An icon-only control. `label` is required and becomes its aria-label,
   so a screen reader names it; the icon is aria-hidden.

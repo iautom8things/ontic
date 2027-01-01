@@ -3257,29 +3257,6 @@ defmodule OnticWeb.InstancesComponents do
     """
   end
 
-  attr :id, :string, required: true
-  attr :text, :string, required: true
-
-  defp copy_line(assigns) do
-    ~H"""
-    <div class="flex items-center gap-2 rounded-md bg-well py-1 pr-1 pl-3">
-      <code id={@id} class="min-w-0 flex-1 font-mono text-meta wrap-anywhere text-ink">{@text}</code>
-      <.button
-        id={@id <> "-copy"}
-        type="button"
-        intent={:tertiary}
-        size="xs"
-        data-copy={@text}
-        aria-label={"Copy " <> @text}
-        class="shrink-0"
-      >
-        <.icon name="hero-document-duplicate-micro" class="size-3.5" />
-        <span data-copy-label>Copy</span>
-      </.button>
-    </div>
-    """
-  end
-
   defp links_only,
     do:
       {"bootstrap/install --links-only",
