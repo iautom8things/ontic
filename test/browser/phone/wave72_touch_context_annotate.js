@@ -67,6 +67,15 @@ async (page) => {
     await sendTouch("touchEnd", [])
   }
 
+  const shortPinch = async (x, y) => {
+    // Each finger moves only 8 px (< 14 px single-finger threshold), but span grows by 16 px (> 10 px).
+    await sendTouch("touchStart", [{id: 1, x: x - 30, y}, {id: 2, x: x + 30, y}])
+    await tab.waitForTimeout(30)
+    await sendTouch("touchMove", [{id: 1, x: x - 38, y}, {id: 2, x: x + 38, y}])
+    await tab.waitForTimeout(40)
+    await sendTouch("touchEnd", [])
+  }
+
   const go = async path => {
     await tab.goto(origin + path)
     await tab.locator("[data-phx-main].phx-connected").waitFor()
@@ -74,8 +83,13 @@ async (page) => {
   }
 
   try {
-    // 1. Two-finger tap on /projects -> #page-ctx-menu bottom sheet + swipe down dismiss
+    // 1. Two-finger tap on /projects -> #page-ctx-menu bottom sheet + swipe down dismiss,
+    //    while a short pinch (16 px span change) must NOT open #page-ctx-menu.
     await go("/projects")
+    await shortPinch(195, 220)
+    await tab.waitForTimeout(200)
+    want(await tab.locator("#page-ctx-menu").count() === 0, "short two-finger pinch opened page context menu")
+
     await twoFingerTap(195, 220)
     await tab.locator("#page-ctx-menu-menu").waitFor()
     want(await tab.locator("#page-ctx-annotate").isVisible(), "two-finger tap missing Annotate page")
@@ -86,10 +100,11 @@ async (page) => {
     await drag(ctxBox.x + ctxBox.width / 2, ctxBox.y + 44, 0, 180, 8)
     await tab.locator("#page-ctx-menu").waitFor({state: "detached"})
 
-    // 2. Long press on a project row -> #projects-ctx-menu bottom sheet
-    const projRow = tab.locator("a[id^='project-row-']").first()
-    if (await projRow.count()) {
-      const pb = await projRow.boundingBox()
+    // 2. Long press on a project row (including its #project-row-description-* child!) -> #projects-ctx-menu
+    const projDesc = tab.locator("[id^='project-row-description-']").first()
+    const projTarget = (await projDesc.count()) ? projDesc : tab.locator("a[id^='project-row-']").first()
+    if (await projTarget.count()) {
+      const pb = await projTarget.boundingBox()
       await longPress(pb.x + pb.width / 2, pb.y + pb.height / 2)
       await tab.locator("#projects-ctx-menu-menu").waitFor()
       want(await tab.locator("#projects-ctx-menu-annotate").isVisible(), "project sheet missing Annotate page")
@@ -97,6 +112,40 @@ async (page) => {
       await tab.keyboard.press("Escape")
       await tab.locator("#projects-ctx-menu").waitFor({state: "detached"})
     }
+
+    // 2b. Two-finger tap OVER an open showModal() Search palette (#palette) opens #page-ctx-menu
+    //     in the top layer above #palette (interactive, not inert behind the modal backdrop),
+    //     Escape closes only #page-ctx-menu, and Annotate opens #annotator over #palette.
+    await tab.keyboard.press("ControlOrMeta+k")
+    await tab.locator("#palette[data-state=open]").waitFor()
+    await tab.waitForTimeout(250)
+    await twoFingerTap(195, 320)
+    await tab.locator("dialog#page-ctx-top[open] #page-ctx-menu-menu").waitFor()
+    const topHit = await tab.evaluate(() => {
+      const btn = document.getElementById("page-ctx-annotate")
+      if (!btn) return false
+      const r = btn.getBoundingClientRect()
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return Boolean(hit && btn.contains(hit))
+    })
+    want(topHit, "#page-ctx-annotate was behind or inert under showModal() #palette")
+    await tab.screenshot({path: proof + "/wave72-a-palette-annotate.png"})
+
+    // Escape closes only #page-ctx-menu while #palette stays open.
+    await tab.keyboard.press("Escape")
+    await tab.locator("#page-ctx-menu").waitFor({state: "detached"})
+    want(await tab.locator("#palette[data-state=open]").isVisible(), "Escape over #page-ctx-menu also closed #palette")
+
+    // Re-open over #palette and tap Annotate page -> #annotator lifts cleanly on top.
+    await twoFingerTap(195, 320)
+    await tab.locator("#page-ctx-annotate").waitFor()
+    await tab.locator("#page-ctx-annotate").tap()
+    await tab.locator("dialog#annotator-layer[open] #annotator").waitFor()
+    await tab.locator("#annotator-cancel").tap()
+    await tab.locator("#annotator").waitFor({state: "detached"})
+    await tab.keyboard.press("Escape")
+    await tab.locator("#palette").waitFor({state: "hidden"})
+    await tab.waitForTimeout(250)
 
     // 3. Long press on /threads row -> #rail-ctx-menu bottom sheet, zero ghost click on lift, left 24 px edge clear
     await go("/threads")

@@ -14,10 +14,14 @@ const LONG_PRESS_MS = 450
 const LONG_PRESS_MOVE_PX = 10
 const TWO_FINGER_PAIR_MS = 140
 const TWO_FINGER_MAX_MS = 380
-const TWO_FINGER_MOVE_PX = 18
+const TWO_FINGER_MOVE_PX = 14
+const TWO_FINGER_SPAN_PX = 10
 
+const TWO_FINGER_SKIP = "[role=menu], [data-gallery], #about-body, [phx-hook*='ImageZoom'], [data-zoomed='true'], canvas"
 const LONG_PRESS_SKIP = "input, textarea, select, [contenteditable], canvas, iframe, [role=slider], [role=separator], [data-sheet-grab], [role=menu], [data-snap-ui], [data-swipe-tray], [data-ctx-scrim]"
 const THREAD_MSG = "#entries [data-entry=you], #entries [data-entry=agent], #entries [data-entry=run]"
+
+const touchSpan = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
 
 const hasSelection = () => {
   const s = window.getSelection?.()
@@ -27,7 +31,7 @@ const hasSelection = () => {
 const isRowSwiping = () => Boolean(document.querySelector("[data-swiping]"))
 
 const pulseTarget = target =>
-  target.closest?.(".o-triage-row, [data-row-menus] > *, [id^=worker-], [id^=project-row-], [id^=repo-row-], [id^=peer-project-row-], [id^=waiting-row-], [data-entry], [data-card], header") || target
+  target.closest?.(".o-triage-row, [data-row-menus] > *, [id^=worker-], a[id^=project-row-], [id^=repo-row-], a[id^=peer-project-row-], [id^=waiting-row-], [data-entry], [data-card], header") || target
 
 export function initTouchGestures() {
   const ac = new AbortController()
@@ -86,6 +90,11 @@ export function initTouchGestures() {
     cancelTwoTap()
   }, {capture: true, passive: true, signal: sig})
 
+  // Real Safari fires gesturechange during pinch-zoom even for tiny span changes.
+  document.addEventListener("gesturechange", e => {
+    if (twoTap && Math.abs((e.scale ?? 1) - 1) > 0.04) cancelTwoTap()
+  }, {passive: true, signal: sig})
+
   // First-finger timestamp for pairing a slightly staggered two-finger tap.
   let firstFingerAt = 0
 
@@ -103,15 +112,18 @@ export function initTouchGestures() {
       firstFingerAt = e.timeStamp
     } else if (count === 2) {
       cancelLongPress()
+      const a = e.touches[0], b = e.touches[1]
+      const targetA = a.target instanceof Element ? a.target : target
+      const targetB = b.target instanceof Element ? b.target : target
       const blocked =
         "picking" in document.documentElement.dataset ||
         Boolean(document.getElementById("annotator")) ||
-        Boolean(target.closest("[role=menu], [data-zoom-surface], canvas"))
+        Boolean(targetA.closest(TWO_FINGER_SKIP) || targetB.closest(TWO_FINGER_SKIP))
       const simultaneous = (e.changedTouches?.length || 0) >= 2
       if (!blocked && (simultaneous || e.timeStamp - firstFingerAt <= TWO_FINGER_PAIR_MS)) {
-        const a = e.touches[0], b = e.touches[1]
         twoTap = {
           startedAt: e.timeStamp,
+          startSpan: touchSpan(a, b),
           points: new Map([
             [a.identifier, {x: a.clientX, y: a.clientY}],
             [b.identifier, {x: b.clientX, y: b.clientY}],
@@ -186,11 +198,18 @@ export function initTouchGestures() {
       if (e.timeStamp - twoTap.startedAt > TWO_FINGER_MAX_MS || e.touches.length > 2) {
         cancelTwoTap()
       } else {
-        for (const t of e.touches) {
-          const origin = twoTap.points.get(t.identifier)
-          if (!origin || Math.hypot(t.clientX - origin.x, t.clientY - origin.y) > TWO_FINGER_MOVE_PX) {
-            cancelTwoTap()
-            break
+        if (
+          e.touches.length === 2 &&
+          Math.abs(touchSpan(e.touches[0], e.touches[1]) - twoTap.startSpan) > TWO_FINGER_SPAN_PX
+        ) {
+          cancelTwoTap()
+        } else {
+          for (const t of e.touches) {
+            const origin = twoTap.points.get(t.identifier)
+            if (!origin || Math.hypot(t.clientX - origin.x, t.clientY - origin.y) > TWO_FINGER_MOVE_PX) {
+              cancelTwoTap()
+              break
+            }
           }
         }
       }
@@ -223,7 +242,11 @@ export function initTouchGestures() {
 
     // Complete two-finger tap once all fingers lift.
     if (twoTap) {
-      if (e.type === "touchcancel" || e.timeStamp - twoTap.startedAt > TWO_FINGER_MAX_MS) {
+      const movedOnLift = [...(e.changedTouches || [])].some(t => {
+        const origin = twoTap.points.get(t.identifier)
+        return origin && Math.hypot(t.clientX - origin.x, t.clientY - origin.y) > TWO_FINGER_MOVE_PX
+      })
+      if (e.type === "touchcancel" || movedOnLift || e.timeStamp - twoTap.startedAt > TWO_FINGER_MAX_MS) {
         cancelTwoTap()
       } else if (e.touches.length === 0) {
         const tap = twoTap

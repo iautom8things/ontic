@@ -402,53 +402,61 @@ defmodule OnticWeb.PageSnap do
       <.link id="page-snap-go" navigate="/" class="hidden" tabindex="-1" aria-hidden="true">
         Open the thread
       </.link>
-      <.context_menu
+      <dialog
         :if={@menu}
-        id="page-ctx-menu"
-        label="Page actions"
-        x={@menu.x}
-        y={@menu.y}
-        close={JS.push("menu_close", target: @myself)}
-        annotate={false}
-        layer={:top}
-        items={under_image(image_items("page-ctx", @menu.image), @acts)}
+        id="page-ctx-top"
+        data-top-layer="page-ctx-menu"
+        phx-mounted={JS.ignore_attributes("open")}
+        aria-label="Page actions"
+        class="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden bg-transparent p-0 text-ink backdrop:bg-transparent"
       >
-        <:item
-          :if={@menu.href}
-          id="page-ctx-open"
-          icon="hero-arrow-top-right-on-square-mini"
-          href={@menu.href}
+        <.context_menu
+          id="page-ctx-menu"
+          label="Page actions"
+          x={@menu.x}
+          y={@menu.y}
+          close={JS.push("menu_close", target: @myself)}
+          annotate={false}
+          layer={:top}
+          items={under_image(image_items("page-ctx", @menu.image), @acts)}
         >
-          Open in a new tab
-        </:item>
-        <:item
-          :if={@menu.href}
-          id="page-ctx-link"
-          icon="hero-link-mini"
-          copy={@menu.href}
-          on_pick={JS.push("shell_copied", value: %{what: "link"})}
-        >
-          Copy link
-        </:item>
-        <:item
-          id="page-ctx-annotate"
-          group={:page}
-          separated={@menu.href != nil or @menu.image != nil or @acts != []}
-          icon="hero-camera-mini"
-          action="annotate"
-          on_pick={snap_page()}
-        >
-          <span class="min-w-0 flex-1">Annotate page</span>
-        </:item>
-        <:item
-          id="page-ctx-part"
-          group={:page}
-          icon="hero-cursor-arrow-rays-mini"
-          on_pick={snap_page(%JS{}, :part)}
-        >
-          Comment on a part
-        </:item>
-      </.context_menu>
+          <:item
+            :if={@menu.href}
+            id="page-ctx-open"
+            icon="hero-arrow-top-right-on-square-mini"
+            href={@menu.href}
+          >
+            Open in a new tab
+          </:item>
+          <:item
+            :if={@menu.href}
+            id="page-ctx-link"
+            icon="hero-link-mini"
+            copy={@menu.href}
+            on_pick={JS.push("shell_copied", value: %{what: "link"})}
+          >
+            Copy link
+          </:item>
+          <:item
+            id="page-ctx-annotate"
+            group={:page}
+            separated={@menu.href != nil or @menu.image != nil or @acts != []}
+            icon="hero-camera-mini"
+            action="annotate"
+            on_pick={snap_page()}
+          >
+            <span class="min-w-0 flex-1">Annotate page</span>
+          </:item>
+          <:item
+            id="page-ctx-part"
+            group={:page}
+            icon="hero-cursor-arrow-rays-mini"
+            on_pick={snap_page(%JS{}, :part)}
+          >
+            Comment on a part
+          </:item>
+        </.context_menu>
+      </dialog>
       <.annotator
         :if={@snap}
         snap={@snap}

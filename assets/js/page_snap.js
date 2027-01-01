@@ -17,8 +17,9 @@ const frames = () => new Promise(done => requestAnimationFrame(() => requestAnim
 export const nativeSnap = () => window.webkit?.messageHandlers?.onticSnap
 const FIELD = "input, textarea, select, [contenteditable]"
 // What covers the page on the way here and must be gone from the
-// picture: the invoking context menu or command sheet. Keep preferences visible.
-const COVERS = "[data-kind=menu][data-x][data-state=open], #palette, #more-sheet"
+// picture: the invoking context menu or closing command sheet. Keep open
+// modals (such as Search when annotated directly) and preferences visible.
+const COVERS = "[data-kind=menu][data-x][data-state=open], #palette:not([data-state=open]), #more-sheet"
 // The thread they are in: the one whose composer is on the page, or a linked
 // machine's, whose messages go there.
 const here = () => {
@@ -152,8 +153,13 @@ export const PageSnap = {
   // is the picker's, so it neither closes a sheet nor stops a turn.
   async part() {
     if (this.stopPick || this.busy || document.getElementById("annotator")) return
-    // An expanded widget covers the picker, and has one of its own.
-    if (document.querySelector("dialog:modal:not([data-snap-ui] *, [data-top-layer])")) return this.begin()
+    // An expanded widget or still-open modal top-layer dialog (Search, Shortcuts)
+    // sits in the top layer over the element picker, so annotate directly.
+    const modalOpen = [...document.querySelectorAll("dialog:modal:not([data-snap-ui] *)")].some(d => {
+      const id = d.dataset.topLayer
+      return !id || document.getElementById(id)?.dataset.state === "open"
+    })
+    if (modalOpen) return this.begin()
     const box = this.el.querySelector("[data-pick-box]"), label = this.el.querySelector("[data-pick-label]")
     this.hint(phone() && document.querySelector(".o-sheet[data-state=open]") ? "top" : "bottom")
     root.dataset.picking = ""

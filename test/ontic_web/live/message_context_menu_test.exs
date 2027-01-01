@@ -202,6 +202,42 @@ defmodule OnticWeb.MessageContextMenuTest do
     refute has_element?(view, "#msg-ctx-menu")
   end
 
+  @tag spec: ["ontic.web.threads.req.message_menu"]
+  test "Send in new thread preserves the source thread's login, model, permission, and domain", %{
+    conn: conn
+  } do
+    alt_profile = "personal-" <> Ecto.UUID.generate()
+    assert {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, alt_profile}, :personal)
+
+    {:ok, source} =
+      Threads.create_standalone(
+        %{profile: alt_profile, model: "sonnet", permission: :run_free},
+        by: :owner
+      )
+
+    {:ok, view, _html} = live(conn, "/chat/" <> source.id)
+    render_async(view)
+
+    open_menu(view, %{
+      "kind" => "you",
+      "id" => "you-keep-domain",
+      "text" => "Keep this note personal."
+    })
+
+    view |> element("#msg-ctx-new-thread") |> render_click()
+    path = assert_patch(view)
+    "/chat/" <> created_id = path
+
+    created = Threads.get(created_id)
+    assert created.id != source.id
+    assert created.harness == source.harness
+    assert created.profile == alt_profile
+    assert created.model == "sonnet"
+    assert created.permission == :run_free
+    assert Ontic.Domains.domain_of({created.harness, created.profile}) == :personal
+    assert has_element?(view, "#composer-chips [data-chip=quote]", "You")
+  end
+
   @tag spec: ["ontic.web.threads.req.message_diagnose", "ontic.web.threads.req.message_reference"]
   test "Ask Operator on a reply puts it and its reference on the Operator's composer and sends nothing",
        %{conn: conn, s: s} do

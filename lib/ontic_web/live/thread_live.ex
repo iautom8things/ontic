@@ -8119,16 +8119,18 @@ defmodule OnticWeb.ThreadLive do
          "new_thread",
          %{assigns: %{msg_ctx: %{} = ctx, thread: %Thread{} = thread}} = socket
        ) do
+    picks = new_thread_picks(thread)
+
     made =
       case thread do
         %Thread{project: %{id: project_id}} when is_binary(project_id) ->
-          Ontic.Threads.create(project_id, %{}, by: :owner)
+          Ontic.Threads.create(project_id, picks, by: :owner)
 
         %Thread{kind: :chat, agent: %{slug: slug}} when is_binary(slug) ->
-          Ontic.Threads.create_standalone(%{agent: slug}, by: :owner)
+          Ontic.Threads.create_standalone(Map.put(picks, :agent, slug), by: :owner)
 
         _other ->
-          Ontic.Threads.create_standalone(%{}, by: :owner)
+          Ontic.Threads.create_standalone(picks, by: :owner)
       end
 
     case made do
@@ -8153,6 +8155,17 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp pick_message(_pick, socket), do: {:noreply, socket}
+
+  defp new_thread_picks(%Thread{version: %{}} = thread) do
+    thread
+    |> OnticWeb.ThreadComponents.current_runs()
+    |> Map.take([:harness, :profile, :model, :effort, :service_tier])
+    |> Map.put(:permission, thread.version.permission)
+    |> Enum.reject(fn {_k, v} -> is_nil(v) end)
+    |> Map.new()
+  end
+
+  defp new_thread_picks(_thread), do: %{}
 
   defp shown_thread(%{assigns: %{remote: %{thread: thread}}}),
     do: %{slug: nil, thread: %{name: thread.name, domain: thread.runs[:domain]}}
