@@ -52,6 +52,8 @@ surface:
   - lib/ontic/bw/auto_sync.ex
   - lib/ontic/jobs/shared_sync.ex
   - lib/ontic/attention/row.ex
+  - lib/ontic/attention/left_waiting.ex
+  - lib/ontic/turns/waits.ex
   - lib/ontic/attention/commands.ex
   - lib/ontic/attention/shared.ex
   - lib/ontic/bw/audience.ex
@@ -205,6 +207,9 @@ decisions:
 - id: ontic.attention.note_over
   priority: must
   statement: "Ontic.Pending.Over settles a note once what it tells is over, and the reliability sweep runs it. A disk has room again, a thread took the answer after all, the rules a patch was checked against are again as they were, a loop has lost one of its links, a backfill's quota is back, or a day went by since the note that Ontic or its database started again. A note that nothing can end stays until the owner reads it."
+- id: ontic.attention.left_waiting
+  priority: must
+  statement: "A chat or a worker can end its turn with words that something waits on the owner and open no card. Ontic.Attention.LeftWaiting then puts the thread on Home under Waiting on you: the thread's title, the sentence from the reply, the list right under it, Open thread and Nothing waits. Only strong words count (Ontic.Turns.Waits): something waits on the owner, is blocked on them, or needs their yes, answer, review and the like. A denial, a condition, the past, a quote, code and a table do not. In a worker's reply only the owner's name counts, since its \"you\" is whoever started it. No row comes when the turn was stopped or failed, when an agent's message started it, for a helper, while the owner has written since, while the thread has an open card, draft, question or held call, when the reply names an open card or one of a linked machine, or when the sentence speaks of a card and the project has one open. A thread has one row at most, for its newest words. It leaves when the owner writes in the thread, settles or archives it, or taps Nothing waits, which can be undone, and when the thread opens a card. No button that clears many rows takes it. It runs beside the end of the turn and never delays it, and what breaks is logged. A linked machine finds its own, and the row stands here with the same words and buttons. Ontic reads only turns that end while it runs, so a restart brings no old reply."
 - id: ontic.attention.routine_confirm
   priority: must
   statement: "`Ontic.Attention.routine_facts/1` picks, from the facts a backfill digest's run wrote, the routine ones: unreviewed, current, not changed by an agent and not retired, in no open conflict, with subject and object nodes in the digest's project's domain and a kind and link kind already approved, so no open proposal hangs on them, 50 at most. It counts the unreviewed facts it leaves out by why: a conflict, a value an agent changed, a new kind or another domain. The digest's Home object shows, under its counts and never as a floating bar, 'N facts from the backfill look routine.', 'None conflict, change a value you confirmed, or add a kind.', a muted line naming what it left out ('3 more need you: 2 conflicts and 1 new kind.'), Confirm N facts (#object-<row>-routine-confirm, reversible, so Thumbs up stays the item's one orange action) and Review facts in the project (tertiary, to the project's unreviewed review list); on the phone both buttons stack full width. Confirm writes one ledger change through `Ontic.Attention.confirm_routine/2` that confirms those facts and leaves the digest waiting, and its toast reads 'Confirmed N facts.' with Undo, which returns them to unreviewed. Thumbs up on the digest still confirms none of its facts (thumbs_up_scope)."

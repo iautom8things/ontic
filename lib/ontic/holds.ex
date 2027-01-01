@@ -694,6 +694,7 @@ defmodule Ontic.Holds do
     |> case do
       {:ok, {_change, hold}} ->
         :ok = stir(hold)
+        :ok = Ontic.Attention.LeftWaiting.over_in(hold.session_id, :card)
         {:ok, hold}
 
       {:error, {:pending, hold}} ->

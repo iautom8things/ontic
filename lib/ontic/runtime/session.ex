@@ -59,6 +59,7 @@ defmodule Ontic.Runtime.Session do
 
   alias Ontic.{Holds, Repo, Threads, Turns}
   alias Ontic.Agents.Presence
+  alias Ontic.Attention.LeftWaiting
   alias Ontic.Evals.Layers.Sent, as: SentLayers
   alias Ontic.Harness.Antigravity.Hook
   alias Ontic.Mcpd.{Client, Policy, Poller, SessionTasks}
@@ -101,6 +102,7 @@ defmodule Ontic.Runtime.Session do
     :module,
     :hstate,
     :pending_brief,
+    :said,
     :truth_snapshot,
     :core,
     :exec_pid,
@@ -1883,11 +1885,18 @@ defmodule Ontic.Runtime.Session do
       {:session, s.session.id, {:turn_report, report}}
     )
 
-    %{s | pending_brief: nil}
+    %{s | pending_brief: nil, said: LeftWaiting.said(s.session, events)}
   rescue
     error ->
       Logger.error("turn checks failed for session #{s.session.id}: #{Exception.message(error)}")
-      %{s | pending_brief: nil}
+      %{s | pending_brief: nil, said: nil}
+  end
+
+  # A turn that was stopped or broke says nothing to the owner.
+  defp effect({:record, {:turn_ended, %{stop_reason: "end_turn", seq: seq}} = record}, s) do
+    Records.apply!(s.session, record)
+    LeftWaiting.turn_ended(s.session, seq, s.said)
+    %{s | said: nil}
   end
 
   defp effect({:record, {:turn_ended, %{stop_reason: stop} = turn} = record}, s)

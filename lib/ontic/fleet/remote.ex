@@ -824,6 +824,8 @@ defmodule Ontic.Fleet.Remote do
       routine: routine_facts(detail["routine"]),
       skip?: detail["skip"] == true,
       in_thread?: detail["in_thread"] == true,
+      waits?: detail["waits"] == true,
+      more: present(detail["more"]),
       sources: sources(detail["sources"]),
       conflict: conflict(detail["conflict"]),
       changes: changes(detail["changes"])

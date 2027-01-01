@@ -61,7 +61,7 @@ defmodule Ontic.Attention do
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Flows.Run, as: FlowRun
   alias Ontic.Agents.{Icon, Presence}
-  alias Ontic.Attention.{Ack, Bw, Commands, QuotaAck, Row, Shared, Store, Updates}
+  alias Ontic.Attention.{Ack, Bw, Commands, LeftWaiting, QuotaAck, Row, Shared, Store, Updates}
   alias Ontic.Holds.{Draft, Hold, Sender}
   alias Ontic.Mcpd.{Cards, Keys, Poller}
   alias Ontic.Ontology
@@ -1188,6 +1188,7 @@ defmodule Ontic.Attention do
 
     titles = %{
       places: places(items),
+      said_in: said_in(items),
       conflicts: conflict_titles(items),
       kinds: proposal_labels(items, "kind_key", Kind),
       link_kinds: proposal_labels(items, "link_kind_key", LinkKind)
@@ -1216,7 +1217,7 @@ defmodule Ontic.Attention do
               group: :decide,
               kind: :note,
               action: :got_it,
-              data: %{item: item, place: titles.places[item.id]}
+              data: %{item: item, place: titles.places[item.id], said_in: titles.said_in[item.id]}
             },
             else: %{group: :thumbs_up, kind: :report, action: :thumbs_up}
 
@@ -1263,6 +1264,27 @@ defmodule Ontic.Attention do
       end
 
     struct!(Row, Map.merge(base, fields))
+  end
+
+  # The title of the thread that left something waiting, by item. An agent's own chat has none.
+  defp said_in(items) do
+    ids =
+      for %{refs: %{"thread" => "thread:" <> id}} = item <- items,
+          LeftWaiting.item?(item),
+          into: %{},
+          do: {item.id, id}
+
+    titles =
+      if ids == %{},
+        do: %{},
+        else:
+          Map.new(
+            Repo.all(
+              from t in Threads.Thread, where: t.id in ^Map.values(ids), select: {t.id, t.title}
+            )
+          )
+
+    Map.new(ids, fn {item, id} -> {item, Threads.Thread.display_title(titles[id])} end)
   end
 
   # Where a note's Open button goes, by item.
@@ -2616,7 +2638,13 @@ defmodule Ontic.Attention do
         }
   def linked_batch(%__MODULE__{} = state, now) do
     cutoff = DateTime.add(now, -3, :day)
-    rows = Enum.filter(state.rows, &(&1.source == :peer and not down?(state, &1)))
+
+    rows =
+      Enum.filter(
+        state.rows,
+        &(&1.source == :peer and not LeftWaiting.row?(&1) and not down?(state, &1))
+      )
+
     old = Enum.filter(rows, &(linked_note?(&1) and before?(&1.at, cutoff)))
     {stale, older} = Enum.split_with(old, & &1.data.clears?)
 
@@ -2671,7 +2699,10 @@ defmodule Ontic.Attention do
 
   defp safe_ack_row?(_row), do: false
 
-  defp safe_ack_item?(%Item{kind: :report} = item), do: note_item?(item)
+  # Each such thread asks for something of its own, so no button for all takes it.
+  defp safe_ack_item?(%Item{kind: :report} = item),
+    do: note_item?(item) and not LeftWaiting.item?(item)
+
   defp safe_ack_item?(%Item{kind: kind}), do: kind in @batch_ack_item_kinds
 
   defp note_item?(%Item{kind: :report} = item), do: listed_facts(item) == []
@@ -2679,10 +2710,11 @@ defmodule Ontic.Attention do
   defp note_item?(_item), do: false
 
   defp safe_stale_row?(
-         %Row{source: :ontic, at: %DateTime{} = at, data: %{item: %Item{kind: kind}}},
+         %Row{source: :ontic, at: %DateTime{} = at, data: %{item: %Item{kind: kind} = item}},
          cutoff
        ) do
-    DateTime.before?(at, cutoff) and kind in Pending.batch_safe_kinds()
+    DateTime.before?(at, cutoff) and kind in Pending.batch_safe_kinds() and
+      not LeftWaiting.item?(item)
   end
 
   defp safe_stale_row?(_row, _cutoff), do: false

@@ -66,7 +66,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.{Runtime, Sources, Stamp, Watches}
   alias Ontic.Fleet.{Peer, Reach, Remote, Store}
   alias Ontic.Agents.Presence
-  alias Ontic.Attention.{Row, Shared}
+  alias Ontic.Attention.{LeftWaiting, Row, Shared}
   alias Ontic.CommandRoutines.Routine
   alias Ontic.Evals.Sweeps
   alias Ontic.Mcpd.Poller
@@ -1820,7 +1820,7 @@ defmodule OnticWeb.ThreadLive.Home do
       }
     ]
 
-  defp waiting_actions(%Row{action: :got_it, source: source, data: data, id: id}) do
+  defp waiting_actions(%Row{action: :got_it, source: source, data: data, id: id} = row) do
     got_it =
       if source == :peer,
         do: JS.push("att_remote", value: %{row: id, decision: "settle"}),
@@ -1837,7 +1837,7 @@ defmodule OnticWeb.ThreadLive.Home do
         ],
         else: []
 
-    [%{label: "Got it", icon: "hero-check-mini", on_pick: got_it} | check]
+    [%{label: LeftWaiting.settle_label(row), icon: "hero-check-mini", on_pick: got_it} | check]
   end
 
   defp waiting_actions(_row), do: []
@@ -2468,11 +2468,11 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
-  defp act("att_settle", %Row{data: %{item: item}}, _params, socket) do
+  defp act("att_settle", %Row{data: %{item: item}} = row, _params, socket) do
     case Attention.settle(item.id) do
       # The note of an agent can be taken back, as its Thumbs up can.
       {:ok, %{kind: :report} = read} ->
-        socket |> settled() |> toast("Got it.", read.settled_change_id)
+        socket |> settled() |> toast(LeftWaiting.settle_label(row) <> ".", read.settled_change_id)
 
       {:ok, _} ->
         settled(socket)
@@ -4720,7 +4720,7 @@ defmodule OnticWeb.ThreadLive.Home do
       disabled={@down}
       class={@class}
     >
-      Got it
+      {LeftWaiting.settle_label(@row)}
     </.button>
     """
   end

@@ -32,7 +32,7 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.Agents.Presence
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.Remote
-  alias Ontic.Attention.{Commands, Row}
+  alias Ontic.Attention.{Commands, LeftWaiting, Row}
   alias Ontic.Holds.{About, Hold, Words}
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
@@ -4441,6 +4441,7 @@ defmodule OnticWeb.ObjectComponents do
         id: "object-" <> assigns.row.id,
         item: item,
         place: assigns.row.data[:place],
+        waits?: LeftWaiting.item?(item),
         runs: runs_now(item.refs["about"])
       )
 
@@ -4450,9 +4451,20 @@ defmodule OnticWeb.ObjectComponents do
       <:title><.object_title id={@id} row={@row} fold={@fold} /></:title>
       <:lamp>
         <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
-        <.lamp kind="quiet">Note</.lamp>
+        <.link
+          :if={@row.data[:said_in] && @place}
+          id={@id <> "-thread"}
+          navigate={@place.path}
+          title={@row.data.said_in}
+          class="min-w-0 max-w-48 truncate text-caption font-medium text-graphite hover:text-ink hover:underline"
+        >
+          {@row.data.said_in}
+        </.link>
+        <.lamp :if={@waits?} kind="turn">Your call</.lamp>
+        <.lamp :if={!@waits?} kind="quiet">Note</.lamp>
       </:lamp>
       <:body>
+        <.left_waiting :if={@waits?} id={@id} more={@item.refs["more"]} />
         <p :if={@runs} id={@id <> "-runs"} class="text-meta text-graphite">{@runs}</p>
         <p
           :if={@item.kind == :unguarded_session and @item.refs["session_ended"] != true}
@@ -4496,7 +4508,7 @@ defmodule OnticWeb.ObjectComponents do
       <:actions
         :if={@place}
         id={@id <> "-open"}
-        intent={:tertiary}
+        intent={if(@waits?, do: :secondary, else: :tertiary)}
         navigate={@place.path}
       >
         {@place.label}
@@ -4505,11 +4517,12 @@ defmodule OnticWeb.ObjectComponents do
         :if={@item.kind != :thread_move}
         id={@id <> "-settle"}
         type="button"
+        intent={if(@waits?, do: :tertiary, else: :secondary)}
         phx-click="att_settle"
         phx-value-row={@row.id}
         disabled={@down}
       >
-        Got it
+        {LeftWaiting.settle_label(@row)}
       </:actions>
       <:actions
         :if={@row.data[:check]}
@@ -5702,6 +5715,19 @@ defmodule OnticWeb.ObjectComponents do
     {"mark_handled", "Mark handled", :secondary}
   ]
 
+  attr :id, :string, required: true
+  attr :more, :string, default: nil, doc: "the list under the sentence, one thing a line"
+
+  # A thread that says in its words alone that it waits (ontic.attention.left_waiting).
+  defp left_waiting(assigns) do
+    ~H"""
+    <ul :if={@more} id={@id <> "-more"} class="list-disc pl-5 text-body-sm text-ink-2">
+      <li :for={line <- String.split(@more, "\n", trim: true)} class="wrap-anywhere">{line}</li>
+    </ul>
+    <p class="text-meta text-graphite">It said so in its reply and opened no card.</p>
+    """
+  end
+
   # What stopped or waits there with no hold: its card here is the one its machine draws.
   @stopped ~w(stuck_session failed_routine paused_watch failed_command command_result
               errored_pr_watch failed_commitment pm_proposal eval_change)a
@@ -6180,6 +6206,7 @@ defmodule OnticWeb.ObjectComponents do
         >
           {@meta.board}
         </p>
+        <.left_waiting :if={@meta[:waits?]} id={@id} more={@meta[:more]} />
         <.proposed_sources :if={@meta[:sources]} id={@id} sources={@meta.sources} />
         <.change_lines :if={@meta[:changes]} id={@id <> "-changes"} changes={@meta.changes} />
         <p :if={@where} id={@id <> "-where"} class="text-body-sm text-ink-2">{@where}</p>
@@ -6545,6 +6572,9 @@ defmodule OnticWeb.ObjectComponents do
   defp remote_button({"approve", _label, _intent}, :proposal, meta),
     do: {"approve", proposal_button(%{meta[:adds] => true}), :reversible}
 
+  defp remote_button({"settle", _label, _intent}, :note, %{waits?: true}),
+    do: {"settle", "Nothing waits", :tertiary}
+
   defp remote_button(button, _kind, _meta), do: button
 
   # The questions, the archive and the grading are done from here, on the page of the linked
@@ -6640,6 +6670,9 @@ defmodule OnticWeb.ObjectComponents do
         %{label: on, to: Remote.thread_path(instance, meta.chat_slug), external?: false}
 
       meta[:in_thread?] && thread[:path] ->
+        %{label: "Open thread", to: thread.path, external?: false}
+
+      (kind == :note and meta[:waits?]) && thread[:path] ->
         %{label: "Open thread", to: thread.path, external?: false}
 
       kind in [:agent_changed, :note] ->
