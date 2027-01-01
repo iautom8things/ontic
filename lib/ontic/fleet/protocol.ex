@@ -38,7 +38,8 @@ defmodule Ontic.Fleet.Protocol do
     {19, :copy_check, "It checks what another machine has of it, and hears what was not copied."},
     {20, :terminal_code, "It puts the code of a message beside a terminal of the thread."},
     {21, :terminal_run,
-     "It runs that code at once where it may, and a thread's stream says how it ended."}
+     "It runs that code at once where it may, and a thread's stream says how it ended."},
+    {22, :teardown, "It says whether it can be torn down, and prepares for it."}
   ]
 
   @version @steps |> List.last() |> elem(0)

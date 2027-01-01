@@ -10,7 +10,7 @@ defmodule Ontic.Fleet.Copies.KeptFile do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.{Kept, Pieces}
+  alias Ontic.Fleet.Copies.{Files, Kept, Pieces}
   alias Ontic.{Paths, Repo}
   alias Ontic.Repo.Dialect
 
@@ -89,6 +89,16 @@ defmodule Ontic.Fleet.Copies.KeptFile do
 
     Dialect.flush!(Repo)
     sha
+  end
+
+  @doc "How many bytes the files are that this machine keeps for others, before it packed them."
+  @spec total() :: non_neg_integer()
+  def total do
+    Repo.one(
+      from k in Kept,
+        where: k.kind in ^Files.kinds(),
+        select: type(sum(fragment("CAST(? AS BIGINT)", k.version)), :integer)
+    ) || 0
   end
 
   @doc "The text of a list. The order of its fields is fixed, so that its sha256 is too."

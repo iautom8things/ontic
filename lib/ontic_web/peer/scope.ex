@@ -238,6 +238,7 @@ defmodule OnticWeb.Peer.Scope do
     {SettingsController, :change} => :machine,
     {SettingsController, :servers} => :machine,
     {SettingsController, :github} => :machine,
+    {SettingsController, :teardown} => :all,
     {TelemetryController, :show} => :narrowed,
     {TicketsController, :index} => :narrowed,
     {TicketsController, :show} => :narrowed,

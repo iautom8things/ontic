@@ -36,6 +36,11 @@ defmodule OnticWeb.InstancesComponents do
 
   ## Machines
 
+  defp copies_line do
+    size = OnticWeb.MachineView.memory(Ontic.Fleet.Copies.KeptFile.total())
+    "#{size} from temporary machines. Ontic keeps at least 15 GB free."
+  end
+
   @doc "Where the sheet of the link to the machine that shows a frame is open in it."
   @spec own_link_path() :: String.t()
   def own_link_path, do: @base <> "?link=open"
@@ -89,6 +94,8 @@ defmodule OnticWeb.InstancesComponents do
         peer_updates:
           for(peer <- assigns.peers, status = Remote.updates(peer), do: {peer, status}),
         daemon: daemon(assigns.host, assigns.mcpd),
+        temporary?: Ontic.Instances.temporary?(),
+        keeps: Enum.filter(assigns.peers, &Ontic.Instances.accepts_offload?(&1.name)),
         harness_profiles:
           for(
             harness <- @harnesses,
@@ -137,6 +144,13 @@ defmodule OnticWeb.InstancesComponents do
           <.icon name="hero-arrow-path-mini" class="size-4" /> Check now
         </.button>
       </header>
+      <div :if={@temporary?} class="border-t border-line desk:px-4">
+        <.live_component
+          module={OnticWeb.InstancesLive.TeardownSection}
+          id="teardown-here"
+          machine={nil}
+        />
+      </div>
       <dl class="divide-y divide-line border-t border-line">
         <.fact_row id="instance-topology" label="Setup">
           <%= cond do %>
@@ -260,6 +274,9 @@ defmodule OnticWeb.InstancesComponents do
             />
           </div>
         </.fact_row>
+        <.fact_row :if={@keeps != []} id="instance-copies" label="Copies">
+          {copies_line()}
+        </.fact_row>
         <.fact_row id="instance-activity" label="Activity">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <span id="instance-local-counts" class="text-body-sm text-ink-2 tabular-nums">
@@ -360,6 +377,13 @@ defmodule OnticWeb.InstancesComponents do
                   class="text-meta text-graphite"
                 >
                   Can't call this machine
+                </span>
+                <span
+                  :if={peer in @keeps}
+                  id={"peer-instance-" <> peer.name <> "-temporary"}
+                  class="text-meta text-graphite"
+                >
+                  Temporary
                 </span>
                 <.peer_activity peer={peer} id={"peer-instance-" <> peer.name <> "-activity"} />
                 <span
@@ -963,6 +987,7 @@ defmodule OnticWeb.InstancesComponents do
       assign(assigns,
         peer_build: Remote.peer_build(assigns.peer),
         mcpd: Remote.mcpd(assigns.peer),
+        temporary?: Ontic.Instances.accepts_offload?(assigns.peer.name),
         mounts: names(assigns.peer, :mounts),
         skills: names(assigns.peer, :skills),
         check?: Remote.can?(assigns.peer, "machine_check"),
@@ -1003,6 +1028,12 @@ defmodule OnticWeb.InstancesComponents do
           <span id="peer-sheet-state" class="text-body-sm text-ink-2">{state_line(@peer)}</span>
         </div>
         <.follower_lamp peer={@peer} id="peer-sheet-follower" />
+        <.live_component
+          :if={@temporary?}
+          module={OnticWeb.InstancesLive.TeardownSection}
+          id={"teardown-" <> @peer.name}
+          machine={@peer.name}
+        />
         <section :if={keyless?(@peer)} id="peer-sheet-keyless" class="grid grid-cols-1 gap-1.5">
           <h3>
             <.lamp kind="turn" variant={:text}>{keyless_line(@peer)}</.lamp>

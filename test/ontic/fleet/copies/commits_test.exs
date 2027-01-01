@@ -84,7 +84,28 @@ defmodule Ontic.Fleet.Copies.CommitsTest do
 
     git!(repo, ["checkout", "-q", "--detach"])
     commit!(repo, "c.txt", "four")
-    assert look() == [branch: "birch"]
+    assert look() == [detached: repo]
+  end
+
+  test "the owner's tap pushes a branch as far as it was listed, and forces nothing", ctx do
+    %{root: root, repo: repo} = ctx
+    git!(repo, ["checkout", "-q", "-b", "tides"])
+    commit!(repo, "b.txt", "two")
+    listed = Commits.look()
+    commit!(repo, "b.txt", "three")
+    assert :ok = Commits.push(repo, listed)
+    origin = Path.join(root, "origin.git")
+    assert git!(origin, ["show", "tides:b.txt"]) == "two"
+    assert look() == [branch: "tides"]
+
+    other = Path.join(root, "other")
+    git!(root, ["clone", "-q", "-b", "tides", origin, other])
+    commit!(other, "b.txt", "theirs")
+    git!(other, ["push", "-q"])
+    assert {:error, "Git said: " <> why} = Commits.push(repo, Commits.look())
+    assert why =~ "rejected"
+    assert git!(origin, ["show", "tides:b.txt"]) == "theirs"
+    assert {:error, _nothing} = Commits.push(repo, [])
   end
 
   test "a folder where an agent keeps files counts unless all of them are copied", %{root: root} do

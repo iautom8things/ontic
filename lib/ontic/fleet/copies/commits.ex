@@ -2,7 +2,8 @@ defmodule Ontic.Fleet.Copies.Commits do
   @moduledoc """
   What only the Git checkouts of this temporary machine have (ontic.platform.copy_commits), for
   the owner before its end: branches with commits that origin does not have, changes that are not
-  committed, and stashes. It lists them and changes nothing, also no index.
+  committed, and stashes. It lists them and changes nothing, also no index. Only `push/2`, a tap
+  of the owner, sends branches it listed.
 
   The checkouts are those of `Ontic.Repos.Catalog`, of the projects, and the ones sessions ran in.
   Origin counts as it was at the last fetch or push from here. A branch is not listed when a pull
@@ -18,10 +19,12 @@ defmodule Ontic.Fleet.Copies.Commits do
   alias Ontic.Worktrees.{Diff, Inventory}
 
   @timeout to_timeout(second: 30)
+  # A check before the push can take minutes.
+  @push_ms to_timeout(minute: 10)
 
   @typedoc "`name` is the branch or the folder of a worktree. Of stashes it is how many."
   @type item :: %{
-          kind: :branch | :changes | :stash | :unread,
+          kind: :branch | :detached | :changes | :stash | :unread,
           repo: Path.t(),
           name: String.t(),
           commit: String.t() | nil
@@ -30,6 +33,33 @@ defmodule Ontic.Fleet.Copies.Commits do
   @doc "All of it, as it is now. It runs Git in each checkout, so it can take a while."
   @spec look() :: [item()]
   def look, do: Enum.flat_map(repos(), &in_repo/1)
+
+  @doc """
+  Pushes the branches of `items`, all of one repo, to origin, each as far as it was listed. It
+  forces nothing. Answers Git's own words when it refuses.
+  """
+  @spec push(Path.t(), [item()]) :: :ok | {:error, String.t()}
+  def push(repo, items) do
+    refs = for %{kind: :branch, name: name, commit: sha} <- items, do: "#{sha}:refs/heads/#{name}"
+    env = [{"GIT_TERMINAL_PROMPT", "0"}, {"GIT_SSH_COMMAND", "ssh -o BatchMode=yes"}]
+
+    with [_ | _] <- refs,
+         "/" <> _ = exe <- System.find_executable("git"),
+         args = ["-C", repo, "push", "origin" | refs],
+         {:ok, {_out, 0}} <- Cmd.run_group(exe, args, timeout: @push_ms, env: env) do
+      :ok
+    else
+      {:ok, {out, _code}} -> {:error, "Git said: #{refusal(out)}"}
+      _none_or_late -> {:error, "Git did not finish."}
+    end
+  end
+
+  # Git's hints come last, and say less.
+  defp refusal(out) do
+    lines = for line <- lines(out), not String.starts_with?(line, "hint:"), do: String.trim(line)
+    named = Enum.find(lines, &String.contains?(&1, ["rejected", "fatal:", "error:"]))
+    String.slice(named || List.last(lines) || "nothing", 0, 200)
+  end
 
   defp repos do
     sessions =
@@ -61,21 +91,25 @@ defmodule Ontic.Fleet.Copies.Commits do
 
   defp branches(repo, trees) do
     detached =
-      for %{branch: nil, sha: "" <> _ = sha, path: path} <- trees, do: {Path.basename(path), sha}
+      for %{branch: nil, sha: "" <> _ = sha, path: path} <- trees, do: {:detached, path, sha}
 
     with {:ok, refs} <-
            git(repo, ["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"]),
          heads =
-           for(line <- lines(refs), [name, sha] <- [String.split(line, " ")], do: {name, sha}) ++
+           for(
+             line <- lines(refs),
+             [name, sha] <- [String.split(line, " ")],
+             do: {:branch, name, sha}
+           ) ++
              detached,
          {:ok, missing} <- missing(repo, heads) do
       base = Diff.base(repo)
 
-      for {name, sha} <- heads,
+      for {kind, name, sha} <- heads,
           Enum.any?(missing, &String.starts_with?(&1, sha)),
           not Worktrees.merged_head?(sha),
           not there?(repo, base, sha),
-          do: item(:branch, repo, name, sha)
+          do: item(kind, repo, name, sha)
     else
       :error -> [item(:unread, repo, Path.basename(repo))]
     end
@@ -85,7 +119,10 @@ defmodule Ontic.Fleet.Copies.Commits do
   defp missing(_repo, []), do: {:ok, []}
 
   defp missing(repo, heads) do
-    args = ["rev-list"] ++ Enum.uniq(for {_name, sha} <- heads, do: sha) ++ ["--not", "--remotes"]
+    args =
+      ["rev-list"] ++
+        Enum.uniq(for {_kind, _name, sha} <- heads, do: sha) ++ ["--not", "--remotes"]
+
     with {:ok, text} <- git(repo, args), do: {:ok, lines(text)}
   end
 

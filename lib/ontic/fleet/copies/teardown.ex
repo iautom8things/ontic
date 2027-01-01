@@ -28,6 +28,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
   `items` are the files or branches, when it is of such.
   """
   @type group :: %{
+          optional(:push) => :running | String.t() | nil,
           kind: atom(),
           about: term(),
           count: pos_integer(),
@@ -46,7 +47,8 @@ defmodule Ontic.Fleet.Copies.Teardown do
           waits: [group()],
           lost: [group()],
           gone: non_neg_integer(),
-          looking: boolean()
+          looking: boolean(),
+          kept: %{conversations: non_neg_integer(), artifacts: non_neg_integer()}
         }
 
   @doc """
@@ -71,7 +73,8 @@ defmodule Ontic.Fleet.Copies.Teardown do
       waits: [],
       lost: [],
       gone: length(check.gone),
-      looking: false
+      looking: false,
+      kept: check.kept
     }
 
     if on?, do: status |> judge(check) |> fresh(check, since), else: status
@@ -101,7 +104,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
     waits = running() ++ sent ++ facts_wait ++ machines(check) ++ unread(check.commits)
 
     lost =
-      commits(check.commits || []) ++
+      commits(check.commits || [], check.pushes) ++
         files(check.lost) ++ domains() ++ holds() ++ parked ++ unsent() ++ facts_lost
 
     state =
@@ -158,7 +161,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
   ## What only Git and the folders of agents have
 
-  defp commits(items) do
+  defp commits(items, pushes) do
     items
     |> Enum.group_by(&{&1.repo, &1.kind})
     |> Enum.sort_by(&elem(&1, 0))
@@ -166,7 +169,9 @@ defmodule Ontic.Fleet.Copies.Teardown do
       count = if kind == :stash, do: String.to_integer(hd(items).name), else: length(items)
       bytes = items |> Enum.map(&Map.get(&1, :bytes, 0)) |> Enum.sum()
       names = if kind == :folder, do: size(bytes), else: names(items)
-      %{group(kind, repo, count, git(kind, repo, count, names)) | items: items, bytes: bytes}
+      words = git(kind, repo, count, names)
+      push = if kind == :branch, do: pushes[repo]
+      %{group(kind, repo, count, words) | items: items, bytes: bytes} |> Map.put(:push, push)
     end)
   end
 
@@ -181,6 +186,9 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
   defp git(:branch, repo, n, names),
     do: "#{n} branches of #{repo} have commits that are only here: #{names}."
+
+  defp git(:detached, _repo, _n, folders),
+    do: "Commits that are only here, on no branch, in #{folders}."
 
   defp git(:changes, _repo, _n, folders), do: "Changes that are not committed in #{folders}."
 

@@ -44,6 +44,18 @@ defmodule Ontic.Fleet.Copies.Runner do
   @spec opened(String.t(), GenServer.server()) :: :ok
   def opened(name, runner \\ __MODULE__), do: GenServer.cast(runner, {:opened, name})
 
+  @doc """
+  How this machine's copies of `name` stand: whether it copies now, when it last had all there was
+  since Ontic started, and how many files it left out.
+  """
+  @spec standing(String.t(), GenServer.server()) ::
+          %{running?: boolean(), at: DateTime.t() | nil, held: non_neg_integer()}
+  def standing(name, runner \\ __MODULE__) do
+    GenServer.call(runner, {:standing, name})
+  catch
+    :exit, _not_running -> %{running?: false, at: nil, held: 0}
+  end
+
   ## Server
 
   @impl GenServer
@@ -59,7 +71,8 @@ defmodule Ontic.Fleet.Copies.Runner do
       task: nil,
       name: nil,
       failed: %{},
-      held: %{}
+      held: %{},
+      done: %{}
     }
 
     {:ok, links(state)}
@@ -68,6 +81,13 @@ defmodule Ontic.Fleet.Copies.Runner do
   @impl GenServer
   def handle_cast({:due, name, wait}, state), do: {:noreply, due(state, name, wait)}
   def handle_cast({:opened, name}, state), do: {:noreply, open(name, state)}
+
+  @impl GenServer
+  def handle_call({:standing, name}, _from, state) do
+    running? = (state.task != nil and state.name == name) or name in state.wanted
+    held = length(Map.get(state.held, name, []))
+    {:reply, %{running?: running?, at: state.done[name], held: held}, state}
+  end
 
   @impl GenServer
   def handle_info({:fleet_changed, _name, :load}, state), do: {:noreply, state}
@@ -157,7 +177,11 @@ defmodule Ontic.Fleet.Copies.Runner do
   end
 
   defp done(state, name, {:ok, :more}), do: state |> well(name) |> due(name, 0)
-  defp done(state, name, _done_or_skipped), do: well(state, name)
+
+  defp done(state, name, {:ok, :done}),
+    do: put_in(well(state, name).done[name], DateTime.utc_now())
+
+  defp done(state, name, _skipped), do: well(state, name)
 
   defp well(state, name), do: %{state | failed: Map.delete(state.failed, name)}
 
