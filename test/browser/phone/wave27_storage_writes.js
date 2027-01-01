@@ -139,6 +139,20 @@ async page => {
       await open(tab)
       check(same(await spot(tab), before), {before, now: await spot(tab)})
     })
+    // The page kept here has the newest 50 rows, and its machine sends those above them. Each visit
+    // finds 30 new messages, so the place soon lies further up than that.
+    await step("a reload finds the place while messages come in", async check => {
+      await tab.locator("#return-live").click()
+      await wait(1500)
+      for (let n = 0; n < 4; n++) {
+        await read(tab, n ? -40 : -900)
+        await wait(1500)
+        const before = await spot(tab)
+        await tab.reload()
+        await ready(tab)
+        check(same(await spot(tab), before), {n, before, now: await spot(tab)})
+      }
+    })
   } finally { await context.close() }
   if (misses.length) throw Error(misses.join(" | "))
 }
