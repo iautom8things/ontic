@@ -9,7 +9,7 @@ defmodule Ontic.Fleet.Copies.AttachmentFiles do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.{Files, Receipt, Receipts}
+  alias Ontic.Fleet.Copies.{Files, Inventory, Receipt, Receipts}
   alias Ontic.{Paths, Repo}
 
   @kind "attachment"
@@ -62,6 +62,16 @@ defmodule Ontic.Fleet.Copies.AttachmentFiles do
         true -> nil
       end
     end)
+  end
+
+  @doc "Every attachment there is here."
+  @spec all() :: [Inventory.item()]
+  def all do
+    for domain <- [:work, :personal], key <- keys(domain) do
+      ["attachment", _domain, thread, name] = String.split(key, ":")
+      path = Path.join(Paths.attachments_dir(domain, thread), name)
+      Inventory.up_to(Files.most_bytes(), Inventory.file(key, path, domain))
+    end
   end
 
   defp keys(domain) do

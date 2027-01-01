@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.ArtifactFiles do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.{Files, Pieces, Receipt, Receipts}
+  alias Ontic.Fleet.Copies.{Files, Inventory, Pieces, Receipt, Receipts}
   alias Ontic.{Artifacts, Messages, Repo}
   alias Ontic.Ontology.Node
   alias Ontic.Ops.Disk
@@ -89,11 +89,33 @@ defmodule Ontic.Fleet.Copies.ArtifactFiles do
     end
   end
 
+  @doc """
+  Every artifact that lies on the disk here, also those that no turn made again: a file can be
+  written without a word to Ontic. The key is `artifact:NODE`, and `key/2` adds the content.
+  """
+  @spec all() :: [Inventory.item()]
+  def all do
+    nodes =
+      Repo.all(from n in Node, where: n.kind_key == "artifact" and not is_nil(n.domain))
+
+    for %Node{id: id, domain: domain, props: %{"path" => "/" <> _ = path}} <- nodes do
+      key = "artifact:#{id}"
+
+      case place(path, domain) do
+        {:ok, real} -> Inventory.up_to(Files.most_bytes(), Inventory.file(key, real, domain))
+        {:error, :closed} -> Inventory.missed(key, path, :closed)
+        {:error, _unreadable} -> Inventory.missed(key, path, :gone)
+      end
+    end
+  end
+
+  @doc "The key of `key` with the content `bytes`."
+  @spec key(String.t(), binary()) :: String.t()
+  def key(key, bytes), do: key <> ":" <> Pieces.sha(bytes)
+
   # What the file holds now. It is read whole, so that the sha256 is of one state of it.
   defp content(%Node{props: %{"path" => path}, domain: domain}) do
-    with true <- Artifacts.opens?(path) || {:error, :closed},
-         {:ok, real} <- Disk.realpath(path),
-         true <- (open?(path, domain) and open?(real, domain)) || {:error, :closed},
+    with {:ok, real} <- place(path, domain),
          {:ok, bytes} <- Disk.read_bounded(real, Files.most_bytes()) do
       {:ok, real, Pieces.sha(bytes)}
     else
@@ -104,6 +126,14 @@ defmodule Ontic.Fleet.Copies.ArtifactFiles do
   end
 
   defp content(_node), do: {:error, :gone}
+
+  # Where the file really lies, when it may be copied.
+  defp place(path, domain) do
+    with true <- Artifacts.opens?(path) || {:error, :closed},
+         {:ok, real} <- Disk.realpath(path),
+         true <- (open?(path, domain) and open?(real, domain)) || {:error, :closed},
+         do: {:ok, real}
+  end
 
   defp open?(path, domain),
     do: not Thread.secret?(path) and not Messages.Files.personal?(path, {:agent, domain})

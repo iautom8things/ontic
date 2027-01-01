@@ -1,0 +1,326 @@
+defmodule Ontic.Fleet.Copies.Check do
+  @moduledoc """
+  The check before this temporary machine ends (ontic.platform.copy_check): whether a machine
+  that stays has everything, by content and not by what was noted earlier.
+
+    * It reads every file here whole, one at a time and with pauses. One that did not change
+      since is not read again.
+    * Each machine that keeps copies reads its own again and says which it has, by key and
+      sha256 (`answer/4`). It asks for that itself, since this one often cannot reach it.
+    * A file whose content no such machine has goes once more (`again/3`).
+
+  `status/0` looks at the files as they are at that moment, so a new write ends `:safe` at once.
+  It changes nothing, and nothing here ends the machine.
+  """
+  use GenServer
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.Fleet.Copies
+  alias Ontic.Fleet.Copies.{Files, Inventory, Receipt, Receipts}
+  alias Ontic.Repo
+
+  # New files are looked for this often while a check is on.
+  @pass_ms to_timeout(second: 15)
+
+  @type status :: %{
+          state: :off | :copying | :would_lose | :safe,
+          at: DateTime.t(),
+          left: %{files: non_neg_integer(), bytes: non_neg_integer(), records: non_neg_integer()},
+          read: %{done: non_neg_integer(), bytes: non_neg_integer()},
+          waits_for: [String.t()],
+          lost: [Inventory.item()],
+          gone: [Inventory.item()]
+        }
+
+  def start_link(opts \\ []),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  @doc "Starts a check, or goes on with the one there is."
+  @spec start(GenServer.server()) :: :ok
+  def start(check \\ named()), do: GenServer.call(check, :start)
+
+  @doc "Ends the check and forgets what it found."
+  @spec stop(GenServer.server()) :: :ok
+  def stop(check \\ named()), do: GenServer.call(check, :stop)
+
+  @doc """
+  How the check stands. `left` is what no machine has yet, `read` how much was read here,
+  `waits_for` the machines that did not say yet what they have. `lost` is what will not be copied
+  and why, `gone` what has no file here any more and no copy.
+  """
+  @spec status(GenServer.server()) :: status()
+  def status(check \\ named()) do
+    case data(check) do
+      nil -> %{blank() | state: :off}
+      data -> judge(Inventory.all(), data)
+    end
+  end
+
+  @doc "The check `keeper` has to answer and after which of its keys it goes on, or nil."
+  @spec wanted(String.t(), GenServer.server()) ::
+          %{check: String.t(), after: [String.t()] | nil} | nil
+  def wanted(keeper, check \\ named()) do
+    with %{id: id, answers: answers} <- data(check),
+         %{done?: false, after: last} <- Map.get(answers, keeper, %{done?: false, after: nil}),
+         do: %{check: id, after: last},
+         else: (_none_or_answered -> nil)
+  end
+
+  @doc "Keeps what `keeper` read of its copies. With `done?` that was all."
+  @spec answer(
+          String.t(),
+          String.t(),
+          [map()],
+          %{after: [String.t()] | nil, done?: boolean()},
+          GenServer.server()
+        ) :: :ok
+  def answer(keeper, id, rows, part, check \\ named()),
+    do: GenServer.call(check, {:answer, keeper, id, rows, part})
+
+  @doc "`keeper` stored `key` just now."
+  @spec confirmed(String.t(), String.t(), String.t(), String.t(), GenServer.server()) :: :ok
+  def confirmed(keeper, kind, key, sha, check \\ named()),
+    do: GenServer.cast(check, {:confirmed, keeper, kind, key, sha})
+
+  @doc "`keeper` could not copy `key`."
+  @spec failed(String.t(), String.t(), String.t(), GenServer.server()) :: :ok
+  def failed(keeper, key, why, check \\ named()),
+    do: GenServer.cast(check, {:failed, keeper, key, why})
+
+  @doc "A file whose content `keeper` does not have although it was copied, or nil."
+  @spec again(String.t(), [atom()], [String.t()], GenServer.server()) :: String.t() | nil
+  def again(keeper, domains, skip, check \\ named()) do
+    with %{answers: %{^keeper => %{done?: true, has: has}}, read: read} <- data(check) do
+      Enum.find_value(read, fn {_key, %{item: item, key: key, sha: sha}} ->
+        if item.domain in domains and key not in skip and has[{Files.kind(key), key}] != sha and
+             not changed?(item),
+           do: key
+      end)
+    else
+      _no_check_or_answer -> nil
+    end
+  end
+
+  defp changed?(item), do: Inventory.file(item.key, item.path, item.domain)[:stamp] != item.stamp
+
+  # A test has one of its own.
+  defp named, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :name, __MODULE__)
+
+  defp data(check) do
+    if GenServer.whereis(check), do: GenServer.call(check, :data)
+  end
+
+  ## What it means
+
+  defp blank do
+    %{
+      state: :copying,
+      at: DateTime.utc_now(),
+      left: %{files: 0, bytes: 0, records: 0},
+      read: %{done: 0, bytes: 0},
+      waits_for: [],
+      lost: [],
+      gone: []
+    }
+  end
+
+  defp judge(items, data) do
+    keepers = Copies.keepers()
+    {missed, files} = Enum.split_with(items, &is_map_key(&1, :why))
+    {gone, lost} = Enum.split_with(missed, &(&1.why == :gone))
+    {uncovered, files} = Enum.split_with(files, &(Map.get(keepers, &1.domain, []) == []))
+    named = keepers |> Map.values() |> List.flatten() |> Enum.uniq()
+    waits_for = for name <- named, not answered?(data, name), do: name
+    receipts = receipts(named)
+
+    {failed, left} =
+      files
+      |> Enum.reject(&kept?(&1, keepers, data))
+      |> Enum.split_with(&failed(&1, data))
+
+    copied =
+      MapSet.new(receipts, fn {_keeper, _kind, key, _sha} -> Files.without_content(key) end)
+
+    gone = Enum.reject(gone, &(&1.key in copied))
+    records = Enum.sum(for {domain, names} <- keepers, names != [], do: waiting(names, domain))
+    read = Enum.filter(files, &read?(&1, data))
+
+    lost =
+      lost ++
+        Enum.map(uncovered, &Map.put(&1, :why, :uncovered)) ++
+        Enum.map(failed, &Map.merge(&1, %{why: :failed, words: failed(&1, data)})) ++
+        lost_there(receipts, files, data)
+
+    state =
+      cond do
+        left != [] or records > 0 or waits_for != [] -> :copying
+        lost != [] -> :would_lose
+        true -> :safe
+      end
+
+    %{
+      blank()
+      | state: state,
+        left: %{files: length(left), bytes: bytes(left), records: records},
+        read: %{done: bytes(read), bytes: bytes(files)},
+        waits_for: waits_for,
+        lost: lost,
+        gone: gone
+    }
+  end
+
+  defp bytes(items), do: items |> Enum.map(& &1.size) |> Enum.sum()
+  defp answered?(data, name), do: match?(%{done?: true}, data.answers[name])
+
+  defp read?(item, data),
+    do: match?(%{item: %{stamp: stamp}} when stamp == item.stamp, data.read[item.key])
+
+  # Its content of now, on any machine that has its domain.
+  defp kept?(item, keepers, data) do
+    with true <- read?(item, data), %{key: key, sha: sha} <- data.read[item.key] do
+      Enum.any?(keepers[item.domain], fn name ->
+        get_in(data.answers, [name, :has, {Files.kind(key), key}]) == sha
+      end)
+    end
+  end
+
+  defp failed(item, data) do
+    with %{key: key} <- data.read[item.key],
+         do: data.failed[key],
+         else: (_ -> data.failed[item.key])
+  end
+
+  defp waiting(names, domain), do: names |> Enum.map(&Receipts.count(&1, [domain])) |> Enum.min()
+
+  defp receipts(names) do
+    Repo.all(
+      from r in Receipt,
+        where: r.keeper in ^names and r.kind in ^Files.kinds() and r.sha256 != "",
+        select: {r.keeper, r.kind, r.key, r.sha256}
+    )
+  end
+
+  # Copied once and no longer here, and the machine that had it does not have it now.
+  defp lost_there(receipts, files, data) do
+    here = MapSet.new(files, fn item -> (data.read[item.key] || item).key end)
+
+    for {key, all} <- Enum.group_by(receipts, &elem(&1, 2)),
+        key not in here,
+        Enum.all?(all, fn {keeper, kind, _key, sha} ->
+          answered?(data, keeper) and data.answers[keeper].has[{kind, key}] != sha
+        end),
+        do: Inventory.missed(key, nil, :lost_there)
+  end
+
+  ## Server
+
+  @impl GenServer
+  def init(opts) do
+    Ontic.Env.adopt_callers(Keyword.get(opts, :callers, []))
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Copies.topic())
+    tasks = Keyword.get(opts, :tasks, Copies.Runner.Tasks)
+    {:ok, %{data: nil, task: nil, timer: nil, tasks: tasks}}
+  end
+
+  @impl GenServer
+  def handle_call(:start, _from, %{data: nil} = state) do
+    data = %{id: Ecto.UUID.generate(), read: %{}, answers: %{}, failed: %{}}
+    Copies.changed()
+    {:reply, :ok, pass(%{state | data: data})}
+  end
+
+  def handle_call(:start, _from, state), do: {:reply, :ok, state}
+
+  def handle_call(:stop, _from, state) do
+    if state.task, do: Task.shutdown(state.task, :brutal_kill)
+    {:reply, :ok, %{state | data: nil, task: nil}}
+  end
+
+  def handle_call(:data, _from, state), do: {:reply, state.data, state}
+
+  def handle_call({:answer, keeper, id, rows, part}, _from, %{data: %{id: id} = data} = state) do
+    answer = Map.get(data.answers, keeper, %{has: %{}})
+    # One that was stored meanwhile is newer than what was read there.
+    has =
+      rows |> Map.new(&{{&1.kind, &1.key}, &1.sha256}) |> Map.merge(Map.get(answer, :new, %{}))
+
+    answer =
+      Map.merge(answer, %{has: Map.merge(answer.has, has), after: part.after, done?: part.done?})
+
+    if part.done?, do: Receipts.forget_missing(keeper, answer.has)
+    {:reply, :ok, put_in(state.data.answers[keeper], answer)}
+  end
+
+  def handle_call({:answer, _keeper, _old, _rows, _part}, _from, state), do: {:reply, :ok, state}
+
+  @impl GenServer
+  def handle_cast({:confirmed, keeper, kind, key, sha}, %{data: %{} = data} = state) do
+    answer = Map.get(data.answers, keeper, %{has: %{}, after: nil, done?: false})
+    new = answer |> Map.get(:new, %{}) |> Map.put({kind, key}, sha)
+    answer = Map.merge(answer, %{new: new, has: Map.put(answer.has, {kind, key}, sha)})
+
+    data = %{
+      data
+      | answers: Map.put(data.answers, keeper, answer),
+        failed: Map.delete(data.failed, key)
+    }
+
+    {:noreply, %{state | data: data}}
+  end
+
+  def handle_cast({:failed, _keeper, key, why}, %{data: %{}} = state),
+    do: {:noreply, put_in(state.data.failed[key], why)}
+
+  def handle_cast(_no_check, state), do: {:noreply, state}
+
+  @impl GenServer
+  def handle_info({:read, item, key, sha}, %{data: %{}} = state),
+    do: {:noreply, put_in(state.data.read[item.key], %{item: item, key: key, sha: sha})}
+
+  def handle_info(:pass, state), do: {:noreply, pass(%{state | timer: nil})}
+  def handle_info(:copies_changed, state), do: {:noreply, pass(state)}
+
+  def handle_info({ref, read?}, %{task: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    # What was read now may have to go once more.
+    if read?, do: Copies.changed()
+    {:noreply, later(%{state | task: nil})}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _why}, %{task: %Task{ref: ref}} = state),
+    do: {:noreply, later(%{state | task: nil})}
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  defp later(%{data: nil} = state), do: state
+
+  defp later(state) do
+    if state.timer, do: Process.cancel_timer(state.timer)
+    %{state | timer: Process.send_after(self(), :pass, @pass_ms)}
+  end
+
+  defp pass(%{data: %{read: read}, task: nil} = state) do
+    check = self()
+
+    %{
+      state
+      | task: Task.Supervisor.async_nolink(state.tasks, fn -> read(check, read) end)
+    }
+  end
+
+  defp pass(state), do: state
+
+  # Reads what is new or changed, and says whether there was any.
+  defp read(check, read) do
+    Process.flag(:priority, :low)
+
+    for %{stamp: stamp} = item <- Inventory.all(),
+        not match?(%{item: %{stamp: ^stamp}}, read[item.key]),
+        reduce: false do
+      _any ->
+        with {:ok, key, sha} <- Inventory.read(item), do: send(check, {:read, item, key, sha})
+        true
+    end
+  end
+end

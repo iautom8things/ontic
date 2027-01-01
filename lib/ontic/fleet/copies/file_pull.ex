@@ -17,15 +17,18 @@ defmodule Ontic.Fleet.Copies.FilePull do
   alias Ontic.Fleet.Copies.{Files, KeptFile, Pieces, Transcripts}
   alias Ontic.Instances
 
-  @doc "Takes what is new of the file `key` on `machine`. Answers how many bytes came over the link."
-  @spec run(String.t(), String.t()) ::
+  @doc """
+  Takes what is new of the file `key` on `machine`. Answers how many bytes came over the link.
+  With `whole?` it compares all pieces and not only the last ones, as a check there asks for.
+  """
+  @spec run(String.t(), String.t(), boolean()) ::
           {:ok, non_neg_integer()} | {:error, :skipped | :gone | :changed | String.t()}
-  def run(machine, key) do
+  def run(machine, key, whole? \\ false) do
     with kind when is_binary(kind) <- Files.kind(key),
          %{status: :online} = peer <- Store.get(machine),
          true <- Store.opens?(peer) and Protocol.knows?(peer, :copy_next),
          true <- Instances.accepts_offload?(machine) do
-      {:ok, take(machine, key, List.last(KeptFile.copies(machine, kind, key)))}
+      {:ok, take(machine, key, List.last(KeptFile.copies(machine, kind, key)), whole?)}
     else
       _off_older_or_not_kept -> {:error, :skipped}
     end
@@ -38,12 +41,13 @@ defmodule Ontic.Fleet.Copies.FilePull do
   key the other machine still searches.
   """
   @spec next(String.t(), [String.t()]) ::
-          {:ok, %{key: String.t() | nil, more: boolean()}} | {:error, :skipped | String.t()}
+          {:ok, %{key: String.t() | nil, more: boolean(), whole: boolean()}}
+          | {:error, :skipped | String.t()}
   def next(machine, skip) do
     case machine |> ask("next", %{skip: skip, kinds: Files.kinds()}) |> Jason.decode() do
-      {:ok, %{"key" => key, "more" => more}}
+      {:ok, %{"key" => key, "more" => more} = next}
       when (is_nil(key) or is_binary(key)) and is_boolean(more) ->
-        {:ok, %{key: key, more: more}}
+        {:ok, %{key: key, more: more, whole: next["whole"] == true}}
 
       _other ->
         {:error, unreadable(machine)}
@@ -53,11 +57,12 @@ defmodule Ontic.Fleet.Copies.FilePull do
     {:stop, why} -> {:error, why}
   end
 
-  defp take(machine, key, nil), do: copy(machine, key, key, nil, 0)
+  defp take(machine, key, nil, _whole?), do: copy(machine, key, key, nil, 0)
 
   # What is not the same file any more gets a copy of its own, and the one before stays.
-  defp take(machine, key, {as, kept}) do
-    copy(machine, key, as, kept, from(machine, key, as, kept))
+  defp take(machine, key, {as, kept}, whole?) do
+    from = if whole?, do: 0, else: from(machine, key, as, kept)
+    copy(machine, key, as, kept, from)
   catch
     :other_file ->
       as =

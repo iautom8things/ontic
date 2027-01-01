@@ -540,6 +540,8 @@ defmodule OnticWeb.AgentRouter do
 
     post "/waiting", CopiesController, :waiting, log: false
     post "/receipts", CopiesController, :receipts, log: false
+    post "/check", CopiesController, :check, log: false
+    post "/failed", CopiesController, :failed, log: false
     post "/transcripts/next", CopiesController, :next, log: false
     post "/transcripts/look", CopiesController, :look, log: false
     post "/transcripts/piece", CopiesController, :piece, log: false

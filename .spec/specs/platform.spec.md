@@ -107,6 +107,9 @@ surface:
   - lib/ontic/fleet/copies/room.ex
   - lib/ontic/fleet/copies/turn_use.ex
   - lib/ontic/fleet/copies/pieces.ex
+  - lib/ontic/fleet/copies/check.ex
+  - lib/ontic/fleet/copies/inventory.ex
+  - lib/ontic/fleet/copies/kept_check.ex
   - lib/ontic/fleet/copies/files.ex
   - lib/ontic/fleet/copies/conversations.ex
   - lib/ontic/fleet/copies/outside.ex
@@ -979,6 +982,30 @@ decisions:
     one that is gone, and an artifact in a place that can hold credentials, of
     another type, or personal in a work thread, are not copied. The receipt
     says large, gone or closed.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_check
+  statement: >-
+    Ontic.Fleet.Copies.Check says on a temporary machine whether a machine that
+    stays has everything, by content and not by earlier receipts. Nothing
+    starts it by itself. It lists every file (Ontic.Fleet.Copies.Inventory) and
+    reads each one whole, one at a time and with a pause as long as each piece
+    took. One that did not change since is not read again in the same check.
+    Each machine that keeps copies asks POST /peer/v1/operator/copies/check at
+    the end of a run, reads its copies again, and answers with the key and
+    sha256 of those that are whole, for about 10 seconds a run. A record it
+    lacks loses its receipt and waits again. A file whose content no such
+    machine has is named by transcripts/next with whole, and then all its
+    pieces are compared. A file it could not copy it names with why at
+    copies/failed. status/0 lists the files as they are at that moment. It is
+    copying while a file or a record is on no machine that has its domain, or a
+    machine has not answered, with how much was read and what is left. It is
+    would_lose when the rest cannot be copied, and names each with the reason:
+    large, closed, unknown (no domain), uncovered (no machine keeps that
+    domain), failed, or lost_there, a copy that is gone while its file here is
+    too. Else it is safe. Files that were gone here before they were copied are
+    listed apart and do not count, since ending the machine loses nothing of
+    them. The check deletes nothing and ends no machine.
   priority: must
   stability: evolving
 - id: ontic.platform.peer_registry
@@ -2431,6 +2458,7 @@ decisions:
     - ontic.platform.copy_files
     - ontic.platform.copy_session_files
     - ontic.platform.copy_outside_conversations
+    - ontic.platform.copy_check
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

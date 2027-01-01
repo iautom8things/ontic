@@ -92,10 +92,12 @@ defmodule Ontic.Fleet.Copies.Outside do
   @doc "The places whose domain is not known, with what would be lost there."
   @spec unknown() :: [place()]
   def unknown do
+    facts = OutsideDomain.facts()
+
     for(
       {key, path, login} <- all([:claude, :codex, :antigravity, :grok]),
       [harness, _id] = String.split(key, ":"),
-      {place, {:unknown, why}} <- [OutsideDomain.of(harness, path, login)],
+      {place, {:unknown, why}} <- [OutsideDomain.of(harness, path, login, facts)],
       do: {{place, harness, why}, size(path)}
     )
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
@@ -105,18 +107,23 @@ defmodule Ontic.Fleet.Copies.Outside do
     |> Enum.sort_by(& &1.bytes, :desc)
   end
 
-  # Each conversation of `harnesses` that no session names, by key, with its file and the domain
-  # of its login.
+  # Each conversation of `harnesses` that no session names.
   defp all(harnesses) do
     named = named(harnesses)
+    for {key, _path, _login} = one <- listing(harnesses), key not in named, do: one
+  end
 
+  @doc """
+  Each conversation in the folders of the logins of `harnesses`, by key, with its file and the
+  domain of its login.
+  """
+  @spec listing([atom()]) :: [{String.t(), Path.t(), :work | :personal | nil}]
+  def listing(harnesses) do
     for harness <- harnesses,
         %{home: home, domain: login} <- ExternalSessions.homes(harness),
         {id, path} <- files(harness, home),
-        key = "#{harness}:#{id}",
-        key not in named,
         uniq: true,
-        do: {key, path, login}
+        do: {"#{harness}:#{id}", path, login}
   end
 
   defp named(harnesses) do
