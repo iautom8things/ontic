@@ -6,6 +6,7 @@ defmodule Ontic.Repo.SqliteUpgradeTest do
 
   @moduletag :ledger
 
+  alias Ontic.Accounts.UserToken
   alias Ontic.Ledger.Triggers
   alias Ontic.SqliteRepo
   alias Ontic.SqliteSchema
@@ -197,6 +198,46 @@ defmodule Ontic.Repo.SqliteUpgradeTest do
     assert_raise Exqlite.Error, ~r/former_projects/, fn -> move.(one) end
     assert [[^three]] = Sqlite.query!("SELECT project_id FROM threads").rows
     assert {1, _} = Sqlite.delete_all("threads")
+  end
+
+  # The browser keeps its cookie through the update, so the row has to answer to the same token.
+  @tag spec: "ontic.access.req.device_list"
+  test "a sign-in from before the list of devices still signs in after the update" do
+    dir = Ontic.TestTmp.dir!("sqlite")
+    before = Path.join(dir, "before")
+    File.mkdir_p!(before)
+    File.cp!("priv/sqlite/baseline.sql", Path.join(dir, "baseline.sql"))
+
+    for path <- Path.wildcard(@ours <> "/*.exs"), Path.basename(path) < "20270101010000" do
+      File.cp!(path, Path.join(before, Path.basename(path)))
+    end
+
+    path = Path.join(dir, "test.db")
+    SqliteRepo.open!(Sqlite, path)
+
+    :global.trans({SqliteRepo, self()}, fn ->
+      Ecto.Migrator.run(Sqlite, [before], :up, all: true, log: false)
+    end)
+
+    [user, row] = for _ <- 1..2, do: Ecto.UUID.generate()
+    in_cookie = :crypto.strong_rand_bytes(32)
+
+    insert =
+      "INSERT INTO users (id, email, hashed_password, inserted_at, updated_at) VALUES (?, ?, ?, ?, ?)"
+
+    Sqlite.query!(insert, [user, "owner@example.com", "x", @now, @now], write: true)
+
+    insert =
+      "INSERT INTO users_tokens (id, user_id, token, context, inserted_at) VALUES (?, ?, ?, ?, ?)"
+
+    Sqlite.query!(insert, [row, user, {:blob, in_cookie}, "session", @now], write: true)
+    stop_supervised!(Sqlite)
+
+    SqliteRepo.migrate!(Sqlite, path)
+    SqliteRepo.open!(Sqlite, path)
+
+    assert %UserToken{id: ^row, user_id: ^user, hashed: true, device_id: nil} =
+             Sqlite.one(UserToken.by_token_query(in_cookie))
   end
 
   # Ontic updates a file with rows in it while the triggers stand, and they refuse a write without
