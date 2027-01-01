@@ -264,7 +264,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     assert has_element?(view, "#thread-inspector", "5h 40% · Ahead of pace")
     assert has_element?(view, "#thread-inspector [role=meter][data-tone=ink] [data-mark]")
     refute has_element?(view, "#thread-inspector [data-window]")
-    assert has_element?(view, "#inspector-usage-link[href='/usage']")
+    assert has_element?(view, "#inspector-usage-link[href*='tab=spend&thread=chat']")
     view |> element("#usage-domain-personal") |> render_click()
     assert has_element?(view, "#usage-rings [data-level=idle]")
     assert has_element?(view, "#usage-rings [data-level=used_up]")

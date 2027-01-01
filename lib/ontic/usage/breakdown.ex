@@ -328,13 +328,15 @@ defmodule Ontic.Usage.Breakdown do
     {ends, links} =
       worked |> WorkLinks.log() |> Enum.split_with(&(&1.event in [:merged, :closed]))
 
+    ends = Enum.group_by(ends, &WorkLinks.pull/1)
+
     for {conversation, links} <-
           links
           |> Enum.filter(&works?(known[&1.session_id], &1.event))
           |> Enum.group_by(&known[&1.session_id].conversation),
         into: %{} do
-      pulls = MapSet.new(links, &WorkLinks.pull/1)
-      ends = Enum.filter(ends, &(WorkLinks.pull(&1) in pulls))
+      pulls = links |> Enum.map(&WorkLinks.pull/1) |> Enum.uniq()
+      ends = Enum.flat_map(pulls, &Map.get(ends, &1, []))
       log = Enum.sort_by(links ++ ends, &{DateTime.to_unix(&1.at, :microsecond), &1.id})
       {conversation, WorkLinks.spans(log)}
     end
