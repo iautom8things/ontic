@@ -14,9 +14,14 @@ defmodule Ontic.Fleet.Copies.KeptCheck do
 
   @rows 200
 
-  @doc "Goes on with the check of `machine`, if there is one, until the time `until`."
-  @spec run(String.t(), integer()) :: {:ok, :done | :more} | {:error, :skipped | String.t()}
-  def run(machine, until), do: say(machine, %{}, until)
+  @doc """
+  Goes on with the check of `machine`, if there is one, until the time `until`. First it says how
+  far its use is here (`Ontic.Usage.Linked.read_to/1`), or nothing when that could not be read.
+  """
+  @spec run(String.t(), integer(), map() | nil) ::
+          {:ok, :done | :more} | {:error, :skipped | String.t()}
+  def run(machine, until, used \\ nil),
+    do: say(machine, if(used, do: %{usage: used}, else: %{}), until)
 
   defp say(machine, said, until) do
     case Pull.ask(machine, "check", said) do

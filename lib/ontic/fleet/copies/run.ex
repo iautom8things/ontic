@@ -25,7 +25,7 @@ defmodule Ontic.Fleet.Copies.Run do
   def run(machine, held) do
     used = used(machine)
 
-    case copies(machine, held) do
+    case copies(machine, held, used) do
       done when done in [{:ok, :done}, {:error, :skipped}] ->
         if match?({:error, "" <> _}, used), do: used, else: done
 
@@ -40,19 +40,24 @@ defmodule Ontic.Fleet.Copies.Run do
     error -> {:error, Exception.message(error)}
   end
 
-  defp copies(machine, held) do
+  defp copies(machine, held, used) do
     until = now() + @long_ms
 
     with {:ok, _count} <- Pull.run(machine),
          true <- knows?(machine, :copy_next),
          {:ok, :done} <- files(machine, held, until),
          true <- knows?(machine, :copy_check) do
-      KeptCheck.run(machine, until)
+      KeptCheck.run(machine, until, read_to(machine, used))
     else
       false -> {:ok, :done}
       ended -> ended
     end
   end
+
+  # How far what was used there is here now, for the check there.
+  defp read_to(machine, {:ok, _count}), do: Linked.read_to(machine)
+  defp read_to(_machine, {:error, :skipped}), do: %{skipped: true}
+  defp read_to(_machine, _failed), do: nil
 
   defp knows?(machine, step), do: Protocol.knows?(Store.get(machine), step)
 

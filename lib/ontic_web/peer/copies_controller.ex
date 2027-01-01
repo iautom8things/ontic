@@ -18,7 +18,8 @@ defmodule OnticWeb.Peer.CopiesController do
   And for a check here (`Ontic.Fleet.Copies.Check`):
 
     * `check` answers the check that waits for that machine, and the key after which it goes on.
-      It takes what that machine read of its copies, as `rows` with `kind`, `key` and `sha256`.
+      It takes what that machine read of its copies, as `rows` with `kind`, `key` and `sha256`. The
+      first of a run has `usage`: how far it has what was used here.
     * `failed` takes the `key` of a file it could not copy, and `why`.
 
   A file that is gone, or of a domain the link does not have, answers 404. One that is
@@ -122,8 +123,10 @@ defmodule OnticWeb.Peer.CopiesController do
     end
   end
 
-  def check(conn, _none_yet),
-    do: json(conn, Check.wanted(conn.assigns.peer_name) || %{check: nil})
+  def check(conn, params) do
+    used(conn.assigns.peer_name, params["usage"])
+    json(conn, Check.wanted(conn.assigns.peer_name) || %{check: nil})
+  end
 
   def failed(conn, %{"key" => key, "why" => why}) when is_binary(key) and is_binary(why) do
     :ok = Check.failed(conn.assigns.peer_name, key, why)
@@ -131,6 +134,20 @@ defmodule OnticWeb.Peer.CopiesController do
   end
 
   def failed(conn, _params), do: refuse(conn, 422, "Send a key and why.")
+
+  # What cannot be read counts as not said.
+  defp used(name, %{"skipped" => true}), do: Check.used(name, :skipped)
+
+  defp used(name, %{"at" => at, "link" => link}) when is_nil(link) or is_binary(link) do
+    with at when is_binary(at) <- at, {:ok, at, _offset} <- DateTime.from_iso8601(at) do
+      Check.used(name, %{at: at, link: link})
+    else
+      nil -> Check.used(name, %{at: nil, link: link})
+      _unreadable -> :ok
+    end
+  end
+
+  defp used(_name, _none), do: :ok
 
   defp row(%{"kind" => kind, "key" => key, "sha256" => sha})
        when is_binary(kind) and is_binary(key) and is_binary(sha),

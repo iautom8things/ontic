@@ -13,7 +13,7 @@ defmodule Ontic.Usage.ForLink do
 
   alias Ontic.{Domains, Instances, Repo}
   alias Ontic.Projects.Project
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Usage.{Entry, WorkLinks}
   alias Ontic.Workers.Worker
   alias OnticWeb.Peer.Scope
@@ -59,6 +59,28 @@ defmodule Ontic.Usage.ForLink do
       mark: next(mark, entries, all_links),
       more: length(entries) >= @most or length(all_links) == @most
     })
+  end
+
+  @doc """
+  Whether a machine that read to `mark` has all that was used here, with every turn that ended
+  counted.
+  """
+  @spec read?(mark()) :: boolean()
+  def read?(%{at: at, link: link}) do
+    last =
+      Repo.one(
+        from e in Entry,
+          where: is_nil(e.machine),
+          order_by: [desc: e.updated_at],
+          limit: 1,
+          select: e.updated_at
+      )
+
+    uncounted = from t in Turn, where: is_nil(t.usage_counted) and not is_nil(t.ended_at)
+    links = Repo.all(from l in WorkLinks, select: l.id)
+
+    (last == nil or (at != nil and DateTime.compare(at, last) != :lt)) and
+      (links == [] or (link != nil and link >= Enum.max(links))) and not Repo.exists?(uncounted)
   end
 
   @doc "Which install this is, and the domains that the link has here."

@@ -1042,6 +1042,24 @@ decisions:
     its database is not listed as gone. Preparing.stop/0 removes the clean copies.
   priority: must
   stability: evolving
+- id: ontic.platform.copy_teardown
+  statement: >-
+    Ontic.Fleet.Copies.Teardown.status/0 says whether a temporary machine that is
+    prepared (ontic.platform.copy_preparing) can be torn down. It joins what the
+    check says (ontic.platform.copy_check) with what else would end with the
+    machine. It is copying while something goes on by itself: turns that run,
+    messages on the way to another machine, facts that changed after the last sync
+    with a machine that keeps copies, or use that such a machine has not read. That
+    machine says with each run how far it read the use (Ontic.Usage.Linked.read_to/1),
+    and every turn that ended has to be counted. Then it is would_lose while there
+    is something in lost, in groups with a count and words: files nobody copies,
+    sessions of a domain that no machine keeps, holds that wait for the owner,
+    messages and workers that wait to start, and facts that do not travel, with why.
+    A machine that keeps copies and is away is named with when it was last heard.
+    Else it is safe. gone counts files that were deleted before they could be
+    copied, and they prevent nothing. It only reads.
+  priority: must
+  stability: evolving
 - id: ontic.platform.peer_registry
   statement: >-
     Ontic.Instances shall read the other machines the owner runs Ontic on
@@ -2495,6 +2513,7 @@ decisions:
     - ontic.platform.copy_check
     - ontic.platform.copy_preparing
     - ontic.platform.copy_antigravity_stores
+    - ontic.platform.copy_teardown
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

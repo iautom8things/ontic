@@ -47,6 +47,18 @@ defmodule Ontic.Usage.Linked do
     end
   end
 
+  @doc "How far the use of the machine `name` is here: its last entry and its last link."
+  @spec read_to(String.t()) :: %{at: DateTime.t() | nil, link: Ecto.UUID.t() | nil} | nil
+  def read_to(name) do
+    Repo.one(
+      from m in LinkedMachine,
+        where: m.name == ^name,
+        order_by: [desc: m.updated_at],
+        limit: 1,
+        select: %{at: m.entries_at, link: m.links_id}
+    )
+  end
+
   defp at(name, machine, domains, known) do
     was = if known, do: known.domains, else: []
     forget(machine, was -- domains)
