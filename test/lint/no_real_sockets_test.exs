@@ -3,7 +3,8 @@ defmodule Ontic.Lint.NoRealSocketsTest do
 
   @moduletag :lint
 
-  @url "http://example.com/healthz"
+  @host "no-real-sockets.example"
+  @url "http://#{@host}/healthz"
 
   setup do
     test_pid = self()
@@ -12,12 +13,19 @@ defmodule Ontic.Lint.NoRealSocketsTest do
     :telemetry.attach_many(
       handler,
       [[:finch, :request, :start], [:finch, :connect, :start]],
-      fn event, _measurements, _meta, _config -> send(test_pid, {:finch, event}) end,
-      nil
+      &__MODULE__.tell/4,
+      test_pid
     )
 
     on_exit(fn -> :telemetry.detach(handler) end)
   end
+
+  # Every test's requests come by here, and others talk to servers of their own on this machine.
+  def tell(event, _measurements, %{request: %{host: @host}}, test),
+    do: send(test, {:finch, event})
+
+  def tell(event, _measurements, %{host: @host}, test), do: send(test, {:finch, event})
+  def tell(_event, _measurements, _another, _test), do: :ok
 
   @tag spec: "ontic.platform.no_real_sockets"
   test "a request with the app's Req options and no stub raises without a socket" do
