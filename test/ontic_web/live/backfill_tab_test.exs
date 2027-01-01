@@ -229,7 +229,13 @@ defmodule OnticWeb.BackfillTabTest do
         project.domain
       )
 
-    {codex, _} = Ontic.HarnessSessionsHelper.codex_rollout!(home, repo)
+    # Only a session of the last 90 days is picked, so its words are from now.
+    now = DateTime.to_iso8601(DateTime.utc_now())
+
+    lines =
+      for line <- Ontic.HarnessSessionsHelper.codex_turn("Why?"), do: %{line | "timestamp" => now}
+
+    {codex, _} = Ontic.HarnessSessionsHelper.codex_rollout!(home, repo, lines: lines)
     {:ok, view, _} = live(conn, "/projects/#{project.slug}?tab=backfill")
     render_async(view)
     assert has_element?(view, "#bf-sessions-lead [data-harness=codex]")
