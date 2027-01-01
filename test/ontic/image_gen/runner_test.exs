@@ -68,4 +68,36 @@ defmodule Ontic.ImageGen.RunnerTest do
     File.write!(here, "here")
     assert {:ok, "here"} = Runner.found(found_dir, stdout, run)
   end
+
+  @tag spec: "ontic.tools.generate_image"
+  test "finds the image that Codex kept for its own thread without copying or naming it" do
+    dir = Ontic.TestTmp.dir!("runner-kept")
+    home = Ontic.TestTmp.dir!("runner-kept-home")
+    run = %{home: home, since: System.os_time(:second)}
+    [mine, other] = for _ <- 1..2, do: Ecto.UUID.generate()
+
+    for {id, text} <- [{mine, "mine"}, {other, "another run's"}] do
+      folder = Path.join([home, "generated_images", id])
+      File.mkdir_p!(folder)
+      File.write!(Path.join(folder, "exec-1.png"), text)
+    end
+
+    stdout =
+      Enum.join(
+        [
+          ~s({"type":"thread.started","thread_id":"#{mine}"}),
+          ~s({"type":"item.completed","item":{"id":"item_3","type":"tool_call","tool":"image_generation"}})
+        ],
+        "\n"
+      )
+
+    assert {:ok, "mine"} = Runner.found(dir, stdout, run)
+
+    # Neither one from before the run, nor a thread that has none.
+    File.touch!(Path.join([home, "generated_images", mine, "exec-1.png"]), run.since - 60)
+    assert {:error, _none} = Runner.found(dir, stdout, run)
+
+    assert {:error, _none} =
+             Runner.found(dir, String.replace(stdout, mine, Ecto.UUID.generate()), run)
+  end
 end
