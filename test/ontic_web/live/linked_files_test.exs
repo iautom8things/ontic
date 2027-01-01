@@ -303,6 +303,12 @@ defmodule OnticWeb.LinkedFilesTest do
            )
 
     assert has_element?(view, "#artifact-row-#{page}", "Retry report")
+
+    # A link in a message names it with its machine.
+    render_hook(view, "open_artifact", %{"item" => "annex--" <> page})
+    for _read <- 1..2, do: render_async(view)
+    assert has_element?(view, "#artifact-name", "Retry report")
+    view |> element("#artifacts-back") |> render_click()
     assert has_element?(view, "#artifact-row-p-c-widget[data-provider=widget]", "Queue layout")
     # A picture is asked of annex, never looked for here.
     assert has_element?(

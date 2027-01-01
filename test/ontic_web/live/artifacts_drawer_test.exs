@@ -344,6 +344,31 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
   describe "the tab beside the thread" do
     @tag spec: ["ontic.web.threads.req.panel_artifacts", "ontic.web.threads.req.panel_tabs"]
+    test "a link to an artifact opens it here, from the whole project too, and else on its page",
+         ctx do
+      mine = exoterm!(session!(ctx.pm, ctx.thread), 1, "ex-1", "Retry report")
+      near = exoterm!(session!(ctx.pm, ctx.other), 1, "ex-2", "Week two report")
+      {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
+      render_async(view)
+
+      render_hook(view, "open_artifact", %{"item" => mine})
+      for _read <- 1..3, do: render_async(view)
+      assert has_element?(view, "#artifacts-sheet.o-inspector #artifact-name", "Retry report")
+      assert has_element?(view, "#artifacts-scope-thread[aria-checked=true]")
+
+      # The list is open by now, and this one is of another thread.
+      render_hook(view, "open_artifact", %{"item" => near})
+      for _read <- 1..4, do: render_async(view)
+      assert has_element?(view, "#artifact-name", "Week two report")
+      assert has_element?(view, "#artifacts-scope-project[aria-checked=true]")
+
+      # No list here has it.
+      gone = "n-" <> Ecto.UUID.generate()
+      render_hook(view, "open_artifact", %{"item" => gone})
+      assert_redirect(view, "/artifacts?item=#{gone}", 5_000)
+    end
+
+    @tag spec: "ontic.web.threads.req.panel_artifacts"
     test "waits under another tab with what is open in it, and Close starts it anew", ctx do
       session = session!(ctx.pm, ctx.thread)
       key = exoterm!(session, 1, "ex-1", "Retry report")
