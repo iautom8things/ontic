@@ -95,6 +95,10 @@ defmodule Ontic.Instances do
   @spec local_domains() :: [:work | :personal]
   def local_domains, do: Config.get(:domains)
 
+  @doc "Whether the owner marked this machine as one they will delete."
+  @spec temporary?() :: boolean()
+  def temporary?, do: Config.get(:lifetime) == :temporary
+
   @doc "Which seed set this host's database runs: `:home`, `:work` or `:starter`."
   @spec seed_set() :: Config.seed_set()
   def seed_set, do: Config.get(:seed_set)
@@ -155,6 +159,7 @@ defmodule Ontic.Instances do
           may_ask_here: boolean(),
           may_start_here: boolean(),
           spillover_here: boolean(),
+          accepts_offload: boolean(),
           whole_machine: boolean(),
           shared_projects: shares()
         }
@@ -179,7 +184,7 @@ defmodule Ontic.Instances do
   `may_call_here` (default true, `may_call_here?/1`), `may_write_here`,
   `may_ask_here` and `may_start_here` (what that machine's agents may do here, each as
   `may_call_here` when missing), `spillover_here` (default false,
-  `spillover_here?/1`), `whole_machine` (default true with both domains and false
+  `spillover_here?/1`), `accepts_offload` (default false, `accepts_offload?/1`), `whole_machine` (default true with both domains and false
   with one, `whole_machine?/1`) and `shared_projects` (`messages`, `files` or `full`, read as `messages` when it is
   missing or anything else, `shared_projects/1`). A missing file is no
   peers. An entry with a bad field, a name that repeats, or this machine's
@@ -260,6 +265,8 @@ defmodule Ontic.Instances do
          {:ok, may_start_here} <-
            flag("may_start_here", Map.get(entry, "may_start_here", may_call_here)),
          {:ok, spillover_here} <- flag("spillover_here", Map.get(entry, "spillover_here", false)),
+         {:ok, accepts_offload} <-
+           flag("accepts_offload", Map.get(entry, "accepts_offload", false)),
          {:ok, whole_machine} <-
            flag("whole_machine", Map.get(entry, "whole_machine", length(domains) == 2)) do
       {:ok,
@@ -276,6 +283,7 @@ defmodule Ontic.Instances do
          may_ask_here: may_ask_here,
          may_start_here: may_start_here,
          spillover_here: spillover_here,
+         accepts_offload: accepts_offload,
          whole_machine: whole_machine,
          shared_projects: shares(entry["shared_projects"])
        }}
@@ -432,6 +440,15 @@ defmodule Ontic.Instances do
   """
   @spec spillover_here?(String.t()) :: boolean()
   def spillover_here?(name), do: allows?(name, :spillover_here, false)
+
+  @doc """
+  Whether this machine keeps copies for the temporary machine `name`. Only an entry that
+  says `"accepts_offload": true` lets it, and a machine that is temporary itself keeps
+  none (ontic.decision.temporary_machine_copies).
+  """
+  @spec accepts_offload?(String.t()) :: boolean()
+  def accepts_offload?(name),
+    do: not temporary?() and allows?(name, :accepts_offload, false)
 
   @doc """
   Whether the owner on the machine `name` manages this one from there: its settings, programs,

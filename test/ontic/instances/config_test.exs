@@ -43,7 +43,8 @@ defmodule Ontic.Instances.ConfigTest do
                pg_port: 5432,
                browser_port: 4848,
                agent_port: 4849,
-               default_domain_focus: :work
+               default_domain_focus: :work,
+               lifetime: :lasting
              }
 
       assert {:ok, %{default_domain_focus: :all, enabled_harnesses: all}} =
@@ -57,6 +58,12 @@ defmodule Ontic.Instances.ConfigTest do
       base = %{"id" => @id, "domains" => ["work"], "seed_set" => "work"}
       assert {:error, msg} = Config.parse(Map.put(base, "domains", ["work", "family"]), "annex")
       assert msg =~ "a domain other than"
+
+      assert {:ok, %{lifetime: :temporary}} =
+               Config.parse(Map.put(base, "lifetime", "temporary"), "annex")
+
+      assert {:error, msg} = Config.parse(Map.put(base, "lifetime", "short"), "annex")
+      assert msg =~ "lifetime other than"
     end
   end
 

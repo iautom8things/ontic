@@ -269,7 +269,8 @@ defmodule Ontic.CompatibilityFixtures do
           pg_port: 5432,
           browser_port: 4848,
           agent_port: 4849,
-          default_domain_focus: :all
+          default_domain_focus: :all,
+          lifetime: :lasting
         },
         name: "homebox",
         local_domains: [:work, :personal],
@@ -364,7 +365,8 @@ defmodule Ontic.CompatibilityFixtures do
           pg_port: 5432,
           browser_port: 4848,
           agent_port: 4849,
-          default_domain_focus: :work
+          default_domain_focus: :work,
+          lifetime: :lasting
         },
         name: "annex",
         local_domains: [:work],

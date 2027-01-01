@@ -1,0 +1,45 @@
+defmodule Ontic.Fleet.Copies do
+  @moduledoc """
+  Which linked machines keep the copies of a temporary one
+  (ontic.decision.temporary_machine_copies). Nothing is copied yet.
+
+  The owner sets both sides in a file, and both are off until then:
+
+    * `"lifetime": "temporary"` in the instance file of the machine they will delete
+      (`Ontic.Instances.temporary?/0`).
+    * `"accepts_offload": true` in the entry for that machine, in peers.json of the one that
+      stays (`Ontic.Instances.accepts_offload?/1`). It tells the other one so with each
+      request and answer (`Ontic.Fleet.Served`).
+
+  A machine keeps only the domains that both entries of the link have.
+  """
+  alias Ontic.Fleet.{Served, Store}
+  alias Ontic.Instances
+
+  @doc """
+  The machines that keep the copies of this one, by name, for each domain it serves. A domain
+  with no machine has an empty list. Empty on a machine that stays. A machine that is away
+  counts, since it is still the one that keeps them.
+  """
+  @spec keepers() :: %{Served.domain() => [String.t()]}
+  def keepers do
+    if Instances.temporary?() do
+      kept = for peer <- Store.list(), keeps?(peer), do: {peer.name, domains(peer)}
+
+      Map.new(Instances.local_domains(), fn domain ->
+        {domain, for({name, domains} <- kept, domain in domains, do: name)}
+      end)
+    else
+      %{}
+    end
+  end
+
+  @doc "The domains of this temporary machine that no linked machine keeps."
+  @spec uncovered() :: [Served.domain()]
+  def uncovered, do: for({domain, []} <- keepers(), do: domain)
+
+  defp keeps?(peer),
+    do: (peer.enabled or Instances.connects?(peer)) and Served.keeps_copies?(peer.name)
+
+  defp domains(peer), do: Served.both(peer.name, peer.allowed_domains)
+end

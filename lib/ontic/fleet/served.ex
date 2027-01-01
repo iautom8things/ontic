@@ -13,23 +13,33 @@ defmodule Ontic.Fleet.Served do
     * The owner's pages go by what the machine that answers allows (`Ontic.Fleet.Shown`).
     * What a machine shows of itself on the owner's pages elsewhere goes by its own entry.
 
-  A machine that has said nothing, as an older Ontic does, counts as if its entry were the
+  The header `x-ontic-keeps-copies` goes the same way. It says whether the machine that sends it
+  keeps copies for the other one (`Ontic.Fleet.Copies`). One that has said nothing keeps none.
+
+  A machine that has said nothing of its domains, as an older Ontic does, counts as if its entry were the
   same as the one here. What it says only takes away from what agents get.
   """
   alias Ontic.Instances
 
   @table :ontic_fleet_served
   @header "x-ontic-serves"
+  @keeps "x-ontic-keeps-copies"
   @domains %{"work" => :work, "personal" => :personal}
 
   @type domain :: :work | :personal
 
-  @doc "The header that tells the machine `name` what its entry here allows, or none when it has no entry."
+  @doc "The header that tells the machine `name` what its entry here allows and whether this one keeps its copies, or none when it has no entry."
   @spec headers(String.t()) :: [{String.t(), String.t()}]
   def headers(name) do
     case own(name) do
-      nil -> []
-      domains -> [{@header, Enum.map_join(domains, ",", &Atom.to_string/1)}]
+      nil ->
+        []
+
+      domains ->
+        [
+          {@header, Enum.map_join(domains, ",", &Atom.to_string/1)},
+          {@keeps, if(Instances.accepts_offload?(name), do: "yes", else: "no")}
+        ]
     end
   end
 
@@ -44,10 +54,25 @@ defmodule Ontic.Fleet.Served do
 
   def learn(_name, _none), do: :ok
 
+  @doc "Keeps whether the machine `name` said in `values`, its header, that it keeps copies for this one."
+  @spec learn_keeps(String.t(), [String.t()]) :: :ok
+  def learn_keeps(name, [word]) when word in ["yes", "no"] do
+    :ets.insert(@table, {{scope(), {:keeps, name}}, word == "yes"})
+    :ok
+  end
+
+  def learn_keeps(_name, _none), do: :ok
+
+  @doc "Whether the machine `name` said last that it keeps copies for this one."
+  @spec keeps_copies?(String.t()) :: boolean()
+  def keeps_copies?(name),
+    do: match?([{_key, true}], :ets.lookup(@table, {scope(), {:keeps, name}}))
+
   @doc "Forgets what the machine `name` said."
   @spec forget(String.t()) :: :ok
   def forget(name) do
     :ets.delete(@table, {scope(), name})
+    :ets.delete(@table, {scope(), {:keeps, name}})
     :ok
   end
 
