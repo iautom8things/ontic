@@ -176,6 +176,28 @@ async (page) => {
     await sendTouch("touchMove", [{id: 1, x: 80, y: rb.y + rb.height / 2}])
     await sendTouch("touchEnd", [])
 
+    // A worker's row opens its own sheet the same way.
+    await go("/workers")
+    const workerRow = tab.locator("[id^='worker-'][data-swipe-row]").first()
+    await workerRow.evaluate(el => el.scrollIntoView({block: "center"}))
+    await tab.waitForTimeout(200)
+    const wb = await workerRow.boundingBox()
+    await longPress(wb.x + wb.width / 2, wb.y + Math.min(36, wb.height / 2))
+    await tab.locator("#workers-ctx-menu-menu").waitFor()
+    await tab.waitForTimeout(250)
+    want(await tab.locator("#workers-ctx-menu-menu").isVisible(), "worker row sheet closed after finger lift (ghost click)")
+    await tab.keyboard.press("Escape")
+    await tab.locator("#workers-ctx-menu").waitFor({state: "detached"})
+
+    // A heading is text: a long press on it opens no sheet and leaves it to the browser's selection.
+    await go("/tickets/local/ont-ab12")
+    const heading = tab.locator("#main h1").first()
+    const hb = await heading.boundingBox()
+    await longPress(hb.x + Math.min(60, hb.width / 2), hb.y + hb.height / 2)
+    await tab.waitForTimeout(250)
+    want(await tab.locator("[role=menu]:visible").count() === 0, "long press on a heading opened a menu")
+    want(await heading.evaluate(el => getComputedStyle(el).webkitUserSelect !== "none"), "a heading cannot be selected")
+
     // 4. Inside a thread: long-press on message -> Copy, Send in new thread, Jump to turn, Annotate page
     await go("/chat/triage-pm")
     const msg = tab.locator("#entries [data-entry=agent], #entries [data-entry=you]").first()
