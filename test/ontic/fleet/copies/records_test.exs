@@ -259,6 +259,49 @@ defmodule Ontic.Fleet.Copies.RecordsTest do
     refute is_map_key(waiting("swarm_post", :work), post.id)
   end
 
+  @tag spec: "ontic.platform.copy_more_records"
+  test "a fact of no project goes with what it is about and its source, and again when it ends",
+       ctx do
+    fact! = fn name, domain, attrs ->
+      {:ok, node} = Ontology.create_node(:owner, %{kind: :decision, name: name, domain: domain})
+      said = %{subject_id: node.id, predicate: "status", value: "green"}
+      {:ok, %{fact: fact}} = Ontology.assert(:owner, Map.merge(said, attrs))
+      fact
+    end
+
+    url = "https://example.com/fence"
+    source = %{kind: :manual, locator: %{"url" => url}, url: url, excerpt: "Green it is."}
+    fence = fact!.("Fence", :work, %{sources: [source]})
+    door = fact!.("Door", :personal, %{})
+    gate = fact!.("Gate", :work, %{project_id: ctx.work.id})
+
+    assert {_row, body} = one = waiting("fact", :work)[fence.id]
+    assert %{"value" => "green", "ref" => ref, "subject" => %{"name" => "Fence"}} = body
+    assert ref == fence.ref
+
+    assert [%{"url" => "https://example.com/fence", "excerpt" => "Green it is."}] =
+             body["sources"]
+
+    refute is_map_key(waiting("fact", :work), door.id)
+    assert is_map_key(waiting("fact", :personal), door.id)
+    refute is_map_key(waiting("fact", :work), gate.id)
+
+    confirm!(one)
+    refute is_map_key(waiting("fact", :work), fence.id)
+    {:ok, _} = Ontology.retract(:owner, fence.id, "It is blue.")
+    assert {_row, %{"end_reason" => "retracted"}} = waiting("fact", :work)[fence.id]
+  end
+
+  @tag spec: "ontic.platform.copy_more_records"
+  test "who made an artifact is in the artifact's own record, not in a fact", ctx do
+    {:ok, page} = Ontology.create_node(:owner, %{kind: :artifact, name: "Plan", domain: :work})
+    {:ok, maker} = Ontology.create_node(:owner, %{kind: :agent, name: "Painter", domain: :work})
+    made = %{subject_id: page.id, predicate: "made_by", object_id: maker.id}
+    {:ok, %{fact: fact}} = Ontology.assert(:owner, made)
+    refute is_map_key(waiting("fact", :work), fact.id)
+    assert ctx.agent
+  end
+
   test "an artifact goes with its name and the sessions that made it", ctx do
     session = session!(ctx.agent, %{domain: :work, turn: 0})
 

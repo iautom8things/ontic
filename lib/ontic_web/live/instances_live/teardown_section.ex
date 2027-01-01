@@ -332,6 +332,9 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
             </dl>
           </div>
           <.gone count={@here.gone} />
+          <p :if={@here.kept.facts > 0} id="teardown-facts" class="text-meta text-graphite">
+            Facts of no project are kept with the copies, but recall on {@to} does not find them.
+          </p>
           <p id="teardown-not-kept" class="text-meta text-graphite">
             Settings, layout and read marks of {@name} are not kept.
           </p>
@@ -653,7 +656,7 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
       {"Size", size(here.read.bytes)},
       {"Usage", "Every turn"},
       {"Branches", "None only here"}
-    ]
+    ] ++ if(here.kept.facts > 0, do: [{"Facts of no project", here.kept.facts}], else: [])
   end
 
   defp size(bytes), do: MachineView.memory(bytes)
