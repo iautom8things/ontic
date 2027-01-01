@@ -7,9 +7,12 @@ defmodule Ontic.Fleet.Copies.TurnUseTest do
 
   import Ontic.ToolsHelpers, only: [session!: 2]
 
-  alias Ontic.{Agents, Projects}
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Agents, Projects, Repo}
   alias Ontic.Fleet.Copies.Receipts
   alias Ontic.Runtime.Records
+  alias Ontic.Sessions.Turn
 
   setup do
     Ontic.ToolsHelpers.clean_secrets(%{})
@@ -85,6 +88,29 @@ defmodule Ontic.Fleet.Copies.TurnUseTest do
 
     assert {slug, repo} == {ctx.project.slug, ctx.project.repo_key}
     assert %{"by" => "owner", "stop_detail" => "The crane is stuck.", "plan" => [_step]} = body
+  end
+
+  @tag spec: "ontic.platform.copy_more_records"
+  test "a turn names the facts it cited, each in the version it was given", ctx do
+    end_turn!(ctx.session, 1, %{"input_tokens" => 12})
+
+    given = [
+      %{ref: "f-blue1", digest: "d1", decision: true},
+      %{ref: "f-other", digest: "d2", decision: false}
+    ]
+
+    Ontic.Turns.Evidence.record(ctx.session.id, 1, :brief, given)
+
+    Repo.update_all(from(t in Turn, where: t.session_id == ^ctx.session.id),
+      set: [cited_refs: ["f-blue1", "f-gone1"]]
+    )
+
+    assert [{_row, %{"cited" => cited}}] = mine(ctx.session)
+
+    assert cited == [
+             %{"ref" => "f-blue1", "digest" => "d1", "decision" => true},
+             %{"ref" => "f-gone1"}
+           ]
   end
 
   test "a turn that changes after its receipt waits again", ctx do

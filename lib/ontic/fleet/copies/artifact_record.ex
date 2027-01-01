@@ -41,7 +41,7 @@ defmodule Ontic.Fleet.Copies.ArtifactRecord do
       on: m.id == n.id,
       where: n.kind_key == "artifact"
     )
-    |> Row.rows(personal, domain, dynamic([n, p, m], coalesce(m.n, 0)))
+    |> Row.rows(personal, domain, more: dynamic([n, p, m], coalesce(m.n, 0)))
   end
 
   @impl true

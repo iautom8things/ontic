@@ -244,6 +244,7 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
     {:ok, _row} = Inbox.put(session.id, %{message_id: "late", by: :owner, text: "One more thing"})
     message!(session, nil)
 
+    records!()
     assert %{state: :would_lose, waits: [], lost: lost} = Teardown.status()
     assert kinds(lost) == [:hold, :message, :outbox_parked, :worker]
     words = Enum.map_join(lost, "\n", & &1.words)
