@@ -8,7 +8,7 @@ defmodule Ontic.Cards.AsksTest do
   import Ontic.ToolsHelpers, only: [seed!: 0, session!: 2, use_secrets: 1, unfinished_secrets: 0]
 
   alias Ontic.Attention.Row
-  alias Ontic.Cards.{Ask, Asks, Place}
+  alias Ontic.Cards.{Ask, Asks, Model, Place}
   alias Ontic.{Agents, Attention, Domains, Holds, Projects, Repo, Retention, TestEnv, TestTmp}
   alias Ontic.Fleet.Remote
   alias OnticWeb.Peer.{OperatorController, ReadController}
@@ -94,6 +94,36 @@ defmodule Ontic.Cards.AsksTest do
 
         assert Domains.domain_of({place.harness, place.profile}) == domain
       end
+    end
+
+    @tag spec: "ontic.attention.card_ask_model"
+    test "the owner's pick for the card's domain goes first, as long as it can run", _c do
+      office = decision!(session!(project!("Office", :work).agent, %{model: "opus-x"}))
+      garden = decision!(session!(project!("Garden", :personal).agent, %{model: "opus-x"}))
+      name = "asks-#{Ecto.UUID.generate()}"
+      root = TestTmp.dir!("ask-registry")
+      dir = Path.join(root, "codex-profiles")
+      File.mkdir_p!(dir)
+      profiles = %{name => %{"config_dir" => root}}
+      File.write!(Path.join(dir, "config.json"), Jason.encode!(%{"profiles" => profiles}))
+      TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: false)
+      {:ok, _} = Domains.set_profile_domain(:owner, {:codex, name}, :work)
+
+      assert {:error, _} = Model.save_picks(personal: {:codex, name, "gpt-6-luna"})
+      assert :ok = Model.save_picks(work: {:codex, name, "gpt-6-luna"})
+
+      picked = %{harness: :codex, profile: name, model: "gpt-6-luna"}
+      assert {:ok, place} = Place.of(office)
+      assert Map.take(place, [:harness, :profile, :model]) == picked
+      assert {:ok, %Place{harness: :claude, model: "opus-x"}} = Place.of(garden)
+
+      # Also for a card of a linked machine, which has no session here.
+      assert {:ok, %Place{profile: ^name, session: nil}} =
+               Place.of(%{office | source: :peer, data: %{asks_domain: :work}})
+
+      assert :work in Place.answers([:work])
+      {:ok, _} = Domains.set_profile_disabled(:owner, {:codex, name}, true)
+      assert {:ok, %Place{harness: :claude, model: "opus-x"}} = Place.of(office)
     end
 
     test "never a login of the other domain, also when the card was raised on one", _c do

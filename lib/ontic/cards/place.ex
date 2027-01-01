@@ -10,13 +10,15 @@ defmodule Ontic.Cards.Place do
       file is read for it.
     * A card that comes from nobody Ontic knows, such as one of mcpd, has none. The owner picks
       it once, and on a machine with one domain it is that one.
-    * The login is the one that raised the card when it is of that domain, else this machine's
+    * The login and the model are the owner's pick for that domain (`Ontic.Cards.Model`). Without
+      one the login is the one that raised the card when it is of that domain, else this machine's
       default Claude and then Codex login of it. A login with no mark counts as a default only on
       a machine with one domain.
-    * A card of a linked machine that has no such login is answered by this machine's default one.
+    * A card of a linked machine that has no such login is answered by this machine's pick or its default one.
       The linked machine says which domain the card has.
   """
   alias Ontic.Attention.Row
+  alias Ontic.Cards.Model
   alias Ontic.{Domains, Files, HostCatalog, Instances, Projects, Repo}
   alias Ontic.Harness.Models
   alias Ontic.House.Runner
@@ -83,7 +85,8 @@ defmodule Ontic.Cards.Place do
 
   @doc "Which of `domains` have a login here that may answer about a linked machine's card."
   @spec answers([Domains.domain()]) :: [Domains.domain()]
-  def answers(domains), do: for(domain <- Enum.uniq(domains), default(domain), do: domain)
+  def answers(domains),
+    do: for(domain <- Enum.uniq(domains), chosen(domain) || default(domain), do: domain)
 
   @doc """
   Which of the waiting `rows` nobody here may answer a question about, as the id of each with why,
@@ -111,7 +114,7 @@ defmodule Ontic.Cards.Place do
         _unknown -> []
       end)
 
-    logins = Map.new(Enum.uniq(domains), &{&1, default(&1)})
+    logins = Map.new(Enum.uniq(domains), &{&1, chosen(&1) || default(&1)})
 
     for {id, session, domain} <- asked, why = nobody(domain, session, logins), into: %{} do
       {id, why}
@@ -194,7 +197,7 @@ defmodule Ontic.Cards.Place do
   end
 
   defp login(domain, session) do
-    case raised_on(domain, session) || default(domain) do
+    case chosen(domain) || raised_on(domain, session) || default(domain) do
       nil -> {:error, no_login(domain)}
       login -> {:ok, login}
     end
@@ -203,6 +206,11 @@ defmodule Ontic.Cards.Place do
   defp no_login(domain),
     do:
       "This machine has no #{domain && "#{domain} "}login of Claude or Codex that could answer this."
+
+  defp chosen(domain) do
+    with %{harness: harness, profile: profile, model: model} <- Model.setting(domain).now,
+         do: {harness, profile, model}
+  end
 
   defp default(domain) do
     marks = Domains.snapshot(domain)

@@ -16,7 +16,7 @@ defmodule Ontic.JobModel do
   @type t :: %__MODULE__{}
 
   schema "job_models" do
-    field :job, Ecto.Enum, values: [:small, :start]
+    field :job, Ecto.Enum, values: [:small, :start, :ask]
     field :domain, Ecto.Enum, values: [:work, :personal]
     field :harness, Ecto.Enum, values: [:claude, :codex, :antigravity, :grok]
     field :model, :string

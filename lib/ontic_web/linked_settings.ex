@@ -25,6 +25,7 @@ defmodule OnticWeb.LinkedSettings do
     StartModels
   }
 
+  alias Ontic.Cards.Model
   alias Ontic.Domains.AccountMarks
   alias Ontic.Fleet.Store
   alias Ontic.Instances.Harnesses
@@ -103,6 +104,7 @@ defmodule OnticWeb.LinkedSettings do
       "model" => model(models),
       "models" => models,
       "start" => models(:start, domains, only),
+      "ask" => models(:ask, domains, only),
       "images" => images(domains, only),
       "weight" => seal(%{"weight" => to_string(Weight.saved() || "automatic")}),
       "servers" => LinkedServers.answer(only),
@@ -186,6 +188,9 @@ defmodule OnticWeb.LinkedSettings do
   # What the small jobs and new threads and workers run on, a part for each domain that the link serves.
   defp models(:small, domains, only),
     do: job(JobModels.row(:small, served(House.settings(), domains, only), &House.choices_for/1))
+
+  defp models(:ask, domains, only),
+    do: job(JobModels.row(:ask, served(Model.settings(), domains, only), &Model.choices_for/1))
 
   defp models(:start, domains, only) do
     settings = served(StartModels.settings(), domains, only)
@@ -357,7 +362,11 @@ defmodule OnticWeb.LinkedSettings do
   # An older Ontic knows the small jobs alone and does not name them.
   defp set(%{"set" => "models", "picks" => [_ | _] = picks} = params, only) do
     {job, module} =
-      if params["job"] == "start", do: {:start, StartModels}, else: {:small, House}
+      case params["job"] do
+        "start" -> {:start, StartModels}
+        "ask" -> {:ask, Model}
+        _small -> {:small, House}
+      end
 
     parts = models(job, Domains.snapshot(nil), only)
 
@@ -516,7 +525,7 @@ defmodule OnticWeb.LinkedSettings do
        # An older Ontic has one pick for both domains.
        models:
          for(
-           {job, parts} <- [start: body["start"], small: body["models"]],
+           {job, parts} <- [start: body["start"], small: body["models"], ask: body["ask"]],
            is_list(parts),
            do: job_row(job, parts)
          ),

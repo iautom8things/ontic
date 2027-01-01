@@ -90,6 +90,21 @@ defmodule OnticWeb.HouseLiveTest do
     assert [%{saved: nil}, %{saved: nil}] = House.settings()
   end
 
+  @tag spec: "ontic.attention.card_ask_model"
+  test "questions on a card take a model of their own", %{conn: conn} do
+    view = profiles(conn)
+    assert has_element?(view, "#job-ask-work", "The model of the card's agent")
+    press(view, "#job-ask-work-change")
+    press(view, "#house-runs-on-claude-work-input")
+    press(view, "#house-model-sonnet-input")
+    refute has_element?(view, "#house-effort")
+    press(view, "#house-save-both")
+    assert has_element?(view, "#job-ask-work", "Sonnet")
+    assert has_element?(view, "#job-ask-personal", "Sonnet")
+    assert has_element?(view, "#job-small-work", "Automatic")
+    assert %{profile: "work", model: "sonnet"} = Ontic.Cards.Model.setting(:work).now
+  end
+
   @tag spec: "ontic.agents.follows_pick"
   test "new threads and workers take a model and an effort, and the row says who follows", %{
     conn: conn

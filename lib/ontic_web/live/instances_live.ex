@@ -47,6 +47,7 @@ defmodule OnticWeb.InstancesLive do
     Workers
   }
 
+  alias Ontic.Cards.Model
   alias Ontic.Fleet.{AgentRpc, Links, Manager, Outbox, Peer, Remote, RemoteNotify, Store}
   alias Ontic.Flows.Run
   alias Ontic.Instances.Harnesses
@@ -579,10 +580,8 @@ defmodule OnticWeb.InstancesLive do
           do:
             {domain, with(%{} <- pick, do: {pick.harness, pick.profile, pick.model, pick.effort})}
 
-    {module, name} =
-      if edit.job == :start,
-        do: {StartModels, "new threads and workers"},
-        else: {House, "small jobs"}
+    module = %{start: StartModels, small: House, ask: Model}[edit.job]
+    name = edit.job |> JobModels.title() |> String.downcase()
 
     case module.save_picks(picks) do
       :ok ->
@@ -854,11 +853,12 @@ defmodule OnticWeb.InstancesLive do
   defp read_house(socket), do: assign(socket, :house, house_data())
 
   defp house_data do
-    {start, agents, small, runs_today, last_run} =
+    {start, agents, small, ask, runs_today, last_run} =
       Ontic.Repo.read_many([
         &StartModels.settings/0,
         &StartModels.counts/0,
         &House.settings/0,
+        &Model.settings/0,
         &House.runs_today/0,
         &House.last_run/0
       ])
@@ -866,7 +866,8 @@ defmodule OnticWeb.InstancesLive do
     %{
       jobs: [
         JobModels.row(:start, start, &StartModels.choices_for/1, agents),
-        JobModels.row(:small, small, &House.choices_for/1)
+        JobModels.row(:small, small, &House.choices_for/1),
+        JobModels.row(:ask, ask, &Model.choices_for/1)
       ],
       runs_today: runs_today,
       last_run: last_run
