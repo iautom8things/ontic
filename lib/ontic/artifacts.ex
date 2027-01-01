@@ -1197,7 +1197,8 @@ defmodule Ontic.Artifacts do
 
     * `%{kind: :part, entry: entry}`: a widget or chart, as the thread's
       own entry, its content read through `stored_call`, a function of the
-      session and the call id;
+      session and the call id, or a widget's from its file once the program
+      emptied that call;
     * `%{kind: :html | :markdown, source: text}`: an Exoterm page, or a file
       on this machine that can hold no credentials (`Ontic.Parts.Source`),
       with `:version` when Exoterm named one and `local?: true` for the
@@ -1215,14 +1216,19 @@ defmodule Ontic.Artifacts do
         stored_call
       )
       when provider in ["widget", "chart"] do
-    with %Session{} = session <- Repo.get(Session, id),
-         %{input: %{} = input} when input != %{} <- call(session, call_id, stored_call) do
-      source =
-        with %{"path" => path, "sha256" => sha} <- row[:source], do: %{path: path, sha256: sha}
+    source =
+      with %{"path" => path, "sha256" => sha} <- row[:source], do: %{path: path, sha256: sha}
 
-      {:ok, %{kind: :part, entry: %{ref: %{id: ref, source: source}, input: input}}}
+    with %Session{} = session <- Repo.get(Session, id) do
+      case call(session, call_id, stored_call) do
+        %{input: %{} = input} when input != %{} ->
+          {:ok, %{kind: :part, entry: %{ref: %{id: ref, source: source}, input: input}}}
+
+        _emptied ->
+          from_file(row, source, Harness.label(session.harness))
+      end
     else
-      _gone -> {:error, "The session that drew this no longer holds it."}
+      nil -> {:error, "Ontic no longer has the session that drew this."}
     end
   end
 
@@ -1253,6 +1259,44 @@ defmodule Ontic.Artifacts do
   end
 
   def preview(_row, _stored_call), do: {:ok, %{kind: :none}}
+
+  # Antigravity empties the older calls of a long conversation. The file a widget was drawn from
+  # is often still there, and its SHA-256 tells whether it changed since. A chart's file holds
+  # its rows alone, so it does not say how to draw them.
+  defp from_file(%{provider: "widget", part_ref: ref} = row, %{path: path} = source, program) do
+    spec = %{"title" => row[:title] || row[:name] || "Widget", "path" => path}
+    input = %{"kind" => "html", "spec" => spec}
+
+    case Ontic.Parts.validate(input, Map.to_list(source)) do
+      {:ok, part} ->
+        # The call said whether it wears Ontic's look. Its use of the look's colors says so too.
+        themed? = part.html =~ ~r/var\(\s*--o-(?!safe-)/
+        input = put_in(input, ["spec", "inherit_theme"], themed?)
+        part = %{part | inherit_theme: themed?}
+
+        {:ok,
+         %{
+           kind: :part,
+           entry: %{ref: %{id: ref, source: source}, input: input, validation: {:ok, part}}
+         }}
+
+      {:error, %{code: "secret_path"}} ->
+        {:error, "This file may hold credentials, so it stays closed."}
+
+      {:error, %{code: "too_large"}} ->
+        {:error, "This file is too large to show here."}
+
+      {:error, %{code: "invalid_html"}} ->
+        {:error, "#{path} no longer holds a page, so it can't be shown here."}
+
+      {:error, _gone} ->
+        {:error,
+         "#{program} no longer keeps what this was drawn from, and its file can't be read: #{path}"}
+    end
+  end
+
+  defp from_file(_row, _source, program),
+    do: {:error, "#{program} no longer keeps what this was drawn from."}
 
   @doc """
   The widget or chart the thread of `session` showed as `ref`: its input and the options
