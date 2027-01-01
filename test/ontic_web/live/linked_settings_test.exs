@@ -132,6 +132,12 @@ defmodule OnticWeb.LinkedSettingsTest do
     assert has_element?(view, "#job-start-work [data-profile=acme]")
     assert %{profile: "acme", effort: :high} = Ontic.StartModels.setting(:work).now
 
+    press(view, "#job-ask-personal-change")
+    press(view, "#house-runs-on-claude-home-input")
+    press(view, "#house-save")
+    assert_receive {:tapped, %{"job" => "ask", "picks" => [%{"profile" => "home"}]}}
+    assert %{profile: "home"} = Ontic.Cards.Model.setting(:personal).now
+
     press(view, "#linked-images-change")
     press(view, "#linked-images-off-input")
     press(view, "#linked-images-save")

@@ -379,9 +379,6 @@ defmodule OnticWeb.LinkedSettingsLive do
 
   defp choice(_rows, _params), do: nil
 
-  defp caption(:start), do: InstancesComponents.start_caption()
-  defp caption(:small), do: "Names new threads and describes projects."
-
   # Each pick with what this page had of its part.
   defp seen(picks, small) do
     for {domain, pick} <- picks do
@@ -474,7 +471,12 @@ defmodule OnticWeb.LinkedSettingsLive do
               </.settings_section>
               <JobModels.job_models
                 :if={@settings.models != []}
-                jobs={Enum.map(@settings.models, &Map.put(&1, :caption, caption(&1.job)))}
+                jobs={
+                  Enum.map(
+                    @settings.models,
+                    &Map.put(&1, :caption, InstancesComponents.job_caption(&1.job))
+                  )
+                }
                 editing={@model}
               />
               <p :if={@settings.models == []} id="linked-models-older" class="text-meta text-graphite">

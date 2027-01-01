@@ -18,7 +18,7 @@ defmodule OnticWeb.JobModels do
           account: String.t() | nil
         }
   @type part :: %{
-          job: :start | :small,
+          job: :start | :small | :ask,
           domain: :work | :personal,
           saved: pick() | nil,
           why: String.t() | nil,
@@ -58,7 +58,7 @@ defmodule OnticWeb.JobModels do
     }
   end
 
-  @type row :: %{job: :start | :small, parts: [part()], choices: %{atom() => [map()]}}
+  @type row :: %{job: :start | :small | :ask, parts: [part()], choices: %{atom() => [map()]}}
 
   @doc "The row of `job`: its `settings`, what `choices_for` offers each domain and the agents of each."
   @spec row(atom(), [House.setting()], (atom() -> [map()]), map()) :: row()
@@ -87,13 +87,15 @@ defmodule OnticWeb.JobModels do
   end
 
   @doc "What a job is called."
-  @spec title(:start | :small) :: String.t()
+  @spec title(:start | :small | :ask) :: String.t()
   def title(:start), do: "New threads and workers"
   def title(:small), do: "Small jobs"
+  def title(:ask), do: "Questions on a card"
 
   @doc "What Automatic runs, in words."
   @spec automatic(part()) :: String.t()
   def automatic(%{job: :start}), do: "Each agent's own model"
+  def automatic(%{job: :ask}), do: "The model of the card's agent"
   def automatic(%{automatic: %{} = pick}), do: "#{pick.label} on #{pick.account || pick.profile}"
   def automatic(%{off?: true}), do: "Off until you pick a model"
   def automatic(%{domain: domain}), do: "No Claude login for #{domain}"
@@ -149,12 +151,14 @@ defmodule OnticWeb.JobModels do
   end
 
   # The small jobs say it with their Automatic.
-  defp nothing(%{job: :start, choices: choices}, domain) do
-    if choices[domain] == [],
-      do: "No login here is for #{domain_word(domain)}, so there is nothing to pick."
-  end
+  defp nothing(%{job: :small}, _domain), do: nil
 
-  defp nothing(_job, _domain), do: nil
+  defp nothing(%{job: job, choices: choices}, domain) do
+    login = if job == :ask, do: "Claude or Codex login", else: "login"
+
+    if choices[domain] == [],
+      do: "No #{login} here is for #{domain_word(domain)}, so there is nothing to pick."
+  end
 
   defp agents(%{agents: %{follow: follow, own: own}} = part) do
     runs? = part.saved != nil and !part.why

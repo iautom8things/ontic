@@ -1751,7 +1751,7 @@ defmodule OnticWeb.InstancesComponents do
 
   defp small_jobs(assigns) do
     %{house: house} = assigns
-    captions = %{start: start_caption(), small: house_caption(house)}
+    captions = %{start: job_caption(:start), ask: job_caption(:ask), small: house_caption(house)}
 
     assigns =
       assign(assigns,
@@ -1770,8 +1770,11 @@ defmodule OnticWeb.InstancesComponents do
     """
   end
 
-  @doc "What the row for new threads and workers is for."
-  def start_caption, do: "What a new thread or worker starts on when nothing else is named."
+  @doc "What a job of `OnticWeb.JobModels` is for, without what ran."
+  @spec job_caption(:start | :small | :ask) :: String.t()
+  def job_caption(:start), do: "What a new thread or worker starts on when nothing else is named."
+  def job_caption(:small), do: "Names new threads and describes projects."
+  def job_caption(:ask), do: "Answers what you ask with Ask about this."
 
   defp house_caption(%{runs_today: 0, last_run: nil}),
     do: "Names new threads and describes projects. No runs yet."
