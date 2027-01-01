@@ -7,7 +7,11 @@ defmodule Ontic.ArtifactsTest do
 
   alias Ontic.{Artifacts, Projects, Repo, Threads, Turns}
   alias Ontic.Artifacts.Exoterm
+  alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Sessions.Session
+  alias OnticWeb.PartComponents
+
+  import Phoenix.LiveViewTest, only: [render_component: 2]
 
   defmodule Reader do
     @behaviour Exoterm
@@ -306,5 +310,87 @@ defmodule Ontic.ArtifactsTest do
       stale = Map.merge(row, %{part_ref: "p-1", call_id: "c-1"})
       assert {:ok, %{source: ^text}} = Artifacts.preview(stale, &none/2)
     end
+
+    @tag spec: "ontic.artifacts.part_preview"
+    test "a widget whose call Antigravity emptied is drawn from its file", ctx do
+      session = emptied!(ctx, "call-1")
+      file = Path.join(ctx.dir, "layout.html")
+      html = "<p style='color: var(--o-ink)'>Two columns</p>"
+      File.write!(file, html)
+      sha = Base.encode16(:crypto.hash(:sha256, html), case: :lower)
+
+      row = %{
+        provider: "widget",
+        name: "Layout",
+        part_ref: "p-1",
+        call_id: "call-1",
+        session_id: session.id,
+        source: %{"path" => file, "sha256" => sha}
+      }
+
+      # The store itself: these tests run their sessions on a harness of their own.
+      stored = fn session, id -> AgyStore.call(session.pointer, id) end
+      read = &Artifacts.preview(&1, stored)
+      assert %{call_id: "call-1", input: input} = stored.(session, "call-1")
+      assert input == %{}
+
+      assert {:ok, %{kind: :part, entry: entry}} = read.(row)
+      assert {:ok, %{html: ^html, title: "Layout", inherit_theme: true}} = entry.validation
+      # Read again from its input, as for a tile or a linked machine, it is the same widget.
+      assert PartComponents.validate(entry) == entry.validation
+      refute shown(entry) =~ "File changed since"
+
+      File.write!(file, "<p>Three columns</p>")
+      assert {:ok, %{entry: entry}} = read.(row)
+      assert {:ok, %{html: "<p>Three columns</p>", inherit_theme: false}} = entry.validation
+      assert shown(entry) =~ "File changed since"
+
+      File.rm!(file)
+      assert {:error, words} = read.(row)
+      assert words =~ "Antigravity no longer keeps what this was drawn from"
+      assert words =~ file
+
+      lost = {:error, "Antigravity no longer keeps what this was drawn from."}
+      assert read.(Map.delete(row, :source)) == lost
+      assert read.(%{row | provider: "chart"}) == lost
+
+      closed = Path.join(ctx.dir, ".ssh/keys.html")
+      File.mkdir_p!(Path.dirname(closed))
+      File.write!(closed, "key")
+      assert {:error, "This file may hold" <> _} = read.(put_in(row, [:source, "path"], closed))
+    end
+
+    # As the pane draws it.
+    defp shown(entry) do
+      OnticWeb.WidgetController.bind_session(%{"live_socket_id" => "previews"})
+      context = %{scope: :artifact_preview, owner: nil, domain: :work}
+      entry = Map.merge(entry, %{id: "artifact-1", mode: "chart", widget_context: context})
+      render_component(&PartComponents.part/1, entry: entry, reader: true)
+    end
+
+    # A session whose store holds the step of `call_id` as Antigravity leaves an old one: its id
+    # and its name, without arguments.
+    defp emptied!(%{seeded: s, dir: dir}, call_id) do
+      id = "agy-emptied"
+      file = AgyStore.path(dir, id)
+      File.mkdir_p!(Path.dirname(file))
+      call = field(1, call_id) <> field(2, "call_mcp_tool")
+      step = Base.encode16(field(5, field(4, call)))
+
+      sql = """
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB, error_details BLOB);
+      INSERT INTO steps VALUES (0, 132, 3, X'#{step}', NULL);
+      """
+
+      {_, 0} = System.cmd("sqlite3", [file, sql])
+
+      session!(s.pm, %{
+        harness: :antigravity,
+        harness_session_id: id,
+        pointer: %{"harness" => "antigravity", "home" => dir, "id" => id}
+      })
+    end
+
+    defp field(number, value), do: <<number * 8 + 2, byte_size(value)>> <> value
   end
 end
