@@ -65,7 +65,7 @@ async (page, {act}) => {
         const address = tab.url(), first = await now()
         want(first.sheets.join() === "thread-workbench" && first.scrims === 1, "the button opens " + first.sheets + " and " + first.scrims + " scrims")
         want(first.tabs === names.join(), "the tabs are " + first.tabs)
-        want(Math.abs(first.place.split(",")[3] / height - 0.64) < 0.02, "the sheet is " + first.place)
+        want(first.place.split(",")[3] / height > 0.85, "the sheet is " + first.place)
         await shot("1-workbench")
         for (const [name, body] of [["Artifacts", "#artifacts-rows > li"], ["Decisions", "#decision-rows li"], ["Logs", "#thread-inspector, #evidence-drawer"], ["Artifacts", "#artifacts-rows > li"], ["Logs", "#thread-inspector, #evidence-drawer"], ["Workbench", "#workbench-rows, #workbench-lineage"]]) {
           await pick(name, body)
@@ -79,9 +79,31 @@ async (page, {act}) => {
           want(is.lit === name && is.named === name && !is.cut, name + ": lit is " + is.lit + ", named " + is.named + (is.cut ? ", cut" : ""))
           want(is.tabs === names.join() && !is.covered, name + ": the tabs are " + is.tabs + ", covered " + is.covered)
           want(is.wide, name + ": the page scrolls sideways")
-          if (where === "here") want(is.entry === first.entry && is.length === first.length, name + " adds to the history")
+          want(is.entry === first.entry && is.length === first.length, name + " adds to the history")
           await shot("2-" + name.toLowerCase())
         }
+
+        // A height they drag it to holds under every tab.
+        const grab = await el("#thread-workbench [data-sheet-grab]").boundingBox()
+        await tab.mouse.move(width / 2, grab.y + 10)
+        await tab.mouse.down()
+        await tab.mouse.move(width / 2, grab.y + height * 0.15, {steps: 6})
+        await tab.mouse.move(width / 2, grab.y + height * 0.28, {steps: 6})
+        await tab.waitForTimeout(150)
+        await tab.mouse.up()
+        await settle()
+        const low = await now()
+        want(Math.abs(low.place.split(",")[3] / height - 0.64) < 0.02, "dragged down the sheet is " + low.place)
+        for (const [name, body] of [["Artifacts", "#artifacts-rows > li"], ["Logs", "#thread-inspector, #evidence-drawer"], ["Decisions", "#decision-rows li"]]) {
+          await pick(name, body)
+          await settle()
+          want((await now()).place === low.place, name + " does not keep the height they dragged to: " + (await now()).place)
+        }
+        // What Logs showed is there when they come back to it.
+        await pick("Logs", "#thread-inspector, #evidence-drawer")
+        want(!await el("#inspector-loading, #remote-activity-state").filter({visible: true, hasText: "Loading"}).count(), "Logs loads again")
+        await pick("Workbench", "#workbench-rows, #workbench-lineage")
+        await settle()
 
         // Close under any tab closes all of it.
         for (const [name, body, close] of [["Logs", "#thread-inspector, #evidence-drawer", "#inspector-close, #evidence-close"], ["Artifacts", "#artifacts-rows > li", "#artifacts-close"], ["Decisions", "#decision-rows li", "#workbench-close"]]) {
@@ -116,6 +138,22 @@ async (page, {act}) => {
           want(tab.url() === address, "Back under " + name + " leads to " + tab.url())
         }
 
+        // Opened on the one thing that waits, it has one height and one step in the history too. One
+        // Back closes it, however often the tab changed.
+        await lead.tap()
+        await el("#workbench-back").waitFor()
+        await settle()
+        const card = await now()
+        for (const [name, body] of [["Artifacts", "#artifacts-rows > li"], ["Workbench", "#workbench-back"], ["Logs", "#thread-inspector, #evidence-drawer"], ["Decisions", "#decision-rows li"], ["Workbench", "#workbench-back"]]) {
+          await pick(name, body)
+          await settle()
+          const is = await now()
+          want(is.place === card.place && is.length === card.length && is.entry === card.entry, name + " from a card: " + [is.place, is.length, is.entry] + ", not " + [card.place, card.length, card.entry])
+        }
+        await tab.goBack()
+        await settle()
+        want(!(await now()).sheets.length && tab.url() === address, "Back from a card after the tabs leaves " + (await now()).sheets + " at " + tab.url())
+
         // An item stands under the same tabs, and Back leads to its list.
         await lead.tap()
         await el("#thread-workbench .o-phone-tabs").waitFor()
@@ -131,7 +169,15 @@ async (page, {act}) => {
         await el("#decision-rows li").first().waitFor()
         await settle()
         want((await now()).lit === "Decisions", "Back from an item leads to " + (await now()).lit)
-        await el("#workbench-close").tap()
+        // Once the tab changed that step is over.
+        await el("#decision-rows li button").first().tap()
+        await el("#workbench-back").waitFor()
+        await settle()
+        await pick("Artifacts", "#artifacts-rows > li")
+        await settle()
+        await tab.goBack()
+        await settle()
+        want(!(await now()).sheets.length && tab.url() === address, "Back after an item and a tab leaves " + (await now()).sheets + " at " + tab.url())
       }
     } catch (error) {
       misses.push(at + " " + error.message.split("\n").slice(0, 3).join(" "))

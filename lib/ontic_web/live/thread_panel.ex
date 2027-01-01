@@ -539,7 +539,7 @@ defmodule OnticWeb.ThreadPanel do
         id="panel-opening"
         desk={:none}
         pad={false}
-        detents={[:medium, :large]}
+        detents={[:large, :medium]}
         header_clear
         preopen
         role="dialog"
@@ -567,7 +567,7 @@ defmodule OnticWeb.ThreadPanel do
         keep="#workbench-toggle, [data-marker], #ask-pill"
         desk={:drawer}
         pad={false}
-        detents={[:medium, :large]}
+        detents={[:large, :medium]}
         close={@close}
         role="dialog"
         aria-labelledby="workbench-title"
@@ -1051,7 +1051,6 @@ defmodule OnticWeb.ThreadPanel do
             this.asks.observe(this.el, {subtree: true, attributes: true, attributeFilter: ["data-open"]})
             this.rail()
             this.stand()
-            this.shape("open" in this.el.dataset)
             this.feet = new ResizeObserver(() => this.foot())
             this.foot()
             this.still = swipeTabs()
@@ -1159,12 +1158,6 @@ defmodule OnticWeb.ThreadPanel do
             if (bench === (root.dataset.bench ?? null)) return
             bench ? root.dataset.bench = bench : delete root.dataset.bench
           },
-          // On the phone the list is a sheet of 64 percent and an item one of 92.
-          shape(now) {
-            const at = now && (this.el.dataset.at ? "large" : "medium")
-            if (at && at !== this.shaped) this.sheet.dispatchEvent(new CustomEvent("overlay:detent", {detail: {at}}))
-            this.shaped = at
-          },
           // On the phone the buttons of a card stay in sight only where they leave at least half of
           // its room to what is asked. While they write a note there they stay as they are.
           foot() {
@@ -1197,7 +1190,6 @@ defmodule OnticWeb.ThreadPanel do
             const now = "open" in this.el.dataset, under = "under" in this.el.dataset, itself = "itself" in this.el.dataset
             this.beside()
             this.parts()
-            this.shape(now)
             // It is open already where it stands, so the keys go in with what they opened there.
             if (now && this.was && !itself && this.turn !== this.el.dataset.turn && !this.inside) this.sheet.focus({preventScroll: true})
             // Back from under the Inspector the keys are its own again.

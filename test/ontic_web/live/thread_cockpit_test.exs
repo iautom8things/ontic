@@ -279,7 +279,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     render_click(view, "toggle_inspector")
     render_async(view)
     # On the phone Inspector is a sheet at 64 percent that drags to 92.
-    assert has_element?(view, "#thread-inspector[data-state=open][data-detents='medium large']")
+    assert has_element?(view, "#thread-inspector[data-state=open][data-detents='large medium']")
 
     # Click Peek -> opens 360px overlay drawer with track, live tool calls, prose tail, and pending hold!
     render_click(view, "peek_worker", %{"ticket" => ref})

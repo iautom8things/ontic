@@ -1,5 +1,5 @@
-// A phone sheet follows the finger on its grab bar (docs/design/STYLE.md, Phone sheets): from half
-// to full and back, on a way that leaves the bar, and closed by a drag down, for one sheet after
+// A phone sheet follows the finger on its grab bar (docs/design/STYLE.md, Phone sheets): from full
+// to half and back, on a way that leaves the bar, and closed by a drag down, for one sheet after
 // another, also over selected text and in a window that was wide when the page loaded. A press on
 // Search in the bar drags nothing. The fixture needs Activity in a thread and a picker on /agents/new.
 async page => {
@@ -28,7 +28,7 @@ async page => {
     await el("#workbench-toggle").click()
     await el("#workbench-panel-tabs-logs").click()
     await page.waitForFunction(s => document.querySelector(s)?.dataset.state === "open", sheet)
-    await settled(0.64, "It opens")
+    await settled(0.92, "It opens")
   }
   const gone = selector => page.waitForFunction(s => {
     const e = document.querySelector(s)
@@ -40,6 +40,8 @@ async page => {
   await el(".phx-connected #thread-info").waitFor()
   await page.setViewportSize({width: 390, height: 844})
   await open()
+  await drag(sheet, 190)
+  await settled(0.64, "Down for the first time")
   const before = (await el(sheet).boundingBox()).height
   await drag(sheet, -60)
   await settled(0.64, "A short way up")

@@ -3328,7 +3328,7 @@ defmodule OnticWeb.ThreadLiveTest do
     # closes it, and the row reads open.
     assert has_element?(
              view,
-             "section#evidence-drawer[phx-hook$=Overlay][data-state=open][data-detents=large][role=dialog]"
+             "section#evidence-drawer[phx-hook$=Overlay][data-state=open][data-detents='large medium'][role=dialog]"
            )
 
     assert has_element?(view, "#thread[data-inspector-open]")

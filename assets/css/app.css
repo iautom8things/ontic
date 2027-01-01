@@ -2458,8 +2458,9 @@ a:has(> .md-url-icon):focus-visible::before {
     transition: none;
   }
 
-  /* The workbench is in the page while it is closed, so its way in is a transition. */
-  .o-sheet.o-workbench[data-handoff]:not([data-settled]) {
+  /* It takes the height of the one before it at once. The workbench is in the page while it is
+     closed, so its way in is a transition too. */
+  .o-sheet[data-handoff]:not([data-settled]) {
     transition: none;
   }
 

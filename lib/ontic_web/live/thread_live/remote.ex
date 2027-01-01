@@ -1859,6 +1859,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       # The query of what Activity showed last, and of the last turn it showed.
       left_on: nil,
       left_turn: nil,
+      # What Activity, Ledger and Context showed last, by tab, while a new read is on its way.
+      left_tabs: %{},
       # Ledger, Context or Artifacts while it is open, and whether Watch PR or Edit agent is.
       tab: nil,
       watching: false,
@@ -2896,7 +2898,7 @@ defmodule OnticWeb.ThreadLive.Remote do
      |> put(cursor: nil, search: nil, side: nil)
      |> put(health: nil, commands: [], mcp_refreshing: false)
      |> put(whole_usage: nil, watches: nil, picker: nil, prompts: %{})
-     |> put(left_on: nil, left_turn: nil)
+     |> put(left_on: nil, left_turn: nil, left_tabs: %{})
      |> put(thread: Map.merge(remote.thread, %{switch: nil, record: nil, cwd: nil, project: nil}))
      |> put(projects: nil)
      |> put_limits()
@@ -4684,24 +4686,54 @@ defmodule OnticWeb.ThreadLive.Remote do
   one or `overview` for the thread's work without a turn, and the call `?call=` names in it (ontic.web.threads.req.remote_activity).
   """
   @spec activity(Phoenix.LiveView.Socket.t(), map()) :: Phoenix.LiveView.Socket.t()
-  def activity(%{assigns: %{remote: %{activity: was}}} = socket, %{"evidence" => asked} = params)
-      when is_binary(asked) and asked != "" do
+  def activity(socket, %{"evidence" => asked} = params) when is_binary(asked) and asked != "",
+    do: open_activity(socket, params, false)
+
+  # Back from a turn that they opened from the tab.
+  def activity(%{assigns: %{remote: %{activity: %{over_tab?: true}}}} = socket, _params),
+    do: tab_activity(socket)
+
+  # A tab that replaced Activity took it from here already, so what is still open closes.
+  def activity(%{assigns: %{remote: %{activity: %{}}}} = socket, _params),
+    do: socket |> put(activity: nil) |> close_sheet_whole() |> mark_open()
+
+  def activity(socket, _params), do: mark_open(socket)
+
+  # On the phone the tab Logs opens it without an address of its own, as on a thread of this
+  # machine, so no tab adds to the browser's history.
+  defp tab_activity(%{assigns: %{phone?: true}} = socket),
+    do: open_activity(socket, %{"evidence" => "overview"}, true)
+
+  defp tab_activity(%{assigns: %{remote: remote}} = socket),
+    do: push_patch(socket, to: activity_path(remote, "overview"))
+
+  defp open_activity(
+         %{assigns: %{remote: %{activity: was}}} = socket,
+         %{"evidence" => asked} = params,
+         tab?
+       ) do
     socket =
       if was && (asked == was.asked or (was.asked != "overview" and asked == run_id(was))),
         do: socket,
         else:
           socket
           |> put(
-            activity: %{
-              asked: asked,
-              state: :loading,
-              run: nil,
-              detail: nil,
-              work: nil,
-              helpers: nil,
-              file: nil,
-              preview: nil
-            },
+            activity:
+              Map.merge(
+                %{
+                  asked: asked,
+                  state: :loading,
+                  run: nil,
+                  detail: nil,
+                  work: nil,
+                  helpers: nil,
+                  file: nil,
+                  preview: nil,
+                  tab?: tab?,
+                  over_tab?: !tab? and (was[:tab?] || was[:over_tab?]) == true
+                },
+                socket.assigns.remote.left_tabs[asked] || %{}
+              ),
             tab: nil,
             info: false,
             usage: false
@@ -4721,12 +4753,6 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> open_file(params["file"])
     |> mark_open()
   end
-
-  # A tab that replaced Activity took it from here already, so what is still open closes.
-  def activity(%{assigns: %{remote: %{activity: %{}}}} = socket, _params),
-    do: socket |> put(activity: nil) |> close_sheet_whole() |> mark_open()
-
-  def activity(socket, _params), do: mark_open(socket)
 
   # The line of the turn that Activity shows is drawn open, and a tap on it closes Activity.
   defp mark_open(%{assigns: %{remote: %{activity: activity, open_run: was}}} = socket) do
@@ -5332,6 +5358,16 @@ defmodule OnticWeb.ThreadLive.Remote do
     put(socket, activity: Map.merge(activity, %{state: :error, error: words}))
   end
 
+  # What the tab showed stays for the next time it opens, until the new read is here.
+  defp keep_activity(%{assigns: %{remote: %{activity: %{asked: "overview"} = now}}} = socket)
+       when now.state in [:ok, :none],
+       do: keep(socket, "overview", Map.take(now, ~w(state run helpers at swarm)a))
+
+  defp keep_activity(socket), do: socket
+
+  defp keep(%{assigns: %{remote: %{left_tabs: tabs}}} = socket, tab, what),
+    do: put(socket, left_tabs: Map.put(tabs, tab, what))
+
   defp news(activity, json, %{assigns: %{remote: %{instance: instance}}}),
     do: put_swarm(%{activity | helpers: RemoteActivity.asked(json)}, json, instance)
 
@@ -5361,13 +5397,16 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp open_tab(%{assigns: %{remote: remote}} = socket, name, fields \\ %{}) do
     fresh = %{name: name, state: :loading, data: nil, error: nil, pr_id: nil}
-    fresh = Map.merge(fresh, %{timer: nil, reading: nil})
+
+    fresh =
+      Map.merge(fresh, %{timer: nil, reading: nil}) |> Map.merge(remote.left_tabs[name] || %{})
+
     tab = if match?(%{name: ^name}, remote.tab), do: remote.tab, else: fresh
 
     socket
     |> put(tab: Map.merge(tab, fields), activity: nil, usage: false, info: false)
     |> read_tab()
-    |> then(&if(remote.activity, do: push_patch(&1, to: home(remote)), else: &1))
+    |> leave_activity(remote)
   end
 
   defp home(remote), do: Fleet.thread_path(remote.instance, remote.slug)
@@ -5730,7 +5769,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   def handle_event("close_inspector", _, socket),
     do:
       {:noreply,
-       socket |> Panel.close_diff() |> put(usage: false, tab: nil) |> close_sheet_whole()}
+       socket
+       |> Panel.close_diff()
+       |> put(usage: false, tab: nil, activity: nil)
+       |> close_sheet_whole()}
 
   def handle_event("open_workbench", _params, %{assigns: %{remote: %{closed: true}}} = socket),
     do: {:reply, %{open: false}, socket}
@@ -5771,7 +5813,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         handle_event("inspect_tab", %{"tab" => "ledger"}, socket)
 
       activity?(remote) ->
-        {:noreply, push_patch(socket, to: activity_path(remote, "overview"))}
+        {:noreply, tab_activity(socket)}
 
       true ->
         handle_event("inspect_tab", %{"tab" => "diff"}, socket)
@@ -6455,7 +6497,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         {reading, activity} = Map.pop(activity, :reading)
 
         socket =
-          socket |> put(activity: activity) |> put_turn(activity, result)
+          socket |> put(activity: activity) |> put_turn(activity, result) |> keep_activity()
 
         {:noreply,
          cond do
@@ -6568,6 +6610,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           end
 
         socket = put(socket, tab: %{tab | reading: nil})
+        socket = if tab.data, do: keep(socket, name, %{state: :ok, data: tab.data}), else: socket
 
         {:noreply, if(tab.reading == :again, do: read_tab(socket), else: read_tab_later(socket))}
 
@@ -7475,14 +7518,22 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: socket |> Panel.close_diff() |> put(usage: false, info: false, activity: nil, tab: nil)
 
   # Close, unlike another tab, closes all of the panel on the phone.
-  defp close_sheet_whole(%{assigns: %{phone?: true}} = socket), do: shut_workbench(socket)
+  defp close_sheet_whole(%{assigns: %{phone?: true}} = socket),
+    do: socket |> put(activity: nil) |> shut_workbench()
+
   defp close_sheet_whole(socket), do: socket
 
-  # The address holds the activity that was open.
+  # The address holds the activity that was open, but for the phone's tab. A tab of the phone adds
+  # nothing to the browser's history.
   defp leave_activity(socket, %{activity: nil}), do: socket
+  defp leave_activity(socket, %{activity: %{tab?: true}}), do: socket
 
   defp leave_activity(socket, remote),
-    do: push_patch(socket, to: Fleet.thread_path(remote.instance, remote.slug))
+    do:
+      push_patch(socket,
+        to: Fleet.thread_path(remote.instance, remote.slug),
+        replace: socket.assigns[:phone?] == true
+      )
 
   defp asks?(%Row{data: %{hold: %Ontic.Holds.Hold{} = hold}}),
     do: Ontic.Holds.Hold.asking?(hold)
@@ -7687,7 +7738,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           stand_in="panel-opening"
           desk={:drawer}
           pad={false}
-          detents={[:medium, :large]}
+          detents={[:large, :medium]}
           close="close_inspector"
           role="dialog"
           aria-label="Inspector"
@@ -8700,7 +8751,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       close="close_info"
       keep="#thread-info, #edge-info"
       desk={:drawer}
-      detents={[:large]}
+      detents={[:large, :medium]}
       class="o-inspector"
       pad={false}
       width={:panel}
@@ -9174,9 +9225,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       id="evidence-drawer"
       class="o-inspector"
       stand_in="panel-opening"
-      close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
+      close={close_activity(@remote)}
       desk={:drawer}
-      detents={[:medium, :large]}
+      detents={[:large, :medium]}
       pad={false}
       role="dialog"
       aria-label="Activity"
@@ -9186,7 +9237,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         tab="work"
         only={tabs(@remote)}
         close_id="evidence-close"
-        close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
+        close={close_activity(@remote)}
       />
       <div
         id="inspector-work"
@@ -9284,9 +9335,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       id="evidence-drawer"
       class="o-inspector"
       stand_in="panel-opening"
-      close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
+      close={close_activity(@remote)}
       desk={:drawer}
-      detents={[:medium, :large]}
+      detents={[:large, :medium]}
       pad={false}
       role="dialog"
       aria-label="Activity"
@@ -9296,7 +9347,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         tab="evidence"
         only={tabs(@remote)}
         close_id="evidence-close"
-        close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
+        close={close_activity(@remote)}
       />
       <div :if={@remote.activity.asked == "latest" and plan(@remote) != []} class="px-4 pt-3">
         <.plan_bar id="activity-plan-bar" steps={plan(@remote)} />
@@ -9325,6 +9376,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     """
   end
 
+  defp close_activity(%{activity: %{tab?: true}}), do: JS.push("close_inspector")
+  defp close_activity(remote), do: leave_logs(Fleet.thread_path(remote.instance, remote.slug))
+
   attr :remote, :map, required: true
   attr :answers, :map, required: true
   attr :phone_tabs, :map, default: nil
@@ -9339,7 +9393,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       stand_in="panel-opening"
       desk={:drawer}
       pad={false}
-      detents={[:medium, :large]}
+      detents={[:large, :medium]}
       close="close_inspector"
       role="dialog"
       aria-label="Inspector"
