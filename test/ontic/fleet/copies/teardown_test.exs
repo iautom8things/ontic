@@ -7,6 +7,7 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
   @moduletag spec: "ontic.platform.copy_teardown"
 
   import Ecto.Query, only: [from: 2]
+  import Ontic.RuntimeCase, only: [eventually: 1]
   import Ontic.ToolsHelpers, only: [session!: 2]
 
   alias Ontic.{
@@ -58,9 +59,14 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
     File.chmod!(path, 0o600)
   end
 
+  defp prepare! do
+    :ok = Preparing.start()
+    assert eventually(fn -> Check.status().commits != nil end)
+  end
+
   # The other machine has read its copies and the use here.
   defp prepared! do
-    :ok = Preparing.start()
+    prepare!()
     %{check: id} = Check.wanted("annex")
     :ok = Check.answer("annex", id, [], %{after: nil, done?: true})
     :ok = Check.used("annex", :skipped)
@@ -132,15 +138,15 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
   test "a domain that no machine keeps is named with its sessions", %{s: s} do
     session!(s.pm, %{status: :idle, turn: 0, domain: :work})
     Served.learn_keeps("annex", ["no"])
-    :ok = Preparing.start()
+    prepare!()
     assert %{state: :would_lose, lost: lost} = Teardown.status()
     assert %{about: :work, words: words} = Enum.find(lost, &(&1.kind == :uncovered_sessions))
 
-    assert words =~ "1 session"
+    assert words =~ "1 Work session"
   end
 
   test "it waits until the other machine has the use of the last turn", %{s: s} do
-    :ok = Preparing.start()
+    prepare!()
     %{check: id} = Check.wanted("annex")
     :ok = Check.answer("annex", id, [], %{after: nil, done?: true})
     assert %{state: :copying, waits: [%{kind: :usage, about: "annex"}]} = Teardown.status()

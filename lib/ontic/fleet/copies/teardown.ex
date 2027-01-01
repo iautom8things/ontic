@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.{Copies, FactSync, Outbox, Remote, Store}
-  alias Ontic.Fleet.Copies.{Check, Inventory, Preparing}
+  alias Ontic.Fleet.Copies.{Check, Commits, Inventory, Preparing}
   alias Ontic.Fleet.FactSync.Match
   alias Ontic.{Pending, Projects, Repo, Stamp}
   alias Ontic.Ontology.Fact
@@ -25,7 +25,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
   @typedoc """
   One group. `about` is what it is of: a domain, a folder, a machine, a project or a hold.
-  `items` are the files, when it is of files.
+  `items` are the files or branches, when it is of such.
   """
   @type group :: %{
           kind: atom(),
@@ -33,7 +33,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
           count: pos_integer(),
           bytes: non_neg_integer(),
           words: String.t(),
-          items: [Inventory.item()]
+          items: [Inventory.item() | Commits.item()]
         }
 
   @type status :: %{
@@ -72,8 +72,11 @@ defmodule Ontic.Fleet.Copies.Teardown do
   defp judge(status, check) do
     {facts_wait, facts_lost} = facts()
     {sent, parked} = outbox()
-    waits = running() ++ sent ++ facts_wait ++ machines(check)
-    lost = files(check.lost) ++ domains() ++ holds() ++ parked ++ unsent() ++ facts_lost
+    waits = running() ++ sent ++ facts_wait ++ machines(check) ++ unread(check.commits)
+
+    lost =
+      commits(check.commits || []) ++
+        files(check.lost) ++ domains() ++ holds() ++ parked ++ unsent() ++ facts_lost
 
     state =
       cond do
@@ -120,6 +123,49 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
   defp to, do: Copies.keepers() |> Map.values() |> List.flatten() |> Enum.uniq()
 
+  defp unread(nil),
+    do: [
+      group(:commits, nil, 1, "Ontic has yet to look for commits and files that are only here.")
+    ]
+
+  defp unread(_items), do: []
+
+  ## What only Git and the folders of agents have
+
+  defp commits(items) do
+    items
+    |> Enum.group_by(&{&1.repo, &1.kind})
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(fn {{repo, kind}, items} ->
+      count = if kind == :stash, do: String.to_integer(hd(items).name), else: length(items)
+      bytes = items |> Enum.map(&Map.get(&1, :bytes, 0)) |> Enum.sum()
+      names = if kind == :folder, do: size(bytes), else: names(items)
+      %{group(kind, repo, count, git(kind, repo, count, names)) | items: items, bytes: bytes}
+    end)
+  end
+
+  defp names(items) do
+    {first, more} = Enum.split(items, 3)
+    first = Enum.map_join(first, ", ", & &1.name)
+    if more == [], do: first, else: "#{first} and #{length(more)} more"
+  end
+
+  defp git(:branch, repo, 1, name),
+    do: "1 branch of #{repo} has commits that are only here: #{name}."
+
+  defp git(:branch, repo, n, names),
+    do: "#{n} branches of #{repo} have commits that are only here: #{names}."
+
+  defp git(:changes, _repo, _n, folders), do: "Changes that are not committed in #{folders}."
+
+  defp git(:stash, repo, n, _names),
+    do: "#{n} #{if n == 1, do: "stash", else: "stashes"} in #{repo}."
+
+  defp git(:folder, _agents, n, size),
+    do: "#{n(n, "folder")} where agents keep files of their own, #{size}."
+
+  defp git(:unread, _repo, _n, folders), do: "Git could not say what is only here in #{folders}."
+
   ## What nobody copies
 
   defp files(lost) do
@@ -140,8 +186,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
   defp about(_item), do: nil
 
   defp words(:uncovered, domain, n),
-    do:
-      "#{n(n, "file")} of your #{domain} work. No linked machine keeps #{domain} work of this one."
+    do: "#{n(n, "#{label(domain)} file")}. No linked machine keeps #{label(domain)} from here."
 
   defp words(:unknown, "antigravity", n),
     do:
@@ -173,8 +218,8 @@ defmodule Ontic.Fleet.Copies.Teardown do
         count = Repo.aggregate(from(s in Session, where: s.domain == ^domain), :count),
         count > 0 do
       words =
-        "What #{n(count, "session")} of your #{domain} work used and did. " <>
-          "No linked machine keeps #{domain} work of this one."
+        "What #{n(count, "#{label(domain)} session")} used and did. " <>
+          "No linked machine keeps #{label(domain)} from here."
 
       group(:uncovered_sessions, domain, count, words)
     end
@@ -343,6 +388,12 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
   defp group(kind, about, count, words),
     do: %{kind: kind, about: about, count: count, bytes: 0, words: words, items: []}
+
+  defp label(:work), do: "Work"
+  defp label(:personal), do: "Personal"
+
+  defp size(bytes) when bytes >= 1_000_000_000, do: "#{Float.round(bytes / 1.0e9, 1)} GB"
+  defp size(bytes), do: "#{ceil(bytes / 1.0e6)} MB"
 
   defp n(1, one), do: "1 #{one}"
   defp n(n, one), do: "#{n} #{one}s"

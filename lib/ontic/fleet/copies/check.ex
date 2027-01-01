@@ -17,12 +17,13 @@ defmodule Ontic.Fleet.Copies.Check do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.Copies
-  alias Ontic.Fleet.Copies.{Files, Inventory, Preparing, Receipt, Receipts}
+  alias Ontic.Fleet.Copies.{Commits, Files, Folders, Inventory, Preparing, Receipt, Receipts}
   alias Ontic.Repo
   alias Ontic.Usage.ForLink
 
   # New files are looked for this often while a check is on.
   @pass_ms to_timeout(second: 15)
+  @commits_ms to_timeout(minute: 1)
 
   @type status :: %{
           state: :off | :copying | :would_lose | :safe,
@@ -32,7 +33,8 @@ defmodule Ontic.Fleet.Copies.Check do
           waits_for: [String.t()],
           usage_waits_for: [String.t()],
           lost: [Inventory.item()],
-          gone: [Inventory.item()]
+          gone: [Inventory.item()],
+          commits: [Commits.item() | Folders.item()] | nil
         }
 
   def start_link(opts \\ []),
@@ -50,6 +52,9 @@ defmodule Ontic.Fleet.Copies.Check do
   How the check stands. `left` is what no machine has yet, `read` how much was read here,
   `waits_for` the machines that did not say yet what they have. `lost` is what will not be copied
   and why, `gone` what has no file here any more and no copy.
+  `commits` is what only Git has here (`Ontic.Fleet.Copies.Commits`) and the folders where agents
+  keep files (`Ontic.Fleet.Copies.Folders`), nil until it was read.
+  It is read again after a minute, and it does not count for `state`.
   """
   @spec status(GenServer.server()) :: status()
   def status(check \\ named()) do
@@ -128,7 +133,8 @@ defmodule Ontic.Fleet.Copies.Check do
       waits_for: [],
       usage_waits_for: [],
       lost: [],
-      gone: []
+      gone: [],
+      commits: nil
     }
   end
 
@@ -181,7 +187,8 @@ defmodule Ontic.Fleet.Copies.Check do
         waits_for: waits_for,
         usage_waits_for: behind,
         lost: lost,
-        gone: gone
+        gone: gone,
+        commits: data.commits
     }
   end
 
@@ -243,7 +250,7 @@ defmodule Ontic.Fleet.Copies.Check do
     Ontic.Env.adopt_callers(Keyword.get(opts, :callers, []))
     Phoenix.PubSub.subscribe(Ontic.PubSub, Copies.topic())
     tasks = Keyword.get(opts, :tasks, Copies.Runner.Tasks)
-    state = %{data: nil, task: nil, timer: nil, tasks: tasks}
+    state = %{data: nil, task: nil, timer: nil, tasks: tasks, looked: nil}
     # After a restart it starts from the beginning.
     {:ok, state, {:continue, :preparing}}
   end
@@ -264,7 +271,7 @@ defmodule Ontic.Fleet.Copies.Check do
       send(state.task.pid, :stop)
     end
 
-    {:reply, :ok, %{state | data: nil, task: nil}}
+    {:reply, :ok, %{state | data: nil, task: nil, looked: nil}}
   end
 
   def handle_call(:data, _from, state), do: {:reply, state.data, state}
@@ -311,6 +318,12 @@ defmodule Ontic.Fleet.Copies.Check do
   def handle_info({:read, item, key, sha}, %{data: %{}} = state),
     do: {:noreply, put_in(state.data.read[item.key], %{item: item, key: key, sha: sha})}
 
+  def handle_info({:commits, items, ms}, %{data: %{}} = state) do
+    # In large checkouts it takes long, so it is done a tenth of the time at most.
+    next = System.monotonic_time(:millisecond) + max(@commits_ms, 10 * ms)
+    {:noreply, put_in(%{state | looked: next}.data.commits, items)}
+  end
+
   def handle_info(:pass, state), do: {:noreply, pass(%{state | timer: nil})}
   def handle_info(:copies_changed, state), do: {:noreply, pass(state)}
 
@@ -333,7 +346,14 @@ defmodule Ontic.Fleet.Copies.Check do
 
     pass(%{
       state
-      | data: %{id: Ecto.UUID.generate(), read: %{}, answers: %{}, failed: %{}, usage: %{}}
+      | data: %{
+          id: Ecto.UUID.generate(),
+          read: %{},
+          answers: %{},
+          failed: %{},
+          usage: %{},
+          commits: nil
+        }
     })
   end
 
@@ -346,19 +366,31 @@ defmodule Ontic.Fleet.Copies.Check do
 
   defp pass(%{data: %{read: read}, task: nil} = state) do
     check = self()
+    commits? = state.looked == nil or state.looked < System.monotonic_time(:millisecond)
 
     %{
       state
-      | task: Task.Supervisor.async_nolink(state.tasks, fn -> read(check, read) end)
+      | task: Task.Supervisor.async_nolink(state.tasks, fn -> read(check, read, commits?) end)
     }
   end
 
   defp pass(state), do: state
 
   # Reads what is new or changed, and says whether there was any.
-  defp read(check, read) do
+  defp read(check, read, commits?) do
     Process.flag(:priority, :low)
 
+    any? = files(check, read)
+
+    if commits? and not stopped?() do
+      {us, items} = :timer.tc(fn -> Commits.look() ++ Folders.look(Inventory.all()) end)
+      send(check, {:commits, items, div(us, 1000)})
+    end
+
+    any?
+  end
+
+  defp files(check, read) do
     Inventory.all()
     |> Enum.filter(&(is_map_key(&1, :stamp) and not read?(&1, %{read: read})))
     |> Enum.reduce_while(false, fn item, _any ->

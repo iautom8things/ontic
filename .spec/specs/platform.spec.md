@@ -1060,6 +1060,22 @@ decisions:
     copied, and they prevent nothing. It only reads.
   priority: must
   stability: evolving
+- id: ontic.platform.copy_commits
+  statement: >-
+    Before a temporary machine ends, Ontic.Fleet.Copies.Commits names what only its
+    Git checkouts have: branches with commits that origin does not have as of the
+    last fetch or push from there, worktrees with changes that are not committed,
+    and stashes. A branch whose pull request merged with its last commit is left
+    out, and so is one that would change nothing in origin's default branch. It
+    looks in the repos of the catalog, those of the projects, and those that
+    sessions ran in. Ontic.Fleet.Copies.Folders names the folders of threads, helpers
+    and projects where agents keep files, with their size, unless all files in one are
+    copied as artifacts. The check does it in the background, after the files, at most
+    once a minute and a tenth of the time. Until the first look the machine is not
+    safe, and after it each of these is would_lose. Nothing is pushed, committed or
+    changed for it.
+  priority: must
+  stability: evolving
 - id: ontic.platform.peer_registry
   statement: >-
     Ontic.Instances shall read the other machines the owner runs Ontic on
@@ -2514,6 +2530,7 @@ decisions:
     - ontic.platform.copy_preparing
     - ontic.platform.copy_antigravity_stores
     - ontic.platform.copy_teardown
+    - ontic.platform.copy_commits
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport
