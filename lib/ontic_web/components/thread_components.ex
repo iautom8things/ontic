@@ -129,13 +129,9 @@ defmodule OnticWeb.ThreadComponents do
   attr :instance, :string, default: nil, doc: "this machine's name"
   attr :cwd, :string, default: nil, doc: "the folder the thread works in, whole"
 
-  attr :diff_available, :boolean, default: false
-  attr :preview, :map, default: nil, doc: "what `OnticWeb.Live.Preview` read, or nil"
-
-  attr :profiles, :list, default: []
-  attr :activity_count, :integer, default: 0
-  attr :activity_waiting, :integer, default: 0
-  attr :activity_failed, :integer, default: 0
+  attr :ledger, :map,
+    default: %{waiting: 0, failed: 0},
+    doc: "what waits and what failed in its Ledger (`Panel.ledger/1`)"
 
   attr :asks_open, :integer,
     default: 0,
@@ -143,7 +139,6 @@ defmodule OnticWeb.ThreadComponents do
 
   attr :workbench, :boolean, default: false, doc: "whether the workbench is open"
   attr :stands, :boolean, default: false, doc: "whether it has room beside the text"
-  attr :inspecting, :boolean, default: false
   attr :inspector_tab, :string, default: nil
   attr :guard, :map, default: nil
   attr :autonomy_pill, :map, default: nil
@@ -158,15 +153,13 @@ defmodule OnticWeb.ThreadComponents do
     assigns =
       assign(assigns,
         state?: assigns.thread != nil and not quiet_start?(assigns),
-        wakes?: Wakes.line(assigns.guard) != nil,
-        # What waits in the thread itself is the workbench's count, and no second one here.
-        activity_waiting: max(assigns.activity_waiting - assigns.asks_open, 0)
+        wakes?: Wakes.line(assigns.guard) != nil
       )
 
     ~H"""
     <%!-- On the phone one opaque 52 px row that never changes height: Back,
-         the mark, the name over its presence word, then Workbench while something
-         waits, else Ledger, and Activity and More, and on Home Search at the end, as every page's bar has it. The
+         the mark, the name over its presence word, then Workbench, Ledger while something
+         waits or failed there, and More, and on Home Search at the end, as every page's bar has it. The
          guard line and the autonomy pill live in Inspector Context there
          (docs/design/STYLE.md, Phone shell). --%>
     <header
@@ -384,25 +377,13 @@ defmodule OnticWeb.ThreadComponents do
           />
         </div>
       </div>
-      <.icon_button
-        :if={@thread && @diff_available}
-        id="header-diff-toggle"
-        icon="hero-code-bracket-square"
-        label="Diff"
-        title="Diff"
-        data-key-hint="diff"
-        phx-click="toggle_diff"
-        class="max-desk:hidden @max-sm:hidden"
-      />
-      <.icon_button
-        :if={@thread && @preview}
-        id="thread-preview"
-        icon="hero-arrow-top-right-on-square"
-        label="Open preview"
-        title="Open preview"
-        href={"/chat/#{@thread.slug}/preview"}
-        target="_blank"
-        class="max-desk:hidden @max-sm:hidden"
+      <.permission_toggle
+        :if={@thread && @thread.version}
+        id="permission-switch"
+        thread={@thread}
+        mode={@mode}
+        class="max-desk:hidden @max-sm:hidden desk:@max-lg:-mx-1"
+        tight
       />
       <OnticWeb.ThreadPanel.toggle
         :if={@thread}
@@ -410,27 +391,21 @@ defmodule OnticWeb.ThreadComponents do
         open={@workbench}
         stands={@stands}
       />
-      <.button
-        :if={@thread}
-        id="inspector-toggle"
-        intent={:tertiary}
-        size="sm"
-        aria-label={"Activity, #{@activity_count} active"}
-        aria-expanded={to_string(@inspecting)}
-        phx-click="toggle_inspector"
-        class="max-desk:hidden desk:@max-lg:-mx-1"
-      >
-        <.icon name="hero-view-columns" class="size-5" />
-        <span class="max-desk:sr-only @max-2xl:sr-only">Activity</span>
-        <span :if={@activity_count > 0} class="shrink-0 text-graphite tabular-nums">
-          {@activity_count}
-        </span>
-      </.button>
       <.ledger_attention
         :if={@thread}
-        waiting={@activity_waiting}
-        failed={@activity_failed}
-        class={@asks_open > 0 && @activity_failed == 0 && "max-desk:hidden"}
+        waiting={@ledger.waiting}
+        failed={@ledger.failed}
+        class={@asks_open > 0 && @ledger.failed == 0 && "max-desk:hidden"}
+      />
+      <.icon_button
+        :if={@thread && @thread.version}
+        id="thread-info"
+        icon="hero-information-circle"
+        label="Session info"
+        phx-click="info"
+        aria-controls="session-info"
+        expanded={@info_open}
+        class="max-desk:hidden @max-md:hidden"
       />
       <.icon_button
         :if={@thread}
@@ -701,7 +676,7 @@ defmodule OnticWeb.ThreadComponents do
         (Map.get(thread, :version) || linked) &&
           %{
             id: "info",
-            press: if(linked, do: "more-thread-info", else: "thread-info"),
+            press: "more-thread-info",
             icon: "hero-information-circle",
             label: "Session info",
             expanded: assigns.open == :info
@@ -786,10 +761,9 @@ defmodule OnticWeb.ThreadComponents do
     doc:
       "the page's path when the thread runs on another machine, whose header holds some of these"
 
-  attr :activity, :boolean,
-    default: false,
-    doc:
-      "on the phone and in a narrow header another button stands in Activity's place, so it is here"
+  attr :activity, :integer,
+    default: nil,
+    doc: "how much runs in its Activity, or nil where the thread has none"
 
   def thread_more(assigns) do
     assigns = assign(assigns, :pre, if(assigns.linked, do: "more-", else: ""))
@@ -822,11 +796,16 @@ defmodule OnticWeb.ThreadComponents do
         <.button
           :if={@activity}
           id="thread-more-activity"
+          data-key-hint="inspector"
+          data-key-label="Activity"
           intent={:tertiary}
           class="w-full justify-start! gap-2"
           phx-click={from_more("inspect_tab", %{tab: "evidence"})}
         >
           <.icon name="hero-view-columns-mini" class="size-4" /> Activity
+          <span :if={@activity > 0} class="ml-auto text-graphite tabular-nums">
+            {@activity}<span class="sr-only"> active</span>
+          </span>
         </.button>
         <.thread_section thread={@thread} />
         <.button
@@ -847,7 +826,7 @@ defmodule OnticWeb.ThreadComponents do
         />
         <.permission_toggle
           :if={@thread && @thread.version}
-          id={@pre <> "permission-switch"}
+          id="more-permission-switch"
           class="pl-10 pr-4"
           thread={@thread}
           mode={@mode}
@@ -1000,7 +979,7 @@ defmodule OnticWeb.ThreadComponents do
           :if={@thread && (@thread.version || @linked)}
           intent={:tertiary}
           class="w-full justify-start! gap-2"
-          id={@pre <> "thread-info"}
+          id="more-thread-info"
           data-control
           aria-label="Session info"
           phx-click={close_sheet("thread-more") |> JS.push("info")}
@@ -2783,7 +2762,7 @@ defmodule OnticWeb.ThreadComponents do
       ]}
       title={@tight && "Run free"}
     >
-      <div class={["min-w-0", @tight && "@max-2xl:sr-only"]}>
+      <div class={["min-w-0", @tight && "@max-lg:sr-only"]}>
         <label
           for={@id}
           class={[
@@ -2993,7 +2972,7 @@ defmodule OnticWeb.ThreadComponents do
   picker, Refresh models, which reads the models the thread's Claude or
   Codex profile offers again (`Ontic.Harness.Models.Catalog.refresh/2`),
   and on the phone the Run free switch, in a `Surfaces.sheet/1` that
-  More's #thread-info toggles: a popover under #thread-info on the desk, a
+  #thread-info in the header toggles it, as More's row does: a popover under it on the desk, a
   sheet over the composer on the phone. The popover takes
   the layout-panel width and lays where it runs out as `runs_on` tags,
   which wrap, so nothing in it runs past its box.
@@ -3055,7 +3034,7 @@ defmodule OnticWeb.ThreadComponents do
     <.sheet
       id="session-info"
       close="close_info"
-      keep="#thread-info, #inspector-toggle, #usage-rings, #toolbar-rings"
+      keep="#thread-info, #usage-rings, #toolbar-rings"
       desk={:drawer}
       detents={[:large]}
       class="o-inspector"
@@ -6599,7 +6578,7 @@ defmodule OnticWeb.ThreadComponents do
     <.sheet
       id="evidence-drawer"
       class="o-inspector"
-      keep="#inspector-toggle, #usage-rings, #toolbar-rings"
+      keep="#usage-rings, #toolbar-rings"
       stand_in="panel-opening"
       close={if @detail || @subagent || @preview, do: JS.patch(@back), else: leave_logs(@close)}
       back={!!(@detail || @subagent || @preview)}
@@ -11248,7 +11227,7 @@ defmodule OnticWeb.ThreadComponents do
                 btn?.click()
               } else if (action === "permission") {
                 const drawn = [...document.querySelectorAll("#permission-switch, #permission-switch-phone")]
-                // On the desktop it stands in More, which may be closed.
+                // On the desktop it stands in the header, on the phone in Session info.
                 const button = drawn.find(button => button.offsetParent) || drawn[0]
                 button?.click()
               }

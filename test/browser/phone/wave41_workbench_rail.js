@@ -40,7 +40,7 @@ async (page, {act}) => {
       await marks.first().waitFor()
       await tab.waitForTimeout(800)
       if (phone) await tab.locator("#workbench-toggle").tap()
-      else await tab.locator("#workbench-toggle").click()
+      else await tab.locator("#workbench-toggle:visible, #panel-tabs-work").first().click()
       await tab.locator("#workbench-rows button").first().waitFor()
       await tab.waitForTimeout(500)
       const place = () => tab.evaluate(() => [...document.querySelectorAll("#entries section[data-marker]")].map(el => { const r = el.getBoundingClientRect(); return [r.left, r.width, r.height] }).flat())

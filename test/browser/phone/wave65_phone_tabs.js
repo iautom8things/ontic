@@ -50,7 +50,6 @@ async (page, {act}) => {
       await el(".phx-connected #thread-top").waitFor()
       await tab.waitForTimeout(900)
       want(await lead.isVisible(), "the header has no way to the panel")
-      want(!await el("#inspector-toggle").isVisible(), "the header has a second button for Activity")
       await lead.tap()
       await el("#thread-workbench .o-phone-tabs").waitFor()
       await settle()

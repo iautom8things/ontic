@@ -257,7 +257,7 @@ defmodule OnticWeb.LinkedActivityTest do
     both_ends!()
     {:ok, view, _html} = live(conn, @path)
     render_async(view, 5_000)
-    assert eventually(fn -> has_element?(view, "#inspector-toggle") end, 5_000)
+    assert eventually(fn -> has_element?(view, "#thread-more-activity") end, 5_000)
     render_hook(view, "inspect_tab", %{"tab" => "ledger"})
     render_async(view, 5_000)
     refute has_element?(view, "#thread-inspector", "Tell the crew")

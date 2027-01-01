@@ -31,7 +31,7 @@ async (page, {act}) => {
         await tab.waitForTimeout(400)
       }
       const open = async () => {
-        await tab.locator("#workbench-toggle").click()
+        await tab.locator("#workbench-toggle:visible, #panel-tabs-work").first().click()
         await tab.locator("#thread-workbench[data-state=open]").waitFor()
       }
       // The page with the chart of this machine, or of the linked one.

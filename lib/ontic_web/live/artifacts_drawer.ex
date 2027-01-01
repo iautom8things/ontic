@@ -725,7 +725,7 @@ defmodule OnticWeb.ArtifactsDrawer do
         data-steps={thread?(@of)}
         data-fullscreen={@wide && "true"}
         data-keys-dialog
-        keep="#panel-tabs, #inspector-toggle, #usage-rings, #shell-ask-sheet, #shell-ask-sheet-scrim, .ink-more"
+        keep="#panel-tabs, #usage-rings, #shell-ask-sheet, #shell-ask-sheet-scrim, .ink-more"
         class={
           cond do
             not thread?(@of) -> "o-wide-drawer"

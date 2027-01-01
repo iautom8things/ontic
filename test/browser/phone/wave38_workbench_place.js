@@ -56,7 +56,7 @@ async (page, {act}) => {
     want(after.width === before.width && Math.abs(after.top - before.top) <= 1, "it moved the text " + JSON.stringify([before, after]))
     await tab.locator("#thread-workbench").focus()
     await tab.keyboard.press("Escape")
-    await tab.locator("#workbench-toggle").click()
+    await tab.locator("#workbench-toggle:visible, #panel-tabs-work").first().click()
     await tab.waitForTimeout(400)
     want(await visible(tab, open), "it closed")
     // A window made narrower closes it, and a wider one opens it.
@@ -107,7 +107,7 @@ async (page, {act}) => {
       await up(tab)
       const before = await text(tab)
       await shot("1-thread")
-      await tab.locator("#workbench-toggle").click()
+      await tab.locator("#workbench-toggle:visible, #panel-tabs-work").first().click()
       await tab.locator(open).waitFor()
       // A busy machine starts the slide late, so what counts is where it comes to rest.
       await tab.waitForFunction(what => Math.abs(innerWidth - 12 - document.querySelector(what).getBoundingClientRect().right) < 1, open).catch(() => {})
@@ -168,7 +168,7 @@ async (page, {act}) => {
       want(again.width === opened.width && near(again.top, opened.top), "back the text stands elsewhere " + JSON.stringify([opened, again]))
 
       // Escape closes the Inspector first, and never both.
-      await tab.locator("#inspector-toggle").click()
+      await tab.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
       await tab.locator(side).waitFor()
       await tab.waitForTimeout(400)
       await tab.keyboard.press("Escape")

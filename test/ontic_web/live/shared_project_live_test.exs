@@ -278,7 +278,7 @@ defmodule OnticWeb.SharedProjectLiveTest do
     {view, _stream} = open!(conn)
 
     for id <-
-          ~w(thread-rename thread-rename-phone inspector-toggle header-diff-toggle
+          ~w(thread-rename thread-rename-phone thread-more-activity diff-drawer-toggle
                  permission-switch thread-watch-pr composer-place-button composer-slash) do
       refute has_element?(view, "#" <> id), id
     end

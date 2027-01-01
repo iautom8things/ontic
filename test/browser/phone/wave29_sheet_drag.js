@@ -37,7 +37,7 @@ async page => {
 
   await page.setViewportSize({width: 1440, height: 844})
   await page.goto(page.url())
-  await el(".phx-connected #inspector-toggle").waitFor()
+  await el(".phx-connected #thread-info").waitFor()
   await page.setViewportSize({width: 390, height: 844})
   await open()
   const before = (await el(sheet).boundingBox()).height

@@ -234,7 +234,7 @@ defmodule OnticWeb.ThreadContinuityTest do
 
     # Open Inspector via Activity, then click Context tab -> MUST render inside #thread-inspector,
     # NOT close Inspector to open #session-info!
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     assert has_element?(view, "#thread-inspector[data-state=open]")
 
     view |> element("#inspector-tabs-context") |> render_click()
@@ -334,7 +334,7 @@ defmodule OnticWeb.ThreadContinuityTest do
     {:ok, view, _html} = live(conn, ~p"/chat/#{pm.slug}")
 
     # Open Inspector Context tab -> Fresh session (keep memory) is present and triggers rotate_session!
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-context") |> render_click()
     render_async(view)
 
@@ -452,7 +452,7 @@ defmodule OnticWeb.ThreadContinuityTest do
 
     # 1. Thread Inspector Ledger opens WatchPrSheet in place.
     {:ok, view, _html} = live(conn, ~p"/chat/#{thread.id}")
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-ledger") |> render_click()
     render_async(view)
     assert has_element?(view, "#inspector-ledger #ledger-pr-watch-new", "Watch PR")
@@ -564,7 +564,7 @@ defmodule OnticWeb.ThreadContinuityTest do
     })
 
     {:ok, view, _html} = live(conn, ~p"/chat/#{thread.id}")
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-ledger") |> render_click()
 
     render_async(view)
@@ -661,7 +661,7 @@ defmodule OnticWeb.ThreadContinuityTest do
     assert eventually(fn -> render(view) =~ "Before handoff reply" end, 5_000)
 
     # Open Inspector Context tab while S1 is live.
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-context") |> render_click()
     render_async(view)
     assert has_element?(view, "#context-watch-#{watch.id}", "2 runs")

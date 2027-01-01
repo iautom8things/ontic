@@ -99,7 +99,7 @@ async (page, {act}) => {
       await tab.waitForTimeout(300)
       await same("opened again from the list")
       if (!phone) {
-        await tab.locator("#inspector-toggle").click()
+        await tab.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
         // In a wide window it stands beside the Inspector, else it waits under it.
         await tab.waitForSelector(width === 1728 ? "#thread[data-inspector-open]" : open + "[data-under]", {state: "attached"})
         await tab.waitForTimeout(400)

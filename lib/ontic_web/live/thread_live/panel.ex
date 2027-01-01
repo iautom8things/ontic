@@ -118,9 +118,34 @@ defmodule OnticWeb.ThreadLive.Panel do
       asks: opts[:asks],
       asked?: Enum.any?(briefs, &(&1.asks? and Answered.decision?(&1))),
       artifacts: if(opts[:artifacts?], do: :offer),
-      logs: if(opts[:logs?], do: :offer)
+      logs: if(opts[:logs?], do: :offer),
+      ledger: opts[:ledger]
     }
   end
+
+  @doc """
+  What waits for the owner and what failed in the thread's Ledger. A hold of the thread itself is
+  the workbench's count, and not a second one here.
+  """
+  @spec ledger(map()) :: %{waiting: non_neg_integer(), failed: non_neg_integer()}
+  def ledger(%{remote: %{thread: thread, counts: counts}}) do
+    if "ledger" in (thread[:takes] || []),
+      do: Map.take(counts, [:waiting, :failed]),
+      else: %{waiting: 0, failed: 0}
+  end
+
+  def ledger(%{thread_ledger: ledger, guard: guard, held_here: held}) do
+    %{
+      waiting: max(((ledger && ledger.waiting_count) || 0) - held, 0),
+      failed:
+        (ledger[:failed_commitments] || 0) + (guard[:failed_routines] || 0) +
+          (guard[:errored_pr_watches] || 0)
+    }
+  end
+
+  @doc "Whether a tap on Logs leads to the Ledger, since something waits or failed there."
+  @spec ledger_first?(map()) :: boolean()
+  def ledger_first?(a), do: ledger(a) != %{waiting: 0, failed: 0}
 
   defp workbench(%{remote: %{workbench: workbench}}), do: workbench
   defp workbench(%{workbench: workbench}), do: workbench

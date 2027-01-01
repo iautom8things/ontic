@@ -36,7 +36,7 @@ async page => {
         const range = document.createRange()
         const button = menu.querySelector("#turn-index-toggle")
         range.selectNodeContents(button.lastChild)
-        return [menu.querySelector("label[for=permission-switch]").getBoundingClientRect().left,
+        return [menu.querySelector("label[for=more-permission-switch]").getBoundingClientRect().left,
           range.getBoundingClientRect().left, menu.scrollWidth - menu.clientWidth]
       })
       check(Math.abs(edges[0] - edges[1]) <= 1 && !edges[2], "More alignment", edges)

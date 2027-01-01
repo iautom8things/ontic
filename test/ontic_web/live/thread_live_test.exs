@@ -60,7 +60,7 @@ defmodule OnticWeb.ThreadLiveTest do
 
     view = page(conn, ~p"/chat/triage-pm")
     render_async(view, 5_000)
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-usage") |> render_click()
     view |> element("#usage-domain-all") |> render_click()
 
@@ -3006,7 +3006,7 @@ defmodule OnticWeb.ThreadLiveTest do
 
     assert has_element?(
              view,
-             "#thread-more #permission-switch[role=switch][aria-checked=false]"
+             "#thread-header #permission-switch[role=switch][aria-checked=false]"
            )
 
     view |> element("#permission-switch") |> render_click()

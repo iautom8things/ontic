@@ -501,7 +501,7 @@ const checks = [
   }},
   {name: "palette opens over a drawer, a menu and a picker", async run({page, open, key, paletteOnTop}) {
     await open("Fix duplicate invoice emails")
-    for (const id of ["#inspector-toggle", "#thread-more-toggle", "#composer-model-picker-button"]) {
+    for (const id of ["#thread-info", "#thread-more-toggle", "#composer-model-picker-button"]) {
       await page.click(id)
       await wait(300)
       await key("ControlOrMeta+k")
@@ -813,7 +813,7 @@ const checks = [
     await key("Meta+]")
     await until(() => page.url() === second, "Forward did nothing from the message field")
     await wait(600)
-    await page.locator("#inspector-toggle").click()
+    await page.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
     await page.locator("#thread-inspector").waitFor()
     await key("Meta+[")
     await until(() => page.url() === first, "Back did nothing beside the Inspector")
@@ -1252,7 +1252,7 @@ const checks = [
   {name: "a linked thread's tabs answer here, and its words go to a linked lead", async run({page, open}) {
     await open("Pump installed")
     const pane = page.locator("#thread-inspector")
-    await page.locator("#inspector-toggle").click()
+    await page.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
     for (const [tab, says] of [["ledger", "Watch PR"], ["context", "External writes"], ["usage", "This thread"]]) {
       await page.locator("#inspector-tabs-" + tab).click()
       await pane.getByText(says).first().waitFor()
@@ -1539,7 +1539,6 @@ const checks = [
     await wait(300)
     // One button leads to all that stands beside a thread, also with nothing waiting.
     must(await seen("#workbench-toggle"), "With nothing waiting the header has no way to the workbench")
-    must(!await seen("#inspector-toggle"), "The header has a second button for Activity")
     await other({ask: title, topic: "The crane", question: "Who looks after it from May?"})
     await page.locator("#workbench-toggle[aria-label='Workbench, 1 waiting']").waitFor({state: "attached"})
     const wrong = []
@@ -1563,7 +1562,6 @@ const checks = [
           const covered = all.filter(el => { const r = box(el); return !r.width || r.right > innerWidth || !el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) }).map(el => el.id)
           const state = box(document.getElementById("thread-state")), line = box(document.getElementById("thread-state").parentElement)
           if (state.right > line.right + 1 || state.right > box(all[1]).left + 1) covered.push("the presence word is cut")
-          if (box(document.getElementById("inspector-toggle")).width) covered.push("Activity is still there")
           if (document.documentElement.scrollWidth > innerWidth || head.scrollWidth > head.clientWidth) covered.push("it is wider than the phone")
           return covered.join(", ")
         })
@@ -1613,7 +1611,7 @@ const checks = [
         await wait(300)
         const wrong = await page.locator("#thread-header").evaluate(head => {
           const box = el => el.getBoundingClientRect()
-          const buttons = [...head.querySelectorAll("#permission-switch, #inspector-toggle, #thread-info, #thread-more-toggle")].map(box)
+          const buttons = [...head.querySelectorAll("#permission-switch, #thread-info, #thread-more-toggle")].map(box)
           const line = head.querySelector("#thread-state").parentElement
           for (const el of line.querySelectorAll("li, a, button, span")) {
             const own = box(el), list = el.closest("ul")
@@ -1625,7 +1623,7 @@ const checks = [
         must(!wrong, wrong + " lies over a button: " + title + " at " + width + " px")
       }
       // Beside the Inspector the buttons still end before it, and the title keeps its first words.
-      await page.locator("#inspector-toggle").click()
+      await page.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
       const panel = page.locator(".o-inspector:visible").first()
       await panel.waitFor()
       for (const width of [1512, 1366, 1280]) {
@@ -1703,7 +1701,6 @@ const checks = [
     await go("/")
     await page.evaluate(() => localStorage.setItem("ontic:rail-width", "480"))
     const high = () => page.locator("#thread-header").evaluate(el => el.offsetHeight)
-    const diff = page.locator("#header-diff-toggle")
     // The last one is linked and has the most buttons.
     for (const title of ["Store money as cents", "Restore test of the backup", "Pump installed"]) {
       await page.setViewportSize({width: 1440, height: 900})
@@ -1723,21 +1720,21 @@ const checks = [
       must(cut <= 1, "The state of " + title + " is cut by " + Math.round(cut) + " px")
       if (title === "Restore test of the backup") {
         must(await waits.isVisible(), "The count of what waits is not in the header")
-        // The Ledger's count has Activity's place, and More has Activity.
+        // More has Activity.
         must(await page.locator("#ledger-attention").isVisible(), "The Ledger's count is not in the header")
-        must(!await page.locator("#inspector-toggle").isVisible(), "Activity takes the room of the title")
         await page.locator("#thread-more-toggle").click()
         await page.locator("#thread-more-activity").waitFor()
         await page.keyboard.press("Escape")
       }
     }
-    // Diff gave its room to the title. More has it, and it comes back with the room.
-    must(!await diff.isVisible(), "Diff takes the room of the title")
+    // Diff has no button there. More has it.
     await page.locator("#thread-more-toggle").click()
     await page.locator("#thread-more").getByRole("button", {name: /Diff/}).waitFor()
     await page.keyboard.press("Escape")
-    await page.setViewportSize({width: 1440, height: 900})
-    await diff.waitFor()
+    // Beside the text the panel's tabs say what waits, and the header has no second button.
+    await page.setViewportSize({width: 1920, height: 1000})
+    await page.locator("#workbench-toggle").waitFor({state: "hidden"})
+    await page.locator("#panel-tabs-work").waitFor()
 
     // On a thread of this machine Rename gives its room too.
     await page.setViewportSize({width: 780, height: 900})
@@ -3017,7 +3014,7 @@ const checks = [
     if (size === "phone") {
       await page.locator("#thread-more-toggle").click()
       await page.locator("#thread-more-activity").click()
-    } else await page.locator("#inspector-toggle").click()
+    } else await page.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
     await page.locator("[data-value=ledger]").first().click()
     const deny = page.locator("#inspector-ledger [id^=ledger-hold-card-]", {hasText: "rm -rf /srv/paint"}).locator("[id^=ledger-hold-deny-]")
     await deny.first().waitFor()
@@ -3308,9 +3305,10 @@ const checks = [
   }})),
   {name: "the preview of a linked branch opens here", async run({page, open}) {
     await open("Pump installed")
-    await page.locator("#thread-preview").waitFor()
+    await page.locator("#thread-more-toggle").click()
+    await page.locator("#thread-more-preview").waitFor()
     await page.screenshot({path: path.join(proof, "linked-preview-header.png")})
-    const [app] = await Promise.all([page.waitForEvent("popup"), page.click("#thread-preview")])
+    const [app] = await Promise.all([page.waitForEvent("popup"), page.click("#thread-more-preview")])
     await app.waitForURL(/^http:\/\/preview-[a-z2-7]{32}\.localhost:\d+\//)
     // Its sign-in page is a LiveView, so its WebSocket went over the link too.
     await app.locator("[data-phx-main].phx-connected").waitFor()
@@ -4584,7 +4582,7 @@ const checks = [
     await page.click("#composer-send")
     await page.locator("#entries").getByText("Does this change your plan?").waitFor()
     await page.locator("#entries").getByText("The lock wait went from").last().waitFor({timeout: 20000})
-    must(await page.locator("#thread-rename, #inspector-toggle, #permission-switch").count() === 0,
+    must(await page.locator("#thread-rename, #thread-more-activity, #permission-switch").count() === 0,
       "The page draws a control that the other machine refuses")
     await hidden("the lead's thread")
     await picture("answer")

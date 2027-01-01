@@ -65,7 +65,9 @@ defmodule OnticWeb.PreviewLiveTest do
        ctx do
     {:ok, thread, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
     tab = "/chat/#{ctx.thread.id}/preview"
-    assert has_element?(thread, "#thread-preview[target=_blank][href='#{tab}']")
+    assert has_element?(thread, "#thread-more-preview[target=_blank][href='#{tab}']")
+    render_hook(thread, "workbench_room", %{"room" => "one"})
+    assert has_element?(thread, "#workbench-changes #workbench-preview[href='#{tab}']")
     refute has_element?(thread, "#thread-preview-stop")
 
     {:ok, view, _html} = live(ctx.conn, tab)
@@ -97,8 +99,10 @@ defmodule OnticWeb.PreviewLiveTest do
     assert has_element?(send!.(), "#thread-preview-stop", "Stop preview")
 
     open = "/instances/annex/chat/#{thread.slug}/preview"
-    assert has_element?(send!.(), "#thread-preview[target=_blank][href='#{open}']")
-    assert has_element?(send!.(), "#thread-more-preview[href='#{open}']")
+    assert has_element?(send!.(), "#thread-more-preview[target=_blank][href='#{open}']")
+    linked = send!.()
+    render_hook(linked, "workbench_room", %{"room" => "one"})
+    assert has_element?(linked, "#workbench-changes #workbench-preview[href='#{open}']")
 
     send!.() |> element("#thread-preview-stop") |> render_click()
     assert render_async(send!.()) =~ "Stopping the preview on annex."
@@ -490,12 +494,12 @@ defmodule OnticWeb.PreviewLiveTest do
     refute Previews.available?(nil)
 
     {:ok, phone, _html} = live(%{ctx.conn | host: "ontic.example"}, "/chat/#{ctx.thread.id}")
-    refute has_element?(phone, "#thread-preview")
+    refute has_element?(phone, "#thread-more-preview, #workbench-preview")
 
     File.chmod!(ctx.script, 0o644)
     refute Previews.available?(ctx.feat)
     {:ok, thread, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
-    refute has_element?(thread, "#thread-preview")
+    refute has_element?(thread, "#thread-more-preview, #workbench-preview")
 
     signed_out = %{build_conn() | host: "localhost"}
 

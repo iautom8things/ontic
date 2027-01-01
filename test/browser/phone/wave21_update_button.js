@@ -173,7 +173,7 @@ async (page, {act}) => {
         await tab.waitForTimeout(600)
         await holds("the newest message")
         // The Inspector takes the workbench's track, and the bar goes to the sidebar meanwhile.
-        await tab.click("#inspector-toggle")
+        await tab.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
         await tab.waitForTimeout(1000)
         // Over the text it is a drawer, whose scrim lies on the page.
         await (beside ? rail : stays)("the Inspector")

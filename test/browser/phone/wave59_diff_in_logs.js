@@ -31,7 +31,7 @@ async (page) => {
         want(!await el("#inspector-tabs-diff").isVisible(), "the phone's sheet offers Diff")
         continue
       }
-      await el("#inspector-toggle").click()
+      await tab.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
       await el("#inspector-tabs-diff").waitFor()
       await tab.waitForTimeout(400)
       const place = await box("#thread-inspector"), row = await box("#inspector-tabs"), text = await box("#thread-col")

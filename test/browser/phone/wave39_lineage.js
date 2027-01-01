@@ -23,7 +23,7 @@ async (page, {act}) => {
       if (phone && !asks) {
         // The header's one way to the panel is there also with nothing waiting.
         await tab.locator("#workbench-toggle").tap()
-      } else if (phone || !asks) await tab.locator("#workbench-toggle").click()
+      } else if (phone || !asks) await tab.locator("#workbench-toggle:visible, #panel-tabs-work").first().click()
       if (asks) await tab.locator("#thread-workbench[data-state=open] #workbench-back").click()
       await tab.locator(list).waitFor()
     }

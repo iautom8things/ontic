@@ -54,9 +54,9 @@ defmodule OnticWeb.ThreadPanel do
     do: JS.dispatch(js, @lock, detail: %{reason: "workbench", on: true})
 
   @doc """
-  The header's way in, with how many wait. On the phone it is the one way to all of the panel. At
-  half a screen, where the title needs the room, it shows only while something waits:
-  `from_more/1` is the way in there.
+  The header's way in, with how many wait. On the phone, and on the desk where the panel floats
+  over the thread, it is the one way to all of it. Beside the text app.css hides it, since the
+  panel is open there and its tabs lead everywhere.
   """
   attr :count, :integer, required: true
   attr :open, :boolean, required: true
@@ -73,7 +73,7 @@ defmodule OnticWeb.ThreadPanel do
       title={words(@count)}
       aria-expanded={to_string(@open)}
       phx-click={if @open and !@stands, do: close(), else: open(nil)}
-      class={["relative desk:@max-lg:-mx-1", @count == 0 && "desk:@max-sm:hidden"]}
+      class="relative desk:@max-lg:-mx-1"
     >
       <.icon name="hero-numbered-list" class="size-5 shrink-0" />
       <%!-- Where room is short it stands on the glyph's corner, so the title keeps its own. --%>
@@ -104,6 +104,7 @@ defmodule OnticWeb.ThreadPanel do
   attr :asked?, :boolean, default: false, doc: "whether a decision waits"
   attr :artifacts, :atom, default: nil, doc: ":offer where the thread has them"
   attr :logs, :atom, default: :offer
+  attr :ledger, :map, default: nil, doc: "what waits and what failed in the Ledger, under Logs"
   attr :hidden, :boolean, default: false, doc: "in full screen"
 
   def phone_tabs(assigns) do
@@ -182,6 +183,7 @@ defmodule OnticWeb.ThreadPanel do
        under: false,
        covers: false,
        logs: nil,
+       ledger: nil,
        artifacts: nil,
        asks: 0,
        full?: false,
@@ -606,6 +608,7 @@ defmodule OnticWeb.ThreadPanel do
             asked?={@asked?}
             artifacts={@artifacts && :offer}
             logs={@logs && :offer}
+            ledger={@ledger}
             hidden={@full?}
           />
           <header
@@ -843,6 +846,7 @@ defmodule OnticWeb.ThreadPanel do
                 thread={@info.thread}
                 session={@info.session}
                 diff?={@info.diff?}
+                preview={@info[:preview]}
                 threads={@threads}
                 focus={@focus}
               />
@@ -1463,11 +1467,22 @@ defmodule OnticWeb.ThreadPanel do
       offered?(a.artifacts, a[:covers]) &&
         %{value: "artifacts", label: "Artifacts", icon: "hero-window"},
       %{value: "decisions", label: "Decisions", icon: "hero-scale", dot: a.asked?},
-      offered?(a.logs, a[:covers]) && %{value: "logs", label: "Logs", icon: "hero-view-columns"}
+      offered?(a.logs, a[:covers]) &&
+        Map.merge(%{value: "logs", label: "Logs", icon: "hero-view-columns"}, marks(a.ledger))
     ]
     |> Enum.filter(& &1)
-    |> Enum.map(&Map.put(&1, :title, &1.label))
+    |> Enum.map(&Map.put_new(&1, :title, &1.label))
   end
+
+  # What waits or failed in the Ledger stands on Logs, which then leads there.
+  defp marks(%{waiting: waiting, failed: failed}) when waiting + failed > 0,
+    do: %{
+      count: waiting,
+      failed: failed,
+      title: "Logs. In the Ledger #{waiting} waiting, #{failed} failed"
+    }
+
+  defp marks(_nothing), do: %{}
 
   defp offered?(:offer, _covers?), do: true
   defp offered?(state, covers?), do: state == :open and covers?

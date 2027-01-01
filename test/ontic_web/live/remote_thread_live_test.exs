@@ -1393,7 +1393,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#composer-add-image")
     assert has_element?(view, "#entry-run-a-0 a[href$='?evidence=run-a-0']", "2 commands")
 
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     render_async(view)
     # The thread's work, where the newest turn stands open, and no turn alone.
     refute has_element?(view, "#evidence-drawer-title")
@@ -1416,7 +1416,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     render_async(view)
     assert has_element?(view, "#call-detail-body", "300G free")
 
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     refute has_element?(view, "#evidence-drawer")
   end
 
@@ -1563,19 +1563,29 @@ defmodule OnticWeb.RemoteThreadLiveTest do
       takes = ["activity", "ledger"]
       annex!(put_in(page(), ["thread", "takes"], takes))
       {view, stream} = open!(conn)
-      assert has_element?(view, "#inspector-toggle[aria-label='Activity, 0 active']")
+      refute has_element?(view, "#thread-more-activity span.tabular-nums")
       refute has_element?(view, "#ledger-attention")
+      render_hook(view, "workbench_room", %{"room" => "one"})
+      assert has_element?(view, "#panel-tabs-logs[title=Logs]")
 
       emit(stream, "counts", %{"active" => 2, "waiting" => 1, "failed" => "x"})
       # What stands in the workbench does not count beside Activity.
-      assert has_element?(view, "#inspector-toggle[aria-label='Activity, 0 active']")
+      refute has_element?(view, "#thread-more-activity span.tabular-nums")
       assert has_element?(view, "#ledger-attention[aria-label='Ledger, 1 waiting, 0 failed']")
+      assert has_element?(view, "#panel-tabs-logs [data-tone=turn]", "1")
+      refute has_element?(view, "#panel-tabs-logs [data-failed]")
 
       # Each helper it waits on counts.
       waits = [%{"id" => Ecto.UUID.generate(), "label" => "Codex Sol", "harness" => "codex"}]
       live = %{"text" => "", "work" => [], "works" => true, "waits" => waits}
       emit(stream, "status", %{"status" => "idle", "live" => live})
-      assert has_element?(view, "#inspector-toggle[aria-label='Activity, 1 active']", "1")
+      assert has_element?(view, "#thread-more-activity", "1")
+
+      # Logs leads to what waits there.
+      emit(stream, "counts", %{"active" => 0, "waiting" => 0, "failed" => 2})
+      assert has_element?(view, "#panel-tabs-logs [data-failed]", "2 failed")
+      view |> element("#panel-tabs-logs") |> render_click()
+      assert has_element?(view, "#inspector-tabs-ledger[aria-checked=true]")
     end
   end
 
@@ -1912,7 +1922,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     # What a dropped file is told.
     why = "annex takes no files from here. It needs a newer Ontic."
     assert has_element?(view, "#composer[data-no-files='#{why}'] #composer-refused[hidden]")
-    refute has_element?(view, "#inspector-toggle")
+    refute has_element?(view, "#thread-more-activity")
     refute has_element?(view, "#entry-run-a-0 a")
   end
 

@@ -93,7 +93,7 @@ async page => {
     await escape()
     await stops(2)
 
-    await tab.locator("#inspector-toggle").click()
+    await tab.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
     await visible("#thread-inspector:focus-within")
     await tab.locator("#composer-input").focus()
     await escape()

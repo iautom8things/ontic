@@ -6065,9 +6065,17 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("panel_tab", %{"tab" => "logs"}, socket) do
     cond do
-      Panel.diff_under?(socket.assigns) -> {:noreply, inspect_tab(socket, nil)}
-      Panel.logs?(socket.assigns) -> {:noreply, socket}
-      true -> {:noreply, socket |> inspect_tab("work") |> Panel.read_tab("work")}
+      Panel.diff_under?(socket.assigns) ->
+        {:noreply, inspect_tab(socket, nil)}
+
+      Panel.logs?(socket.assigns) ->
+        {:noreply, socket}
+
+      Panel.ledger_first?(socket.assigns) ->
+        handle_event("inspect_tab", %{"tab" => "ledger"}, socket)
+
+      true ->
+        {:noreply, socket |> inspect_tab("work") |> Panel.read_tab("work")}
     end
   end
 
@@ -12006,7 +12014,8 @@ defmodule OnticWeb.ThreadLive do
         Panel.tabs(briefs(assigns),
           asks: assigns.held_here,
           artifacts?: thread.agent != nil,
-          logs?: true
+          logs?: true,
+          ledger: assigns.ledger
         )
     }
   end
@@ -12117,7 +12126,8 @@ defmodule OnticWeb.ThreadLive do
         ~w(inspector info_open evidence runs progress workbench both? diff_available diff_beside?)a,
         &Panel.shown/1
       )
-      |> derive([:inspecting?, :held_here, :asks, :waits, :item, :thread], &phone_tabs/1)
+      |> derive([:thread_ledger, :guard, :held_here], &%{ledger: Panel.ledger(&1)})
+      |> derive([:inspecting?, :held_here, :ledger, :asks, :waits, :item, :thread], &phone_tabs/1)
       |> derive([:workbench, :state, :runs], &%{own_agents: own_agents(&1)})
       # The state changes with each piece of a reply, and what the page says of it seldom does.
       |> derive(
@@ -12197,6 +12207,7 @@ defmodule OnticWeb.ThreadLive do
           under={@under?}
           covers={@covers?}
           logs={if @logs?, do: :open, else: :offer}
+          ledger={@ledger}
           artifacts={
             cond do
               @artifacts_open? -> :open
@@ -12224,7 +12235,14 @@ defmodule OnticWeb.ThreadLive do
           threads={@threads}
           focus={@domain_focus}
           native={@own_agents}
-          info={%{thread: @thread, session: @session, diff?: @diff_available}}
+          info={
+            %{
+              thread: @thread,
+              session: @session,
+              diff?: @diff_available,
+              preview: @branch_preview && "/chat/#{@thread.slug}/preview"
+            }
+          }
         />
         <.live_component
           module={OnticWeb.ExternalSessionSheet}
@@ -12253,7 +12271,7 @@ defmodule OnticWeb.ThreadLive do
           :if={@inspector in ["usage", "evidence", "work", "ledger", "context"] and not @room?}
           id="thread-inspector"
           class="o-inspector"
-          keep="#worker-peek-drawer, #inspector-toggle, #ledger-attention, #usage-rings, #toolbar-rings, #thread-guard, #thread-autonomy-pill, #delegations-bar-toggle, #continuity-view-memory"
+          keep="#worker-peek-drawer, #ledger-attention, #usage-rings, #toolbar-rings, #thread-guard, #thread-autonomy-pill, #delegations-bar-toggle, #continuity-view-memory"
           desk={:drawer}
           pad={false}
           detents={[:medium, :large]}
@@ -12363,6 +12381,7 @@ defmodule OnticWeb.ThreadLive do
           profiles={@visible_profiles}
           diff_available={@diff_available}
           preview={@branch_preview}
+          activity={length(@helpers) + Enum.count(@councils, &running_council?/1) + @own_work_count}
           mode={@mode}
           info_open={@info_open}
           find_open={@find != nil}
@@ -12433,19 +12452,8 @@ defmodule OnticWeb.ThreadLive do
              (ontic.web.threads.req.session_info_in_view). --%>
         <div id="thread-top" data-band="top" class="sticky top-0 layer-header">
           <.thread_header
-            activity_count={
-              length(@helpers) + Enum.count(@councils, &running_council?/1) + @own_work_count
-            }
-            activity_waiting={(@thread_ledger && @thread_ledger.waiting_count) || 0}
-            activity_failed={
-              (@thread_ledger[:failed_commitments] || 0) + (@guard[:failed_routines] || 0) +
-                (@guard[:errored_pr_watches] || 0)
-            }
-            profiles={@visible_profiles}
-            inspecting={@inspecting?}
+            ledger={@ledger}
             inspector_tab={@inspector}
-            diff_available={@diff_available}
-            preview={@branch_preview}
             thread={@thread}
             guard={@guard}
             autonomy_pill={

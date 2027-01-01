@@ -29,7 +29,7 @@ defmodule OnticWeb.HomeAndChiefTest do
     view = page(conn, "/")
     pid = view.pid
 
-    for gone <- ~w(#composer #entries>* #show-earlier #thread-mark #inspector-toggle),
+    for gone <- ~w(#composer #entries>* #show-earlier #thread-mark #thread-info),
         do: refute(has_element?(view, gone), gone)
 
     assert has_element?(view, "#thread-body[data-top=true] #home")

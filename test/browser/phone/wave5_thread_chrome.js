@@ -18,7 +18,7 @@ async page => {
       await tab.goto(page.url())
       await tab.locator(".phx-connected #entries [data-head]").first().waitFor()
       if (phone) {
-        // The phone header holds at most Activity, Ledger and More after the
+        // The phone header holds at most Workbench, Ledger and More after the
         // name in one 52 px row; Search and the usage ring sit in More.
         await tab.locator("#thread-more #usage-rings").waitFor({state: "attached"})
         for (const w of [320, 390]) {
@@ -26,7 +26,7 @@ async page => {
           const header = await tab.evaluate(() => {
             const el = id => document.getElementById(id)
             const box = id => el(id).getBoundingClientRect()
-            const ids = ["inspector-toggle", "ledger-attention", "thread-more-toggle"].filter(id => el(id) && box(id).width)
+            const ids = ["workbench-toggle", "ledger-attention", "thread-more-toggle"].filter(id => el(id) && box(id).width)
             return {
               ids,
               order: [...ids].sort((a, b) => box(a).x - box(b).x),
@@ -166,7 +166,7 @@ async page => {
       }), "Final fence header lost after clamping")
       await last.evaluate(el => el.parentElement.remove())
       if (!phone) {
-        await tab.locator("#inspector-toggle").click()
+        await tab.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
         await tab.locator("#thread-inspector").waitFor()
         await frames()
         const marks = await tab.evaluate(() => {

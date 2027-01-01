@@ -167,7 +167,7 @@ defmodule OnticWeb.LinkedTabsTest do
     annex!(fn _name -> 503 end, %{"waiting" => []})
     {:ok, view, _html} = live(c.conn, @path)
     refute has_element?(view, "#workbench-toggle#{off_phone}")
-    refute has_element?(view, "#thread-more-activity")
+    assert has_element?(view, "#thread-more-activity", "Activity")
 
     item = %{
       "id" => "decision-h-31",
@@ -182,7 +182,6 @@ defmodule OnticWeb.LinkedTabsTest do
     {:ok, view, _html} = live(c.conn, @path)
     assert has_element?(view, "#workbench-toggle[aria-label='Workbench, 1 waiting']")
     refute has_element?(view, "#workbench-toggle#{off_phone}")
-    assert has_element?(view, "#inspector-toggle#{off_phone}")
 
     assert has_element?(view, "#thread-more-activity", "Activity")
     render_hook(view, "inspect_tab", %{"tab" => "evidence"})
@@ -288,7 +287,7 @@ defmodule OnticWeb.LinkedTabsTest do
   test "Ledger shows what annex's thread has, and its buttons run there", c do
     annex!()
     {:ok, view, _html} = live(c.conn, @path)
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#evidence-drawer [data-value=ledger]") |> render_click()
     assert_patch(view, @path <> "?evidence=overview")
     assert_patch(view, @path)

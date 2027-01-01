@@ -5761,10 +5761,20 @@ defmodule OnticWeb.ThreadLive.Remote do
   # A machine that answers no activity can still send the diff.
   def handle_event("panel_tab", %{"tab" => "logs"}, %{assigns: %{remote: remote}} = socket) do
     cond do
-      Panel.diff_under?(socket.assigns) -> {:noreply, put(socket, tab: nil)}
-      Panel.logs?(socket.assigns) -> {:noreply, socket}
-      activity?(remote) -> {:noreply, push_patch(socket, to: activity_path(remote, "overview"))}
-      true -> handle_event("inspect_tab", %{"tab" => "diff"}, socket)
+      Panel.diff_under?(socket.assigns) ->
+        {:noreply, put(socket, tab: nil)}
+
+      Panel.logs?(socket.assigns) ->
+        {:noreply, socket}
+
+      Panel.ledger_first?(socket.assigns) ->
+        handle_event("inspect_tab", %{"tab" => "ledger"}, socket)
+
+      activity?(remote) ->
+        {:noreply, push_patch(socket, to: activity_path(remote, "overview"))}
+
+      true ->
+        handle_event("inspect_tab", %{"tab" => "diff"}, socket)
     end
   end
 
@@ -7552,7 +7562,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         Panel.tabs(a.briefs,
           asks: a.asks,
           artifacts?: a.artifacts?,
-          logs?: activity?(a.remote) or a.diff?
+          logs?: activity?(a.remote) or a.diff?,
+          ledger: Panel.ledger(a)
         )
     }
 
@@ -7634,7 +7645,17 @@ defmodule OnticWeb.ThreadLive.Remote do
           briefs={@briefs ++ @shows}
           thread={nil}
           thread_key={{@remote.instance, @remote.slug}}
-          info={%{thread: @remote.thread, session: nil, diff?: true}}
+          ledger={Panel.ledger(%{remote: @remote})}
+          info={
+            %{
+              thread: @remote.thread,
+              session: nil,
+              diff?: true,
+              preview:
+                match?(%{open?: true}, preview(@remote, @preview_here?)) &&
+                  Fleet.thread_path(@remote.instance, @remote.slug) <> "/preview"
+            }
+          }
           away={if @remote.offline, do: %{at: heard_at(@remote.instance)}}
           threads={@threads}
           focus={@domain_focus}
@@ -7819,7 +7840,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           mode={@remote.mode}
           info_open={@remote.info}
           find_open={@remote.search != nil}
-          activity={(@asks > 0 or ledger?(@remote)) and activity?(@remote)}
+          activity={if activity?(@remote), do: active_count(@remote)}
         />
         <.thread_sheets thread={@remote.thread} />
         <.turn_index />
@@ -7884,12 +7905,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         <div id="thread-top" data-band="top" class="sticky top-0 layer-header">
           <.remote_header
             stands?={@stands?}
-            inspecting?={@inspecting?}
             remote={@remote}
             presence={@linked_presence}
             permission?={@permission?}
-            diff?={@diff?}
-            preview={preview(@remote, @preview_here?)}
             asks={@asks}
             waiting={@waiting}
           />
@@ -8417,11 +8435,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :remote, :map, required: true
   attr :presence, :atom, required: true
   attr :permission?, :boolean, required: true
-  attr :diff?, :boolean, required: true
-  attr :preview, :map, default: nil, doc: "how its branch's preview stands, or nil without one"
   attr :asks, :integer, required: true, doc: "how many holds wait here"
   attr :stands?, :boolean, required: true, doc: "the workbench stays open beside the text"
-  attr :inspecting?, :boolean, required: true, doc: "whether the Inspector is open"
   attr :waiting, :integer, required: true, doc: "what waits on the owner across threads"
 
   defp remote_header(assigns) do
@@ -8435,8 +8450,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             %{slug: slug} = parent <- assigns.remote.thread[:parent],
             do: Map.put(parent, :path, Fleet.thread_path(assigns.remote.instance, slug))
           ),
-        active: active_count(assigns.remote),
-        ledger?: ledger?(assigns.remote),
+        ledger: Panel.ledger(%{remote: assigns.remote}),
         pill: pill(assigns.remote, assigns.remote.counts.autonomy),
         helper_model?: helper_label not in [nil, assigns.remote.thread.name]
       )
@@ -8621,28 +8635,8 @@ defmodule OnticWeb.ThreadLive.Remote do
         id="permission-switch"
         thread={%{version: %{permission: @remote.thread.permission}}}
         mode={@remote.mode}
-        class="max-desk:hidden desk:@max-lg:-mx-1"
+        class="max-desk:hidden @max-sm:hidden desk:@max-lg:-mx-1"
         tight
-      />
-      <.icon_button
-        :if={@diff?}
-        id="header-diff-toggle"
-        icon="hero-code-bracket-square"
-        label="Diff"
-        title="Diff"
-        data-key-hint="diff"
-        phx-click="toggle_diff"
-        class="max-desk:hidden @max-sm:hidden"
-      />
-      <.icon_button
-        :if={@preview && @preview.open?}
-        id="thread-preview"
-        icon="hero-arrow-top-right-on-square"
-        label="Open preview"
-        title="Open preview"
-        href={Fleet.thread_path(@remote.instance, @remote.slug) <> "/preview"}
-        target="_blank"
-        class="max-desk:hidden @max-sm:hidden"
       />
       <ThreadPanel.toggle
         :if={!@remote.closed}
@@ -8651,26 +8645,9 @@ defmodule OnticWeb.ThreadLive.Remote do
         stands={@stands?}
         tight
       />
-      <.button
-        :if={activity?(@remote)}
-        id="inspector-toggle"
-        intent={:tertiary}
-        size="sm"
-        aria-label={"Activity, #{@active} active"}
-        aria-expanded={to_string(@inspecting?)}
-        phx-click="toggle_inspector"
-        class={["max-desk:hidden desk:@max-lg:-mx-1", @ledger? && "@max-sm:hidden"]}
-      >
-        <.icon name="hero-view-columns" class="size-5" />
-        <span class="max-desk:sr-only @max-2xl:sr-only">Activity</span>
-        <span :if={@active > 0} class="shrink-0 text-graphite tabular-nums">{@active}</span>
-      </.button>
-      <%!-- On the phone and in a narrow header it stands in Activity's place too, whose
-      drawer it opens. --%>
       <.ledger_attention
-        :if={@ledger?}
-        waiting={@remote.counts.waiting}
-        failed={@remote.counts.failed}
+        waiting={@ledger.waiting}
+        failed={@ledger.failed}
         tight
         class={@asks > 0 && "max-desk:hidden"}
       />
@@ -8681,7 +8658,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         phx-click="info"
         aria-controls="session-info"
         expanded={@remote.info}
-        class="max-desk:hidden @max-xl:hidden"
+        class="max-desk:hidden @max-md:hidden"
       />
       <.icon_button
         id="thread-more-toggle"
@@ -9048,10 +9025,6 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp preview(_remote, _here?), do: nil
 
-  # Whether its Ledger holds something that waits or failed.
-  defp ledger?(%{thread: thread, counts: counts}),
-    do: "ledger" in (thread[:takes] || []) and counts.waiting + counts.failed > 0
-
   # What its Activity lists that works now: its helpers, and its program's own work but a timer.
   defp active_count(%{offline: true}), do: 0
 
@@ -9200,7 +9173,6 @@ defmodule OnticWeb.ThreadLive.Remote do
     <.sheet
       id="evidence-drawer"
       class="o-inspector"
-      keep="#inspector-toggle"
       stand_in="panel-opening"
       close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
       desk={:drawer}
@@ -9311,7 +9283,6 @@ defmodule OnticWeb.ThreadLive.Remote do
     <.sheet
       id="evidence-drawer"
       class="o-inspector"
-      keep="#inspector-toggle"
       stand_in="panel-opening"
       close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
       desk={:drawer}
@@ -9364,7 +9335,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     <.sheet
       id="thread-inspector"
       class="o-inspector"
-      keep="#inspector-toggle, #usage-rings, #toolbar-rings"
+      keep="#usage-rings, #toolbar-rings"
       stand_in="panel-opening"
       desk={:drawer}
       pad={false}
