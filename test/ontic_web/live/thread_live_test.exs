@@ -3274,8 +3274,12 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#activity-turn-run-c-read", "Ran the tests")
     assert has_element?(view, "#activity-turn-run-c-read", "1 failed")
     refute has_element?(view, "#activity-turn-run-c-read", "tables")
+    # It counts the steps as the thread does, and one alone needs no count.
+    assert has_element?(view, "#activity-turn-run-c-read", "3 steps · 1 failed")
+    assert has_element?(view, "#run-c-read-evidence", "3")
     assert has_element?(view, "#activity-turn-run-c-first", "Listed the tables")
     assert has_element?(view, "#activity-turn-run-c-look", "Read rota.csv")
+    refute has_element?(view, "#activity-turn-run-c-look", "step")
 
     view |> element("#activity-turn-run-c-read") |> render_click()
     assert_patch(view, "/chat/triage-pm?evidence=run-c-read")

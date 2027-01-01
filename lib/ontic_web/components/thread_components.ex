@@ -7005,7 +7005,7 @@ defmodule OnticWeb.ThreadComponents do
             <span class="grid min-w-0 flex-1 gap-0.5">
               <span class="truncate text-body-sm text-ink">{turn_words(run, calls)}</span>
               <span class="truncate text-caption text-graphite tabular-nums">
-                {run.at && Stamp.stamp(run.at)}<.run_meta calls={calls} lead={run.at && " · "} />
+                {at_steps(run, calls)}<.run_meta calls={calls} lead=" · " />
               </span>
             </span>
             <.icon name="hero-chevron-right-micro" class="size-4 shrink-0 text-icon" />
@@ -7045,6 +7045,15 @@ defmodule OnticWeb.ThreadComponents do
       nil -> Activity.run_text(calls)
       call -> step_words(call)
     end
+  end
+
+  # When it ran, and how many steps the thread counts for it when one alone is named.
+  defp at_steps(run, calls) do
+    steps = calls |> Activity.named() |> length()
+
+    [run.at && Stamp.stamp(run.at), steps > 1 && "#{steps} steps"]
+    |> Enum.filter(& &1)
+    |> Enum.join(" · ")
   end
 
   # A described command reads as its description, and its line adds the command itself.
