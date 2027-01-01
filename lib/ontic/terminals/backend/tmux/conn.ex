@@ -83,7 +83,10 @@ defmodule Ontic.Terminals.Backend.Tmux.Conn do
       # The commands that wait for their answers, oldest first: what for, how many answers are
       # still to come, and those that came. The attach itself is the first.
       asked: :queue.from_list([{:attach, 1, []}]),
-      ended: nil
+      ended: nil,
+      # The size that was asked for last, and whether one before it pushed rows off the screen.
+      size: nil,
+      pushed?: false
     }
 
     {:ok, ask(state, :look, [look(pane)])}
@@ -106,8 +109,9 @@ defmodule Ontic.Terminals.Backend.Tmux.Conn do
     do: {:reply, :ok, Enum.reduce(input_commands(input, state.pane), state, &ask(&2, :input, &1))}
 
   def handle_call({:resize, cols, rows}, _from, state) do
-    command = "resize-window -t #{state.pane} -x #{cols} -y #{rows}"
-    {:reply, :ok, ask(state, :resize, [command])}
+    size = {cols, rows}
+    commands = [above(state.pane), resize_to(state.pane, size), above(state.pane)]
+    {:reply, :ok, ask(%{state | size: size}, {:resize, size}, commands)}
   end
 
   @impl true
@@ -172,6 +176,37 @@ defmodule Ontic.Terminals.Backend.Tmux.Conn do
     handle(events, state)
   end
 
+  # Lines that fold in a narrower screen need rows, and tmux takes them from the top although those
+  # below are empty. Where nothing stood above the screen before, a taller screen for a moment
+  # brings them back: it takes rows from above, and gives up empty ones first. tmux gives back only
+  # those that folded at the top, so a long prompt further down can leave some above.
+  defp answered({:resize, size}, {:ok, [[before], _resized, [now]]}, events, state) do
+    pushed? = state.pushed? or (before == "0|0" and now != "0|0")
+
+    case {pushed?, String.split(now, "|")} do
+      {true, [rows, "0"]} when rows != "0" and size == state.size ->
+        {cols, high} = size
+        taller = resize_to(state.pane, {cols, high + String.to_integer(rows)})
+
+        state =
+          %{state | pushed?: false}
+          |> ask(:refill, [taller, resize_to(state.pane, size), above(state.pane)])
+
+        handle(events, state)
+
+      # Another size is on its way, and its answer does it.
+      {true, [rows, "0"]} when rows != "0" ->
+        handle(events, %{state | pushed?: true})
+
+      _nothing_went ->
+        handle(events, %{state | pushed?: false})
+    end
+  end
+
+  # All who watch begin again once the whole screen is back. Else their own one shows more.
+  defp answered(:refill, {:ok, [_taller, _size, ["0|0"]]}, events, state),
+    do: handle(events, ask(state, {:seed, @last_bytes}, Screen.commands(state.pane)))
+
   defp answered(:last, answer, _events, state) do
     with {:ok, answers} <- answer, {:ok, %{vt: vt}} <- Screen.seed(answers, @last_bytes) do
       # Resets the terminal first, which also empties its scrollback.
@@ -217,6 +252,11 @@ defmodule Ontic.Terminals.Backend.Tmux.Conn do
   end
 
   ## Commands
+
+  defp resize_to(pane, {cols, rows}), do: "resize-window -t #{pane} -x #{cols} -y #{rows}"
+
+  # How many rows stand above the screen, and whether a full-screen program has the other one.
+  defp above(pane), do: ~s(display-message -p -t #{pane} '\#{history_size}|\#{alternate_on}')
 
   defp look(pane),
     do:

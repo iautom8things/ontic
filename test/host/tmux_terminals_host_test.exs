@@ -163,6 +163,50 @@ defmodule Ontic.Host.TmuxTerminalsHostTest do
   end
 
   @tag spec: "ontic.terminals.tmux"
+  test "a narrower screen keeps its top line while it has empty rows", %{cwd: cwd} do
+    long = "To run a command as administrator (user root), use sudo <command>."
+    print = "printf '#{long}\\nSee man sudo_root for details.\\n'; exec cat"
+    ref = create!(cwd, {:command, ["/bin/sh", "-c", print]})
+    conn = open!(ref)
+    assert eventually(fn -> match?({_, %{vt: vt}} when is_binary(vt), seed(conn)) end)
+    assert eventually(fn -> elem(seed(conn), 1).vt =~ "details" end)
+
+    above = fn ->
+      Server.run([
+        "display-message",
+        "-p",
+        "-t",
+        "=" <> ref["session"] <> ":",
+        "\#{history_size}"
+      ])
+    end
+
+    # Two sizes at once, as a window that is dragged, and the last one counts.
+    :ok = Tmux.resize(conn, {60, 38}, :request)
+    :ok = Tmux.resize(conn, {52, 38}, :request)
+    {_before, seed} = seeded("")
+    assert seed.size == {52, 38}
+    assert {:ok, "0\n"} = above.()
+    assert {:ok, %{size: {52, 38}}} = Tmux.facts(ref)
+    refute_receive {:terminal_seed, _}, 300
+
+    # Of a long line further down tmux keeps the rows above, and nobody begins again.
+    print = "printf '#{long}\\nSee\\n#{String.duplicate("p", 130)}'; exec cat"
+    other = create!(cwd, {:command, ["/bin/sh", "-c", print]})
+    follower = open!(other)
+    assert eventually(fn -> elem(seed(follower), 1).vt =~ "ppp" end)
+    :ok = Tmux.resize(follower, {52, 38}, :request)
+    refute_receive {:terminal_seed, _}, 300
+
+    # A screen that is full has to let them go.
+    type(conn, Enum.map_join(1..60, "\n", &"row #{&1}") <> "\n")
+    until("row 60")
+    {:ok, rows} = above.()
+    assert rows != "0\n"
+    :ok = Tmux.resize(conn, {48, 38}, :request)
+    refute_receive {:terminal_seed, _}, 300
+  end
+
   test "a program that ended unwatched keeps its code, and a close says so", %{cwd: cwd} do
     other = create!(cwd)
     ref = create!(cwd, {:command, ["/bin/sh", "-c", "echo bye; kill -9 $$"]})
