@@ -145,6 +145,7 @@ defmodule Ontic.Runtime do
   end
 
   defp start_admitted(agent, opts) do
+    :ok = Recovery.await_cleanup()
     agent = if is_struct(agent, Agent), do: agent, else: Agents.get(agent)
     kind = (opts[:resume] && opts[:resume].kind) || Keyword.get(opts, :kind, :chat)
 
@@ -225,7 +226,10 @@ defmodule Ontic.Runtime do
   def updating?(reason),
     do: reason in [{:refused, @updating}, {:refused, @preparing}, :deploy_verifying]
 
-  @doc "Runs `fun` under the logical-key launch lock shared with `start_session/2`."
+  @doc """
+  Runs `fun` under the logical-key launch lock shared with `start_session/2`. At a boot it first
+  waits for Recovery's cleanup. Recovery takes these locks before it, so nobody waits holding one.
+  """
   @spec with_launch_lock(term(), (-> result)) :: result when result: var
   def with_launch_lock(key, fun) when is_function(fun, 0) do
     reg_key = registry_key(key)
@@ -241,6 +245,8 @@ defmodule Ontic.Runtime do
         Process.put(depth_key, depth)
       end
     else
+      :ok = Recovery.await_cleanup()
+
       :global.trans(
         {{__MODULE__, reg_key}, self()},
         fn ->
@@ -760,9 +766,10 @@ defmodule Ontic.Runtime do
   end
 
   # Use the launch lock so Recovery either starts with this row in its
-  # queue or receives the message in the session it just started. Once
-  # Recovery is ready and no deploy hold is active, never black-hole into a
-  # process-less session's inbox.
+  # queue or receives the message in the session it just started. Only a row whose
+  # turn was cut is sure to start again, so an idle one wakes here: Recovery may have
+  # passed it. Once Recovery is ready and no deploy hold is active, never black-hole
+  # into a process-less session's inbox.
   defp deliver_during_recovery(id, message, before_dispatch) do
     case Repo.get(Session, id) do
       %Session{status: status} = row when status != :ended ->
@@ -777,7 +784,7 @@ defmodule Ontic.Runtime do
             Ontic.Ops.ShipReceipt.held?(key) ->
               queue_if_still_open(id, message, before_dispatch)
 
-            not Recovery.ready?() ->
+            not Recovery.ready?() and cut?(id) ->
               queue_if_still_open(id, message, before_dispatch)
 
             true ->
@@ -787,6 +794,14 @@ defmodule Ontic.Runtime do
 
       _ended ->
         {:error, :not_live}
+    end
+  end
+
+  defp cut?(id) do
+    case Repo.get(Session, id) do
+      %Session{status: status} when status in [:running, :waiting] -> true
+      %Session{status: status} when status != :ended -> Records.open_turn(id) != nil
+      _ended -> false
     end
   end
 
