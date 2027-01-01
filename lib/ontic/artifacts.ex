@@ -1343,6 +1343,10 @@ defmodule Ontic.Artifacts do
   def cut?(%{"spec" => %{"html" => "" <> html}}), do: byte_size(html) >= 64 * 1024 - 4
   def cut?(_input), do: false
 
+  @doc "Whether the file at `path` is one of those that open here: a page, a note or a picture."
+  @spec opens?(Path.t()) :: boolean()
+  def opens?(path), do: path |> Path.extname() |> String.downcase() |> file_spec() != nil
+
   defp file(path, node_id) do
     ext = String.downcase(Path.extname(path))
 

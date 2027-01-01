@@ -8,7 +8,7 @@ defmodule Ontic.Fleet.Copies.Runner do
   goes at a time. One that fails is a line in the log and starts again after a minute, then
   after two, four and so on up to an hour.
 
-  A run that has more to take starts again at once, after those of other machines. A transcript
+  A run that has more to take starts again at once, after those of other machines. A file
   that could not be copied is left out until the next hour or until the link opens again. After
   20 of them on one machine, the rest waits as long.
 
@@ -143,7 +143,7 @@ defmodule Ontic.Fleet.Copies.Runner do
   end
 
   defp done(state, name, {:held, key, why}) do
-    Logger.warning("Could not copy the transcript #{key} of #{name}: #{why}")
+    Logger.warning("Could not copy the file #{key} of #{name}: #{why}")
     held = [key | Map.get(state.held, name, [])]
     state = put_in(well(state, name).held[name], held)
     if length(held) < @most_held, do: due(state, name, 0), else: state

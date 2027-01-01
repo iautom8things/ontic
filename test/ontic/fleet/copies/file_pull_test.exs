@@ -1,5 +1,5 @@
-defmodule Ontic.Fleet.Copies.TranscriptPullTest do
-  # The transcripts of a temporary machine, from their files to the copies on the machine that
+defmodule Ontic.Fleet.Copies.FilePullTest do
+  # The files of a temporary machine, from where they lie to the copies on the machine that
   # stays.
   # Both ends run here and answer through the real routes.
   use OnticWeb.ConnCase, async: true
@@ -10,10 +10,11 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
   import Ecto.Query, only: [from: 2]
   import Ontic.ToolsHelpers, only: [session!: 2]
 
-  alias Ontic.{Agents, FleetStub, Instances, Paths, Repo, TestEnv}
+  alias Ontic.{Agents, FleetStub, Instances, Ontology, Paths, Repo, TestEnv}
+  alias Ontic.Ontology.Node
   alias Ontic.Pending.Item
   alias Ontic.Sessions.Session
-  alias Ontic.Fleet.Copies.{KeptFile, Pieces, Receipt, Room, Run, TranscriptPull}
+  alias Ontic.Fleet.Copies.{FilePull, Files, Kept, KeptFile, Pieces, Receipt, Room, Run}
   alias Ontic.Fleet.{Protocol, Served}
 
   @both [:work, :personal]
@@ -122,7 +123,7 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
     {key, path} = transcript!(ctx.home, text)
     online!()
 
-    assert {:ok, bytes} = TranscriptPull.run("annex", key)
+    assert {:ok, bytes} = FilePull.run("annex", key)
     assert bytes > 0
     assert pieces_asked() == [0, 1, 2]
     assert copy(key) == text
@@ -133,12 +134,12 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
     assert receipt(key).sha256 == Pieces.sha(KeptFile.text(list))
 
     # Nothing new: no piece goes over the link.
-    assert TranscriptPull.run("annex", key) == {:ok, 0}
+    assert FilePull.run("annex", key) == {:ok, 0}
     assert pieces_asked() == []
 
     more = lines(@piece, 2)
     File.write!(path, more, [:append])
-    assert {:ok, _bytes} = TranscriptPull.run("annex", key)
+    assert {:ok, _bytes} = FilePull.run("annex", key)
     assert pieces_asked() == [2, 3]
     assert copy(key) == text <> more
     assert receipt(key).version == to_string(byte_size(text <> more))
@@ -155,13 +156,13 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
         else: answer
     end)
 
-    assert {:error, "annex is restarting or away."} = TranscriptPull.run("annex", key)
+    assert {:error, "annex is restarting or away."} = FilePull.run("annex", key)
     assert receipt(key) == nil
     assert KeptFile.list("annex", "transcript", key) == nil
     assert pieces_asked() == [0, 1, 2]
 
     Process.put(:broken, false)
-    assert {:ok, _bytes} = TranscriptPull.run("annex", key)
+    assert {:ok, _bytes} = FilePull.run("annex", key)
     assert pieces_asked() == [2]
     assert copy(key) == text
   end
@@ -170,13 +171,13 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
     text = lines(3 * @piece)
     {key, _path} = transcript!(ctx.home, text)
     online!()
-    {:ok, _bytes} = TranscriptPull.run("annex", key)
+    {:ok, _bytes} = FilePull.run("annex", key)
     pieces_asked()
 
     dir = Path.join([Paths.copies_dir("annex"), "transcript" | String.split(key, ":")])
     File.rm!(Path.join(dir, "1.zst"))
     assert_raise RuntimeError, ~r/piece 1 .* missing or damaged/, fn -> copy(key) end
-    assert {:ok, _bytes} = TranscriptPull.run("annex", key)
+    assert {:ok, _bytes} = FilePull.run("annex", key)
     assert pieces_asked() == [1]
     assert copy(key) == text
   end
@@ -189,8 +190,8 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
       _act, _asked, answer -> answer
     end)
 
-    assert {:error, "A piece of a transcript of annex arrived damaged."} =
-             TranscriptPull.run("annex", key)
+    assert {:error, "A piece of a file of annex arrived damaged."} =
+             FilePull.run("annex", key)
 
     assert receipt(key) == nil
     refute KeptFile.piece?("annex", "transcript", key, 0)
@@ -200,7 +201,7 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
     text = lines(@piece + 1_000)
     {key, path} = transcript!(ctx.home, text)
     online!()
-    {:ok, _bytes} = TranscriptPull.run("annex", key)
+    {:ok, _bytes} = FilePull.run("annex", key)
 
     # A new end, a new beginning of the last whole piece, and two that are shorter.
     changed = [
@@ -212,17 +213,17 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
 
     for {changed, n} <- Enum.with_index(changed, 2) do
       File.write!(path, changed)
-      assert {:ok, _bytes} = TranscriptPull.run("annex", key)
+      assert {:ok, _bytes} = FilePull.run("annex", key)
       assert copy("#{key}##{n}") == changed
       assert receipt(key).version == to_string(byte_size(changed))
     end
 
     # It goes on with the newest, and five are the most.
     File.write!(path, "more", [:append])
-    assert {:ok, _bytes} = TranscriptPull.run("annex", key)
+    assert {:ok, _bytes} = FilePull.run("annex", key)
     assert copy("#{key}#5") == lines(500, 9) <> "more"
     File.write!(path, "x")
-    assert {:error, why} = TranscriptPull.run("annex", key)
+    assert {:error, why} = FilePull.run("annex", key)
     assert why =~ "changed too often"
     assert copy(key) == text
     assert receipt(key).version == "504"
@@ -232,11 +233,11 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
     {key, _path} = transcript!(ctx.home, lines(1_000))
     link!(%{allowed_domains: [:work]})
     online!()
-    assert {:ok, _bytes} = TranscriptPull.run("annex", key)
+    assert {:ok, _bytes} = FilePull.run("annex", key)
 
     "claude:" <> id = key
     session!(ctx.home, id, %{domain: :personal})
-    assert TranscriptPull.run("annex", key) == {:error, :gone}
+    assert FilePull.run("annex", key) == {:error, :gone}
   end
 
   test "nothing is asked for a key that is none, without the offer, or of an older machine",
@@ -245,17 +246,17 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
     online!()
 
     for bad <- ["claude:../../etc/passwd", "grok:abc", key <> "/x", nil],
-        do: assert(TranscriptPull.run("annex", bad) == {:error, :skipped})
+        do: assert(FilePull.run("annex", bad) == {:error, :skipped})
 
     link!(%{accepts_offload: false})
-    assert TranscriptPull.run("annex", key) == {:error, :skipped}
+    assert FilePull.run("annex", key) == {:error, :skipped}
     link!()
     Ontic.Fleet.Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 14))
-    assert TranscriptPull.run("annex", key) == {:error, :skipped}
+    assert FilePull.run("annex", key) == {:error, :skipped}
     refute_received {:asked, _act, _n}
 
     Ontic.Fleet.Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 15))
-    assert TranscriptPull.run("annex", "claude:" <> Ecto.UUID.generate()) == {:error, :gone}
+    assert FilePull.run("annex", "claude:" <> Ecto.UUID.generate()) == {:error, :gone}
   end
 
   describe "a run" do
@@ -412,6 +413,114 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
       free!(16)
       Run.run("annex", [])
       assert notices.() == [true]
+    end
+  end
+
+  describe "attachments and artifacts" do
+    @describetag spec: "ontic.platform.copy_files"
+
+    @thread "0193a000-0000-7000-8000-000000000001"
+
+    defp attachment!(domain, text, ext \\ "pdf") do
+      name = Pieces.sha(text) <> "." <> ext
+      path = Path.join(Paths.attachments_dir(domain, @thread), name)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+      {"attachment:#{domain}:#{@thread}:#{name}", path}
+    end
+
+    defp artifact!(path, domain \\ :work) do
+      {:ok, node} =
+        Ontology.create_node({:system, :fixture}, %{
+          kind: "artifact",
+          name: path,
+          props: %{"path" => path, "provider" => "file"},
+          domain: domain
+        })
+
+      node
+    end
+
+    defp page!(ctx, name, text) do
+      path = Path.join([Path.dirname(ctx.home), "work", name])
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+      path
+    end
+
+    defp kept(kind) do
+      for k <- Repo.all(from k in Kept, where: k.kind == ^kind, order_by: k.key),
+          do: {k.key, "annex" |> KeptFile.stream!(kind, k.key) |> Enum.join()}
+    end
+
+    defp look_at(%Node{id: id}), do: receipt("artifact:#{id}").version
+
+    test "each attachment goes once, in the domains of the link and up to 32 MiB" do
+      link!(%{allowed_domains: [:work]})
+      {report, path} = attachment!(:work, "a report")
+      File.write!(path <> ".thumb.jpg", "small")
+      attachment!(:personal, "a letter")
+      {large, path} = attachment!(:work, "a film", "mov")
+      {:ok, film} = :file.open(path, [:write, :raw])
+      {:ok, _at} = :file.position(film, 32 * 1024 * 1024 + 1)
+      :ok = :file.truncate(film)
+      :ok = :file.close(film)
+      online!()
+
+      assert Run.run("annex", []) == {:ok, :done}
+      assert kept("attachment") == [{report, "a report"}]
+      assert pieces_asked() == [0]
+      assert receipt(large).version == "large"
+
+      {picture, _path} = attachment!(:work, "a picture", "png")
+      assert Run.run("annex", []) == {:ok, :done}
+      assert pieces_asked() == [0]
+      assert kept("attachment") == Enum.sort([{report, "a report"}, {picture, "a picture"}])
+    end
+
+    test "each content of a page that was there at a look stays", ctx do
+      path = page!(ctx, "plan.html", "<h1>First</h1>")
+      node = artifact!(path)
+      online!()
+      assert Run.run("annex", []) == {:ok, :done}
+      assert [{key, "<h1>First</h1>"}] = kept("artifact")
+      assert key == "artifact:#{node.id}:" <> Pieces.sha("<h1>First</h1>")
+
+      # As long as the first, and then the first again.
+      for text <- ["<h1>Other</h1>", "<h1>First</h1>"] do
+        File.write!(path, text)
+        assert Run.run("annex", []) == {:ok, :done}
+        assert look_at(node) == Pieces.sha(text)
+      end
+
+      assert ["<h1>First</h1>", "<h1>Other</h1>"] ==
+               "artifact" |> kept() |> Enum.map(&elem(&1, 1)) |> Enum.sort()
+    end
+
+    test "says why an artifact is not copied", ctx do
+      notes = [
+        closed: page!(ctx, ".ssh/keys.html", "secret"),
+        closed: page!(ctx, "data.bin", "no page"),
+        large: page!(ctx, "large.md", String.duplicate("x", 32 * 1024 * 1024 + 1)),
+        gone: Path.join(ctx.home, "never.html")
+      ]
+
+      nodes = for {why, path} <- notes, do: {why, artifact!(path)}
+      personal = artifact!(page!(ctx, "letter.html", "private"), :personal)
+      link!(%{allowed_domains: [:work]})
+      online!()
+
+      assert Run.run("annex", []) == {:ok, :done}
+      assert kept("artifact") == []
+      for {why, node} <- nodes, do: assert(look_at(node) == to_string(why))
+      assert receipt("artifact:#{personal.id}") == nil
+    end
+
+    test "an Ontic that names no kinds hears of transcripts alone" do
+      attachment!(:work, "a report")
+      none = %{key: nil, more: false}
+      assert Files.next("annex", @both, [], ["transcript"]) == none
+      assert %{key: "attachment:" <> _} = Files.next("annex", @both, [], Files.kinds())
     end
   end
 end

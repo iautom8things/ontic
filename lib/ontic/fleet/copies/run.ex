@@ -1,22 +1,23 @@
 defmodule Ontic.Fleet.Copies.Run do
   @moduledoc """
   One run with a temporary machine, for `Ontic.Fleet.Copies.Runner`. First all records that
-  wait (`Ontic.Fleet.Copies.Pull`), then its transcripts one at a time, the one used last first
+  wait (`Ontic.Fleet.Copies.Pull`), then its files one at a time: the
+  transcripts, the one used last first, then artifacts and attachments
   (ontic.platform.copy_files_run).
 
   A run ends after about 10 seconds with `:more`, so that the records of new turns come before
-  the older transcripts. One transcript that cannot be copied ends it with `:held`, and the
+  the older files. One file that cannot be copied ends it with `:held`, and the
   runner leaves that one out for a while.
   """
   alias Ontic.Fleet.{Protocol, Store}
-  alias Ontic.Fleet.Copies.{Pull, Room, TranscriptPull}
+  alias Ontic.Fleet.Copies.{FilePull, Pull, Room}
 
   @long_ms to_timeout(second: 10)
 
   @type result ::
           {:ok, :done | :more} | {:held, String.t(), String.t()} | {:error, :skipped | String.t()}
 
-  @doc "One run with `machine`, without the transcripts in `held`."
+  @doc "One run with `machine`, without the files in `held`."
   @spec run(String.t(), [String.t()]) :: result()
   def run(machine, held) do
     with {:ok, _count} <- Pull.run(machine) do
@@ -28,7 +29,7 @@ defmodule Ontic.Fleet.Copies.Run do
 
   defp files(machine, skip, until) do
     with true <- Room.left?(),
-         {:ok, next} <- TranscriptPull.next(machine, skip),
+         {:ok, next} <- FilePull.next(machine, skip),
          {:taken, skip} <- take(machine, next, skip) do
       if now() < until, do: files(machine, skip, until), else: {:ok, :more}
     else
@@ -54,9 +55,9 @@ defmodule Ontic.Fleet.Copies.Run do
     end
   end
 
-  # What breaks with one transcript does not stop the others.
+  # What breaks with one file does not stop the others.
   defp pull(machine, key) do
-    TranscriptPull.run(machine, key)
+    FilePull.run(machine, key)
   rescue
     error -> {:error, Exception.message(error)}
   end

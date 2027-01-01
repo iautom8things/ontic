@@ -14,6 +14,8 @@ defmodule Ontic.Fleet.Copies.Receipts do
 
   @most 200
   @most_bytes 4_000_000
+  # A program can write a little more after its turn ended.
+  @late_s 60
 
   @typedoc "A record on its way. `sha256` is of `body`, its JSON text."
   @type row :: %{
@@ -82,6 +84,47 @@ defmodule Ontic.Fleet.Copies.Receipts do
       )
 
     count
+  end
+
+  @doc "The time for a look at a file that is made now."
+  @spec looked_at() :: DateTime.t()
+  def looked_at, do: DateTime.add(DateTime.utc_now(), -@late_s)
+
+  @doc "Keeps the receipt of `keeper` for the file `key` in `version`, as it was at `at`."
+  @spec keep(String.t(), String.t(), String.t(), String.t(), String.t(), DateTime.t()) :: :ok
+  def keep(keeper, kind, key, version, sha, at),
+    do: put(%Receipt{keeper: keeper, kind: kind, key: key, version: version, sha256: sha, at: at})
+
+  @doc """
+  Notes a look at the file `key` that found nothing to copy, so that it is not looked at again
+  before something changed. The receipt of a copy keeps what it says.
+  """
+  @spec looked(String.t(), String.t(), String.t(), String.t(), DateTime.t()) :: :ok
+  def looked(keeper, kind, key, version, at) do
+    copied = from r in Receipt, where: r.keeper == ^keeper and r.kind == ^kind and r.key == ^key
+
+    case Repo.update_all(from(r in copied, where: r.sha256 != ""), set: [at: at]) do
+      {0, _none} -> keep(keeper, kind, key, version, "", at)
+      {_one, _none} -> :ok
+    end
+  end
+
+  @doc "Whether `keeper` has the file `key`."
+  @spec kept?(String.t(), String.t(), String.t()) :: boolean()
+  def kept?(keeper, kind, key) do
+    Repo.exists?(
+      from r in Receipt,
+        where: r.keeper == ^keeper and r.kind == ^kind and r.key == ^key and r.sha256 != ""
+    )
+  end
+
+  defp put(receipt) do
+    Repo.insert!(receipt,
+      on_conflict: {:replace, [:version, :sha256, :at]},
+      conflict_target: [:keeper, :kind, :key]
+    )
+
+    :ok
   end
 
   @doc "The sha256 of `text`, as both machines write it."

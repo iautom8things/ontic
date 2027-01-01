@@ -107,9 +107,12 @@ surface:
   - lib/ontic/fleet/copies/room.ex
   - lib/ontic/fleet/copies/turn_use.ex
   - lib/ontic/fleet/copies/pieces.ex
+  - lib/ontic/fleet/copies/files.ex
   - lib/ontic/fleet/copies/transcripts.ex
+  - lib/ontic/fleet/copies/artifact_files.ex
+  - lib/ontic/fleet/copies/attachment_files.ex
   - lib/ontic/fleet/copies/kept_file.ex
-  - lib/ontic/fleet/copies/transcript_pull.ex
+  - lib/ontic/fleet/copies/file_pull.ex
   - lib/ontic/fleet/transport.ex
   - lib/ontic/fleet/reach.ex
   - lib/ontic/fleet/restarting.ex
@@ -882,7 +885,7 @@ decisions:
   stability: evolving
 - id: ontic.platform.copy_transcripts
   statement: >-
-    Ontic.Fleet.Copies.TranscriptPull.run/2 takes one Claude or Codex transcript
+    Ontic.Fleet.Copies.FilePull.run/2 takes one Claude or Codex transcript
     of a temporary machine to the one that keeps its copies.
     ontic.platform.copy_files_run says when. A transcript goes by the program and the program's own id
     (claude:ID, codex:ID), never by a path, and only a file that a session there
@@ -908,8 +911,8 @@ decisions:
   stability: evolving
 - id: ontic.platform.copy_files_run
   statement: >-
-    After the records a run takes transcripts
-    (ontic.platform.copy_transcripts), one at a time. POST
+    After the records a run takes files one at a time, first transcripts
+    (ontic.platform.copy_transcripts), then those of ontic.platform.copy_files. POST
     /peer/v1/operator/copies/transcripts/next names the one that waits: of the
     Claude and Codex conversations in the link's domains, the one whose session
     changed last, when its file is not as long as its receipt says. So a
@@ -923,6 +926,23 @@ decisions:
     Under 15 GB free on the disk of the copies a run takes only records, and it
     takes transcripts again from 18 GB on (Ontic.Fleet.Copies.Room). The owner
     gets one report of it, which settles by itself when copying goes on.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_files
+  statement: >-
+    After the transcripts a run takes the local artifacts of threads and then
+    their attachments, with the routes, pieces and receipts of
+    ontic.platform.copy_transcripts (Ontic.Fleet.Copies.Files). The asking
+    machine names the kinds it knows, and one that names none gets transcripts
+    alone. Both kinds go by the sha256 of their content, so each goes once and
+    nothing takes the place of an older one. An attachment is
+    attachment:DOMAIN:THREAD:SHA256.EXT, and the smaller pictures Ontic drew of
+    it are left out. An artifact is artifact:NODE:SHA256, for a page, a note or
+    a picture that Ontic opens from the disk. It is looked at again when a turn
+    made it again, and each content found at a look stays. A file over 32 MiB,
+    one that is gone, and an artifact in a place that can hold credentials, of
+    another type, or personal in a work thread, are not copied. The receipt
+    says large, gone or closed.
   priority: must
   stability: evolving
 - id: ontic.platform.peer_registry
@@ -2372,6 +2392,7 @@ decisions:
     - ontic.platform.copy_runs
     - ontic.platform.copy_transcripts
     - ontic.platform.copy_files_run
+    - ontic.platform.copy_files
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

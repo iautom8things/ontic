@@ -1,7 +1,7 @@
-defmodule Ontic.Fleet.Copies.TranscriptPull do
+defmodule Ontic.Fleet.Copies.FilePull do
   @moduledoc """
-  Takes one transcript of a temporary machine to this one, which keeps its copies
-  (ontic.platform.copy_transcripts):
+  Takes one file of a temporary machine, such as a transcript, to this one, which keeps its copies
+  (ontic.platform.copy_transcripts, ontic.platform.copy_files):
 
     1. It asks for the size of the file and the sha256 of its pieces, from the last whole piece
        that it has on. That one has to be as it was.
@@ -11,23 +11,21 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
   A run that breaks off goes on with the pieces that are missing. The file may grow meanwhile:
   the copy is of the size it had at the start. When what was copied before has changed, the file
   gets a second copy beside the first, which stays as it was (`KeptFile.copies/3`).
-  `Ontic.Fleet.Copies.Run` says which transcript is next.
+  `Ontic.Fleet.Copies.Run` says which file is next.
   """
   alias Ontic.Fleet.{Answer, Peer, Protocol, Served, Store}
-  alias Ontic.Fleet.Copies.{KeptFile, Pieces, Transcripts}
+  alias Ontic.Fleet.Copies.{Files, KeptFile, Pieces, Transcripts}
   alias Ontic.Instances
 
-  @kind Transcripts.kind()
-
-  @doc "Takes what is new of the transcript `key` on `machine`. Answers how many bytes came over the link."
+  @doc "Takes what is new of the file `key` on `machine`. Answers how many bytes came over the link."
   @spec run(String.t(), String.t()) ::
           {:ok, non_neg_integer()} | {:error, :skipped | :gone | :changed | String.t()}
   def run(machine, key) do
-    with {:ok, _harness, _id} <- Transcripts.parse(key),
+    with kind when is_binary(kind) <- Files.kind(key),
          %{status: :online} = peer <- Store.get(machine),
          true <- Store.opens?(peer) and Protocol.knows?(peer, :copy_next),
          true <- Instances.accepts_offload?(machine) do
-      {:ok, take(machine, key, List.last(KeptFile.copies(machine, @kind, key)))}
+      {:ok, take(machine, key, List.last(KeptFile.copies(machine, kind, key)))}
     else
       _off_older_or_not_kept -> {:error, :skipped}
     end
@@ -36,13 +34,13 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
   end
 
   @doc """
-  The transcript of `machine` that waits, without those in `skip`, or nil. With `more` and no
+  The file of `machine` that waits, without those in `skip`, or nil. With `more` and no
   key the other machine still searches.
   """
   @spec next(String.t(), [String.t()]) ::
           {:ok, %{key: String.t() | nil, more: boolean()}} | {:error, :skipped | String.t()}
   def next(machine, skip) do
-    case machine |> ask("next", %{skip: skip}) |> Jason.decode() do
+    case machine |> ask("next", %{skip: skip, kinds: Files.kinds()}) |> Jason.decode() do
       {:ok, %{"key" => key, "more" => more}}
       when (is_nil(key) or is_binary(key)) and is_boolean(more) ->
         {:ok, %{key: key, more: more}}
@@ -59,11 +57,11 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
 
   # What is not the same file any more gets a copy of its own, and the one before stays.
   defp take(machine, key, {as, kept}) do
-    copy(machine, key, as, kept, from(machine, as, kept))
+    copy(machine, key, as, kept, from(machine, key, as, kept))
   catch
     :other_file ->
       as =
-        KeptFile.beside(machine, @kind, key) ||
+        KeptFile.beside(machine, Files.kind(key), key) ||
           throw({:stop, "#{key} of #{machine} was changed too often to keep each copy."})
 
       copy(machine, key, as, nil, 0)
@@ -71,9 +69,10 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
 
   # The last whole piece is asked for again, and has to be the same. With one missing here, the
   # run goes on from there.
-  defp from(machine, as, kept) do
+  defp from(machine, key, as, kept) do
+    kind = Files.kind(key)
     whole = div(kept.size, Pieces.bytes())
-    missing = Enum.find(0..(whole - 1)//1, &(not KeptFile.piece?(machine, @kind, as, &1)))
+    missing = Enum.find(0..(whole - 1)//1, &(not KeptFile.piece?(machine, kind, as, &1)))
     max((missing || whole) - 1, 0)
   end
 
@@ -85,7 +84,7 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
     before = if kept, do: Enum.take(kept.pieces, from), else: []
     {hashes, bytes} = pieces(machine, key, {as, kept}, look, from)
     list = %{look | pieces: before ++ hashes}
-    sha = KeptFile.keep!(machine, @kind, as, list)
+    sha = KeptFile.keep!(machine, Files.kind(key), as, list)
     ask(machine, "receipt", %{key: key, size: list.size, sha256: sha, at: look.at})
     bytes
   end
@@ -113,14 +112,14 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
 
   # Answers how many bytes it took over the link.
   defp piece(machine, key, {as, kept}, size, n, sha) do
-    here = KeptFile.piece(machine, @kind, as, n)
+    here = KeptFile.piece(machine, Files.kind(key), as, n)
 
     if here && Pieces.sha(here) == sha do
       0
     else
       {packed, bytes} = fetch(machine, key, size, n, sha)
       unless goes_on?(kept, n, bytes), do: throw(:other_file)
-      KeptFile.put_piece!(machine, @kind, as, n, bytes)
+      KeptFile.put_piece!(machine, Files.kind(key), as, n, bytes)
       byte_size(packed)
     end
   end
@@ -148,10 +147,9 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
                 is_list(pieces) <- answer,
          %{"at" => at} when is_binary(at) <- look,
          domain when domain != nil <- Enum.find(domains, &(to_string(&1) == look["domain"])),
-         {:ok, harness, _id} <- Transcripts.parse(key),
          true <- Enum.all?(pieces, &is_binary/1) do
       %{
-        harness: harness,
+        harness: if(Files.kind(key) == Transcripts.kind(), do: Transcripts.harness(key)),
         domain: domain,
         name: name,
         folder: folder,
@@ -170,7 +168,7 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
 
     if bytes && Pieces.sha(bytes) == sha,
       do: {packed, bytes},
-      else: throw({:stop, "A piece of a transcript of #{machine} arrived damaged."})
+      else: throw({:stop, "A piece of a file of #{machine} arrived damaged."})
   end
 
   # Each batch asks again, as the owner can change the link at any time.
@@ -181,6 +179,7 @@ defmodule Ontic.Fleet.Copies.TranscriptPull do
          else: (_unlisted -> [])
   end
 
+  # The routes are named after the first kind of file there was.
   defp ask(machine, act, body) do
     with {:ok, req} <- Peer.stream(machine),
          {:ok, %Req.Response{status: 200, body: answer}} <-
