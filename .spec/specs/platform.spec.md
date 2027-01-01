@@ -104,6 +104,10 @@ surface:
   - lib/ontic/fleet/copies/pull.ex
   - lib/ontic/fleet/copies/runner.ex
   - lib/ontic/fleet/copies/turn_use.ex
+  - lib/ontic/fleet/copies/pieces.ex
+  - lib/ontic/fleet/copies/transcripts.ex
+  - lib/ontic/fleet/copies/kept_file.ex
+  - lib/ontic/fleet/copies/transcript_pull.ex
   - lib/ontic/fleet/transport.ex
   - lib/ontic/fleet/reach.ex
   - lib/ontic/fleet/restarting.ex
@@ -871,6 +875,30 @@ decisions:
     parents, and the project's id, slug and repository. It holds no text of a
     conversation, no title, no path and not the words a failed turn ended with.
     A turn that changes later is copied again.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_transcripts
+  statement: >-
+    Ontic.Fleet.Copies.TranscriptPull.run/2 takes one Claude or Codex transcript
+    of a temporary machine to the one that keeps its copies. Nothing starts it
+    yet. A transcript goes by the program and the program's own id
+    (claude:ID, codex:ID), never by a path, and only a file that a session there
+    names is found. When one of its sessions is of a domain the link does not
+    have, it is not found. A file is a row of pieces of 4 MiB, each with its
+    sha256 (Ontic.Fleet.Copies.Pieces), so its size has no limit. Under POST
+    /peer/v1/operator/copies/transcripts, look answers the size and the sha256
+    of up to 256 pieces, piece answers one packed with zstd, and receipt takes
+    the receipt. The keeping machine asks from its last whole piece on,
+    fetches only what it does not have, checks each piece, and puts it under
+    copies in its state folder, packed and with mode 600. It then stores the
+    list of the pieces in kept_copies, waits until the disk has all of it, and
+    only then sends the receipt with the size and the sha256 of the list. A run
+    that breaks off goes on with the missing pieces. A file that grows meanwhile
+    is copied at the size it had at the start. When a file is shorter, or the
+    last whole piece or the beginning of the last one is not as it was, the run
+    ends with changed and the copy stays as it is.
+    Ontic.Fleet.Copies.KeptFile.stream!/3 gives the file back and checks each
+    piece. Nothing deletes a piece by itself.
   priority: must
   stability: evolving
 - id: ontic.platform.peer_registry
@@ -2309,6 +2337,7 @@ decisions:
     - ontic.platform.temporary_machine
     - ontic.platform.copy_receipts
     - ontic.platform.copy_runs
+    - ontic.platform.copy_transcripts
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

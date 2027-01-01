@@ -6,12 +6,20 @@ defmodule OnticWeb.Peer.CopiesController do
     * `waiting` answers the next records, of the `kinds` it knows, that it has not confirmed.
     * `receipts` takes its receipts, each with `kind`, `key`, `version` and `sha256`.
 
-  Both answer 409 unless this machine is temporary and that one said that it keeps its copies.
+  And of one transcript, by its `key` (`Ontic.Fleet.Copies.Transcripts`):
+
+    * `look` answers its size and the sha256 of its pieces `from` one on. With `size` it counts
+      only that many bytes, as the rest came later.
+    * `piece` answers piece `n` of the first `size` bytes, packed with zstd.
+    * `receipt` takes the receipt for the first `size` bytes.
+
+  A transcript that is gone, or of a domain the link does not have, answers 404. One that is
+  shorter than `size` answers 410. All answer 409 unless this machine is temporary and that one said that it keeps its copies.
   Only the domains that both entries of the link have go over it.
   """
   use OnticWeb, :controller
 
-  alias Ontic.Fleet.Copies.Receipts
+  alias Ontic.Fleet.Copies.{KeptFile, Pieces, Receipts, Transcripts}
   alias Ontic.Fleet.Served
   alias Ontic.Instances
 
@@ -26,7 +34,7 @@ defmodule OnticWeb.Peer.CopiesController do
 
   def receipts(conn, %{"receipts" => receipts})
       when is_list(receipts) and length(receipts) <= @most do
-    read = Enum.map(receipts, &receipt/1)
+    read = Enum.map(receipts, &one/1)
 
     if nil in read,
       do: refuse(conn, 422, "Send receipts with kind, key, version and sha256."),
@@ -38,11 +46,55 @@ defmodule OnticWeb.Peer.CopiesController do
 
   def receipts(conn, _params), do: refuse(conn, 422, "Send at most #{@most} receipts.")
 
-  defp receipt(%{"kind" => kind, "key" => key, "version" => version, "sha256" => sha})
+  def look(conn, %{"from" => from} = params) when is_integer(from) and from >= 0 do
+    with_transcript(conn, params, fn found ->
+      with {:ok, look} <- Transcripts.look(found, from, params["size"]), do: json(conn, look)
+    end)
+  end
+
+  def look(conn, _params), do: refuse(conn, 422, "Send a key and from.")
+
+  def piece(conn, %{"n" => n, "size" => size} = params) when is_integer(n) and n >= 0 do
+    with_transcript(conn, params, fn %{path: path} ->
+      with {:ok, bytes} <- Pieces.read(path, n, size) do
+        conn
+        |> put_resp_content_type("application/zstd", nil)
+        |> send_resp(200, KeptFile.pack(bytes))
+      end
+    end)
+  end
+
+  def piece(conn, _params), do: refuse(conn, 422, "Send a key, n and size.")
+
+  def receipt(conn, %{"key" => key, "size" => size, "sha256" => sha} = params)
+      when is_binary(sha) and is_integer(size) do
+    with_transcript(conn, params, fn _found ->
+      :ok = Transcripts.confirm(conn.assigns.peer_name, key, size, sha)
+      json(conn, %{kept: 1})
+    end)
+  end
+
+  def receipt(conn, _params), do: refuse(conn, 422, "Send a key, size and sha256.")
+
+  defp with_transcript(conn, %{"size" => size}, _fun)
+       when not (is_nil(size) or (is_integer(size) and size >= 0)),
+       do: refuse(conn, 422, "Send size as a number.")
+
+  defp with_transcript(conn, params, fun) do
+    with {:ok, found} <- Transcripts.find(params["key"], conn.assigns.copied),
+         %Plug.Conn{} = answered <- fun.(found) do
+      answered
+    else
+      {:error, :short} -> refuse(conn, 410, "That transcript is shorter now.")
+      {:error, _gone} -> refuse(conn, 404, "That transcript is not here.")
+    end
+  end
+
+  defp one(%{"kind" => kind, "key" => key, "version" => version, "sha256" => sha})
        when is_binary(kind) and is_binary(key) and is_binary(version) and is_binary(sha),
        do: %{kind: kind, key: key, version: version, sha256: sha}
 
-  defp receipt(_other), do: nil
+  defp one(_other), do: nil
 
   defp kept_there(conn, _opts) do
     %{peer_name: name, peer_domains: domains} = conn.assigns

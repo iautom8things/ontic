@@ -248,3 +248,6 @@
 11 POST /peer/v1/restarting
 12 POST /peer/v1/operator/copies/receipts
 12 POST /peer/v1/operator/copies/waiting
+13 POST /peer/v1/operator/copies/transcripts/look
+13 POST /peer/v1/operator/copies/transcripts/piece
+13 POST /peer/v1/operator/copies/transcripts/receipt
