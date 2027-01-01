@@ -11,11 +11,12 @@ defmodule OnticWeb.TerminalSocket do
   Binary frames are the terminal's bytes, both ways. Text frames are JSON with a `type`:
 
     * to the page: `seed_start` (`cols`, `rows`), `seed_end`, `size` (`cols`, `rows`, `owner`),
-      `state` (`access`, `foreground`, `hidden_input`, `viewers`),
+      `state` (`access`, `foreground`, `hidden_input`, `viewers`), `pong` (`at`),
       `staged` (`staged`: `id`, `command`, `by` and `why`, or null), `keyboard` (`who`: `owner` or `agent`)
     * from the page: `answer` (`id`, `answer`: `run` or `dismiss`) to a staged command,
       `take_over`, `hand_back`, `ack` (`bytes`), `resize` (`cols`, `rows`, `mode`: `request` or `take`),
-      `paste` (`text`), and `ping`, since a page that says nothing for 60 seconds is cut off
+      `paste` (`text`), and `ping`, since a page that says nothing for 60 seconds is cut off.
+      One with `at`, a number, gets a `pong` with the same, so the page sees how long the way is
 
   It closes with 4401 when the token or the sign-in no longer counts, 4404 when the terminal is
   gone, 4410 when its program ended, 4408 when the page fell too far behind, and 4400 for a frame
@@ -105,11 +106,16 @@ defmodule OnticWeb.TerminalSocket do
   def handle_in({text, opcode: :text}, state) do
     with {:ok, message} <- Jason.decode(text),
          :ok <- take(message, state.hub) do
-      {:ok, state}
+      answered(message, state)
     else
       _unknown -> close(@unknown, state)
     end
   end
+
+  defp answered(%{"type" => "ping", "at" => at}, state) when is_number(at),
+    do: push(%{type: :pong, at: at}, state)
+
+  defp answered(_message, state), do: {:ok, state}
 
   defp take(%{"type" => "ack", "bytes" => bytes}, hub) when is_integer(bytes) and bytes > 0,
     do: Hub.ack(hub, bytes)

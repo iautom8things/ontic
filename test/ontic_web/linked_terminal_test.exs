@@ -10,6 +10,7 @@ defmodule OnticWeb.LinkedTerminalTest do
     FleetStub,
     HostFiles,
     Instances,
+    LinkInMiddle,
     Projects,
     SecondInstall,
     Terminals,
@@ -37,10 +38,11 @@ defmodule OnticWeb.LinkedTerminalTest do
         OnticWeb.AgentEndpoint.call(conn, OnticWeb.AgentEndpoint.init([]))
       end)
 
-    SecondInstall.link!(there, "one-key")
+    middle = LinkInMiddle.start!(there.port)
+    SecondInstall.link!(%{there | port: middle.port}, "one-key")
     allow!(there, true)
     thread = thread!("Oakfield", :work)
-    %{there: there, thread: thread, slug: thread.id}
+    %{there: there, middle: middle, thread: thread, slug: thread.id}
   end
 
   defp thread!(name, domain) do
@@ -130,6 +132,15 @@ defmodule OnticWeb.LinkedTerminalTest do
     end
   end
 
+  # Tries again until the link is back, as the page does.
+  defp back(page, slug, id, tries \\ 500) when tries > 0 do
+    case next(connect(page, slug, id)) do
+      {{:close, 4404, "offline"}, _browser} -> back(page, slug, id, tries - 1)
+      {{:close, 1012, _}, _browser} -> back(page, slug, id, tries - 1)
+      {%{"type" => _}, browser} -> until(browser, %{"type" => "seed_end"})
+    end
+  end
+
   # Skips what came before the end.
   defp closed(browser) do
     case next(browser) do
@@ -157,6 +168,34 @@ defmodule OnticWeb.LinkedTerminalTest do
     Fake.exit_program(terminal.backend_ref, 3)
     assert {4410, _} = closed(browser)
     assert {:ok, [%{last_exit_code: 3, closed_at: %DateTime{}}]} = Linked.shown("annex", c.slug)
+  end
+
+  test "a ping with a time comes back from there, one without gets no answer", c do
+    page = signed_in!()
+    browser = page |> connect(c.slug, terminal!(c).id) |> until(%{"type" => "seed_end"})
+    browser = say(browser, {:text, ~s({"type":"ping"})})
+    browser = say(browser, {:text, ~s({"type":"ping","at":1234.5})})
+    until(browser, %{"type" => "pong", "at" => 1234.5})
+  end
+
+  test "what they type while the link stalls and breaks comes once or never, and never later",
+       c do
+    page = signed_in!()
+    terminal = terminal!(c)
+    typed = fn -> for {:bytes, text} <- Fake.inputs(terminal.backend_ref), into: "", do: text end
+    browser = page |> connect(c.slug, terminal.id) |> until(%{"type" => "seed_end"})
+    browser = say(browser, {:binary, "git st"})
+    assert eventually(fn -> typed.() == "git st" end)
+
+    # The bytes wait in the middle of the link when it breaks.
+    LinkInMiddle.stall(c.middle)
+    browser = say(browser, {:binary, "ash dr"})
+    assert eventually(fn -> LinkInMiddle.held(c.middle) > 0 end)
+    LinkInMiddle.cut(c.middle)
+    assert {1012, _} = closed(browser)
+
+    say(back(page, c.slug, terminal.id), {:binary, "atus\r"})
+    assert eventually(fn -> typed.() == "git status\r" end)
   end
 
   test "a page here lists, shares, opens again and ends what is there", c do

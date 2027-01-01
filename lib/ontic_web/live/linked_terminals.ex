@@ -1,0 +1,275 @@
+defmodule OnticWeb.LinkedTerminals do
+  @moduledoc """
+  The terminals of a linked machine's thread in the workbench here (ontic.terminals.page_linked).
+  `OnticWeb.ThreadTerminals` hands over what has to ask that machine, and keeps the rest.
+
+  Each request goes out beside the page, since that machine can take seconds to answer. Its last
+  answer says whether there is a way to it (`term_way`), and no other word of a page counts for
+  that: a socket that closes only makes the page ask again.
+  """
+  import Phoenix.Component, only: [assign: 2, update: 3]
+  import Phoenix.LiveView, only: [connected?: 1, send_update_after: 3, start_async: 3]
+
+  alias Ontic.{Fleet, Terminals}
+  alias Ontic.Terminals.Linked
+
+  alias OnticWeb.{
+    LinkedTerminalSocket,
+    SetupPages,
+    TerminalComponents,
+    ThreadPanel,
+    ThreadTerminals
+  }
+
+  @ways ~w(offline one_way updating not_allowed)a
+  # That machine reads its settings anew after an edit, and can find them half written once.
+  @look_again_ms 3_000
+
+  @doc "What a panel starts with, beside `ThreadTerminals.none/0`."
+  def none, do: [term_way: nil, term_asked?: false, term_busy?: false, term_tried?: false]
+
+  @doc "Whether the list may have changed there, or the way to it: nobody tells this machine."
+  def again?(%{assigns: %{thread: nil, terminals: [_ | _]} = now}, before, anew?),
+    do: anew? or is_nil(now.away) != is_nil(before.away)
+
+  def again?(_socket, _before, _anew?), do: false
+
+  @doc """
+  Asks for the terminals once the panel is open. A thread that has none there is not asked for again
+  and again.
+  """
+  def read(%{assigns: %{open: false}} = socket), do: socket
+  def read(%{assigns: %{term_asked?: true, terminals: nil}} = socket), do: socket
+  def read(socket), do: ask(socket, fn -> false end)
+
+  defp ask(%{assigns: %{thread_key: {instance, slug} = place}} = socket, first) do
+    if connected?(socket) do
+      socket
+      |> assign(term_asked?: true)
+      |> start_async(:terminals_there, fn ->
+        tried? = first.()
+        {place, Linked.shown(instance, slug), tried?}
+      end)
+    else
+      socket
+    end
+  end
+
+  @doc "What that machine answered. An answer for the thread that was open before is none."
+  def there({:ok, {place, answer, tried?}}, %{assigns: %{thread_key: place}} = socket),
+    do: listed(answer, tried?, socket)
+
+  def there({:ok, {place, act, id, answer}}, %{assigns: %{thread_key: place}} = socket),
+    do: did(act, id, answer, socket)
+
+  def there({:exit, _reason}, socket) do
+    words = "That machine gave no answer that Ontic can read. Try again."
+    assign(socket, term_busy?: false, term_failed: %{words: words, failure: nil})
+  end
+
+  def there(_left, socket), do: socket
+
+  defp listed({:ok, now}, _tried?, socket) do
+    ids = Enum.map(now, & &1.id)
+
+    # One that left the list there ended. It stays with its last screen until they close it.
+    ended =
+      for %{id: id} = one <- socket.assigns.terminals || [],
+          id not in ids,
+          do: %{one | closed_at: one.closed_at || DateTime.utc_now()}
+
+    all = Enum.sort_by(now ++ ended, &{DateTime.to_unix(&1.inserted_at, :microsecond), &1.id})
+
+    socket
+    |> assign(terminals: all, term_way: nil, term_tried?: false)
+    |> update(:term, fn at -> if Enum.any?(all, &(&1.id == at)), do: at end)
+    |> update(:term_failed, fn failed ->
+      if is_map_key(failed || %{}, :way), do: nil, else: failed
+    end)
+  end
+
+  defp listed({:error, why}, tried?, socket) when why in @ways do
+    socket |> no_way(why) |> update(:term_tried?, &((&1 or tried?) and why == :offline))
+  end
+
+  # The thread has no terminals there, as one without a record has none here.
+  defp listed({:error, :no_such_terminal}, _tried?, socket), do: socket
+  defp listed({:error, _why}, _tried?, socket), do: update(socket, :terminals, &(&1 || []))
+
+  defp no_way(%{assigns: %{term_way: before, term: term}} = socket, why) do
+    if why == :not_allowed and before != why and term != nil,
+      do:
+        send_update_after(
+          ThreadPanel,
+          [id: socket.assigns.id, terminals_changed: true],
+          @look_again_ms
+        )
+
+    socket |> assign(term_way: why) |> update(:terminals, &(&1 || []))
+  end
+
+  defp did(:new, like, {:ok, terminal}, socket) do
+    socket = if like, do: ThreadTerminals.leave(socket, like), else: socket
+
+    socket
+    |> assign(term_busy?: false, term_way: nil)
+    |> update(:terminals, &((&1 || []) ++ [terminal]))
+    |> ThreadTerminals.open(terminal.id)
+    |> read()
+  end
+
+  defp did(:close, id, answer, socket) when answer in [:ok, {:error, :no_such_terminal}],
+    do: ThreadTerminals.leave(socket, id)
+
+  defp did(:share, _id, :ok, socket), do: read(socket)
+
+  defp did(_act, _id, {:error, why}, socket) do
+    socket = assign(socket, term_busy?: false, term_failed: refusal(why, socket))
+    if why in @ways, do: no_way(socket, why), else: socket
+  end
+
+  defp refusal(why, _socket) when why in @ways, do: %{way: why}
+
+  defp refusal(why, %{assigns: %{thread_key: {name, _}}}),
+    do: %{words: words(why, name), failure: nil}
+
+  defp words(:full, _name),
+    do: "This thread has #{Terminals.most()} terminals. End one to open another."
+
+  defp words(:unavailable, name),
+    do:
+      "#{name} has no terminal program that Ontic can use. Open a terminal there to see what it needs."
+
+  defp words(:no_folder, _name), do: "The folder of this thread is not ready yet."
+  defp words(:no_such_terminal, name), do: "That terminal is not on #{name} any more."
+  defp words({:refused, words}, _name), do: words
+
+  @doc "An event of the panel that has to ask that machine."
+  def event("terminal", %{"id" => id}, socket) do
+    socket = ThreadTerminals.open(socket, id)
+    {:noreply, if(socket.assigns.term_way, do: read(socket), else: socket)}
+  end
+
+  def event("terminal_new", _params, socket), do: {:noreply, create(socket, nil)}
+
+  def event("terminal_again", %{"id" => id}, socket) do
+    case ThreadTerminals.one(socket, id) do
+      %{closed_at: %{}} -> {:noreply, create(socket, id)}
+      _open_or_gone -> {:noreply, socket}
+    end
+  end
+
+  def event("terminal_end", %{"id" => id}, socket),
+    do: {:noreply, act(socket, :close, id, &Linked.close(&1, &2, id))}
+
+  def event("terminal_share", %{"id" => id, "value" => value}, socket)
+      when value in ["private", "read"] do
+    access = String.to_existing_atom(value)
+    {:noreply, act(socket, :share, id, &Linked.share(&1, &2, id, access))}
+  end
+
+  def event("terminal_native", %{"id" => id}, socket) do
+    {instance, slug} = socket.assigns.thread_key
+
+    case ThreadTerminals.one(socket, id) do
+      %{closed_at: nil} ->
+        {:noreply,
+         socket
+         |> assign(term_native: %{id: id, went: :opening})
+         |> start_async(:terminal_native, fn -> {id, Linked.open_native(instance, slug, id)} end)}
+
+      _ended_or_gone ->
+        {:noreply, socket}
+    end
+  end
+
+  def event("terminal_token", %{"id" => id}, socket) do
+    %{thread_key: {instance, slug}, scope: scope} = socket.assigns
+
+    with %{closed_at: nil} <- ThreadTerminals.one(socket, id),
+         :ok <- Linked.way(instance),
+         {:ok, token} <- LinkedTerminalSocket.token(scope, instance, slug, id) do
+      {:reply, %{token: token, at: "/live/linked-terminal/websocket"}, socket}
+    else
+      %{closed_at: %{}} -> {:reply, %{ended: true}, socket}
+      _no_way -> {:reply, %{token: nil}, socket}
+    end
+  end
+
+  # A line that breaks says nothing of why. That machine does, or that it does not answer.
+  def event("terminal_now", %{"id" => id, "now" => now}, socket) when is_map(now) do
+    if ThreadTerminals.one(socket, id) do
+      socket = ThreadTerminals.say(socket, id, ThreadTerminals.heard(now))
+
+      look? =
+        is_map_key(now, "closed") or now["line"] == false or
+          (now["line"] == true and socket.assigns.term_way != nil)
+
+      {:noreply, if(look?, do: read(socket), else: socket)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def event("terminal_try", _params, %{assigns: %{thread_key: {instance, _slug}}} = socket) do
+    {:noreply,
+     ask(socket, fn ->
+       Fleet.Peer.retry(instance)
+       true
+     end)}
+  end
+
+  # The link carries no proposed command yet, so the messages do not offer that (terminal_code).
+  def event(_event, _params, socket), do: {:noreply, socket}
+
+  defp create(%{assigns: %{term_busy?: true}} = socket, _like), do: socket
+
+  defp create(socket, like) do
+    socket
+    |> assign(term_busy?: true, term_failed: nil)
+    |> send_off(:new, like, &Linked.create(&1, &2, like))
+  end
+
+  defp act(socket, act, id, ask),
+    do: if(ThreadTerminals.one(socket, id), do: send_off(socket, act, id, ask), else: socket)
+
+  defp send_off(%{assigns: %{thread_key: {instance, slug} = place}} = socket, act, id, ask),
+    do:
+      start_async(socket, {:terminal_there, act, id}, fn ->
+        {place, act, id, ask.(instance, slug)}
+      end)
+
+  ## For the page
+
+  @doc """
+  The machine of a linked thread and how it can be reached, or nil for a thread here. `change` is
+  where its settings for this link open, or nil when they do not open from here.
+  """
+  def far(%{thread: nil, thread_key: {name, _slug}} = panel) do
+    %{
+      machine: name,
+      way: panel.term_way,
+      heard: heard(panel, name),
+      tried?: panel.term_tried?,
+      busy?: panel.term_busy?,
+      change: SetupPages.path(name, "/instances?link=open")
+    }
+  end
+
+  def far(_panel), do: nil
+
+  defp heard(%{away: %{at: %DateTime{} = at}}, _name), do: at
+  defp heard(_panel, name), do: with(%{last_seen_at: at} <- Fleet.Store.get(name), do: at)
+
+  @doc "What the browser said of each terminal, with the way to its machine."
+  def live(live, _terminals, nil), do: live
+
+  def live(live, terminals, %{way: way}) do
+    Map.new(terminals, fn %{id: id} = terminal ->
+      {id, live |> TerminalComponents.now(terminal) |> Map.merge(%{way: way, far?: true})}
+    end)
+  end
+
+  @doc "Whether nothing of that machine's terminals may stay on the page."
+  def shut?(far), do: far != nil and far.way in (@ways -- [:offline])
+end

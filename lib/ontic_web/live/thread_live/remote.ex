@@ -7719,6 +7719,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             }
           }
           away={if @remote.offline, do: %{at: heard_at(@remote.instance)}}
+          scope={@current_scope}
           threads={@threads}
           focus={@domain_focus}
           native={

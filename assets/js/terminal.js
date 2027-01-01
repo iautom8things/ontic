@@ -9,8 +9,9 @@ import {WebLinksAddon} from "../vendor/xterm/addon-web-links.mjs"
 // OnticWeb.TerminalSocket closes with this when the program ended. After anything else it tries again
 // with a new token: on a slow line that can be too old, and the way to a program can break while it runs.
 const ENDED = 4410
-// A page that says nothing for 60 seconds is cut off.
-const PING_MS = 25_000, SETTLED_MS = 120, TRIES_MS = [250, 1_000, 3_000, 10_000]
+// A page that says nothing for 60 seconds is cut off. The open one of a linked machine
+// asks more often, and the answer says how long the way there and back took.
+const PING_MS = 25_000, ROUND_MS = 5_000, SETTLED_MS = 120, TRIES_MS = [250, 1_000, 3_000, 10_000]
 // A line that stood this long was good, so the next break starts again with a quick try.
 const STEADY_MS = 10_000
 // A finger that went this far moves the lines, and taps no more.
@@ -46,11 +47,11 @@ const look = () => {
   }
 }
 
-// One terminal in `host`. `token` answers `{token}` for each try, or `{ended}`. `tell` hears `state`, `size`,
+// One terminal in `host`. `token` answers `{token, url, far}` for each try, or `{ended}`. `tell` hears `state`, `size`,
 // `line` (`on`, and `tired` after some tries in vain) and `closed` when the program ended.
 class View {
-  constructor(host, {url, token, phone, tell}) {
-    Object.assign(this, {host, url, token, phone, tell, tries: 0, told: {}, facts: {}, size: null, shown: false})
+  constructor(host, {token, phone, tell}) {
+    Object.assign(this, {host, token, phone, tell, tries: 0, told: {}, facts: {}, size: null, shown: false})
     const css = getComputedStyle(document.documentElement)
     this.term = new Terminal({
       lineHeight: 1,
@@ -93,23 +94,30 @@ class View {
     clearTimeout(this.retry)
     if (this.trying || this.socket || this.over) return
     this.trying = true
-    const {token, ended} = await this.token().catch(() => ({}))
+    const {token, url, far, ended} = await this.token().catch(() => ({}))
     this.trying = false
     if (this.gone) return
     if (ended) return this.end()
     if (!token) return this.again()
-    const socket = this.socket = new WebSocket(this.url + "?" + new URLSearchParams({token}))
+    const socket = this.socket = new WebSocket(url + "?" + new URLSearchParams({token}))
+    this.far = far
     socket.binaryType = "arraybuffer"
     socket.onmessage = ({data}) => typeof data === "string" ? this.hear(JSON.parse(data)) : this.draw(new Uint8Array(data))
     socket.onclose = ({code}) => {
       if (this.socket !== socket) return
       clearInterval(this.ping)
+      clearInterval(this.rounds)
       clearTimeout(this.steady)
       this.socket = null
       if (!this.gone) code === ENDED ? this.end() : this.again()
     }
-    socket.onopen = () => { this.ping = setInterval(() => this.say({type: "ping"}), PING_MS) }
+    socket.onopen = () => {
+      this.ping = setInterval(() => this.say({type: "ping"}), PING_MS)
+      if (far) this.rounds = setInterval(() => this.round(), ROUND_MS)
+    }
   }
+
+  round() { if (this.shown && !document.hidden) this.say({type: "ping", at: performance.now()}) }
 
   end() {
     this.over = this.field.disabled = true
@@ -131,6 +139,7 @@ class View {
         clearTimeout(this.steady)
         this.steady = setTimeout(() => { this.tries = 0 }, STEADY_MS)
         this.tell("line", {on: true})
+        if (this.far) this.round()
         // What waits beside it, and an owner at its keyboard, come right after. Silence says neither.
         clearTimeout(this.quiet)
         this.quiet = setTimeout(() => {
@@ -140,6 +149,8 @@ class View {
         return this.settle()
       case "size":
         return this.take(message.cols, message.rows, message.owner)
+      case "pong":
+        return this.tell("round", {ms: Math.max(1, Math.round(performance.now() - message.at))})
       case "state":
         this.facts = message
         this.tell("state", message)
@@ -319,6 +330,7 @@ class View {
     cancelAnimationFrame(this.rolling)
     clearTimeout(this.settling)
     clearInterval(this.ping)
+    clearInterval(this.rounds)
     this.room.disconnect()
     this.socket?.close()
     this.term.dispose()

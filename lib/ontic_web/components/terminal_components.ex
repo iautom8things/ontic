@@ -21,6 +21,7 @@ defmodule OnticWeb.TerminalComponents do
       copy_line: 1
     ]
 
+  import OnticWeb.Components.Marks, only: [instance_tag: 1]
   import OnticWeb.Components.Surfaces, only: [menu: 1, sheet: 1, open_sheet: 2]
   import OnticWeb.CoreComponents, only: [button: 1, icon: 1]
 
@@ -42,7 +43,9 @@ defmodule OnticWeb.TerminalComponents do
       staged: nil,
       keyboard: "agent",
       unsent: false,
-      out: false
+      out: false,
+      way: nil,
+      far?: false
     }
 
   @doc "The place of the screens. First in the panel, so nothing that comes or goes moves it."
@@ -56,6 +59,8 @@ defmodule OnticWeb.TerminalComponents do
     doc: "the slug, for the words that go to its message field"
 
   attr :window, :boolean, default: false, doc: "whether this is the terminal's own window"
+  attr :linked, :boolean, default: false, doc: "whether a linked machine has them"
+  attr :away, :boolean, default: false, doc: "whether the linked machine that has them is away"
   attr :target, :any, default: nil
 
   def screens(assigns) do
@@ -70,6 +75,8 @@ defmodule OnticWeb.TerminalComponents do
       data-room={@room}
       data-thread={@thread}
       data-window={@window}
+      data-linked={@linked}
+      data-away={@away}
       data-script={OnticWeb.Endpoint.static_path("/assets/js/terminal.js")}
       data-style={OnticWeb.Endpoint.static_path("/assets/js/terminal.css")}
       class="o-terminals"
@@ -110,10 +117,13 @@ defmodule OnticWeb.TerminalComponents do
           this.windows()
           this.sync()
           if (this.el.dataset.window !== undefined) return
-          // The messages offer a terminal for their code (app.css).
-          document.documentElement.dataset.terminals = ""
           this.code = e => { const button = e.target.closest?.("#entries [data-run-code]"); if (button) this.run(button) }
           document.addEventListener("click", this.code)
+          this.offer()
+        },
+        // The messages offer a terminal for their code (app.css), but for one on a linked machine.
+        offer() {
+          if (this.code) document.documentElement.toggleAttribute("data-terminals", this.el.dataset.linked === undefined)
         },
         // The code of a message goes beside a terminal and waits there. The workbench opens for it.
         async run(button) {
@@ -122,7 +132,7 @@ defmodule OnticWeb.TerminalComponents do
           this.asked = true
           this.pushEventTo(this.el, "terminal_code", {text, lang: button.dataset.runCode})
         },
-        updated() { this.sync() },
+        updated() { this.offer(); this.sync() },
         reconnected() {
           this.out.forEach(id => this.say(id, {out: true}))
           this.views.forEach(({view}) => view?.connect())
@@ -165,6 +175,10 @@ defmodule OnticWeb.TerminalComponents do
         },
 
         sync() {
+          // The machine of a linked thread is back, so no screen waits for its next try.
+          const away = this.el.dataset.away !== undefined
+          if (this.away && !away) this.views.forEach(({view}) => view?.connect())
+          this.away = away
           const {open} = this.el.dataset, listed = JSON.parse(this.el.dataset.listed)
           for (const id of [...this.views.keys()]) if (!listed.includes(id)) this.drop(id)
           if (open && !this.out.has(open) && !this.views.has(open)) this.open(open)
@@ -194,10 +208,12 @@ defmodule OnticWeb.TerminalComponents do
           if (this.views.get(id) !== kept) return
           if (!Terminal) { this.drop(id); return this.say(id, {line: false, tired: true}) }
           kept.view = Terminal.open(host, {
-            url: location.origin.replace(/^http/, "ws") + path + "/live/terminal/websocket",
             phone: phone(),
-            // It fails while the page has no line of its own.
-            token: () => this.pushEventTo(this.el, "terminal_token", {id}).then(([{value}]) => value?.reply || {}),
+            // It fails while the page has no line of its own. A linked machine's has another address.
+            token: () => this.pushEventTo(this.el, "terminal_token", {id}).then(([{value}]) => {
+              const {at = "/live/terminal/websocket", ...reply} = value?.reply || {}
+              return {...reply, far: !!value?.reply?.at, url: location.origin.replace(/^http/, "ws") + path + at}
+            }),
             tell: (kind, now) => this.hear(id, kind, now),
           })
           this.sync()
@@ -210,6 +226,9 @@ defmodule OnticWeb.TerminalComponents do
             const key = document.getElementById("terminal-key-ctrl")
             return key && this.js().setAttribute(key, "aria-pressed", String(now.on))
           }
+          // How long the way to a linked machine is stays on the page alone.
+          if (kind === "round") { kept.ms = now.ms; return this.rounds() }
+          if (kind === "line" && !now.on) { kept.ms = null; this.rounds() }
           const said = kind === "state" ? {foreground: now.foreground, hidden_input: now.hidden_input}
             : kind === "size" ? {owner: now.owner, cols: now.cols, wider: now.wider}
             : kind === "staged" ? {staged: now.staged}
@@ -233,6 +252,11 @@ defmodule OnticWeb.TerminalComponents do
             }
             this.tried = false
           }
+        },
+        rounds() {
+          const badge = document.getElementById("terminal-round")
+          const {ms} = this.views.get(this.el.dataset.open) || {}
+          if (badge) badge.textContent = ms ? ms + " ms" : ""
         },
         focus(id) {
           this.wanted = id
@@ -291,6 +315,7 @@ defmodule OnticWeb.TerminalComponents do
             this.place = place
           }
           this.cut()
+          this.rounds()
           if (!place?.offsetWidth || !place.offsetHeight) return
           Object.assign(this.el.style, {
             left: place.offsetLeft + "px", top: place.offsetTop + "px",
@@ -308,6 +333,7 @@ defmodule OnticWeb.TerminalComponents do
   attr :live, :map, required: true
   attr :at, :string, default: nil
   attr :full, :boolean, default: false, doc: "in the rail of full screen"
+  attr :far, :map, default: nil, doc: "the linked machine that has them (LinkedTerminals.far/1)"
   attr :failed, :any, default: nil
   attr :target, :any, required: true
 
@@ -323,7 +349,7 @@ defmodule OnticWeb.TerminalComponents do
           icon="hero-plus-mini"
           label="New terminal"
           size="sm"
-          disabled={full?(@terminals)}
+          disabled={full?(@terminals) or opening?(@far)}
           phx-click="terminal_new"
           phx-target={@target}
           class="-mr-1"
@@ -352,7 +378,8 @@ defmodule OnticWeb.TerminalComponents do
               <span class="block truncate text-body-sm leading-body-sm font-semibold text-ink">
                 {terminal.title}
               </span>
-              <span class="flex gap-1.5 text-meta text-graphite">
+              <span class="flex min-w-0 items-center gap-1.5 text-meta text-graphite">
+                <.instance_tag :if={@far} name={@far.machine} variant={:pill} />
                 {meta(terminal, now(@live, terminal))}
               </span>
             </span>
@@ -365,12 +392,13 @@ defmodule OnticWeb.TerminalComponents do
           </button>
         </li>
       </ul>
-      <.refusal failed={@failed} target={@target} />
+      <.refusal failed={@failed} far={@far} target={@target} />
     </section>
     """
   end
 
   attr :failed, :any, default: nil
+  attr :far, :map, default: nil
   attr :target, :any, required: true
 
   @doc "The one row of a thread without terminals."
@@ -381,19 +409,39 @@ defmodule OnticWeb.TerminalComponents do
         id="terminals-first"
         type="button"
         data-control
+        disabled={opening?(@far)}
         phx-click="terminal_new"
         phx-target={@target}
         class="flex min-h-(--o-hit) w-full cursor-pointer items-center gap-2 text-left text-meta font-semibold text-ink-2 hover:bg-hover desk:min-h-(--o-row)"
       >
-        <.icon name="hero-plus-micro" class="size-4 shrink-0 text-icon" /> New terminal
+        <.icon name="hero-plus-micro" class="size-4 shrink-0 text-icon" />
+        {if opening?(@far), do: "Opening on #{@far.machine}", else: "New terminal"}
       </button>
-      <.refusal failed={@failed} target={@target} />
+      <.refusal failed={@failed} far={@far} target={@target} />
     </div>
     """
   end
 
+  defp opening?(far), do: far != nil and far.busy?
+
   attr :failed, :any, required: true
+  attr :far, :map, default: nil
   attr :target, :any, required: true
+
+  defp refusal(%{failed: %{way: why}} = assigns) do
+    assigns = assign(assigns, :why, why)
+
+    ~H"""
+    <div
+      id="terminals-no-way"
+      role="status"
+      data-why={@why}
+      class="grid justify-items-start gap-2 pb-3"
+    >
+      <.no_way why={@why} far={@far} target={@target} />
+    </div>
+    """
+  end
 
   defp refusal(%{failed: %{setup: card}} = assigns) do
     assigns = assign(assigns, :card, card)
@@ -444,6 +492,61 @@ defmodule OnticWeb.TerminalComponents do
     """
   end
 
+  attr :why, :atom, required: true, values: [:offline, :one_way, :updating, :not_allowed]
+  attr :far, :map, required: true
+  attr :target, :any, required: true
+
+  # Why there is no way to the terminals of a linked machine, and the one step that helps. Ontic
+  # knows no address where a browser reaches a machine that only connects here, so that has none.
+  defp no_way(assigns) do
+    ~H"""
+    <p class="text-meta text-pretty text-graphite">{why(@why, @far)}</p>
+    <.button
+      :if={@why == :offline}
+      id="terminals-try"
+      type="button"
+      size="sm"
+      phx-click="terminal_try"
+      phx-target={@target}
+    >
+      Try now
+    </.button>
+    <.button
+      :if={@why == :not_allowed and @far.change != nil}
+      id="terminals-change-link"
+      size="sm"
+      navigate={@far.change}
+    >
+      Change this link
+    </.button>
+    """
+  end
+
+  defp why(:offline, far), do: away(far)
+
+  defp why(:one_way, %{machine: name}),
+    do:
+      "#{name} connects to this machine and not the other way, so its terminals open there. " <>
+        "Open this thread on #{name}."
+
+  defp why(:updating, %{machine: name}), do: "Update #{name} to open its terminals here."
+
+  # As the box is called there, and in the frame that the button opens (`InstancesLive.LinkSheet`).
+  defp why(:not_allowed, %{machine: name, change: nil}),
+    do:
+      "#{name} does not let this machine open terminals. Open Ontic on #{name}, and turn on " <>
+        "Allow terminals here in its link to #{Ontic.Instances.name()}."
+
+  defp why(:not_allowed, %{machine: name}),
+    do:
+      "#{name} does not let this machine open terminals. Turn on Allow terminals on #{name} in " <>
+        "its link to #{Ontic.Instances.name()}."
+
+  defp away(%{machine: name, heard: heard, tried?: tried?}) do
+    still = if tried?, do: "still ", else: ""
+    "#{name} is #{still}away." <> if(heard, do: " Last heard #{Ontic.Stamp.at(heard)}.", else: "")
+  end
+
   ## One terminal
 
   attr :terminal, Terminal, required: true
@@ -458,10 +561,13 @@ defmodule OnticWeb.TerminalComponents do
     default: nil,
     doc: "what became of Open in its app: a terminal's id and how it went"
 
+  attr :far, :map, default: nil
   attr :target, :any, required: true
 
   def terminal(assigns) do
-    assigns = assign(assigns, :now, now(assigns.live, assigns.terminal))
+    now = now(assigns.live, assigns.terminal)
+    shut? = now.way not in [nil, :offline]
+    assigns = assign(assigns, now: now, shut?: shut?, here?: !shut? and !now.out)
 
     ~H"""
     <section
@@ -492,12 +598,39 @@ defmodule OnticWeb.TerminalComponents do
           Dismiss
         </.button>
       </div>
+      <div
+        :if={@now.way == :offline and is_nil(@terminal.closed_at)}
+        id="terminal-machine-away"
+        role="status"
+        class="flex shrink-0 items-center gap-2 border-b border-line bg-well px-4 py-1.5 text-meta text-ink-2"
+      >
+        <p class="min-w-0 flex-1 text-pretty">
+          {away(@far)} This is its last screen.
+        </p>
+        <.button
+          id="terminal-machine-try"
+          type="button"
+          size="xs"
+          phx-click={JS.push("terminal_try", target: @target) |> JS.concat(act("retry", @terminal))}
+        >
+          Try now
+        </.button>
+      </div>
       <.opened
         :if={@native && @native.id == @terminal.id}
-        {Map.take(assigns, [:terminal, :native, :target])}
+        {Map.take(assigns, [:terminal, :native, :far, :target])}
       />
       <div
-        :if={@now.out}
+        :if={@shut?}
+        id="terminal-no-way"
+        role="status"
+        data-why={@now.way}
+        class="grid flex-1 place-content-center justify-items-center gap-3 p-4 text-center"
+      >
+        <.no_way why={@now.way} far={@far} target={@target} />
+      </div>
+      <div
+        :if={@now.out and !@shut?}
         id="terminal-out"
         class="grid flex-1 place-content-center gap-3 p-4 text-center"
       >
@@ -512,11 +645,11 @@ defmodule OnticWeb.TerminalComponents do
           Bring back here
         </.button>
       </div>
-      <div :if={!@now.out} id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
-      <.width_bar :if={!@now.out} terminal={@terminal} now={@now} phone={@phone} />
-      <.tray :if={!@now.out} terminal={@terminal} now={@now} />
-      <.foot :if={!@now.out} {Map.take(assigns, [:terminal, :now, :agent, :phone, :target])} />
-      <.keys :if={@phone and !@now.out and is_nil(@terminal.closed_at)} terminal={@terminal} />
+      <div :if={@here?} id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
+      <.width_bar :if={@here?} terminal={@terminal} now={@now} phone={@phone} />
+      <.tray :if={@here?} terminal={@terminal} now={@now} />
+      <.foot :if={@here?} {Map.take(assigns, [:terminal, :now, :agent, :phone, :target])} />
+      <.keys :if={@phone and @here? and is_nil(@terminal.closed_at)} terminal={@terminal} />
     </section>
     """
   end
@@ -528,8 +661,12 @@ defmodule OnticWeb.TerminalComponents do
       data-place={@place}
       class="flex h-11 shrink-0 items-center gap-1 border-b border-line px-3 data-[place=split]:border-t data-[place=split]:bg-tray desk:pl-4"
     >
-      <.switcher :if={@place == :split} {Map.take(assigns, [:terminal, :terminals, :live, :target])} />
+      <.switcher
+        :if={@place == :split}
+        {Map.take(assigns, [:terminal, :terminals, :live, :far, :target])}
+      />
       <.standing :if={@place == :alone} terminal={@terminal} live={@now} />
+      <.machine :if={@far} far={@far} />
       <span class="flex-1"></span>
       <.icon_button
         :if={@place == :split}
@@ -545,8 +682,28 @@ defmodule OnticWeb.TerminalComponents do
     """
   end
 
+  attr :far, :map, required: true
+  attr :class, :any, default: nil
+
+  @doc "The linked machine of the open terminal, and how long a word there and back takes."
+  def machine(assigns) do
+    ~H"""
+    <span id="terminal-machine" class={["flex min-w-0 items-center gap-1.5", @class]}>
+      <.instance_tag name={@far.machine} variant={:pill} />
+      <span
+        id="terminal-round"
+        phx-update="ignore"
+        title={"To #{@far.machine} and back"}
+        class="shrink-0 text-meta text-graphite tabular-nums empty:hidden"
+      >
+      </span>
+    </span>
+    """
+  end
+
   attr :terminal, Terminal, required: true
   attr :native, :map, required: true
+  attr :far, :map, default: nil
   attr :target, :any, required: true
 
   # What became of opening it in the app of its backend.
@@ -562,10 +719,17 @@ defmodule OnticWeb.TerminalComponents do
     >
       <p class="min-w-0 flex-1 text-pretty">
         {case @native.went do
-          :opening -> "Opening in #{@app}"
-          :ok -> "Opened in #{@app}"
-          :no_app -> "Open #{@app} and connect it to this machine first"
-          :failed -> "It did not open in #{@app}"
+          :opening ->
+            "Opening in #{@app}"
+
+          :ok ->
+            "Opened in #{@app}"
+
+          :no_app ->
+            "Open #{@app} and connect it to #{if @far, do: @far.machine, else: "this machine"} first"
+
+          :failed ->
+            "It did not open in #{@app}"
         end}
       </p>
       <.button
@@ -721,13 +885,14 @@ defmodule OnticWeb.TerminalComponents do
   attr :place, :atom, required: true
   attr :agent, :string, default: nil
   attr :phone, :boolean, default: false
+  attr :far, :map, default: nil
   attr :target, :any, required: true
   attr :rest, :global
 
   def acts(assigns) do
     ~H"""
     <.button
-      :if={@place == :full}
+      :if={@place == :full and @far == nil}
       id="terminal-pop"
       type="button"
       size="sm"
@@ -739,7 +904,7 @@ defmodule OnticWeb.TerminalComponents do
       <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" /> Pop out
     </.button>
     <.icon_button
-      :if={@place != :full}
+      :if={@place != :full and @far == nil}
       id="terminal-pop"
       icon="hero-arrow-top-right-on-square-mini"
       label="Pop out"
@@ -826,6 +991,7 @@ defmodule OnticWeb.TerminalComponents do
   attr :terminal, Terminal, required: true
   attr :terminals, :list, required: true
   attr :live, :map, required: true
+  attr :far, :map, default: nil
   attr :target, :any, required: true
 
   defp switcher(assigns) do
@@ -846,6 +1012,7 @@ defmodule OnticWeb.TerminalComponents do
       >
         <span class="flex min-w-0 flex-1 items-center gap-2">
           <span class="truncate">{terminal.title}</span>
+          <.instance_tag :if={@far} name={@far.machine} variant={:pill} />
           <.standing terminal={terminal} live={now(@live, terminal)} class="ml-auto" />
         </span>
       </:item>
@@ -937,6 +1104,15 @@ defmodule OnticWeb.TerminalComponents do
 
   defp standing_of(%{closed_at: %{}, last_exit_code: code}, _live),
     do: {"ended", nil, ended(code), "text-stuck-ink"}
+
+  defp standing_of(_terminal, %{way: :offline}),
+    do: {"away", "hero-signal-slash-micro", "Away", "text-graphite"}
+
+  defp standing_of(_terminal, %{way: :one_way}),
+    do: {"there", "hero-computer-desktop-micro", "Opens there", "text-graphite"}
+
+  defp standing_of(_terminal, %{way: :not_allowed}),
+    do: {"not_allowed", "hero-no-symbol-micro", "Not allowed", "text-graphite"}
 
   defp standing_of(%{access: :private}, _live),
     do: {"private", "hero-lock-closed-micro", "Private", "text-graphite"}
@@ -1151,7 +1327,7 @@ defmodule OnticWeb.TerminalComponents do
       </p>
       <.answer_field :if={@phone and elem(@says, 0) == "password"} terminal={@terminal} />
       <.button
-        :if={@now.tired and is_nil(@terminal.closed_at)}
+        :if={@now.tired and @now.way == nil and is_nil(@terminal.closed_at)}
         id="terminal-retry"
         type="button"
         size="sm"
@@ -1216,7 +1392,7 @@ defmodule OnticWeb.TerminalComponents do
         </.button>
       </span>
       <.segmented
-        :if={is_nil(@terminal.closed_at) and @terminal.access != :type and !@phone and !@now.tired}
+        :if={shares?(@terminal, @now) and !@phone}
         id="terminal-access"
         label="Who sees this terminal"
         size="sm"
@@ -1235,11 +1411,15 @@ defmodule OnticWeb.TerminalComponents do
     """
   end
 
+  defp shares?(terminal, now) do
+    is_nil(terminal.closed_at) and terminal.access != :type and !now.tired and now.way == nil
+  end
+
   # One state at a time, the one that matters most: {which, its words, its words where there is room}.
   defp says(%{closed_at: %{}, last_exit_code: code}, _now, _agent),
     do: {"ended", ended(code), nil}
 
-  defp says(_terminal, %{line: false}, _agent),
+  defp says(_terminal, %{line: line?, way: way}, _agent) when not line? or way != nil,
     do: {"away", "Keys do nothing until it is back", nil}
 
   defp says(_terminal, %{hidden_input: true}, _agent),
@@ -1279,6 +1459,8 @@ defmodule OnticWeb.TerminalComponents do
   defp meta(_terminal, %{hidden_input: true}), do: "waits for you"
   defp meta(_terminal, %{idle?: false}), do: "running"
   defp meta(_terminal, %{idle?: true}), do: "idle"
+  # A linked machine does not say what runs in one.
+  defp meta(_terminal, %{far?: true}), do: nil
   defp meta(_terminal, _now), do: "at the prompt"
 
   defp act(act, %{id: id}, to \\ "#workbench-terminals"),

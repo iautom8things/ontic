@@ -4,6 +4,8 @@ defmodule OnticWeb.ThreadTerminals do
   is open and how it stands. `OnticWeb.ThreadPanel` keeps the state and hands its events on, and
   `OnticWeb.TerminalComponents` draws it.
 
+  `OnticWeb.LinkedTerminals` has what a thread of a linked machine does in another way.
+
   While `Ontic.Terminals.on?/0` is false a thread has none and nothing is read.
   """
   require Logger
@@ -13,23 +15,28 @@ defmodule OnticWeb.ThreadTerminals do
 
   alias Ontic.{Instances, Terminals, Threads}
   alias Ontic.Terminals.{Fence, Hub, Setup}
-  alias OnticWeb.{TerminalComponents, TerminalSocket, ThreadPanel}
+  alias OnticWeb.{LinkedTerminals, TerminalComponents, TerminalSocket, ThreadPanel}
   alias OnticWeb.ThreadLive.Thread
 
   # Whom the Hub names for a command that comes from a message.
   @from_chat "From the chat"
 
+  # What has to ask the machine of the thread.
+  @asks ~w(terminal terminal_new terminal_code terminal_again terminal_end terminal_share terminal_native
+           terminal_token terminal_now terminal_try)
+
   @doc "What a panel starts with."
   def none,
-    do: [
-      terminals: nil,
-      term: nil,
-      term_list?: true,
-      term_live: %{},
-      term_failed: nil,
-      term_taints: [],
-      term_native: nil
-    ]
+    do:
+      [
+        terminals: nil,
+        term: nil,
+        term_list?: true,
+        term_live: %{},
+        term_failed: nil,
+        term_taints: [],
+        term_native: nil
+      ] ++ LinkedTerminals.none()
 
   @doc "Tells the panel of a thread page when a terminal of its thread came, ended or was shared."
   def attach(socket) do
@@ -56,12 +63,10 @@ defmodule OnticWeb.ThreadTerminals do
   def read(socket, anew?) do
     socket = if anew?, do: assign(socket, none()), else: socket
 
-    case socket.assigns.thread do
-      %{record: %{id: id}} ->
-        if Terminals.on?(), do: read_all(socket, id), else: socket
-
-      _no_record ->
-        socket
+    case Terminals.on?() && socket.assigns do
+      %{thread: %{record: %{id: id}}} -> read_all(socket, id)
+      %{thread: nil, thread_key: {_machine, _slug}} -> LinkedTerminals.read(socket)
+      _off_or_no_record -> socket
     end
   end
 
@@ -122,6 +127,10 @@ defmodule OnticWeb.ThreadTerminals do
   defp went(socket, id, went), do: assign(socket, term_native: %{id: id, went: went})
 
   @doc "An event of the panel whose name starts with terminal."
+  def event(event, params, %{assigns: %{thread: nil, thread_key: {_, _}}} = socket)
+      when event in @asks,
+      do: LinkedTerminals.event(event, params, socket)
+
   def event("terminal", %{"id" => id}, socket), do: {:noreply, open(socket, id)}
   def event("terminal_away", _params, socket), do: {:noreply, assign(socket, term: nil)}
 
@@ -156,7 +165,7 @@ defmodule OnticWeb.ThreadTerminals do
         origin = if ended.origin == :agent, do: :human, else: ended.origin
 
         socket
-        |> leave(ended)
+        |> leave(ended.id)
         |> create(title: ended.title, cwd: ended.cwd, origin: origin)
 
       _open ->
@@ -168,12 +177,12 @@ defmodule OnticWeb.ThreadTerminals do
     with_one(socket, id, fn
       %{closed_at: %{}} = ended ->
         Terminals.forget(ended)
-        leave(socket, ended)
+        leave(socket, ended.id)
 
       terminal ->
         case Terminals.close(terminal) do
           :ok ->
-            leave(socket, terminal)
+            leave(socket, terminal.id)
 
           {:error, why} ->
             failed = broke("This terminal could not be ended. Try again.", "End a terminal", why)
@@ -267,7 +276,8 @@ defmodule OnticWeb.ThreadTerminals do
   defp staged(%{"id" => id, "command" => command, "by" => by} = staged),
     do: %{id: id, command: command, by: by, why: staged["why"], own?: by == @from_chat}
 
-  defp say(socket, id, more) do
+  @doc "Keeps what the page learned of a terminal."
+  def say(socket, id, more) do
     update(socket, :term_live, fn live ->
       Map.put(live, id, live |> Map.get(id, TerminalComponents.quiet()) |> Map.merge(more))
     end)
@@ -345,13 +355,15 @@ defmodule OnticWeb.ThreadTerminals do
       failure: %{what: what, error: inspect(why), at: DateTime.utc_now(), modules: [Terminals]}
     }
 
-  defp open(socket, id) do
+  @doc "Shows a terminal of the list."
+  def open(socket, id) do
     if one(socket, id),
       do: assign(socket, term: id, at: nil, view: :work, term_failed: nil),
       else: socket
   end
 
-  defp leave(socket, %{id: id}) do
+  @doc "Takes a terminal out of the list."
+  def leave(socket, id) do
     socket
     |> update(:terminals, fn all -> Enum.reject(all || [], &(&1.id == id)) end)
     |> update(:term, &if(&1 == id, do: nil, else: &1))
@@ -359,7 +371,8 @@ defmodule OnticWeb.ThreadTerminals do
     |> assign(term_failed: nil)
   end
 
-  defp one(socket, id), do: Enum.find(socket.assigns.terminals || [], &(&1.id == id))
+  @doc "The terminal `id` of the list, or nil."
+  def one(socket, id), do: Enum.find(socket.assigns.terminals || [], &(&1.id == id))
 
   defp with_one(socket, id, act) do
     case one(socket, id) do

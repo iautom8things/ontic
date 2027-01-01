@@ -39,8 +39,8 @@ defmodule OnticWeb.ThreadPanel do
   alias Ontic.Holds.Hold
   alias OnticWeb.Components.CardChat
 
-  alias OnticWeb.{HostMeters, PartComponents, TerminalComponents, ThreadComponents}
-  alias OnticWeb.{ThreadInfo, ThreadLineage, ThreadTerminals}
+  alias OnticWeb.{HostMeters, LinkedTerminals, PartComponents, TerminalComponents}
+  alias OnticWeb.{ThreadComponents, ThreadInfo, ThreadLineage, ThreadTerminals}
   alias OnticWeb.ThreadLive.Answered
 
   @lock "ontic:interaction"
@@ -269,9 +269,10 @@ defmodule OnticWeb.ThreadPanel do
     other? = socket.assigns.owner != before.owner
 
     socket =
-      if other? or socket.assigns.terminals == nil,
-        do: ThreadTerminals.read(socket, other?),
-        else: socket
+      if other? or socket.assigns.terminals == nil or
+           LinkedTerminals.again?(socket, before, anew?),
+         do: ThreadTerminals.read(socket, other?),
+         else: socket
 
     socket =
       if (turned? and (view == :decisions or socket.assigns.phone)) or
@@ -440,6 +441,12 @@ defmodule OnticWeb.ThreadPanel do
   def handle_async(:terminal_native, went, socket),
     do: {:noreply, ThreadTerminals.native(went, socket)}
 
+  def handle_async(:terminals_there, answer, socket),
+    do: {:noreply, LinkedTerminals.there(answer, socket)}
+
+  def handle_async({:terminal_there, _act, _id}, answer, socket),
+    do: {:noreply, LinkedTerminals.there(answer, socket)}
+
   def handle_async(:terminal_facts, read, socket),
     do: {:noreply, ThreadTerminals.facts(read, socket)}
 
@@ -563,6 +570,8 @@ defmodule OnticWeb.ThreadPanel do
 
     place = Enum.find_index(rows, &(&1 == at))
     waits = waiting_keys(assigns)
+    far = LinkedTerminals.far(assigns)
+    term_live = LinkedTerminals.live(assigns.term_live, terminals, far)
 
     assigns =
       assign(assigns,
@@ -575,7 +584,10 @@ defmodule OnticWeb.ThreadPanel do
         list?: (brief == nil and term_place != :alone) or assigns.full?,
         terminal: term,
         term_place: term_place,
-        term_now: term && TerminalComponents.now(assigns.term_live, term),
+        term_live: term_live,
+        term_now: term && TerminalComponents.now(term_live, term),
+        term_shut?: LinkedTerminals.shut?(far),
+        far: far,
         term_at: if(term_place in [:alone, :full], do: term.id),
         widget: if(brief[:part] == :widget, do: brief.entry),
         rows: rows,
@@ -664,9 +676,11 @@ defmodule OnticWeb.ThreadPanel do
           <PartComponents.workbench_frames entry={@widget} owner={@owner} />
           <TerminalComponents.screens
             :if={@terminals}
-            open={@terminal && @terminal.id}
-            listed={Enum.map(@terminals, & &1.id)}
-            thread={@owner}
+            open={@terminal && !@term_shut? && @terminal.id}
+            listed={if @term_shut?, do: [], else: Enum.map(@terminals, & &1.id)}
+            thread={if @far, do: "peer:" <> @owner, else: @owner}
+            linked={@far != nil}
+            away={@far != nil and @far.way == :offline}
             target={@myself}
           />
           <.phone_tabs
@@ -735,6 +749,11 @@ defmodule OnticWeb.ThreadPanel do
               terminals={@terminals}
               live={@term_live}
               target={@myself}
+            />
+            <TerminalComponents.machine
+              :if={@term_place == :full and @far != nil}
+              far={@far}
+              class="ml-1 max-desk:hidden"
             />
             <TerminalComponents.standing
               :if={@term_place == :full}
@@ -818,6 +837,7 @@ defmodule OnticWeb.ThreadPanel do
               place={:full}
               agent={@agent}
               phone={@phone}
+              far={@far}
               target={@myself}
             />
             <span class={["flex items-center gap-1", !@full? && "o-panel-acts"]}>
@@ -946,6 +966,7 @@ defmodule OnticWeb.ThreadPanel do
               live={@term_live}
               at={@term}
               full={@full?}
+              far={@far}
               failed={@term_failed}
               target={@myself}
             />
@@ -963,6 +984,7 @@ defmodule OnticWeb.ThreadPanel do
             </div>
             <TerminalComponents.new_row
               :if={@work? and @list? and @terminals == []}
+              far={@far}
               failed={@term_failed}
               target={@myself}
             />
@@ -1021,6 +1043,7 @@ defmodule OnticWeb.ThreadPanel do
             phone={@phone}
             taint={@terminal.tainted_after_auth and @terminal.id not in @term_taints}
             native={@term_native}
+            far={@far}
             target={@myself}
           />
           <div
