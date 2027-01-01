@@ -513,7 +513,7 @@ html[data-snapping] [data-snap-ui] * {
   height: 64dvh;
 }
 
-/* Ontic's model picker on the desk (InstancesComponents.house_card/1): its
+/* Ontic's model picker on the desk (OnticWeb.JobModels): its
    lists stop where the popover under the Profiles card's Change would run
    past the viewport, and scroll past it. */
 @utility max-h-house-picker {

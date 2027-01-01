@@ -48,12 +48,13 @@ defmodule OnticWeb.InstancesLive do
 
   alias Ontic.Fleet.{AgentRpc, Links, Manager, Outbox, Peer, Remote, RemoteNotify, Store}
   alias Ontic.Flows.Run
+  alias Ontic.Harness.Models
   alias Ontic.Instances.Harnesses
   alias Ontic.Mcp.Servers
   alias Ontic.Mcpd.Poller
   alias Ontic.Ops.Capacity.Weight
   alias Ontic.Tools.Status
-  alias OnticWeb.{Paths, UpdateComponents}
+  alias OnticWeb.{JobModels, Paths, UpdateComponents}
   alias Phoenix.LiveView.AsyncResult
 
   require Logger
@@ -208,7 +209,7 @@ defmodule OnticWeb.InstancesLive do
       Ontic.Repo.read_many([
         &Instances.local!/0,
         &pins/0,
-        fn -> house_data(domains) end,
+        &house_data/0,
         fn -> image_gen_data(domains) end
       ])
 
@@ -564,55 +565,38 @@ defmodule OnticWeb.InstancesLive do
   end
 
   # Ontic's own model (ontic.house.req.settings_card).
-  def handle_event("house-change", _params, socket) do
-    pick = socket.assigns.house.pick
-    {:noreply, assign(socket, :house_edit, Map.take(pick, [:harness, :profile, :model]))}
-  end
+  def handle_event("house-change", %{"domain" => domain}, socket),
+    do: {:noreply, assign(socket, :house_edit, JobModels.edit(socket.assigns.house, domain))}
 
   def handle_event("house-close", _params, socket),
     do: {:noreply, assign(socket, :house_edit, nil)}
 
-  def handle_event("house-profile", %{"harness" => harness, "profile" => profile}, socket) do
-    case Enum.find(socket.assigns.house.choices, &pick?(&1, harness, profile)) do
-      %{} = choice ->
-        models = Ontic.Harness.Models.models(choice.harness, choice.profile)
-        model = socket.assigns.house_edit.model
+  def handle_event("house-save", params, %{assigns: %{house_edit: %{} = edit}} = socket) do
+    picks =
+      for {domain, pick} <- JobModels.picks(edit, socket.assigns.house, params["both"] == "true"),
+          do: {domain, with(%{} <- pick, do: {pick.harness, pick.profile, pick.model})}
 
-        model =
-          if choice.harness == socket.assigns.house_edit.harness and model in models,
-            do: model,
-            else: house_model(choice.harness, models)
-
-        {:noreply,
-         assign(socket, :house_edit, %{
-           harness: choice.harness,
-           profile: choice.profile,
-           model: model
-         })}
-
-      _refused_or_gone ->
-        {:noreply, socket}
-    end
-  end
-
-  def handle_event("house-model", %{"model" => model}, socket),
-    do: {:noreply, update(socket, :house_edit, &%{&1 | model: model})}
-
-  def handle_event("house-save", _params, %{assigns: %{house_edit: %{} = edit}} = socket) do
-    case House.save_pick(edit.harness, edit.profile, edit.model) do
-      {:ok, _pick} ->
+    case House.save_picks(picks) do
+      :ok ->
         {:noreply,
          socket
          |> assign(:house_edit, nil)
          |> read_house()
-         |> put_flash(:info, "Ontic's model is saved.")}
+         |> put_flash(:info, "The model for small jobs is saved.")}
 
       {:error, text} ->
         {:noreply, put_flash(socket, :error, text)}
     end
   end
 
-  def handle_event("house-save", _params, socket), do: {:noreply, socket}
+  def handle_event(event, params, %{assigns: %{house_edit: %{} = edit}} = socket)
+      when event in ~w(house-automatic house-profile house-model),
+      do:
+        {:noreply,
+         assign(socket, :house_edit, JobModels.change(edit, socket.assigns.house, params))}
+
+  # A tap on a sheet that closed since.
+  def handle_event("house-" <> _event, _params, socket), do: {:noreply, socket}
 
   # Image generation (ontic.tools.image_gen_setting): the sheet browses a
   # choice, and Save writes it.
@@ -859,23 +843,27 @@ defmodule OnticWeb.InstancesLive do
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
-  defp read_house(socket), do: assign(socket, :house, house_data(socket.assigns.domains))
+  defp read_house(socket), do: assign(socket, :house, house_data())
 
-  defp house_data(domains) do
-    {pick, choices, runs_today, last_run} =
-      Ontic.Repo.read_many([
-        fn -> House.pick(domains) end,
-        fn -> House.choices(domains) end,
-        &House.runs_today/0,
-        &House.last_run/0
-      ])
+  defp house_data do
+    {settings, runs_today, last_run} =
+      Ontic.Repo.read_many([&House.settings/0, &House.runs_today/0, &House.last_run/0])
 
     %{
-      pick: pick,
-      choices: one_each(choices, pick),
+      parts: Enum.map(settings, &JobModels.part/1),
+      choices:
+        for(
+          %{domain: domain, saved: saved} <- settings,
+          into: %{},
+          do:
+            {domain,
+             domain
+             |> House.choices_for()
+             |> one_each(saved || %{harness: nil, profile: nil})
+             |> Enum.map(&Map.put(&1, :models, Models.entries(&1.harness, &1.profile)))}
+        ),
       runs_today: runs_today,
-      last_run: last_run,
-      note: House.note(pick, domains)
+      last_run: last_run
     }
   end
 
@@ -904,12 +892,6 @@ defmodule OnticWeb.InstancesLive do
 
   defp pick?(choice, harness, profile),
     do: Atom.to_string(choice.harness) == harness and choice.profile == profile
-
-  # Claude's smallest model, else the profile's catalog default.
-  defp house_model(:claude, models),
-    do: if("haiku" in models, do: "haiku", else: List.first(models))
-
-  defp house_model(_harness, models), do: List.first(models)
 
   defp read_host(socket) do
     canaries =

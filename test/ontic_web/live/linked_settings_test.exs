@@ -110,11 +110,19 @@ defmodule OnticWeb.LinkedSettingsTest do
     assert_receive {:tapped, %{"set" => "note", "note" => "Weekend"}}
     assert has_element?(view, "#linked-login-#{@home}-note", "Weekend")
 
-    press(view, "#linked-model-change")
-    press(view, "#linked-model-login-#{@acme}-input")
-    press(view, "#linked-model-save")
-    assert_receive {:tapped, %{"set" => "model", "profile" => "acme", "model" => "haiku"}}
-    assert has_element?(view, "#linked-model", "acme")
+    {:ok, _row} = Domains.set_profile_disabled(:owner, {:claude, "home"}, false)
+    press(view, "#job-small-work-change")
+    press(view, "#house-runs-on-claude-acme-input")
+    press(view, "#house-save")
+    assert_receive {:tapped, %{"set" => "models", "picks" => [pick]}}
+    assert %{"domain" => "work", "profile" => "acme", "model" => "haiku"} = pick
+    assert has_element?(view, "#job-small-work [data-profile=acme]")
+    assert has_element?(view, "#job-small-personal", "Automatic")
+
+    press(view, "#job-small-work-change")
+    press(view, "#house-save-both")
+    assert_receive {:tapped, %{"picks" => [_, %{"domain" => "personal", "profile" => "home"}]}}
+    assert has_element?(view, "#job-small-personal [data-profile=home]")
 
     press(view, "#linked-images-change")
     press(view, "#linked-images-off-input")
@@ -276,8 +284,8 @@ defmodule OnticWeb.LinkedSettingsTest do
     view |> form("#limits", limits: typed) |> render_change()
     press(view, "#linked-login-#{@home}-edit")
     view |> form("#linked-login-#{@home}-form", note: "Weekend") |> render_change()
-    press(view, "#linked-model-change")
-    press(view, "#linked-model-login-#{@acme}-input")
+    press(view, "#job-small-work-change")
+    press(view, "#house-runs-on-claude-acme-input")
     press(view, "#linked-images-change")
     press(view, "#linked-images-off-input")
 
@@ -286,7 +294,7 @@ defmodule OnticWeb.LinkedSettingsTest do
           do: assert(has_element?(view, "#limits_#{key}[value='#{text}']"))
 
       assert has_element?(view, "#linked-login-#{@home}-text[value='Weekend']")
-      assert has_element?(view, "#linked-model-login-#{@acme}[data-state=checked]")
+      assert has_element?(view, "#house-runs-on-claude-acme[data-state=checked]")
       assert has_element?(view, "#linked-images-off[data-state=checked]")
     end
 

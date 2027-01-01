@@ -83,7 +83,7 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
        fn -> profile("home")[:domain] == :work end},
       {%{"set" => "model", "harness" => "claude", "profile" => "acme", "model" => "haiku"},
        settings["model"]["seen"],
-       fn -> match?(%{profile: "acme", saved?: true}, House.pick()) end},
+       fn -> match?(%{profile: "acme", saved?: true}, House.pick(:work)) end},
       {%{"set" => "images", "mode" => "off"}, settings["images"]["seen"],
        fn -> ImageGen.setting().mode == :off end},
       {%{"set" => "weight", "weight" => "beefy"}, settings["weight"]["seen"],
@@ -156,16 +156,22 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
 
   test "a link for one domain that manages this machine hears of no login of the other one" do
     assert Domains.mapped_domain(Domains.snapshot(nil), {:claude, "home"}) == :personal
-    House.save_pick("claude", "home", "haiku")
-    assert %{"model" => %{"profile" => "home"}, "logins" => logins} = settings()
+    :ok = House.save_pick(:personal, "claude", "home", "haiku")
+    assert %{"models" => [_, personal], "logins" => logins} = settings()
+    assert %{"domain" => "personal", "saved" => %{"profile" => "home"}} = personal
     home = row(logins, %{"harness" => "claude", "profile" => "home"})
     link!(["work"], %{whole_machine: true})
 
     body = ask(:get).resp_body
     refute body =~ "home"
     refute body =~ "personal"
-    assert %{"logins" => [_ | _], "model" => model} = Jason.decode!(body)
-    assert %{"harness" => "claude", "profile" => nil, "choices" => [_ | _]} = model
+    assert %{"logins" => [_ | _], "model" => model, "models" => [work]} = Jason.decode!(body)
+    assert %{"domain" => "work", "saved" => nil, "choices" => [_ | _]} = work
+    assert %{"saved" => false, "choices" => [_ | _]} = model
+
+    refused = [Map.put(personal, "harness", "claude")]
+    tap = %{"set" => "models", "picks" => refused}
+    assert %{"error" => "That is not there any more."} = :post |> ask(tap) |> json_response(422)
 
     tap = Map.merge(home, %{"set" => "login", "on" => false})
     assert %{"error" => "That is not there any more."} = :post |> ask(tap) |> json_response(422)
@@ -173,7 +179,8 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
 
     pick = %{"set" => "model", "harness" => "claude", "profile" => "acme", "model" => "haiku"}
     assert :post |> ask(Map.put(pick, "seen", model["seen"])) |> json_response(200)
-    assert %{profile: "acme"} = House.pick()
+    assert %{profile: "acme"} = House.pick(:work)
+    assert %{profile: "home"} = House.pick(:personal)
 
     # The owner took the right away from a link with both domains.
     link!(["work", "personal"], %{whole_machine: false})

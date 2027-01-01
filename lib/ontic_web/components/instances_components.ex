@@ -1507,7 +1507,7 @@ defmodule OnticWeb.InstancesComponents do
         rows={@unmarked}
         peers={@one_domain}
       />
-      <.house_card :if={@house} domains={@domains} house={@house} editing={@house_edit} />
+      <.small_jobs :if={@house} house={@house} editing={@house_edit} />
       <.image_gen_card
         :if={@image_gen}
         domains={@domains}
@@ -1747,80 +1747,22 @@ defmodule OnticWeb.InstancesComponents do
   end
 
   attr :house, :map, required: true
-  attr :domains, :map, required: true
   attr :editing, :map, default: nil
 
-  @doc """
-  Ontic's model, the first card on Profiles (ontic.house.req.settings_card):
-  the pick on one line, the harness's mark, the model, the profile's tag
-  and Default until the owner saves one; what it does with today's count and
-  the last run's time; the note when a work pick at home leaves personal
-  threads alone; and the last run's failure with Diagnose. Change opens
-  the picker.
-  """
-  def house_card(assigns) do
-    pick = assigns.house.pick
-
-    assigns =
-      assign(assigns,
-        pick: pick,
-        domain:
-          pick.profile &&
-            (Domains.mapped_domain(assigns.domains, {pick.harness, pick.profile}) || :work),
-        model: Ontic.Harness.Models.label(pick.harness, pick.profile, pick.model),
-        failed: failed_run(assigns.house.last_run)
-      )
+  defp small_jobs(assigns) do
+    assigns = assign(assigns, :failed, failed_run(assigns.house.last_run))
 
     ~H"""
-    <article id="house-card" class={section_class()}>
-      <header class="flex flex-wrap items-center gap-x-3 gap-y-2 desk:px-4 py-3">
-        <h2 class="min-w-0 flex-1 text-body font-semibold text-ink">Ontic's model</h2>
-        <.button
-          id="house-change"
-          type="button"
-          intent={:secondary}
-          size="sm"
-          phx-click="house-change"
-          aria-haspopup="dialog"
-          aria-expanded={to_string(@editing != nil)}
-        >
-          Change
-        </.button>
-      </header>
-      <div class="grid grid-cols-1 gap-2 border-t border-line py-3 desk:px-4">
-        <p id="house-pick" class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm">
-          <.harness_mark harness={@pick.harness} class="size-4" />
-          <span class="min-w-0 font-semibold wrap-anywhere text-ink">{@model}</span>
-          <.profile_tag
-            :if={@pick.profile}
-            profile={@pick.profile}
-            account={Ontic.Logins.name({@pick.harness, @pick.profile})}
-            domain={@domain}
-          />
-          <span :if={!@pick.profile} class="text-graphite">No profile on this machine yet</span>
-          <.lamp :if={!@pick.saved?} id="house-default" kind="quiet" variant={:text}>Default</.lamp>
-        </p>
-        <p id="house-caption" class="text-meta text-pretty text-graphite">
-          {house_caption(@house)}
-        </p>
-        <p
-          :if={@house.note}
-          id="house-note"
-          class="flex items-start gap-1.5 text-meta text-pretty text-ink-2"
-        >
-          <.icon name="hero-shield-check-mini" class="mt-0.5 size-4 shrink-0 text-icon" />
-          <span class="min-w-0">{@house.note}</span>
-        </p>
-        <.failure
-          :if={@failed}
-          id="house-failure"
-          failure={@failed}
-        >
+    <OnticWeb.JobModels.job_models
+      small={Map.put(@house, :caption, house_caption(@house))}
+      editing={@editing}
+    >
+      <:failure :if={@failed}>
+        <.failure id="house-failure" failure={@failed}>
           Last run failed. {sentence(@failed.error)}
         </.failure>
-      </div>
-      <.house_sheet :if={@editing} house={@house} editing={@editing} />
-    </article>
+      </:failure>
+    </OnticWeb.JobModels.job_models>
     """
   end
 
@@ -1852,107 +1794,12 @@ defmodule OnticWeb.InstancesComponents do
     if String.ends_with?(text, [".", "!", "?"]), do: text, else: text <> "."
   end
 
-  attr :house, :map, required: true
-  attr :editing, :map, required: true
-
-  # The picker: Runs on, each profile as its harness's mark and name and
-  # its tag, Claude's then Codex's, a refused one greyed with its reason;
-  # then Model from that profile's catalog; then Save. Both are lists in
-  # the sheet, never menus over it, so nothing runs past the sheet's box.
-  defp house_sheet(assigns) do
-    editing = assigns.editing
-
-    assigns =
-      assign(assigns,
-        choices: Enum.sort_by(assigns.house.choices, & &1.harness),
-        models: Ontic.Harness.Models.entries(editing.harness, editing.profile)
-      )
-
-    ~H"""
-    <.sheet
-      id="house-sheet"
-      width={:panel}
-      desk={:popover}
-      anchor="#house-change"
-      trigger="#house-change"
-      follow
-      close="house-close"
-      pad={false}
-      class="max-desk:max-h-11/12"
-      role="dialog"
-      aria-labelledby="house-sheet-title"
-    >
-      <h2
-        id="house-sheet-title"
-        class="shrink-0 px-4 pt-1 pb-3 text-body font-semibold text-ink desk:px-3.5 desk:pt-3.5"
-      >
-        Ontic's model
-      </h2>
-      <div
-        id="house-sheet-body"
-        class="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain px-4 desk:max-h-house-picker desk:px-3.5"
-      >
-        <.radio_list id="house-runs-on" legend="Runs on">
-          <.radio_card
-            :for={choice <- @choices}
-            id={"house-runs-on-#{choice.harness}-#{choice.profile}"}
-            name="house-runs-on"
-            value={"#{choice.harness}:#{choice.profile}"}
-            checked={
-              choice.harness == @editing.harness and
-                Ontic.Runtime.Profiles.same_login?(choice.harness, choice.profile, @editing.profile)
-            }
-            in_list
-            phx-click={
-              JS.push("house-profile", value: %{harness: choice.harness, profile: choice.profile})
-            }
-          >
-            <OnticWeb.ThreadComponents.pair
-              harness={choice.harness}
-              profile={choice.profile}
-              account={choice.account}
-              domain={choice.domain}
-            />
-          </.radio_card>
-        </.radio_list>
-        <.radio_list :if={@models != []} id="house-model" legend="Model">
-          <.radio_card
-            :for={entry <- @models}
-            id={"house-model-" <> entry.id}
-            name="house-model"
-            value={entry.id}
-            label={entry.label}
-            checked={entry.id == @editing.model}
-            in_list
-            phx-click={JS.push("house-model", value: %{model: entry.id})}
-          />
-        </.radio_list>
-      </div>
-      <div class="mt-3 flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line px-4 pt-3 pb-safe-sheet desk:p-3.5">
-        <.button id="house-cancel" type="button" intent={:tertiary} phx-click="house-close">
-          Cancel
-        </.button>
-        <.button
-          id="house-save"
-          type="button"
-          intent={:primary}
-          phx-click="house-save"
-          disabled={@editing.profile == nil}
-          phx-disable-with="Saving"
-        >
-          Save model
-        </.button>
-      </div>
-    </.sheet>
-    """
-  end
-
   attr :image_gen, :map, required: true
   attr :domains, :map, required: true
   attr :editing, :any, default: nil
 
   @doc """
-  Image generation, the card after Ontic's model on Profiles
+  Image generation, the card after Which model does what on Profiles
   (ontic.tools.image_gen_setting): where agents make images, Auto with the
   profile it runs on now, one profile the owner picked, or Off. Auto reads as
   the harness's mark and name, the profile's tag and an Auto lamp, the
@@ -2242,8 +2089,13 @@ defmodule OnticWeb.InstancesComponents do
     agents = Enum.flat_map(names, &Map.get(pins, {h, &1}, []))
 
     [
-      if(house && house.pick.saved? && house.pick.harness == h && house.pick.profile in names,
-        do: "House"
+      if(
+        house &&
+          Enum.any?(
+            house.parts,
+            &(&1.saved && &1.saved.harness == h && &1.saved.profile in names)
+          ),
+        do: "Small jobs"
       ),
       if(
         image && image.setting.mode == :custom && image.setting.harness == h &&

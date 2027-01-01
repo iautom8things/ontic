@@ -201,10 +201,10 @@ overrides:
     code: change/uncovered_file
     severity: info
     reason: "A behaviour with no functions; Ontic.EventsStub implements it for test/ontic/events_test.exs."
-  - file: lib/ontic/house/pick.ex
+  - file: lib/ontic/job_model.ex
     code: change/uncovered_file
     severity: info
-    reason: "An Ecto schema with no functions; test/ontic/house_domains_test.exs writes its row through Ontic.House.save_pick/3 and reads it through Ontic.House.pick/0."
+    reason: "An Ecto schema with no functions; test/ontic/house_domains_test.exs writes its rows through Ontic.House.save_picks/1 and reads them through Ontic.House.setting/1."
   - file: lib/ontic/house/run.ex
     code: change/uncovered_file
     severity: info

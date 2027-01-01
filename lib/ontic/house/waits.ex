@@ -44,13 +44,12 @@ defmodule Ontic.House.Waits do
     end
   end
 
-  # A pick the owner saved counts only for the domain of its login here, as an unsaved one does.
+  # What the session's domain has for the small jobs, as far as it may read what its login read.
   defp pick(session) do
-    pick = House.pick()
     reader = {session.harness, session.profile}
 
-    if House.serves?(%{pick | saved?: false}, Messages.session_domain(session), [reader]),
-      do: Map.merge(pick, %{restricted: true, timeout: @timeout})
+    with %{} = pick <- House.pick(Messages.session_domain(session), [reader]),
+         do: Map.merge(pick, %{restricted: true, timeout: @timeout})
   end
 
   defp run(pick, session_id, runner, reply, asker) do

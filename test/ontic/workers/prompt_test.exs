@@ -321,7 +321,7 @@ defmodule Ontic.Workers.PromptTest do
     assert worker!(ref).title == "You are Claude Fable. Review uploads."
     assert [job] = all_enqueued(worker: Ontic.Jobs.House, args: %{task: "name_session"})
 
-    assert {:ok, _} = Ontic.House.save_pick(:claude, "work", "haiku")
+    assert :ok = Ontic.House.save_pick(:personal, :claude, "personal", "haiku")
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Agents.Presence.topic())
     assert :ok = Ontic.Jobs.House.perform(job)
     assert_received {:naming, ^brief}

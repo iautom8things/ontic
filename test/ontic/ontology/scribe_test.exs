@@ -280,8 +280,9 @@ defmodule Ontic.Ontology.ScribeTest do
   } do
     {:ok, _} =
       Ontic.Ledger.transact(:owner, "Choose model", fn _ ->
-        Repo.insert(%Ontic.House.Pick{
-          id: true,
+        Repo.insert(%Ontic.JobModel{
+          job: :small,
+          domain: p.domain,
           harness: :codex,
           profile: "team",
           model: "fixture"

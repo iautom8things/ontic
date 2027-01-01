@@ -166,21 +166,14 @@ defmodule Ontic.Domains.StarterDomainsTest do
     {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "solo-personal"}, :personal)
     {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "solo-work"}, :work)
 
-    pick = House.default_pick()
-    assert pick.profile == nil
-    assert pick.saved? == false
-    assert House.note(pick) == nil
-    refute House.serves?(pick, :personal)
+    assert [%{domain: :personal, saved: nil, automatic: nil, now: nil}] = House.settings()
     assert House.cap() == 50
 
-    for profile <- ~w(solo-unmapped solo-work) do
-      assert Enum.any?(House.choices(), &(&1.profile == profile))
-      assert {:ok, %{saved?: true} = pick} = House.save_pick(:claude, profile, "haiku")
-      assert House.serves?(pick, :personal) and House.serves?(pick, :work)
+    for profile <- ~w(solo-unmapped solo-work solo-personal) do
+      assert Enum.any?(House.choices_for(:personal), &(&1.profile == profile))
+      assert :ok = House.save_pick(:personal, :claude, profile, "haiku")
+      assert %{profile: ^profile, saved?: true} = House.pick(:personal)
     end
-
-    assert {:ok, %{profile: "solo-personal", saved?: true}} =
-             House.save_pick(:claude, "solo-personal", "haiku")
 
     # Explicit daily_cap override still works
     Ontic.TestEnv.put(Ontic.House, daily_cap: 25)

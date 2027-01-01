@@ -12,7 +12,16 @@ defmodule OnticWeb.LinkedSettingsLive do
 
   alias Ontic.Instances
   alias Ontic.Ops.Capacity.Weight
-  alias OnticWeb.{InstancesComponents, LimitComponents, LinkedServers, LinkedSettings, SetupPages}
+
+  alias OnticWeb.{
+    InstancesComponents,
+    JobModels,
+    LimitComponents,
+    LinkedServers,
+    LinkedSettings,
+    SetupPages
+  }
+
   alias OnticWeb.InstancesLive.GithubSheet
   alias OnticWeb.LinkedSettingsLive.ServerSheet
 
@@ -74,7 +83,7 @@ defmodule OnticWeb.LinkedSettingsLive do
 
   defp saved(socket, "limits"), do: assign(socket, typed: %{}, limit_error: nil)
   defp saved(socket, "note"), do: assign(socket, note: nil)
-  defp saved(socket, "model"), do: assign(socket, model: nil)
+  defp saved(socket, "models"), do: assign(socket, model: nil)
   defp saved(socket, "images"), do: assign(socket, images: nil)
   defp saved(socket, _switch), do: socket
 
@@ -269,31 +278,28 @@ defmodule OnticWeb.LinkedSettingsLive do
     {:noreply, change(socket, login, login && named(login, %{set: "note", note: note}))}
   end
 
-  def handle_event("change-model", _params, socket) do
-    part = socket.assigns.settings.model
-    pick = part |> Map.take([:harness, :profile, :model]) |> Map.put(:was, part.seen)
-    {:noreply, assign(socket, model: pick)}
-  end
+  def handle_event(
+        "house-" <> event,
+        params,
+        %{assigns: %{settings: %{models: %{} = small}}} = socket
+      ) do
+    case {event, socket.assigns.model} do
+      {"change", _edit} ->
+        {:noreply, assign(socket, model: JobModels.edit(small, params["domain"]))}
 
-  def handle_event("pick-login", params, %{assigns: %{model: %{} = pick}} = socket) do
-    case choice(socket.assigns.settings.model.choices, params) do
-      %{models: [first | _] = models} = choice ->
-        # Claude's smallest model, as on the machine's own page.
-        model = Enum.find(models, first, &(choice.harness == :claude and &1.id == "haiku"))
-        pick = %{pick | harness: choice.harness, profile: choice.profile, model: model.id}
-        {:noreply, assign(socket, model: pick)}
+      {"close", _edit} ->
+        {:noreply, assign(socket, model: nil)}
 
-      _none ->
+      {"save", %{} = edit} ->
+        picks = JobModels.picks(edit, small, params["both"] == "true")
+        {:noreply, change(socket, hd(small.parts), %{set: "models", picks: seen(picks, small)})}
+
+      {event, %{} = edit} when event in ~w(automatic profile model) ->
+        {:noreply, assign(socket, model: JobModels.change(edit, small, params))}
+
+      _closed_since ->
         {:noreply, socket}
     end
-  end
-
-  def handle_event("pick-model", %{"model" => id}, %{assigns: %{model: %{} = pick}} = socket),
-    do: {:noreply, assign(socket, model: %{pick | model: id})}
-
-  def handle_event("save-model", _params, %{assigns: %{model: %{} = pick}} = socket) do
-    part = socket.assigns.settings.model
-    {:noreply, change(socket, part, picked(pick, "model"))}
   end
 
   def handle_event("change-images", _params, socket) do
@@ -323,7 +329,7 @@ defmodule OnticWeb.LinkedSettingsLive do
   end
 
   def handle_event("cancel-pick", _params, socket),
-    do: {:noreply, assign(socket, model: nil, images: nil)}
+    do: {:noreply, assign(socket, images: nil)}
 
   def handle_event("weight", %{"weight" => weight}, socket),
     do:
@@ -369,6 +375,14 @@ defmodule OnticWeb.LinkedSettingsLive do
     do: Enum.find(rows, &(to_string(&1.harness) == harness and &1.profile == profile))
 
   defp choice(_rows, _params), do: nil
+
+  # Each pick with what this page had of its part.
+  defp seen(picks, small) do
+    for {domain, pick} <- picks do
+      part = Enum.find(small.parts, &(&1.domain == domain))
+      with(:automatic <- pick, do: %{}) |> Map.merge(%{domain: domain, seen: part.seen})
+    end
+  end
 
   defp picked(pick, part), do: pick |> Map.delete(:was) |> Map.put(:set, part)
   defp named(login, params), do: Map.merge(params, Map.take(login, [:harness, :profile]))
@@ -452,10 +466,16 @@ defmodule OnticWeb.LinkedSettingsLive do
                   Update Ontic on {@machine} to change from here whether a login is for work or personal.
                 </p>
               </.settings_section>
-              <.settings_section id="model-h" title="Ontic's model">
-                <:help>Names new threads and describes projects.</:help>
-                <.model_part part={@settings.model} pick={@model} />
-              </.settings_section>
+              <JobModels.job_models
+                :if={@settings.models}
+                small={
+                  Map.put(@settings.models, :caption, "Names new threads and describes projects.")
+                }
+                editing={@model}
+              />
+              <p :if={!@settings.models} id="linked-models-older" class="text-meta text-graphite">
+                Update Ontic on {@machine} to change from here which model names threads.
+              </p>
               <.settings_section id="images-h" title="Image generation">
                 <:help>The login that makes images for agents.</:help>
                 <.images_part part={@settings.images} pick={@images} />
@@ -891,76 +911,6 @@ defmodule OnticWeb.LinkedSettingsLive do
   attr :part, :map, required: true
   attr :pick, :map, required: true
 
-  defp model_part(assigns) do
-    models =
-      with %{} = pick <- assigns.pick,
-           %{models: models} <-
-             Enum.find(assigns.part.choices, &(key(&1) == {pick.harness, pick.profile})),
-           do: models,
-           else: (_none -> [])
-
-    assigns = assign(assigns, :models, models)
-
-    ~H"""
-    <div :if={!@pick} class="flex min-w-0 flex-wrap items-center gap-3">
-      <p
-        id="linked-model"
-        class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm"
-      >
-        <.harness_mark :if={@part.harness} harness={@part.harness} class="size-4" />
-        <span class="font-semibold wrap-anywhere text-ink">{@part.label}</span>
-        <span class="wrap-anywhere text-graphite">
-          {@part.account || @part.profile || "No profile on this machine yet"}
-        </span>
-        <.lamp_default :if={!@part.saved?} />
-      </p>
-      <.button
-        :if={@part.choices != []}
-        id="linked-model-change"
-        intent={:secondary}
-        size="sm"
-        phx-click="change-model"
-      >
-        Change
-      </.button>
-    </div>
-    <div :if={@pick} class="grid gap-4">
-      <.changed_since
-        :if={@pick.was != @part.seen}
-        id="linked-model-now"
-        now={"#{@part.label} #{@part.account || @part.profile}"}
-      />
-      <.radio_list id="linked-model-login" legend="Runs on">
-        <.login_choice
-          :for={choice <- @part.choices}
-          id="linked-model-login"
-          choice={choice}
-          checked={key(choice) == {@pick.harness, @pick.profile}}
-          pick="pick-login"
-        />
-      </.radio_list>
-      <.radio_list :if={@models != []} id="linked-model-model" legend="Model">
-        <.radio_card
-          :for={model <- @models}
-          id={"linked-model-" <> model.id}
-          name="linked-model"
-          value={model.id}
-          label={model.label}
-          checked={model.id == @pick.model}
-          in_list
-          phx-click={JS.push("pick-model", value: %{model: model.id})}
-        />
-      </.radio_list>
-      <.pick_buttons id="linked-model-save" event="save-model" ready={@pick.profile != nil}>
-        Save model
-      </.pick_buttons>
-    </div>
-    """
-  end
-
-  attr :part, :map, required: true
-  attr :pick, :map, required: true
-
   defp images_part(assigns) do
     ~H"""
     <div :if={!@pick} class="flex min-w-0 flex-wrap items-center gap-3">
@@ -1083,6 +1033,4 @@ defmodule OnticWeb.LinkedSettingsLive do
     </div>
     """
   end
-
-  defp lamp_default(assigns), do: ~H|<span class="text-meta text-graphite">Default</span>|
 end
