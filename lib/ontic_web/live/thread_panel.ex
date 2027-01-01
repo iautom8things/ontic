@@ -495,6 +495,9 @@ defmodule OnticWeb.ThreadPanel do
   def handle_async(:terminal_code, went, socket),
     do: {:noreply, ThreadTerminals.code(went, socket)}
 
+  def handle_async(:terminal_install, went, socket),
+    do: {:noreply, ThreadTerminals.installed(went, socket)}
+
   def handle_async(:terminal_native, went, socket),
     do: {:noreply, ThreadTerminals.native(went, socket)}
 

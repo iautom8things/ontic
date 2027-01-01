@@ -18,7 +18,8 @@ defmodule OnticWeb.TerminalComponents do
       current_bar: 1,
       failure: 1,
       empty_state: 1,
-      copy_line: 1
+      copy_line: 1,
+      spinner: 1
     ]
 
   import OnticWeb.Components.Marks, only: [instance_tag: 1]
@@ -505,10 +506,23 @@ defmodule OnticWeb.TerminalComponents do
       <span class="block font-semibold text-ink">{@card.title}</span>
       {@card.body}
       <:action>
-        <div :if={@card.command} class="w-full max-w-md text-left">
+        <div :if={@card.command && !@card.install?} class="w-full max-w-md text-left">
           <.copy_line id="terminals-setup-command" text={@card.command} />
         </div>
         <.button
+          :if={@card.install?}
+          id="terminals-setup-install"
+          type="button"
+          size="sm"
+          phx-click="terminal_install"
+          phx-target={@target}
+          disabled={@failed.busy?}
+        >
+          <.spinner :if={@failed.busy?} />
+          {if @failed.busy?, do: "Installing tmux", else: "Install tmux"}
+        </.button>
+        <.button
+          :if={!@card.install?}
           id="terminals-setup-again"
           type="button"
           size="sm"
