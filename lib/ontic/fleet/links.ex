@@ -25,22 +25,26 @@ defmodule Ontic.Fleet.Links do
   @agent_scopes %{"work" => :agent_work, "personal" => :agent_personal}
   @port 4849
 
-  @typedoc "What the page's form holds. `:key` is blank to keep the one there is."
+  @typedoc """
+  What the page's form holds. `:key` is blank to keep the one there is. Without
+  `:may_terminal_here` the entry keeps what it says of that.
+  """
   @type link :: %{
-          name: String.t(),
-          enabled: boolean(),
-          may_call_here: boolean(),
-          may_write_here: boolean(),
-          may_ask_here: boolean(),
-          may_start_here: boolean(),
-          spillover_here: boolean(),
-          whole_machine: boolean(),
-          shared_projects: String.t(),
-          ssh_target: String.t(),
-          remote_port: String.t(),
-          ssh_key_path: String.t(),
-          domains: [String.t()],
-          key: String.t()
+          required(:name) => String.t(),
+          required(:enabled) => boolean(),
+          required(:may_call_here) => boolean(),
+          required(:may_write_here) => boolean(),
+          required(:may_ask_here) => boolean(),
+          required(:may_start_here) => boolean(),
+          required(:spillover_here) => boolean(),
+          required(:whole_machine) => boolean(),
+          optional(:may_terminal_here) => boolean(),
+          required(:shared_projects) => String.t(),
+          required(:ssh_target) => String.t(),
+          required(:remote_port) => String.t(),
+          required(:ssh_key_path) => String.t(),
+          required(:domains) => [String.t()],
+          required(:key) => String.t()
         }
 
   @doc """
@@ -192,7 +196,12 @@ defmodule Ontic.Fleet.Links do
         do: %{},
         else: %{"ssh_target" => link.ssh_target, "ssh_key_path" => ssh_key_path(link)}
 
-    Map.merge(ssh, %{
+    terminals =
+      for {:may_terminal_here, on?} <- link, into: %{}, do: {"may_terminal_here", on?}
+
+    ssh
+    |> Map.merge(terminals)
+    |> Map.merge(%{
       "name" => link.name,
       "remote_port" => String.to_integer(link.remote_port),
       "allowed_domains" => link.domains,
@@ -313,6 +322,7 @@ defmodule Ontic.Fleet.Links do
       "agents" => ~w(write ask start),
       "spillover_here" => "false",
       "whole_machine" => "true",
+      "may_terminal_here" => "false",
       "shared_projects" => "messages",
       "ssh_target" => "",
       "remote_port" => "#{@port}",
@@ -342,6 +352,7 @@ defmodule Ontic.Fleet.Links do
             ),
           "spillover_here" => to_string(peer[:spillover_here] == true),
           "whole_machine" => to_string(peer[:whole_machine] == true),
+          "may_terminal_here" => to_string(peer[:may_terminal_here] == true),
           "shared_projects" => to_string(peer[:shared_projects] || :messages),
           "ssh_target" => peer.ssh_target || "",
           "remote_port" => to_string(peer.remote_port),

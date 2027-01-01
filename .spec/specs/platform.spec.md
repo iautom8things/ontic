@@ -1015,7 +1015,14 @@ decisions:
     here, one more box, off by default, lets its work come here by itself
     (spillover_here, ontic.workers.admission). A link for one domain also
     says how much it sees of the projects that the owner shares with it
-    (shared_projects, ontic.access.req.shared_project). Ontic.Fleet.Links writes
+    (shared_projects, ontic.access.req.shared_project). Once pages show
+    terminals, Allow terminals here, off by default, lets the owner on that
+    machine use the terminals here (may_terminal_here,
+    ontic.access.req.linked_socket), with words that a terminal reaches all
+    that the account can. It goes off with the right to connect and does not
+    come back with it. The box stands in the setup frame of a machine that
+    manages this one too, since that one can run commands here already. No tool
+    and no route of an agent sets it. Ontic.Fleet.Links writes
     peers.json and the operator key, derives an agent key from the shared key
     for each domain that machine may see and for no other, so one key typed on
     both machines makes them match, makes

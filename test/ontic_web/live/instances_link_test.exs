@@ -323,6 +323,100 @@ defmodule OnticWeb.InstancesLinkTest do
     assert has_element?(view, "#link-whole-machine[checked]")
   end
 
+  describe "Allow terminals here" do
+    @describetag spec: "ontic.platform.peer_links"
+
+    setup c do
+      Ontic.TestEnv.put(Ontic.Terminals, backends: [], on?: true)
+      Ontic.FleetStub.link!(c.name)
+      [entry] = entries()
+      # It only answers, so a save makes no SSH key.
+      File.write!(Instances.peers_path(), Jason.encode!([Map.put(entry, "enabled", false)]))
+      {:ok, _} = Instances.load_peers()
+      Ontic.FleetStub.write_key!(c.name, "one-key")
+      :ok
+    end
+
+    defp sheet(view, name) do
+      view |> element("#peer-instance-#{name}") |> render_click()
+      view |> element("#peer-sheet-link") |> render_click()
+      view
+    end
+
+    defp tick(view, link) do
+      [field] = Map.keys(link)
+      form = form(view, "#link-form", link: link)
+      render_change(form, %{"_target" => ["link", to_string(field)]})
+    end
+
+    defp save(view), do: view |> form("#link-form") |> render_submit()
+
+    test "is off until the owner ticks it, and every change tells the open sockets", c do
+      view = c.conn |> open() |> sheet(c.name)
+      refute has_element?(view, "#link-may-terminal-here[checked]")
+      said = view |> element("#link-terminals") |> render()
+      assert said =~ "The owner on #{c.name} can open and use terminals here."
+      assert said =~ "also personal files"
+
+      save(view)
+      refute Instances.may_terminal_here?(c.name)
+
+      :ok = Ontic.Fleet.Manager.subscribe()
+      view |> sheet(c.name) |> tick(%{may_terminal_here: "true"})
+      save(view)
+      assert Instances.may_terminal_here?(c.name)
+      assert_received :links_changed
+
+      view |> sheet(c.name) |> tick(%{may_terminal_here: "false"})
+      save(view)
+      refute Instances.may_terminal_here?(c.name)
+      assert_received :links_changed
+    end
+
+    test "goes with the right to connect, and does not come back with it", c do
+      view = c.conn |> open() |> sheet(c.name)
+      tick(view, %{may_terminal_here: "true"})
+      tick(view, %{may_call_here: "false"})
+      refute has_element?(view, "#link-terminals")
+      tick(view, %{may_call_here: "true"})
+      assert has_element?(view, "#link-terminals")
+      refute has_element?(view, "#link-may-terminal-here[checked]")
+      save(view)
+      refute Instances.may_terminal_here?(c.name)
+    end
+
+    test "is not there while no page shows terminals, and a save keeps what the file says", c do
+      [entry] = entries()
+      on = [Map.put(entry, "may_terminal_here", true)]
+      File.write!(Instances.peers_path(), Jason.encode!(on))
+      Ontic.TestEnv.put(Ontic.Terminals, backends: [], on?: false)
+      view = c.conn |> open() |> sheet(c.name)
+      refute has_element?(view, "#link-terminals")
+      save(view)
+      assert Instances.may_terminal_here?(c.name)
+    end
+
+    test "stands in the frame that a machine which manages this one shows", c do
+      # As `OnticWeb.PageRouter` marks each page that it serves there.
+      assigns = %{__changed__: %{}, flash: %{}, myself: %Phoenix.LiveComponent.CID{cid: 1}}
+      socket = %Phoenix.LiveView.Socket{assigns: assigns}
+      OnticWeb.Paths.put_prefix(OnticWeb.PageEndpoint.prefix())
+      sheet = OnticWeb.InstancesLive.LinkSheet
+      {:ok, socket} = sheet.update(%{name: c.name, local_name: "here"}, socket)
+      html = socket.assigns |> sheet.render() |> rendered_to_string()
+      assert html =~ "link-whole-machine"
+      assert html =~ "link-terminals"
+
+      link =
+        Map.merge(socket.assigns.form, %{"may_terminal_here" => "true", "key_token" => ""})
+
+      {:noreply, socket} = sheet.handle_event("change", %{"link" => link}, socket)
+      {:noreply, socket} = sheet.handle_event("save", %{"link" => link}, socket)
+      assert socket.assigns.errors == %{}
+      assert Instances.may_terminal_here?(c.name)
+    end
+  end
+
   @tag spec: "ontic.platform.peer_links"
   test "a link for one domain gets that domain's agent key only", %{conn: conn, name: name} do
     scopes = [:operator, :agent_work, :agent_personal]
