@@ -227,14 +227,12 @@ defmodule OnticWeb.ThreadCraftTest do
     # Send menu anchors above #composer-card instead of over #composer-input.
     assert css =~ ~r/#composer-more \{\s*position: static;\s*\}/
 
-    # Short landscape viewports keep Workbench usable and keep phone-side off narrow portrait keyboards.
+    # Short touch landscape viewports keep Workbench and Inspector usable and keep phone-side off narrow portrait keyboards.
     assert css =~
              "@custom-variant phone-side (@media (pointer: coarse) and (width >= 35rem) and (height < 500px));"
 
     assert css =~
-             ~r/@media \(height < 32rem\) \{\s*:root\[data-room="over"\] \.o-sheet\.o-workbench \{/
-
-    assert css =~ ~r/@media \(height < 32rem\) \{\s*:root\[data-room="over"\] \.o-panel-bar \{/
+             ~r/@media \(pointer: coarse\) and \(height < 32rem\) \{\s*:root\[data-room="over"\] \.o-sheet\.o-workbench:not\(\[data-fullscreen\]\),\s*:root\[data-room="over"\] \.o-sheet\.o-inspector:not\(\.o-panel-wide\) \{\s*inset-block: var\(--o-sp-2\);\s*\}\s*:root\[data-room="over"\] \.o-panel-bar \{\s*inset-block-start: calc\(var\(--o-sp-2\) \+ 1px\);/
 
     # Keep #instance-menu and #rail-settings-sheet outside the narrow landscape scroller.
     refute has_element?(view, "#rail-toolbar.phone-side\\:overflow-y-auto")
@@ -253,6 +251,8 @@ defmodule OnticWeb.ThreadCraftTest do
 
     assert zoom =~ ~s|addEventListener("gesturestart"|
     assert zoom =~ ~s|addEventListener("touchmove"|
+    assert zoom =~ "if (clamped <= 1.05) return resetView()"
+    refute zoom =~ "if (clamped <= 1.05) return fit()"
   end
 
   @tag spec: ["ontic.web.threads.req.switch_dividers", "ontic.web.threads.req.copy_reply"]

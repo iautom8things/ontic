@@ -4449,14 +4449,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     box-shadow: var(--o-shadow-pop);
   }
 
-  /* On a short landscape screen, subtracting both header and composer collapses the panel body
-     to zero height; fill the viewport height like an overlay instead. */
-  @media (height < 32rem) {
-    :root[data-room="over"] .o-sheet.o-workbench {
-      inset-block: var(--o-sp-2);
-    }
-  }
-
   /* What opens at the right is a card like the workbench: in its place, or beside it with the same
      gap where both have room. Like it, it moves nothing. */
   .o-scrim:has(+ .o-inspector) {
@@ -4560,7 +4552,14 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     inset-block-start: calc(var(--o-wb-top, 0px) + var(--o-sp-3) + 1px);
   }
 
-  @media (height < 32rem) {
+  /* On a short touch landscape screen, subtracting both header and composer collapses the panel
+     body to zero height; fill the viewport height like an overlay instead. */
+  @media (pointer: coarse) and (height < 32rem) {
+    :root[data-room="over"] .o-sheet.o-workbench:not([data-fullscreen]),
+    :root[data-room="over"] .o-sheet.o-inspector:not(.o-panel-wide) {
+      inset-block: var(--o-sp-2);
+    }
+
     :root[data-room="over"] .o-panel-bar {
       inset-block-start: calc(var(--o-sp-2) + 1px);
     }

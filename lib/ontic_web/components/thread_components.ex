@@ -4504,9 +4504,18 @@ defmodule OnticWeb.ThreadComponents do
               const sheet = this.el.closest(".o-sheet")
               const reset = document.getElementById(sheet.id + "-reset")
               let scale = 1, base = null, pinch = null
+              const resetView = () => {
+                this.tap = null
+                scale = 1
+                base = null
+                reset.hidden = true
+                this.el.style.removeProperty("width")
+                this.el.style.removeProperty("height")
+                for (const key of ["width", "max-width", "max-block-size", "cursor"]) image.style.removeProperty(key)
+              }
               const apply = (next, cx, cy) => {
                 const clamped = Math.min(4, Math.max(1, next))
-                if (clamped <= 1.05) return fit()
+                if (clamped <= 1.05) return resetView()
                 const prev = scale
                 if (!base) {
                   const box = image.getBoundingClientRect()
@@ -4528,14 +4537,8 @@ defmodule OnticWeb.ThreadComponents do
                 this.el.scrollTop = py * ratio - (cy - rect.top)
               }
               const fit = () => {
-                this.tap = null
-                scale = 1
-                base = null
                 pinch = null
-                reset.hidden = true
-                this.el.style.removeProperty("width")
-                this.el.style.removeProperty("height")
-                for (const key of ["width", "max-width", "max-block-size", "cursor"]) image.style.removeProperty(key)
+                resetView()
               }
               reset.addEventListener("click", fit)
               this.watch = new MutationObserver(() => { if (sheet.dataset.state !== "open") fit() })
