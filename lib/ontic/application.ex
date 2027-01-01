@@ -69,6 +69,7 @@ defmodule Ontic.Application do
   @impl Application
   def prep_stop(state) do
     OnticWeb.Restarting.stopping()
+    if background() == true, do: Ontic.Ops.Restarted.stopped()
     state
   end
 
@@ -263,6 +264,7 @@ defmodule Ontic.Application do
         [
           Ontic.Agents.ProfileMoves,
           Ontic.Threads.Names,
+          Ontic.Ops.Restarted,
           Ontic.Runtime.Recovery,
           Ontic.Runtime.Recovery.Report,
           Ontic.Ops.FileServerWatch,

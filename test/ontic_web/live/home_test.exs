@@ -900,6 +900,33 @@ defmodule OnticWeb.HomeTest do
     assert html =~ "Database not answering"
   end
 
+  @tag spec: "ontic.attention.restarted"
+  test "after a restart on purpose Home says calmly that Ontic catches up", %{conn: conn, s: s} do
+    mcpd!(fn -> [] end)
+    on_exit(&Ontic.HostCatalog.reset!/0)
+    login = %{signed_in?: true, name: nil, at: DateTime.utc_now()}
+
+    Ontic.HostCatalog.put_for_test(%{
+      profiles: %{claude: ["work"]},
+      accounts: %{{:claude, "work"} => login}
+    })
+
+    Ontic.TestTmp.own_root!(:state)
+    :ok = Ontic.Ops.Restarted.stopped()
+    {:ok, server} = Ontic.Ops.Restarted.start_link(callers: [self()])
+    words = "restarted at #{Ontic.Stamp.clock(Ontic.Ops.Restarted.at())}. Catching up, no action"
+
+    view = home(conn)
+    assert has_element?(view, "#home-lamp", "Catching up")
+    assert has_element?(view, "#home-line", words)
+    refute has_element?(view, "#home-restarted")
+
+    # With something to do it is one line above the list.
+    session!(s.pm, %{status: :ended, end_reason: :crashed, ended_at: DateTime.utc_now()})
+    assert has_element?(home(conn), "#home-restarted", words)
+    GenServer.stop(server)
+  end
+
   @tag spec: "ontic.platform.host_file"
   test "Home says when this machine's host.json is broken", %{conn: conn} do
     refute has_element?(home(conn), "#home-host-file")

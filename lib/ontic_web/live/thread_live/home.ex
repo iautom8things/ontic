@@ -950,6 +950,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
     Map.merge(lead, %{
       peers_down: down,
+      restarted: Ontic.Ops.Restarted.at(),
       silent_there: Remote.silent(),
       broken_boards: Enum.filter(Attention.Bw.broken(), &(focus in [:all, &1.domain])),
       board_move: previous && previous[:board_move],
@@ -1008,10 +1009,17 @@ defmodule OnticWeb.ThreadLive.Home do
           line: "Ontic is looking for agents that can run here."
         }
 
+      lead[:restarted] ->
+        %{kind: "quiet", lamp: "Catching up", line: restarted(lead.restarted), restarted: true}
+
       true ->
         Map.put(ThreadLive.all_clear(), :kind, "done")
     end
   end
+
+  defp restarted(at),
+    do:
+      "#{Ontic.Instances.name()} restarted at #{Stamp.clock(at)}. Catching up, no action needed."
 
   # One line for each source that linked machines have not read for some time, with the
   # machines and what to do.
@@ -3300,6 +3308,7 @@ defmodule OnticWeb.ThreadLive.Home do
             ),
         peers_down: assigns.lead[:peers_down] || [],
         silent_there: assigns.lead[:silent_there] || [],
+        restarted: assigns.lead[:restarted],
         broken_boards: assigns.lead[:broken_boards] || [],
         peer_sheet: assigns.lead[:peer_sheet],
         rows: rows,
@@ -3386,6 +3395,13 @@ defmodule OnticWeb.ThreadLive.Home do
           {@host_problem} Fix the file, then restart Ontic.
         </.failure>
       </div>
+      <p
+        :if={@restarted && !(@clear[:restarted] && @rows == [] && !@lead[:kept?])}
+        id="home-restarted"
+        class="max-w-(--o-layout-object) text-body-sm text-ink-2"
+      >
+        {restarted(@restarted)}
+      </p>
       <section
         :if={@lead && @rows == [] && !@lead[:kept?]}
         id="home-empty"

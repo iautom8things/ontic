@@ -60,6 +60,7 @@ surface:
   - lib/ontic/holds/tickets.ex
   - lib/ontic/jobs/ticket_answer.ex
   - lib/ontic/attention/store.ex
+  - lib/ontic/ops/restarted.ex
   - lib/ontic/jobs/attention_refresh.ex
   - lib/ontic/canary.ex
   - lib/ontic/workers.ex
@@ -133,6 +134,9 @@ decisions:
 - id: ontic.attention.real_downtime
   priority: must
   statement: "Home speaks of a source only after it has failed for ten minutes, here and on a linked machine. What Ontic tries again by itself is no failure after one try: a pull request check shows from the third in a row without an answer (ontic.workers.pr_watch), the handoff of a ticket to its PM from the third try that failed, a run of a routine once its job gave up and not while it tries again, or after an hour without an end, a login that events come from as ontic.events.failing_login says. What no new try makes good, such as a refused login, shows at once. A machine where mcpd was never set up, so with no key of mcpd's for Ontic and no answer since the start, has no such source. For linked machines Home has one line for each source, with the names of the machines, what to do there and Open Instances. A machine sends since when a source fails. An older Ontic does not, so its mcpd counts only when its last answer is known and ten minutes old."
+- id: ontic.attention.restarted
+  priority: must
+  statement: "A stop of Ontic in order leaves a mark in the state folder (`Ontic.Ops.Restarted.stopped/0`, from `Ontic.Application.prep_stop/1`), in a second at most, and a mark that cannot be written holds up nothing. The next start takes the mark away. With it Home shows one calm line, such as 'harbor restarted at 7:13. Catching up, no action needed.', with the time of the start, and no All clear. The line goes once Recovery is through, mcpd where it is set up and the ticket boards answered, and every active pull request watch was read again, at the latest after 10 minutes. Until then a pull request check without an answer writes no error (ontic.workers.pr_watch). Without the mark it was a crash, and nothing says that it was a restart on purpose. After a stop for an update there is no line either, since the pages speak of the update. What no new try makes good shows at once, as always."
 - id: ontic.attention.broken_board
   priority: must
   statement: "A board on Home whose folder is gone, is no Git repository or has no beadwork branch can never answer, so it is no failing source and has no Retry. Home names it with the reason, Stop watching this board, which turns its Watch on Home off, and Choose its new folder, which takes the full path of a board and keeps the old one with the reason when it is none. A linked machine shows its own broken boards on its own Home only. A path of the configuration has no buttons, and one without a folder says nothing."

@@ -645,6 +645,16 @@ defmodule Ontic.Attention do
     }
   end
 
+  @doc "Whether mcpd, where it is set up, and the ticket boards answered since Ontic started."
+  @spec read?() :: boolean()
+  def read? do
+    bw = Store.get(:bw)
+    unset? = not Keys.set_up?(Poller.client())
+
+    (unset? or Poller.status() == :ok) and bw.checked_at != nil and
+      not match?({:failing, _}, bw.status)
+  end
+
   @doc """
   Whether `source`'s last check answered only in part: some of bw's
   boards failed and the rest answered (ontic.attention.one_board_fails).
