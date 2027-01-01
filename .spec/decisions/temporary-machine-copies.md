@@ -25,12 +25,13 @@ This record amends ontic.decision.pointers_not_copies for temporary machines alo
 
 - **Who is copied.** Only a machine its owner marks as temporary. Machines that stay keep pointers and copy nothing to each other.
 - **Who keeps the copy.** A linked machine that stays and that its owner opted in. It takes only the domains its link allows. A domain no such machine covers counts as not copied.
-- **What is copied.** The files as the harness wrote them, byte for byte:
+- **What is copied.** The files as the harness wrote them, byte for byte, save for the one database below:
   - Claude: the session file, its subagent files and the tool results it saved beside it.
   - Codex: the rollout file.
-  - Antigravity: `transcript_full.jsonl`, never the conversation database.
+  - Antigravity: `transcript_full.jsonl` while it works. Its conversation database is copied once, when the machine is prepared for its end, as a clean copy made with SQLite's own backup.
   - Grok: `updates.jsonl`.
   - The thread's attachments and the local artifacts it made, up to 32 MiB each. Ontic names every larger file as not copied.
+- **What is not copied as a whole.** The folders of threads, helpers and projects, where agents keep files of their own. The check before the machine ends names each such folder that holds files, with its size, so nothing in them is lost without a word.
 - **Where it lives.** In files under Ontic's state folder on the machine that stays. The database still holds no message bodies and no tool traces, only the records of the copy.
 - **When a file counts as copied.** The keeping machine has checked its sha256, flushed it to disk and written a receipt. A file that grew since its receipt is not copied yet.
 - **What may be deleted after the copy.** Nothing by itself. Ontic never deletes, trims or rewrites a transcript on the temporary machine, with a receipt or without one. It never drops a copy to make room either. When the keeping machine runs low on disk, copying pauses and the owner is told. The copy may be stored compressed, since that gives back the same bytes.
@@ -40,11 +41,12 @@ This record amends ontic.decision.pointers_not_copies for temporary machines alo
 
 - **Copies between all machines.** Each conversation would take space everywhere, and the text, with any secret in it, would spread for no gain.
 - **Object storage or a network drive.** It adds an account, a key and a second place to protect. The link between the machines exists already.
-- **Copying Antigravity's database.** Antigravity changes it in place, so each change would mean a new copy. The transcript file has the steps Ontic shows and can be sent from where the last copy ended.
+- **Copying Antigravity's database all the time.** Antigravity changes it in place, so each change would mean a new copy. The transcript file has the steps Ontic shows, and one copy of the database at the end is enough for the resume.
 
 ## Consequences
 
 - After the temporary machine is gone, the copy is the only one. It needs the same care as harness storage and the keeping machine's own backup.
 - Transcripts are copied unredacted (ontic.decision.raw_transcripts), so a secret in one is now on two machines.
-- Claude goes on from the copied session file. Codex does too, on the account that made the conversation when its reasoning is sealed. Antigravity and Grok start a new conversation from a summary, as when a thread moves today. Antigravity's own resume is lost with its database.
+- Claude goes on from the copied session file. Codex does too, on the account that made the conversation when its reasoning is sealed. Antigravity and Grok start a new conversation from a summary, as when a thread moves today. The copied database is there so that Antigravity can resume by itself. Nobody has tried that resume yet.
+- A temporary machine that dies before it was prepared leaves no copy of Antigravity's database, only the transcripts copied so far.
 - Code is not part of the copy. Work that was never pushed is lost with the machine, so the check before it ends has to name it.
