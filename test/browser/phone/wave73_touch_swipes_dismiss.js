@@ -16,7 +16,7 @@
 //    carries zero swipe attributes, mouse drag and trackpad horizontal wheel on #rail-scroll
 //    and /workers never open trays or archive/dismiss rows, and desktop prose and worker
 //    card text selection remain intact.
-async (page) => {
+async (page, {act}) => {
   const storageState = await page.context().storageState()
   const origin = new URL(page.url()).origin
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
@@ -44,7 +44,9 @@ async (page) => {
       await tab.evaluate(({type, pts}) => {
         const name = type === "touchStart" ? "touchstart" : type === "touchMove" ? "touchmove" : "touchend"
         const p = pts[0] || {x: 195, y: 400}
-        const target = document.elementFromPoint(p.x, p.y) || document.body
+        // As on a real screen, all touches of a gesture go to what it began on.
+        if (type === "touchStart") window.touched = document.elementFromPoint(p.x, p.y) || document.body
+        const target = window.touched
         const touches = pts.map((pt, i) => ({identifier: pt.id ?? i, clientX: pt.x, clientY: pt.y, target}))
         target.dispatchEvent(Object.assign(new Event(name, {bubbles: true, cancelable: true}), {touches, changedTouches: touches}))
       }, {type, pts})
@@ -68,10 +70,11 @@ async (page) => {
   }
 
   try {
-    // 1. Phone thread rows on /threads
+    // 1. Phone thread rows on /threads, on a thread of its own that nothing pinned or put to sleep
+    await act("seed-swipe-thread")
     await go(tab, "/threads")
     want(await tab.locator(".o-swipe-tray").count() === 0, "phone swipe tray existed at rest")
-    const swipeRow = tab.locator(".o-triage-row[data-swipe-right*='pin'][data-swipe-left*='archive']").first()
+    const swipeRow = tab.locator(".o-triage-row[data-swipe-right~='pin'][data-swipe-left*='archive']", {hasText: "Deck swab rota"}).first()
     await swipeRow.waitFor()
     await swipeRow.evaluate(el => el.scrollIntoView({block: "center"}))
     await tab.waitForTimeout(200)
@@ -219,7 +222,7 @@ async (page) => {
       want(await tab.locator("#toast-info-undo").count() === 0, "aborted mid-drag swipe fired an unexpected action toast")
       // Restore unpinned state via peerTab Undo.
       await peerTab.locator("#toast-info-undo").click()
-      await tab.locator(`.o-triage-row[data-swipe-row="${rowId}"][data-swipe-right*='pin']`).waitFor()
+      await tab.locator(`.o-triage-row[data-swipe-row="${rowId}"][data-swipe-right~='pin']`).waitFor()
     } finally {
       await peerTab.close()
     }
