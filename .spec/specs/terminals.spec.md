@@ -2,13 +2,13 @@
 
 A thread can hold terminals that go on when Ontic restarts. A program beside Ontic, the backend, keeps the shell and its screen. Ontic keeps who may see it and what an agent may do there.
 
-Rex is the one backend so far. No page or tool opens a terminal yet, so nothing starts.
+Rex and tmux are the backends. No page or tool opens a terminal yet, so nothing starts.
 
 ```spec-meta
 id: ontic.terminals
 kind: module
 status: draft
-summary: "Ontic.Terminals.Backend is what Ontic needs from a program that keeps terminals, with no word about Unix in it. Ontic.Terminals.Terminal is the row of one terminal, and Ontic.Terminals opens and closes them. Ontic.Terminals.Hub brings one terminal to all who watch it, and OnticWeb.TerminalSocket brings it to a page. Ontic.Terminals.Backend.Rex keeps terminals in the Rex server of this machine. test/support/fake_terminals.ex is a backend that runs no program."
+summary: "Ontic.Terminals.Backend is what Ontic needs from a program that keeps terminals, with no word about Unix in it. Ontic.Terminals.Terminal is the row of one terminal, and Ontic.Terminals opens and closes them. Ontic.Terminals.Hub brings one terminal to all who watch it, and OnticWeb.TerminalSocket brings it to a page. Ontic.Terminals.Backend.Rex keeps terminals in the Rex server of this machine, and Ontic.Terminals.Backend.Tmux in tmux. test/support/fake_terminals.ex is a backend that runs no program."
 surface:
   - lib/ontic/terminals/backend.ex
   - lib/ontic/terminals/backend/rex.ex
@@ -16,6 +16,11 @@ surface:
   - lib/ontic/terminals/backend/rex/stream.ex
   - lib/ontic/terminals/backend/rex/framing.ex
   - lib/ontic/terminals/backend/rex/wire.ex
+  - lib/ontic/terminals/backend/tmux.ex
+  - lib/ontic/terminals/backend/tmux/server.ex
+  - lib/ontic/terminals/backend/tmux/conn.ex
+  - lib/ontic/terminals/backend/tmux/stream.ex
+  - lib/ontic/terminals/backend/tmux/screen.ex
   - lib/ontic/terminals/terminal.ex
   - lib/ontic/terminals/supervisor.ex
   - lib/ontic/terminals/hub.ex
@@ -58,6 +63,15 @@ decisions:
 - id: ontic.terminals.socket
   priority: must
   statement: "/live/terminal/websocket carries one terminal, uncompressed, since Bandit closes a compressed socket on a burst of output. Its token counts for 60 seconds and names the device, the thread, the terminal and the domain, and the row has to agree. Without a known device there is no token. Signing the device out closes the socket at once. Binary frames are the terminal's bytes, at most 256 KiB of input each, and text frames are the JSON messages that `OnticWeb.TerminalSocket` lists. The code it closes with says why."
+- id: ontic.terminals.tmux
+  priority: must
+  statement: "With tmux 3.2 or newer, each terminal is one session, named after its idempotency key, and a control client on pipes follows it. A seed is the scrollback that fits, the screen with its colors, the screen below a full-screen program, the modes tmux knows, the cursor and the start of a cut escape sequence. Typed bytes arrive unchanged. A paste holds no escape character, and tmux brackets it when the program asked for that. Ontic alone decides the size. When the program ends, the sink gets the whole screen once more and then the exit code, or 128 and the number of the signal. The name of a folder is never read as a tmux format."
+- id: ontic.terminals.tmux_apart
+  priority: must
+  statement: "An installation has a tmux server of its own, named after its state folder and without a configuration file, so neither the owner's tmux nor another Ontic shares it. Only `Server.start/0` starts it: on Linux as a service of the user's systemd, so the terminals go on when Ontic's own service stops. Where there is none, the backend does not claim `:persistent`. The server ends with its last terminal. It and every terminal start with the environment of a command routine, and no other variable of Ontic's."
+- id: ontic.terminals.tmux_hidden_input
+  priority: must
+  statement: "`canonical?` and `echo?` are what stty says of the terminal's tty, and :unknown when it says nothing. A shell is idle when it stands in the foreground of its own terminal with its line editor on."
 ```
 
 ```spec-verification
@@ -73,4 +87,7 @@ decisions:
     - ontic.terminals.prefer
     - ontic.terminals.rex
     - ontic.terminals.socket
+    - ontic.terminals.tmux
+    - ontic.terminals.tmux_apart
+    - ontic.terminals.tmux_hidden_input
 ```
