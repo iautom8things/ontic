@@ -46,6 +46,12 @@
   --color-syn-comment: var(--o-syn-comment);
   --color-syn-type: var(--o-syn-type);
   --color-syn-func: var(--o-syn-func);
+  --color-term-red: var(--o-term-red);
+  --color-term-green: var(--o-term-green);
+  --color-term-yellow: var(--o-term-yellow);
+  --color-term-blue: var(--o-term-blue);
+  --color-term-magenta: var(--o-term-magenta);
+  --color-term-cyan: var(--o-term-cyan);
   /* The diff drawer's washes and inks (OnticWeb.DiffComponents), their own
      hues so an added or removed line never reads as Working or Stuck. */
   --color-diff-add: var(--o-diff-add);
