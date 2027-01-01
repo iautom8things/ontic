@@ -90,7 +90,7 @@ defmodule Ontic.Tools.Conversations do
   def read_session(id, work_only?, own) do
     with {:ok, session} <- fetch(id),
          :ok <- in_scope(session, work_only?, own),
-         {:ok, result} <- read(session) do
+         {:ok, result} <- session |> Ontic.Fleet.Copies.Unpacked.file() |> read() do
       {:ok, Map.merge(result, %{session: session.id, harness: to_string(session.harness)})}
     end
   end

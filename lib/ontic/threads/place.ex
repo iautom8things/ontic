@@ -239,6 +239,9 @@ defmodule Ontic.Threads.Place do
       when state in ~w(waiting moving),
       do: {:error, "This thread is moving to #{away["instance"]}."}
 
+  def go(%Thread{away: %{"state" => "kept", "instance" => machine}}, _project, _folder),
+    do: {:error, "This thread is kept from #{machine} and can only be read. Continue it first."}
+
   def go(%Thread{} = thread, project, folder) do
     with {:ok, place} <- place(thread, project, folder),
          :ok <- free(thread, place),

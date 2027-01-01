@@ -319,7 +319,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
   # Copies are of no session here, so nobody else has those that this machine keeps for others.
   defp kept_here do
-    for {machine, bytes} <- KeptFile.by_machine() do
+    for {machine, bytes} <- KeptFile.by_machine(Ontic.Fleet.Copies.Files.kinds()) do
       words = "The copies of #{machine} that this machine keeps, #{size(bytes)}."
       %{group(:kept_here, machine, 1, words) | bytes: bytes}
     end

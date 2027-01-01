@@ -25,6 +25,7 @@ defmodule Ontic.Threads do
 
   alias Ontic.{Agents, Domains, House, Projects, Repo, Runtime, Secrets, StartModels, Worktrees}
   alias Ontic.Agents.Agent
+  alias Ontic.Fleet.Copies.Archive
   alias Ontic.Harness.Models
   alias Ontic.Ops.LocalZone
   alias Ontic.OwnServers.Allowances
@@ -707,8 +708,8 @@ defmodule Ontic.Threads do
     query =
       case Keyword.get(opts, :archived, false) do
         false -> from t in query, where: is_nil(t.archived_at)
-        true -> from t in query, where: not is_nil(t.archived_at)
-        :all -> query
+        true -> from t in Archive.shown(query), where: not is_nil(t.archived_at)
+        :all -> Archive.shown(query)
       end
 
     Repo.all(query)
@@ -725,8 +726,8 @@ defmodule Ontic.Threads do
     query =
       case Keyword.get(opts, :archived, false) do
         false -> from t in query, where: is_nil(t.archived_at)
-        true -> from t in query, where: not is_nil(t.archived_at)
-        :all -> query
+        true -> from t in Archive.shown(query), where: not is_nil(t.archived_at)
+        :all -> Archive.shown(query)
       end
 
     Repo.all(query)

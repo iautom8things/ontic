@@ -124,6 +124,7 @@ defmodule Ontic.Jobs.ReliabilitySweep do
     if Ontic.Runtime.Recovery.ready?(), do: Ontic.Workers.promote_async()
     Ontic.Workers.notify_waiting()
     Ontic.Threads.Away.settle(now)
+    Ontic.Fleet.Copies.Unpacked.sweep(DateTime.to_unix(now))
     Ontic.Evals.Guests.sweep(now)
     SentryClock.reconcile()
     SentryTicket.reconcile()

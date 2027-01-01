@@ -62,6 +62,7 @@ defmodule OnticWeb.SessionLive do
   alias Ontic.{Activity, Agents, Harness, Helpers, Repo, Runtime, Threads, Workers}
   alias Ontic.Agents.Version
   alias Ontic.Compat.LegacyOwner
+  alias Ontic.Fleet.Copies.Unpacked
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok.Store, as: GrokStore
   alias Ontic.Harness.History.{Claude, Codex, OffsetIndex}
@@ -596,6 +597,8 @@ defmodule OnticWeb.SessionLive do
   end
 
   defp history_source(%{session: %{harness: harness, pointer: pointer} = session} = context) do
+    Unpacked.file(session)
+
     case Harness.module(harness) do
       Ontic.Harness.Claude ->
         indexed_source(Claude, context)

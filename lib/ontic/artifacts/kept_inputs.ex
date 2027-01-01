@@ -14,6 +14,7 @@ defmodule Ontic.Artifacts.KeptInputs do
   require Logger
 
   alias Ontic.{Artifacts, Paths, Repo, Secrets}
+  alias Ontic.Fleet.Copies.Unpacked
   alias Ontic.Sessions.Session
 
   @max_bytes 512 * 1024
@@ -81,7 +82,11 @@ defmodule Ontic.Artifacts.KeptInputs do
   @doc "The input kept of the call `call_id` of the session `session_id`, or nil."
   @spec read(String.t(), String.t()) :: map() | nil
   def read(session_id, call_id) do
-    with {:ok, json} <- File.read(path(session_id, call_id)),
+    path = path(session_id, call_id)
+    # That of a retired machine's session is among its copies.
+    if not File.exists?(path), do: Unpacked.part(session_id, Path.basename(path), path)
+
+    with {:ok, json} <- File.read(path),
          {:ok, %{} = input} <- Jason.decode(json) do
       input
     else

@@ -36,6 +36,7 @@ defmodule OnticWeb.ThreadPanel do
     only: [brief_words: 1, missing_item: 1, object: 1, remote_object: 1, who_name: 1]
 
   alias Ontic.Attention.Row
+  alias Ontic.Fleet.Copies.Archive
   alias Ontic.Holds.Hold
   alias OnticWeb.Components.CardChat
 
@@ -1079,6 +1080,7 @@ defmodule OnticWeb.ThreadPanel do
                 focus={@focus}
               />
               <.live_component
+                :if={!kept?(@info)}
                 module={HostMeters}
                 id={HostMeters.id("thread", machine(@thread_key))}
                 dom_id="thread-meters"
@@ -1762,6 +1764,10 @@ defmodule OnticWeb.ThreadPanel do
       next: if(after_it = Enum.at(terminals, at + 1), do: after_it.id)
     }
   end
+
+  # A thread of a retired machine ran there, so how this one is says nothing about it.
+  defp kept?(%{thread: %{record: record}}), do: is_binary(Archive.machine(record))
+  defp kept?(_info), do: false
 
   # The machine the thread runs on.
   defp machine({machine, _slug}), do: machine

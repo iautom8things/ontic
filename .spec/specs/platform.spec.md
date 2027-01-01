@@ -1182,6 +1182,25 @@ decisions:
     leave them out. A retired machine whose link is removed stays in that list.
   priority: must
   stability: evolving
+- id: ontic.platform.copy_archive
+  statement: >-
+    Once a machine is retired, Ontic.Fleet.Copies.Archive.put/1 makes its threads on the
+    machine that keeps its copies, from the records kept there, with their titles, projects,
+    pins and sessions. Each has the state kept and the machine's name in its away. One that is
+    not pinned is settled. A project counts only when its domain is the record's too. A thread
+    that is at home here keeps its row, and one that had moved here is not made twice. No turns are
+    made, since their use is counted already. Nothing starts or moves in such a thread. Its
+    conversation is unpacked from the copy when somebody reads it, with each piece checked, and
+    the unpacked file goes after a week without a reader. In place of the message field its page
+    says which machine it is from and what Continue takes along: the whole conversation, or only
+    a summary, or nothing. Continue makes one new thread as a move does, with the file where
+    Claude, Codex or Antigravity finds it, and never over a database of Antigravity that is there. The
+    kept thread then leads to it. An artifact that one of these threads made is one here too. Its
+    file, and what a widget was drawn from, is unpacked from the newest copy when it is opened, and
+    without a copy it says that it cannot be read, since its path can be another file here. Once the link is on again, the threads made here are archived,
+    the lists of archived threads leave them out, and their artifacts are put away.
+  priority: must
+  stability: evolving
 - id: ontic.platform.copy_keep_status
   statement: >-
     `ontic keep status` prints what Ontic.Fleet.Copies.Teardown says, from GET /ops/keep

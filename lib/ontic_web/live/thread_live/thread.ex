@@ -36,6 +36,7 @@ defmodule OnticWeb.ThreadLive.Thread do
 
   alias Ontic.{Activity, Agents, Context, Domains, Harness, Holds, Logins, Repo, Runtime, Usage}
   alias Ontic.Agents.{Agent, Icon, Presence, Version}
+  alias Ontic.Fleet.Copies.Unpacked
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok.Store, as: GrokStore
   alias Ontic.Harness.Models
@@ -1027,7 +1028,7 @@ defmodule OnticWeb.ThreadLive.Thread do
     end
   end
 
-  defp told_by(session), do: session
+  defp told_by(session), do: Unpacked.file(session)
 
   @doc "One complete page of stored turns and the cursor for the previous page."
   def window(session, cursor, from) do

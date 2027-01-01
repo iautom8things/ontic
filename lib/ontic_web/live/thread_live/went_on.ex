@@ -11,8 +11,9 @@ defmodule OnticWeb.ThreadLive.WentOn do
 
   import Phoenix.LiveView, only: [push_event: 3]
 
+  alias Ontic.Fleet.Copies.Archive
   alias Ontic.Fleet.Remote, as: Fleet
-  alias Ontic.Instances
+  alias Ontic.{Instances, Stamp}
   alias OnticWeb.PlaceMenu
 
   @type send :: (Phoenix.LiveView.Socket.t(), String.t(), String.t() ->
@@ -86,9 +87,58 @@ defmodule OnticWeb.ThreadLive.WentOn do
   def line?(%{away: %{"state" => "gone", "move" => move}}, running?, here),
     do: not running? and here != move
 
+  def line?(%{away: %{"state" => "kept"}}, _running?, _here), do: true
+
   def line?(_record, _running?, _here), do: false
 
   attr :record, :map, required: true
+  attr :here?, :boolean, default: true, doc: "whether the thread is of this machine"
+  attr :continuing?, :boolean, default: false
+
+  def line(%{record: %{away: %{"state" => "kept"} = away}} = assigns) do
+    path = with %{"slug" => slug} <- away, do: "/chat/" <> slug, else: (_not_yet -> nil)
+    assigns = assign(assigns, machine: away["instance"], day: day(away["at"]), path: path)
+
+    ~H"""
+    <div
+      id="kept-thread"
+      data-band="bottom"
+      class="sticky bottom-0 layer-sticky bg-canvas px-3 pt-2 pb-safe desk:px-6 desk:pb-4"
+    >
+      <div class="mx-auto mb-2 flex max-w-(--o-layout-column) flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line-strong bg-raised px-4 py-3.5 text-body-sm text-ink-2">
+        <.icon name="hero-archive-box-micro" class="size-4 shrink-0 text-icon" />
+        <span role="status" class="min-w-0 flex-1 basis-56 wrap-anywhere">
+          <span class="font-medium text-ink">
+            Archived from {@machine} on {Stamp.date(@day)}. Read only here.
+          </span>
+          <span id="kept-goes-on" class="block text-meta text-graphite">
+            {kept_words(@path, @here? && @record)}
+          </span>
+        </span>
+        <.button
+          :if={@here? and @path}
+          id="kept-open"
+          intent={:primary}
+          class="max-desk:w-full"
+          navigate={@path}
+        >
+          Open thread
+        </.button>
+        <.button
+          :if={@here? and @path == nil}
+          id="kept-continue"
+          type="button"
+          intent={:primary}
+          class="max-desk:w-full"
+          phx-click="kept_continue"
+          disabled={@continuing?}
+        >
+          Continue in new thread
+        </.button>
+      </div>
+    </div>
+    """
+  end
 
   def line(assigns) do
     assigns = assign(assigns, path: PlaceMenu.gone_path(assigns.record))
@@ -118,5 +168,27 @@ defmodule OnticWeb.ThreadLive.WentOn do
       </div>
     </div>
     """
+  end
+
+  # A fresh record holds the time itself, and a read one its text.
+  defp day(%DateTime{} = at), do: Stamp.local_date(at)
+
+  defp day(text) do
+    {:ok, at, _offset} = DateTime.from_iso8601(text)
+    day(at)
+  end
+
+  defp kept_words(path, _record) when is_binary(path),
+    do: "Went on as a new thread on #{Instances.name()}."
+
+  defp kept_words(_path, false), do: nil
+
+  defp kept_words(_path, record) do
+    case Archive.comes(record) do
+      :all -> "The whole conversation goes along."
+      :same_login -> "It goes on from a summary if Codex cannot resume the conversation."
+      :summary -> "It goes on from a summary, not from the whole conversation."
+      :none -> "Its conversation was not copied, so the new thread starts without it."
+    end
   end
 end

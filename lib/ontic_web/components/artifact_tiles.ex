@@ -14,7 +14,7 @@ defmodule OnticWeb.ArtifactTiles do
   use OnticWeb, :html
 
   import OnticWeb.ArtifactComponents,
-    only: [made_at: 1, provider: 1, provider_harness: 1, version_count: 1]
+    only: [from_copy: 0, made_at: 1, provider: 1, provider_harness: 1, version_count: 1]
 
   import Phoenix.LiveView, only: [start_async: 3]
 
@@ -238,6 +238,7 @@ defmodule OnticWeb.ArtifactTiles do
           <.version_count row={@row} />
           <.instance_tag :if={@row[:instance]} name={@row.instance} variant={:pill} />
         </p>
+        <p :if={@row[:kept_from]} class="text-caption text-graphite">{from_copy()}</p>
         {render_slot(@inner_block)}
       </div>
     </li>
@@ -298,7 +299,12 @@ defmodule OnticWeb.ArtifactTiles do
           <.harness_mark :if={@harness} harness={@harness} />
         </div>
         <p class="line-clamp-4 flex-1 pt-1 text-meta wrap-anywhere text-ink-2">{@says}</p>
-        <p :if={@place != @says} class="truncate text-caption text-graphite">{@place}</p>
+        <p
+          :if={@place != @says}
+          class="truncate text-caption text-graphite"
+        >
+          {@place}
+        </p>
       </div>
       <img
         :if={@src}
@@ -405,6 +411,7 @@ defmodule OnticWeb.ArtifactTiles do
 
   # The host alone, since a link may hold a share token.
   defp place(%{url: "" <> _} = row), do: host(row)
+  defp place(%{kept_from: _machine}), do: nil
   defp place(%{path: "" <> path}), do: Ontic.Paths.condense(path)
   defp place(_row), do: nil
 
