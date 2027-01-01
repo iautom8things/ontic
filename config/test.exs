@@ -113,6 +113,8 @@ config :ontic, Oban, testing: :manual
 # (ontic.house.req.jobs).
 config :ontic, Ontic.House, enabled: false, runner: Ontic.House.Forbidden
 config :ontic, Ontic.Evals.Judge, runner: Ontic.House.Forbidden
+# The replies other tests read meanwhile make no machine busy.
+config :ontic, :reply_tasks, nil
 config :ontic, Ontic.Cards.Asks, runner: Ontic.House.Forbidden
 
 # Sessions pass each text delta through as it comes; the pace's own tests

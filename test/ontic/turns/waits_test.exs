@@ -101,6 +101,20 @@ defmodule Ontic.Turns.WaitsTest do
   end
 
   @tag spec: "ontic.attention.left_waiting"
+  test "the answer that nothing waits is known, and more words around it do not hide an ask" do
+    for reply <- [
+          "Nothing waits.",
+          "nothing waits",
+          "**Nothing waits.**",
+          "I looked. Nothing else waits on you."
+        ],
+        do: assert(Waits.nothing?(reply), reply)
+
+    for reply <- ["Nothing waits except your yes.", "Your yes waits.", "I opened h-7."],
+        do: refute(Waits.nothing?(reply), reply)
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
   test "a worker's you is whoever started it, so only the name counts" do
     refute says("The pull request waits for your review.", true)
     assert says("The pull request waits for Robin.", true)

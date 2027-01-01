@@ -61,6 +61,13 @@ defmodule Ontic.Turns.Waits do
 
   defp bare(text), do: text |> plain() |> String.replace(~r/[\s*_`]+/u, " ") |> String.trim()
 
+  @doc "Whether `reply` says in so many words that nothing waits, as the one question asks for."
+  @spec nothing?(String.t()) :: boolean()
+  def nothing?(reply),
+    do:
+      reply =~
+        ~r/\bnothing(?: else)? (?:waits|is waiting)(?: (?:on|for) [^\s.!]+)?\s*(?:[.!*]|$)/imu
+
   @doc "Whether `text` speaks of the owner by their `name`."
   @spec names?(String.t(), String.t()) :: boolean()
   def names?(text, name), do: text =~ ~r/\b(?:#{name |> names() |> Enum.join("|")})\b/iu
