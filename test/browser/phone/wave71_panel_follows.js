@@ -142,6 +142,40 @@ async (page, {act}) => {
       else await tab.locator("#entries section[data-marker][data-status=pending] button").last().tap()
       await tab.locator("#workbench-back").waitFor()
       await tab.waitForTimeout(700)
+      // A zoom with two fingers leaves the sheet where it is, both at rest and while typing,
+      // and dismissing the keyboard while still zoomed restores resting height and bottom.
+      if (!delay) {
+        const zoomed = await tab.evaluate(async () => {
+          const sheet = () => document.getElementById("thread-workbench")
+          const box = () => { const {x, y, width, height} = sheet().getBoundingClientRect(); return [x, y, width, height].map(Math.round).join() }
+          const view = window.visualViewport, was = box(), height = view.height
+          const as = values => { for (const [name, value] of Object.entries(values)) Object.defineProperty(view, name, {configurable: true, get: () => value}) }
+          const told = async () => { view.dispatchEvent(new Event("resize")); await new Promise(done => setTimeout(done, 400)); return box() }
+          as({scale: 2, height: height / 2, offsetTop: 120})
+          const during = await told()
+          for (const name of ["scale", "height", "offsetTop"]) delete view[name]
+          const after = await told()
+          const field = sheet().querySelector("textarea")
+          field.focus({preventScroll: true})
+          as({scale: 1, height: 350, offsetTop: 0})
+          document.documentElement.toggleAttribute("data-keyboard-open", true)
+          window.dispatchEvent(new Event("ontic:viewport"))
+          const kbOpen = await told()
+          as({scale: 2, height: 175, offsetTop: 90})
+          document.documentElement.toggleAttribute("data-keyboard-open", false)
+          window.dispatchEvent(new Event("ontic:viewport"))
+          const kbZoomed = await told()
+          field.blur()
+          await new Promise(done => setTimeout(done, 400))
+          const kbDismissedZoomed = box()
+          for (const name of ["scale", "height", "offsetTop"]) delete view[name]
+          const kbAfter = await told()
+          return {was, during, after, kbOpen, kbZoomed, kbDismissedZoomed, kbAfter}
+        })
+        want(zoomed.during === zoomed.was && zoomed.after === zoomed.was, "a zoom moves the sheet: " + JSON.stringify(zoomed))
+        want(zoomed.kbZoomed === zoomed.kbOpen, "a zoom while typing moves the sheet: " + JSON.stringify(zoomed))
+        want(zoomed.kbDismissedZoomed === zoomed.was && zoomed.kbAfter === zoomed.was, "dismissing the keyboard while zoomed leaves a gap: " + JSON.stringify(zoomed))
+      }
       const entries = (await now()).entries
       if (delay) await tab.evaluate(delay => liveSocket.enableLatencySim(delay), delay)
       await swipe()
