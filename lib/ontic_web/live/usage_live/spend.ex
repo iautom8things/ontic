@@ -12,6 +12,7 @@ defmodule OnticWeb.UsageLive.Spend do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Agents.Agent
+  alias Ontic.Fleet.Copies.Retire
   alias Ontic.Fleet.Store
   alias Ontic.Harness.Models
   alias Ontic.{Diagnose, Instances, Logins, Repo, Tokens}
@@ -159,7 +160,9 @@ defmodule OnticWeb.UsageLive.Spend do
       data = Breakdown.read(from, to, only: only, thread: thread)
 
       {asked,
-       Map.merge(data, %{for: asked, thread: thread && name(thread), watches: watches(data)})}
+       data
+       |> Map.merge(%{for: asked, thread: thread && name(thread), watches: watches(data)})
+       |> put_in([:names, :retired], retired(data.names.machine))}
     end)
   end
 
@@ -177,6 +180,11 @@ defmodule OnticWeb.UsageLive.Spend do
            Repo.one(from r in schema, where: r.id == ^id, select: field(r, ^field)),
          do: name,
          else: (_none -> "This thread")
+  end
+
+  # A retired machine keeps its entry, with the link off. One whose link was taken out has none.
+  defp retired(machines) do
+    for {id, name} <- machines, !Store.get(name) or Retire.at(name), into: MapSet.new(), do: id
   end
 
   # The watch that has the details of a pull request.
@@ -920,7 +928,7 @@ defmodule OnticWeb.UsageLive.Spend do
 
   defp named(:machine, id, names) do
     name = names.machine[id] || "A machine that is gone"
-    %{name: name, more: if(!Store.get(name), do: "Retired")}
+    %{name: name, more: if(id in names.retired, do: "Retired")}
   end
 
   defp login(nil), do: %{name: "Not in this time", harness: nil}
