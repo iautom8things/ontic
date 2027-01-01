@@ -21,7 +21,7 @@ defmodule OnticWeb.TerminalComponents do
       copy_line: 1
     ]
 
-  import OnticWeb.Components.Surfaces, only: [menu: 1]
+  import OnticWeb.Components.Surfaces, only: [menu: 1, sheet: 1, open_sheet: 2]
   import OnticWeb.CoreComponents, only: [button: 1, icon: 1]
 
   alias Ontic.Terminals
@@ -38,6 +38,7 @@ defmodule OnticWeb.TerminalComponents do
       cols: nil,
       wider: false,
       line: true,
+      tired: false,
       out: false
     }
 
@@ -106,7 +107,10 @@ defmodule OnticWeb.TerminalComponents do
           this.sync()
         },
         updated() { this.sync() },
-        reconnected() { this.out.forEach(id => this.say(id, {out: true})) },
+        reconnected() {
+          this.out.forEach(id => this.say(id, {out: true}))
+          this.views.forEach(({view}) => view?.connect())
+        },
         destroyed() {
           if (this.el.dataset.window !== undefined) this.channel.postMessage({out: false, id: this.el.dataset.open})
           this.views.forEach((_, id) => this.drop(id))
@@ -153,6 +157,7 @@ defmodule OnticWeb.TerminalComponents do
             host.inert = !on
             view?.show(on)
           }
+          this.el.dispatchEvent(new Event("ontic:sideways"))
           if (open !== this.at) {
             this.at = open
             if (open && !phone()) this.focus(open)
@@ -167,11 +172,12 @@ defmodule OnticWeb.TerminalComponents do
           this.views.set(id, kept)
           const Terminal = await load(this.el.dataset).catch(() => null)
           if (this.views.get(id) !== kept) return
-          if (!Terminal) { this.drop(id); return this.say(id, {line: false}) }
+          if (!Terminal) { this.drop(id); return this.say(id, {line: false, tired: true}) }
           kept.view = Terminal.open(host, {
             url: location.origin.replace(/^http/, "ws") + path + "/live/terminal/websocket",
             phone: phone(),
-            token: () => new Promise(done => this.pushEventTo(this.el, "terminal_token", {id}, ({token}) => done(token))),
+            // It fails while the page has no line of its own.
+            token: () => this.pushEventTo(this.el, "terminal_token", {id}).then(([{value}]) => value?.reply || {}),
             tell: (kind, now) => this.hear(id, kind, now),
           })
           this.sync()
@@ -180,10 +186,17 @@ defmodule OnticWeb.TerminalComponents do
         hear(id, kind, now) {
           const kept = this.views.get(id)
           if (!kept) return
+          if (kind === "ctrl") {
+            const key = document.getElementById("terminal-key-ctrl")
+            return key && this.js().setAttribute(key, "aria-pressed", String(now.on))
+          }
           const said = kind === "state" ? {foreground: now.foreground, hidden_input: now.hidden_input}
             : kind === "size" ? {owner: now.owner, cols: now.cols, wider: now.wider}
-            : kind === "line" ? {line: now.on} : {closed: now.code}
-          if (kind === "size") kept.host.toggleAttribute("data-wider", now.wider)
+            : kind === "line" ? {line: now.on, tired: !!now.tired} : {closed: true}
+          if (kind === "size") {
+            kept.host.toggleAttribute("data-wider", now.wider)
+            this.el.dispatchEvent(new Event("ontic:sideways"))
+          }
           // The size is told at every row that a window grows by. The page hears what it draws.
           const words = JSON.stringify(said)
           if (kept[kind] === words) return
@@ -195,14 +208,21 @@ defmodule OnticWeb.TerminalComponents do
           const view = this.views.get(id)?.view
           if (view) { this.wanted = null; view.focus() }
         },
-        act({act, id}) {
+        act({act, id, key, text}) {
           const view = this.views.get(id)?.view
           if (act === "back") return this.channel.postMessage({back: id})
           if (act === "close") return window.close()
           if (act === "window") return window.open(path + "/chat/" + this.el.dataset.thread + "/terminal/" + id, "ontic-terminal-" + id, "popup,width=960,height=640")
+          if (act === "retry") view ? view.connect() : this.sync()
           if (!view) return
           if (act === "fit") view.ask("take")
           if (act === "clear") view.clear()
+          if (act === "key") view.press(key)
+          // Safari asks them first, and a No is an answer.
+          if (act === "paste") navigator.clipboard?.readText().then(text => view.paste(text), () => {})
+          // What they typed goes the way of every key and not through the page.
+          if (act === "password") return view.bytes(new TextEncoder().encode(text + "\r"))
+          if (act === "select") return document.getElementById("terminal-select-text").textContent = view.text()
           if (act === "message") {
             const text = "```console\n" + view.text() + "\n```"
             addToDraft({thread: this.el.dataset.thread, text})
@@ -398,6 +418,11 @@ defmodule OnticWeb.TerminalComponents do
   attr :agent, :string, default: nil
   attr :phone, :boolean, default: false
   attr :taint, :boolean, default: false, doc: "whether the word about a given password shows"
+
+  attr :native, :any,
+    default: nil,
+    doc: "what became of Open in its app: a terminal's id and how it went"
+
   attr :target, :any, required: true
 
   def terminal(assigns) do
@@ -432,6 +457,10 @@ defmodule OnticWeb.TerminalComponents do
           Dismiss
         </.button>
       </div>
+      <.opened
+        :if={@native && @native.id == @terminal.id}
+        {Map.take(assigns, [:terminal, :native, :target])}
+      />
       <div
         :if={@now.out}
         id="terminal-out"
@@ -451,6 +480,7 @@ defmodule OnticWeb.TerminalComponents do
       <div :if={!@now.out} id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
       <.width_bar :if={!@now.out} terminal={@terminal} now={@now} phone={@phone} />
       <.foot :if={!@now.out} {Map.take(assigns, [:terminal, :now, :agent, :phone, :target])} />
+      <.keys :if={@phone and !@now.out and is_nil(@terminal.closed_at)} terminal={@terminal} />
     </section>
     """
   end
@@ -479,6 +509,176 @@ defmodule OnticWeb.TerminalComponents do
     """
   end
 
+  attr :terminal, Terminal, required: true
+  attr :native, :map, required: true
+  attr :target, :any, required: true
+
+  # What became of opening it in the app of its backend.
+  defp opened(assigns) do
+    assigns = assign(assigns, :app, Terminals.app(assigns.terminal) || "its app")
+
+    ~H"""
+    <div
+      id="terminal-native"
+      role="status"
+      data-native={@native.went}
+      class="flex shrink-0 items-center gap-2 border-b border-line bg-well px-4 py-1.5 text-meta text-ink-2"
+    >
+      <p class="min-w-0 flex-1 text-pretty">
+        {case @native.went do
+          :opening -> "Opening in #{@app}"
+          :ok -> "Opened in #{@app}"
+          :no_app -> "Open #{@app} and connect it to this machine first"
+          :failed -> "It did not open in #{@app}"
+        end}
+      </p>
+      <.button
+        :if={@native.went in [:no_app, :failed]}
+        id="terminal-native-again"
+        type="button"
+        size="xs"
+        phx-click="terminal_native"
+        phx-value-id={@terminal.id}
+        phx-target={@target}
+      >
+        Try again
+      </.button>
+      <.button
+        :if={@native.went != :opening}
+        id="terminal-native-dismiss"
+        type="button"
+        intent={:tertiary}
+        size="xs"
+        phx-click="terminal_native_seen"
+        phx-target={@target}
+      >
+        Dismiss
+      </.button>
+    </div>
+    """
+  end
+
+  attr :terminal, Terminal, required: true
+
+  # What a phone's keyboard lacks. It shows while the terminal has that keyboard (app.css), and a
+  # tap leaves it open.
+  defp keys(assigns) do
+    ~H"""
+    <div
+      id="terminal-keys"
+      role="toolbar"
+      aria-label="Keys for the terminal"
+      phx-hook=".Keys"
+      class="o-terminal-keys shrink-0 border-t border-line bg-tray"
+    >
+      <button
+        :for={{key, label, icon} <- bar()}
+        id={"terminal-key-" <> key}
+        type="button"
+        data-control
+        aria-label={label}
+        aria-pressed={key == "ctrl" && "false"}
+        phx-click={if key == "paste", do: act("paste", @terminal), else: press(key, @terminal)}
+        class="flex h-(--o-hit) min-w-0 flex-1 items-center justify-center text-caption font-semibold text-ink-2 active:bg-hover aria-pressed:bg-ink aria-pressed:text-canvas"
+      >
+        <.icon :if={icon} name={icon} class="size-5" />
+        <span :if={!icon}>{label}</span>
+      </button>
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Keys">
+      export default {
+        mounted() {
+          for (const name of ["pointerdown", "mousedown"]) this.el.addEventListener(name, e => e.preventDefault())
+        },
+      }
+    </script>
+    """
+  end
+
+  defp bar,
+    do: [
+      {"esc", "Esc", nil},
+      {"tab", "Tab", nil},
+      {"ctrl", "Ctrl", nil},
+      {"left", "Left", "hero-arrow-left-mini"},
+      {"down", "Down", "hero-arrow-down-mini"},
+      {"up", "Up", "hero-arrow-up-mini"},
+      {"right", "Right", "hero-arrow-right-mini"},
+      {"paste", "Paste", nil}
+    ]
+
+  defp press(key, %{id: id}),
+    do:
+      JS.dispatch("ontic:terminal",
+        to: "#workbench-terminals",
+        detail: %{act: "key", id: id, key: key}
+      )
+
+  attr :terminal, Terminal, required: true
+
+  # A password on the phone goes into a field of its own, which its keyboard and its password
+  # app know.
+  defp answer_field(assigns) do
+    ~H"""
+    <form
+      id={"terminal-password-" <> @terminal.id}
+      phx-hook=".Password"
+      phx-update="ignore"
+      data-terminal={@terminal.id}
+      class="flex w-full items-center gap-2 pb-2"
+    >
+      <input
+        type="password"
+        aria-label="Password"
+        placeholder="Password"
+        autocomplete="off"
+        autocapitalize="off"
+        enterkeyhint="send"
+        class="h-(--o-hit) min-w-0 flex-1 rounded-md border border-edge bg-canvas px-3 text-body text-ink"
+      />
+      <.button type="submit" intent={:primary} size="sm">Send</.button>
+    </form>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Password">
+      export default {
+        mounted() {
+          const field = this.el.querySelector("input")
+          this.tell = (act, text) => document.getElementById("workbench-terminals")
+            ?.dispatchEvent(new CustomEvent("ontic:terminal", {detail: {act, id: this.el.dataset.terminal, text}}))
+          this.el.addEventListener("submit", e => {
+            e.preventDefault()
+            e.stopPropagation()
+            this.tell("password", field.value)
+            field.value = ""
+            this.sent = true
+          })
+          // Their keyboard is open already when the prompt follows a command.
+          if (document.activeElement?.closest(".o-terminal")) field.focus()
+        },
+        destroyed() { if (this.sent && document.activeElement === document.body) this.tell("focus") },
+      }
+    </script>
+    """
+  end
+
+  @doc "The last lines as plain text, for a finger to select. More opens it on the phone."
+  def text_sheet(assigns) do
+    ~H"""
+    <.sheet
+      id="terminal-select"
+      detents={[:large]}
+      role="dialog"
+      aria-labelledby="terminal-select-title"
+    >
+      <h2 id="terminal-select-title" class="pb-2 text-body font-semibold text-ink">Select text</h2>
+      <pre
+        id="terminal-select-text"
+        phx-update="ignore"
+        class="min-h-0 flex-1 overflow-auto font-mono text-caption whitespace-pre-wrap text-ink select-text"
+      ></pre>
+    </.sheet>
+    """
+  end
+
   @doc "What stands at the right of a terminal's header: its own window, and More."
   attr :terminal, Terminal, required: true
   attr :terminals, :list, required: true
@@ -490,7 +690,20 @@ defmodule OnticWeb.TerminalComponents do
 
   def acts(assigns) do
     ~H"""
+    <.button
+      :if={@place == :full}
+      id="terminal-pop"
+      type="button"
+      size="sm"
+      title="Open in its own window"
+      disabled={@terminal.closed_at != nil}
+      phx-click={act("window", @terminal)}
+      class="max-desk:hidden"
+    >
+      <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" /> Pop out
+    </.button>
     <.icon_button
+      :if={@place != :full}
       id="terminal-pop"
       icon="hero-arrow-top-right-on-square-mini"
       label="Pop out"
@@ -524,6 +737,22 @@ defmodule OnticWeb.TerminalComponents do
         on_pick={act("message", @terminal)}
       >
         Add output to message
+      </:item>
+      <:item
+        :if={is_nil(@terminal.closed_at) and Terminals.native?(@terminal)}
+        id="terminal-more-native"
+        icon="hero-computer-desktop-micro"
+        on_pick={JS.push("terminal_native", target: @target, value: %{id: @terminal.id})}
+      >
+        Open in {Terminals.app(@terminal) || "its app"}
+      </:item>
+      <:item
+        :if={@phone}
+        id="terminal-more-select"
+        icon="hero-document-text-micro"
+        on_pick={act("select", @terminal) |> open_sheet("terminal-select")}
+      >
+        Select text
       </:item>
       <:item
         :if={@phone and @terminal.access != :type and is_nil(@terminal.closed_at)}
@@ -600,6 +829,7 @@ defmodule OnticWeb.TerminalComponents do
   @doc "The terminals as tabs, in full screen without the rail."
   attr :terminal, Terminal, required: true
   attr :terminals, :list, required: true
+  attr :live, :map, required: true
   attr :target, :any, required: true
 
   def strip(assigns) do
@@ -613,7 +843,7 @@ defmodule OnticWeb.TerminalComponents do
         value={@terminal.id}
         on_pick="terminal"
         phx-target={@target}
-        options={for t <- @terminals, do: %{value: t.id, label: t.title}}
+        options={for t <- @terminals, do: tab(t, now(@live, t))}
       />
       <.icon_button
         id="terminal-strip-new"
@@ -626,6 +856,15 @@ defmodule OnticWeb.TerminalComponents do
       />
     </div>
     """
+  end
+
+  # An agent that types has the live dot, the others the icon of their standing.
+  defp tab(%{closed_at: nil, access: :type} = terminal, _live),
+    do: %{value: terminal.id, label: terminal.title, live: true}
+
+  defp tab(terminal, live) do
+    {_standing, icon, words, _color} = standing_of(terminal, live)
+    %{value: terminal.id, label: terminal.title, icon: icon, title: words}
   end
 
   @doc "What a terminal is for an agent, and whether it goes on: an icon and a word."
@@ -676,9 +915,10 @@ defmodule OnticWeb.TerminalComponents do
   attr :terminal, Terminal, required: true
   attr :now, :map, required: true
   attr :phone, :boolean, default: false
+  attr :screens, :string, default: "#workbench-terminals", doc: "where its screen is"
 
-  # A native app holds the size, so the screen keeps its columns and moves sideways.
-  defp width_bar(assigns) do
+  @doc "A native app holds the size, so the screen keeps its columns and moves sideways."
+  def width_bar(assigns) do
     ~H"""
     <div
       :if={@now.owner == "other" and @now.cols != nil and is_nil(@terminal.closed_at)}
@@ -686,13 +926,54 @@ defmodule OnticWeb.TerminalComponents do
       class="flex h-9 shrink-0 items-center gap-3 border-t border-line bg-raised px-4 text-meta text-graphite max-desk:h-14"
     >
       <span class="min-w-0 truncate">
-        {@now.cols} columns, sized by {Terminals.app(@terminal) || "its own app"}
+        {@now.cols} columns,
+        <span class="max-desk:hidden">sized by</span> {Terminals.app(@terminal) || "its own app"}
       </span>
-      <span class="flex-1"></span>
-      <.button id="terminal-fit" type="button" size="xs" phx-click={act("fit", @terminal)}>
+      <input
+        :if={@now.wider}
+        id="terminal-sideways"
+        type="range"
+        min="0"
+        value="0"
+        aria-label="Move the screen sideways"
+        phx-hook=".Sideways"
+        phx-update="ignore"
+        data-screens={@screens}
+        class="h-(--o-row) min-w-16 flex-1 cursor-pointer accent-ink-2 max-desk:h-(--o-hit)"
+      />
+      <span :if={!@now.wider} class="flex-1"></span>
+      <.button id="terminal-fit" type="button" size="xs" phx-click={act("fit", @terminal, @screens)}>
         {if @phone, do: "Fit to phone", else: "Fit here"}
       </.button>
     </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Sideways">
+      // The slider and the open screen move each other.
+      export default {
+        mounted() {
+          this.screens = document.querySelector(this.el.dataset.screens)
+          this.read = () => {
+            if (!this.at) return
+            this.el.max = this.at.scrollWidth - this.at.clientWidth
+            this.el.value = this.at.scrollLeft
+          }
+          this.sizes = new ResizeObserver(this.read)
+          this.find = () => {
+            this.at = this.screens.querySelector(".o-terminal:not([data-parked])")
+            this.sizes.disconnect()
+            for (const el of [this.at, this.at?.querySelector(".xterm-screen")]) if (el) this.sizes.observe(el)
+          }
+          this.el.addEventListener("input", () => { if (this.at) this.at.scrollLeft = this.el.value })
+          this.screens.addEventListener("scroll", this.read, {capture: true, passive: true})
+          this.screens.addEventListener("ontic:sideways", this.find)
+          this.find()
+        },
+        destroyed() {
+          this.sizes.disconnect()
+          this.screens.removeEventListener("scroll", this.read, {capture: true})
+          this.screens.removeEventListener("ontic:sideways", this.find)
+        },
+      }
+    </script>
     """
   end
 
@@ -700,16 +981,27 @@ defmodule OnticWeb.TerminalComponents do
   attr :now, :map, required: true
   attr :agent, :string, default: nil
   attr :phone, :boolean, default: false
-  attr :target, :any, required: true
+  attr :screens, :string, default: "#workbench-terminals", doc: "where its screen is"
 
-  defp foot(assigns) do
+  attr :window, :boolean,
+    default: false,
+    doc: "in its own window, which ends by going back to the workbench"
+
+  attr :target, :any, default: nil
+
+  @doc "The one state that matters most at the left, and who sees the terminal at the right."
+  def foot(assigns) do
     assigns =
       assign(assigns, :says, says(assigns.terminal, assigns.now, assigns.agent || "The agent"))
 
     ~H"""
     <div
       id="terminal-foot"
-      class="@container flex min-h-10 shrink-0 items-center gap-3 border-t border-line bg-raised px-4 max-desk:min-h-14 max-desk:pb-safe"
+      data-quiet={elem(@says, 0) in ["private", "read", "quiet"]}
+      class={[
+        "@container flex min-h-10 shrink-0 items-center gap-3 border-t border-line bg-raised px-4 max-desk:min-h-14 max-desk:pb-safe",
+        @phone and elem(@says, 0) == "password" and "flex-wrap pt-2"
+      ]}
     >
       <p
         id="terminal-says"
@@ -719,7 +1011,7 @@ defmodule OnticWeb.TerminalComponents do
           [
             "min-w-0 flex-1 items-center gap-1.5 text-meta",
             # Its badge says so too, and the three buttons need the room.
-            if(elem(@says, 0) == "ended", do: "hidden @lg:flex", else: "flex"),
+            if(elem(@says, 0) == "ended" and !@window, do: "hidden @lg:flex", else: "flex"),
             if(elem(@says, 0) == "password", do: "font-semibold text-turn-ink", else: "text-graphite")
           ]
         }
@@ -742,7 +1034,20 @@ defmodule OnticWeb.TerminalComponents do
           </span>
         </span>
       </p>
-      <span :if={@terminal.closed_at} class="flex shrink-0 items-center gap-2 py-1">
+      <.answer_field :if={@phone and elem(@says, 0) == "password"} terminal={@terminal} />
+      <.button
+        :if={@now.tired and is_nil(@terminal.closed_at)}
+        id="terminal-retry"
+        type="button"
+        size="sm"
+        phx-click={act("retry", @terminal, @screens)}
+      >
+        Try again
+      </.button>
+      <span
+        :if={@terminal.closed_at && !@window}
+        class="flex shrink-0 items-center gap-2 py-1"
+      >
         <.button
           :if={@terminal.last_exit_code not in [0, nil]}
           id="terminal-message"
@@ -776,7 +1081,7 @@ defmodule OnticWeb.TerminalComponents do
         </.button>
       </span>
       <.segmented
-        :if={is_nil(@terminal.closed_at) and @terminal.access != :type and !@phone}
+        :if={is_nil(@terminal.closed_at) and @terminal.access != :type and !@phone and !@now.tired}
         id="terminal-access"
         label="Who sees this terminal"
         size="sm"
@@ -785,7 +1090,10 @@ defmodule OnticWeb.TerminalComponents do
         on_pick="terminal_share"
         phx-target={@target}
         phx-value-id={@terminal.id}
-        options={[%{value: "private", label: "Private"}, %{value: "read", label: "Shared"}]}
+        options={[
+          %{value: "private", label: "Private", icon: "hero-lock-closed-micro"},
+          %{value: "read", label: "Shared", icon: "hero-eye-micro"}
+        ]}
         class="shrink-0"
       />
     </div>
@@ -823,9 +1131,6 @@ defmodule OnticWeb.TerminalComponents do
   def full?(terminals), do: Enum.count(terminals, &is_nil(&1.closed_at)) >= Terminals.most()
 
   defp meta(_terminal, %{out: true}), do: "own window"
-
-  defp meta(%{closed_at: %{}, last_exit_code: code}, _now) when is_integer(code),
-    do: "Exit #{code}"
 
   defp meta(%{closed_at: %{}}, _now), do: "ended"
   defp meta(_terminal, %{hidden_input: true}), do: "waits for you"

@@ -424,7 +424,7 @@ defmodule OnticWeb.Components.Controls do
   attr :options, :list,
     required: true,
     doc:
-      "%{value, label}, with icon, title (on hover), harness, tone, count (how many wait), failed (how many failed), dot (something waits), disabled, reason"
+      "%{value, label}, with icon, title (on hover), harness, tone, live (an agent works there), count (how many wait), failed (how many failed), dot (something waits), disabled, reason"
 
   attr :name, :string, default: "value"
   attr :on_pick, :any, default: nil
@@ -489,6 +489,13 @@ defmodule OnticWeb.Components.Controls do
         {@rest}
       >
         <.icon :if={opt[:icon]} name={opt.icon} class="size-3.5 shrink-0" />
+        <span
+          :if={opt[:live]}
+          data-live
+          class="o-live-dot size-2 shrink-0 rounded-round bg-live shadow-glow-live"
+        >
+          <span class="sr-only">live</span>
+        </span>
         <.harness_mark :if={opt[:harness]} harness={opt.harness} color={not opt.lit?} />
         <span class={["truncate", opt[:harness] && not opt.lit? && harness_color(opt.harness)]}>
           {opt.label}

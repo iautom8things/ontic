@@ -1677,6 +1677,7 @@ defmodule OnticWeb.ShellComponents do
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Keys">
       import {workbenchRoom} from "@/js/workbench_room.js"
       import {actionOf, keyOf, mac, staleMenuKey} from "@/js/shortcuts.js"
+      import {terminalHas} from "@/js/terminal_focus.js"
       const visible = el => el && el.getClientRects().length && !el.disabled
       const pick = (root, selector) => [...root.querySelectorAll(selector)].filter(visible)
       const overlay = ".o-sheet[data-state=open], [data-kind=menu][data-state=open]"
@@ -1905,7 +1906,7 @@ defmodule OnticWeb.ShellComponents do
           document.querySelector('[data-history="' + action + '"]')?.click()
         },
         press(event) {
-          if (event.defaultPrevented || event.isComposing) return
+          if (event.defaultPrevented || event.isComposing || terminalHas(event)) return
           const target = event.target
           const key = event.key
           const press = keyOf(event)

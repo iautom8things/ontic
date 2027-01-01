@@ -6,13 +6,22 @@ import {Terminal} from "../vendor/xterm/xterm.mjs"
 import {FitAddon} from "../vendor/xterm/addon-fit.mjs"
 import {WebLinksAddon} from "../vendor/xterm/addon-web-links.mjs"
 
-// What OnticWeb.TerminalSocket closes with. Only after SLOW, or a line that broke, is another try worth it.
-const ENDED = 4410, GONE = 4404, REFUSED = 4401, UNKNOWN = 4400
-const LAST = [ENDED, GONE, REFUSED, UNKNOWN]
+// OnticWeb.TerminalSocket closes with this when the program ended. After anything else it tries again
+// with a new token: on a slow line that can be too old, and the way to a program can break while it runs.
+const ENDED = 4410
 // A page that says nothing for 60 seconds is cut off.
 const PING_MS = 25_000, SETTLED_MS = 120, TRIES_MS = [250, 1_000, 3_000, 10_000]
+// A line that stood this long was good, so the next break starts again with a quick try.
+const STEADY_MS = 10_000
+// A finger that went this far moves the lines, and taps no more.
+const SLOP = 8
 // One frame of input is at most 256 KiB.
 const MOST_INPUT = 256 * 1024
+
+// iOS turns what they type into a printer's signs, which no shell reads as meant. By the time it
+// makes a dash of two hyphens or dots of three, all but the last went out already.
+const PLAIN = {"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-", "…": "."}
+const ARROWS = {up: "A", down: "B", right: "C", left: "D"}
 
 // What a program prints can hold any address, so a link opens http and https only, with no way back here.
 const follow = (_event, address) => {
@@ -34,8 +43,8 @@ const look = () => {
   }
 }
 
-// One terminal in `host`. `token` answers a new token for each try. `tell` hears `state`, `size`,
-// `line` (whether the socket is there) and `closed` with the code.
+// One terminal in `host`. `token` answers `{token}` for each try, or `{ended}`. `tell` hears `state`, `size`,
+// `line` (`on`, and `tired` after some tries in vain) and `closed` when the program ended.
 class View {
   constructor(host, {url, token, phone, tell}) {
     Object.assign(this, {host, url, token, phone, tell, tries: 0, facts: {}, size: null, shown: false})
@@ -59,7 +68,7 @@ class View {
     this.field = this.term.textarea
     for (const [name, value] of [["autocorrect", "off"], ["autocapitalize", "off"], ["spellcheck", "false"]]) this.field.setAttribute(name, value)
 
-    this.term.onData(text => this.bytes(new TextEncoder().encode(text)))
+    this.term.onData(text => this.type(text))
     this.term.onBinary(text => this.bytes(Uint8Array.from(text, c => c.charCodeAt(0))))
     // The backend brackets a paste when the program asked for that.
     host.addEventListener("paste", e => {
@@ -68,6 +77,7 @@ class View {
       this.paste(e.clipboardData?.getData("text/plain") || "")
     }, true)
     this.field.addEventListener("focus", () => this.ask())
+    this.finger()
     this.room = new ResizeObserver(() => this.settle())
     this.room.observe(host)
     this.connect()
@@ -75,28 +85,36 @@ class View {
 
   // ## The line
 
+  // Also at once when they ask for it.
   async connect() {
-    const token = await this.token().catch(() => null)
+    clearTimeout(this.retry)
+    if (this.trying || this.socket || this.over) return
+    this.trying = true
+    const {token, ended} = await this.token().catch(() => ({}))
+    this.trying = false
     if (this.gone) return
+    if (ended) return this.end()
     if (!token) return this.again()
-    const socket = this.socket = new WebSocket(this.url + "?" + new URLSearchParams({token, vsn: "2.0.0"}))
+    const socket = this.socket = new WebSocket(this.url + "?" + new URLSearchParams({token}))
     socket.binaryType = "arraybuffer"
     socket.onmessage = ({data}) => typeof data === "string" ? this.hear(JSON.parse(data)) : this.draw(new Uint8Array(data))
     socket.onclose = ({code}) => {
       if (this.socket !== socket) return
       clearInterval(this.ping)
+      clearTimeout(this.steady)
       this.socket = null
-      if (this.gone) return
-      if (!LAST.includes(code)) return this.again()
-      this.over = code
-      this.field.disabled = true
-      this.tell("closed", {code, ended: code === ENDED})
+      if (!this.gone) code === ENDED ? this.end() : this.again()
     }
     socket.onopen = () => { this.ping = setInterval(() => this.say({type: "ping"}), PING_MS) }
   }
 
+  end() {
+    this.over = this.field.disabled = true
+    this.tell("closed", {})
+  }
+
   again() {
-    this.tell("line", {on: false})
+    this.tell("line", {on: false, tired: this.tries >= 3})
     this.retry = setTimeout(() => this.connect(), TRIES_MS[Math.min(this.tries++, TRIES_MS.length - 1)])
   }
 
@@ -106,7 +124,8 @@ class View {
         this.term.reset()
         return this.take(message.cols, message.rows, this.owner)
       case "seed_end":
-        this.tries = 0
+        clearTimeout(this.steady)
+        this.steady = setTimeout(() => { this.tries = 0 }, STEADY_MS)
         this.tell("line", {on: true})
         return this.settle()
       case "size":
@@ -130,7 +149,56 @@ class View {
     for (let at = 0; at < bytes.length; at += MOST_INPUT) this.socket.send(bytes.subarray(at, at + MOST_INPUT))
   }
 
+  type(text) {
+    if (this.phone) text = text.replace(/[‘’“”–—…]/g, sign => PLAIN[sign])
+    if (this.ctrl && text.length === 1) {
+      text = text === "?" ? "\x7f" : String.fromCharCode(text.toUpperCase().charCodeAt(0) & 31)
+      this.hold(false)
+    }
+    this.bytes(new TextEncoder().encode(text))
+  }
+
+  // A key of the phone's bar. Ctrl holds until the next key.
+  press(name) {
+    if (name === "ctrl") return this.hold(!this.ctrl)
+    const ctrl = this.ctrl, arrow = ARROWS[name]
+    this.hold(false)
+    const start = ctrl ? "\x1b[1;5" : this.term.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b["
+    this.term.input(arrow ? start + arrow : name === "esc" ? "\x1b" : "\t")
+  }
+
+  hold(on) {
+    this.ctrl = on
+    this.tell("ctrl", {on})
+  }
+
   paste(text) { if (text) this.say({type: "paste", text}) }
+
+  // xterm.js 6.0 moves nothing under a finger and takes no keyboard at a tap. Lines go up and down,
+  // a wide screen also sideways. A program that fills the screen, or wants the mouse, gets a wheel.
+  finger() {
+    let at = null
+    const on = (name, act) => this.host.addEventListener(name, act, {capture: true, passive: true})
+    on("touchstart", ({touches}) => { at = touches.length === 1 ? {x: touches[0].clientX, y: touches[0].clientY, rest: 0, moved: false} : null })
+    on("touchmove", ({touches: [touch]}) => {
+      if (!at) return
+      const {clientX: x, clientY: y} = touch
+      if (!at.moved && Math.hypot(x - at.x, y - at.y) < SLOP) return
+      at.moved = true
+      this.host.scrollLeft += at.x - x
+      const row = this.term.element.querySelector(".xterm-screen").clientHeight / this.term.rows || 1
+      const way = at.rest + (at.y - y) / row, lines = Math.trunc(way)
+      Object.assign(at, {x, y, rest: way - lines})
+      if (!lines) return
+      if (this.term.buffer.active.type === "normal" && this.term.modes.mouseTrackingMode === "none") return this.term.scrollLines(lines)
+      this.term.element.dispatchEvent(new WheelEvent("wheel", {deltaY: lines, deltaMode: 1, clientX: x, clientY: y, bubbles: true, cancelable: true}))
+    })
+    on("touchend", () => {
+      if (at && !at.moved) this.focus()
+      at = null
+    })
+    on("touchcancel", () => { at = null })
+  }
 
   // ## The size
   //
@@ -189,6 +257,7 @@ class View {
   close() {
     this.gone = true
     clearTimeout(this.retry)
+    clearTimeout(this.steady)
     clearTimeout(this.settling)
     clearInterval(this.ping)
     this.room.disconnect()

@@ -19,7 +19,7 @@ defmodule OnticWeb.TerminalSocket do
 
   It closes with 4401 when the token or the sign-in no longer counts, 4404 when the terminal is
   gone, 4410 when its program ended, 4408 when the page fell too far behind, and 4400 for a frame
-  it does not know. Only 4408 is worth another try.
+  it does not know. The page tries again with a new token after all of them but 4410.
   """
   @behaviour Phoenix.Socket.Transport
 

@@ -434,6 +434,9 @@ defmodule OnticWeb.ThreadPanel do
 
   def handle_async(:file, _left, socket), do: {:noreply, socket}
 
+  def handle_async(:terminal_native, went, socket),
+    do: {:noreply, ThreadTerminals.native(went, socket)}
+
   def handle_async(:terminal_facts, read, socket),
     do: {:noreply, ThreadTerminals.facts(read, socket)}
 
@@ -727,6 +730,7 @@ defmodule OnticWeb.ThreadPanel do
               :if={@term_place == :full}
               terminal={@terminal}
               terminals={@terminals}
+              live={@term_live}
               target={@myself}
             />
             <TerminalComponents.standing
@@ -1013,6 +1017,7 @@ defmodule OnticWeb.ThreadPanel do
             agent={@agent}
             phone={@phone}
             taint={@terminal.tainted_after_auth and @terminal.id not in @term_taints}
+            native={@term_native}
             target={@myself}
           />
           <div
@@ -1118,6 +1123,7 @@ defmodule OnticWeb.ThreadPanel do
           place={:bench}
         />
       </.sheet>
+      <TerminalComponents.text_sheet :if={@phone and @terminal != nil} />
       <div
         :if={@covers or (@open and !@full?)}
         class="o-panel-bar"

@@ -75,6 +75,15 @@ defmodule Ontic.Terminals.HubTest do
     assert Terminals.list(c.thread.id) == []
   end
 
+  # Rex can tell the Hub the signal of a program it killed before close/1 has its answer.
+  @tag spec: "ontic.terminals.rows"
+  test "one they ended has no exit code, also when the Hub hears one first", c do
+    Terminals.closed(c.terminal.id, 129)
+    assert :ok = Terminals.close(c.terminal)
+    assert %{last_exit_code: nil, closed_at: %DateTime{}} = Repo.get!(Terminal, c.terminal.id)
+    assert Terminals.shown(c.thread.id) == []
+  end
+
   @tag spec: "ontic.terminals.rows"
   test "a program that ended while nobody watched closes its row, a backend that is away does not",
        c do

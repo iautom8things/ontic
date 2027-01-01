@@ -1,7 +1,7 @@
 defmodule OnticWeb.TerminalLive do
   @moduledoc """
   /chat/:slug/terminal/:id, a terminal in a window of its own (ontic.terminals.page). It has one
-  bar over the screen and stands outside the shell. While it is open the workbench shows that the
+  bar over the screen, the workbench's foot below it, and stands outside the shell. While it is open the workbench shows that the
   terminal is here, and Close and bring back gives it back.
   """
   use OnticWeb, :live_view
@@ -17,6 +17,8 @@ defmodule OnticWeb.TerminalLive do
     with %{record: %{id: thread_id}} <- thread,
          {:ok, id} <- Ecto.UUID.cast(id),
          %{thread_id: ^thread_id} = terminal <- Terminals.get(id) do
+      if connected?(socket), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+
       {:ok,
        assign(socket,
          page_title: terminal.title,
@@ -30,6 +32,13 @@ defmodule OnticWeb.TerminalLive do
   end
 
   @impl Phoenix.LiveView
+  def handle_event(
+        "terminal_token",
+        _params,
+        %{assigns: %{terminal: %{closed_at: %{}}}} = socket
+      ),
+      do: {:reply, %{ended: true}, socket}
+
   def handle_event("terminal_token", _params, socket) do
     token =
       case TerminalSocket.token(socket.assigns.current_scope, socket.assigns.terminal) do
@@ -40,13 +49,29 @@ defmodule OnticWeb.TerminalLive do
     {:reply, %{token: token}, socket}
   end
 
-  def handle_event("terminal_now", %{"now" => %{"closed" => _code}}, socket) do
-    row = Ontic.Repo.get(Terminals.Terminal, socket.assigns.terminal.id)
-    {:noreply, assign(socket, terminal: row || socket.assigns.terminal)}
+  def handle_event("terminal_share", %{"value" => value}, socket)
+      when value in ["private", "read"] do
+    if socket.assigns.terminal.access != :type,
+      do: Terminals.share(socket.assigns.terminal, String.to_existing_atom(value))
+
+    {:noreply, read(socket)}
   end
+
+  def handle_event("terminal_now", %{"now" => %{"closed" => _}}, socket),
+    do: {:noreply, read(socket)}
 
   def handle_event("terminal_now", %{"now" => now}, socket) when is_map(now),
     do: {:noreply, update(socket, :now, &Map.merge(&1, OnticWeb.ThreadTerminals.heard(now)))}
+
+  # It ended, or they shared it in the workbench.
+  @impl Phoenix.LiveView
+  def handle_info({:terminals_changed, id}, %{assigns: %{terminal: %{thread_id: id}}} = socket),
+    do: {:noreply, read(socket)}
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp read(%{assigns: %{terminal: terminal}} = socket),
+    do: assign(socket, terminal: Ontic.Repo.get(Terminals.Terminal, terminal.id) || terminal)
 
   @impl Phoenix.LiveView
   def render(%{terminal: nil} = assigns) do
@@ -92,6 +117,14 @@ defmodule OnticWeb.TerminalLive do
         </.button>
       </header>
       <div id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
+      <TerminalComponents.width_bar terminal={@terminal} now={@now} screens="#terminal-screens" />
+      <TerminalComponents.foot
+        terminal={@terminal}
+        now={@now}
+        agent={@thread.name}
+        screens="#terminal-screens"
+        window
+      />
     </main>
     """
   end

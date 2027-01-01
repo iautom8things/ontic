@@ -18,7 +18,7 @@ const TWO_FINGER_MOVE_PX = 14
 const TWO_FINGER_SPAN_PX = 10
 
 const TWO_FINGER_SKIP = "[role=menu], [data-gallery], #about-body, [phx-hook*='ImageZoom'], [data-zoomed='true'], canvas"
-const LONG_PRESS_SKIP = "input, textarea, select, [contenteditable], canvas, iframe, [role=slider], [role=separator], [data-sheet-grab], [role=menu], [data-snap-ui], [data-swipe-tray], [data-ctx-scrim]"
+const LONG_PRESS_SKIP = "input, textarea, select, [contenteditable], canvas, iframe, [role=slider], [role=separator], [data-sheet-grab], [role=menu], [data-snap-ui], [data-swipe-tray], [data-ctx-scrim], .o-terminal, .o-terminal-keys"
 const THREAD_MSG = "#entries [data-entry=you], #entries [data-entry=agent], #entries [data-entry=run]"
 
 const touchSpan = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)
