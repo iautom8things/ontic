@@ -151,11 +151,6 @@ defmodule Ontic.Ontology.PutAway do
 
   # Each standing fact with the first reason it stays, or alone when it goes.
   defp split(standing) do
-    collected = collected(standing)
-    cited = cited_on_purpose(standing)
-    looked_up = looked_up(standing)
-    premises = premises_of_confirmed()
-
     rows =
       Repo.all(
         from [fact: f, subject: s, object: o] in standing,
@@ -171,6 +166,12 @@ defmodule Ontic.Ontology.PutAway do
           }
       )
 
+    ids = Enum.map(rows, & &1.id)
+    collected = collected(ids)
+    cited = cited_on_purpose(ids)
+    looked_up = rows |> Enum.map(& &1.ref) |> looked_up()
+    premises = premises_of_confirmed()
+
     {staying, going} =
       rows
       |> Enum.map(fn row ->
@@ -179,7 +180,7 @@ defmodule Ontic.Ontology.PutAway do
             row.review != :unreviewed -> :reviewed
             row.waits? -> :waits_for_an_answer
             row.id not in collected or row.id in cited -> :written_on_purpose
-            row.id in looked_up -> :looked_up
+            row.ref in looked_up -> :looked_up
             row.id in premises -> :a_confirmed_fact_rests_on_it
             true -> nil
           end
@@ -191,34 +192,42 @@ defmodule Ontic.Ontology.PutAway do
     {Enum.map(going, &elem(&1, 1)), staying}
   end
 
+  # The reads below name the rows they want. Joined to the facts, the ledger was
+  # at times read whole for every one of them: after many writes Postgres knows
+  # the new size of some tables before that of others, and then plans badly.
+
   # A fact whose first write the ledger does not know counts as written on
   # purpose.
-  defp collected(standing) do
-    from([fact: f] in standing,
-      join: r in "change_rows",
-      on: r.table_name == "facts" and r.row_id == type(f.id, :string) and r.op == "INSERT",
-      join: c in Change,
-      as: :change,
-      on: c.id == type(r.change_id, Ecto.UUID),
-      where: ^by_itself(),
-      select: f.id
-    )
-    |> set()
+  defp collected(ids) do
+    set(ids, fn part ->
+      from r in written("facts", part), where: r.op == "INSERT", where: ^by_itself()
+    end)
   end
 
-  defp cited_on_purpose(standing) do
-    from([fact: f] in standing,
-      join: fs in FactSource,
-      on: fs.fact_id == f.id,
-      join: r in "change_rows",
-      on: r.table_name == "fact_sources" and r.row_id == type(fs.id, :string),
+  defp cited_on_purpose(ids) do
+    facts =
+      for part <- Enum.chunk_every(ids, @portion),
+          source <-
+            Repo.all(
+              from fs in FactSource, where: fs.fact_id in ^part, select: {fs.id, fs.fact_id}
+            ),
+          into: %{},
+          do: source
+
+    facts
+    |> Map.keys()
+    |> set(&from(written("fact_sources", &1), where: ^dynamic(not (^by_itself()))))
+    |> MapSet.new(&Map.fetch!(facts, &1))
+  end
+
+  # The ids of these rows, once for each change that wrote one.
+  defp written(table, ids) do
+    from r in "change_rows",
       join: c in Change,
       as: :change,
       on: c.id == type(r.change_id, Ecto.UUID),
-      where: ^dynamic(not (^by_itself())),
-      select: f.id
-    )
-    |> set()
+      where: r.table_name == ^table and r.row_id in ^ids,
+      select: r.row_id
   end
 
   # `collector?/1` over the ledger's rows.
@@ -230,17 +239,14 @@ defmodule Ontic.Ontology.PutAway do
   end
 
   # A session this machine has no row for is another machine's, so it counts.
-  defp looked_up(standing) do
-    from([fact: f] in standing,
-      join: r in ServedRef,
-      on: r.ref == f.ref,
-      left_join: s in Session,
-      as: :session,
-      on: s.id == r.session_id,
-      where: is_nil(s.id) or s.kind != :extractor,
-      select: f.id
-    )
-    |> set()
+  defp looked_up(refs) do
+    set(refs, fn part ->
+      from r in ServedRef,
+        left_join: s in Session,
+        on: s.id == r.session_id,
+        where: r.ref in ^part and (is_nil(s.id) or s.kind != :extractor),
+        select: r.ref
+    end)
   end
 
   defp premises_of_confirmed do
@@ -273,6 +279,14 @@ defmodule Ontic.Ontology.PutAway do
   end
 
   defp set(query), do: query |> Repo.all() |> MapSet.new()
+
+  # What `query` finds of `keys`, a portion at a time.
+  defp set(keys, query) do
+    for part <- Enum.chunk_every(keys, @portion),
+        found <- part |> query.() |> Repo.all(),
+        into: MapSet.new(),
+        do: found
+  end
 
   defp line(row), do: "#{row.ref} #{row.kind} #{row.name}: #{row.predicate} #{row.value}"
 
@@ -321,16 +335,6 @@ defmodule Ontic.Ontology.PutAway do
   end
 
   defp returning(change_id) do
-    newer =
-      from g in Fact,
-        join: k in LinkKind,
-        on: k.key == g.predicate,
-        where:
-          g.subject_id == parent_as(:fact).subject_id and
-            g.predicate == parent_as(:fact).predicate and
-            is_nil(g.retired_at) and g.status != :replaced and
-            (g.object_key == parent_as(:fact).object_key or k.cardinality == :one)
-
     written =
       Repo.all(
         from r in "change_rows",
@@ -339,14 +343,40 @@ defmodule Ontic.Ontology.PutAway do
       )
 
     # All are read before one is written, so none meets another that is back.
-    for ids <- Enum.chunk_every(written, @portion),
-        id <-
-          Repo.all(
-            from f in Fact,
-              as: :fact,
-              where: f.id in ^ids and f.end_reason == :put_away and not exists(newer),
-              select: f.id
-          ),
+    away =
+      for ids <- Enum.chunk_every(written, @portion),
+          fact <-
+            Repo.all(
+              from f in Fact,
+                where: f.id in ^ids and f.end_reason == :put_away,
+                select: {f.id, {f.subject_id, f.predicate}, f.object_key}
+            ),
+          do: fact
+
+    cardinality = Map.new(Repo.all(from k in LinkKind, select: {k.key, k.cardinality}))
+    standing = away |> Enum.map(fn {_id, {subject, _}, _key} -> subject end) |> standing_about()
+
+    for {id, {_subject, predicate} = about, key} <- away,
+        newer = Map.get(standing, about, MapSet.new()),
+        not newer?(cardinality[predicate], newer, key),
         do: id
+  end
+
+  # Whether a fact that stands now took the place of one with this value.
+  defp newer?(nil, _newer, _key), do: false
+  defp newer?(:one, newer, _key), do: MapSet.size(newer) > 0
+  defp newer?(_many, newer, key), do: key in newer
+
+  # The values that stand now, by subject and predicate.
+  defp standing_about(subjects) do
+    for part <- subjects |> Enum.uniq() |> Enum.chunk_every(@portion),
+        {about, key} <-
+          Repo.all(
+            from g in Fact,
+              where: g.subject_id in ^part and is_nil(g.retired_at) and g.status != :replaced,
+              select: {{g.subject_id, g.predicate}, g.object_key}
+          ),
+        reduce: %{},
+        do: (all -> Map.update(all, about, MapSet.new([key]), &MapSet.put(&1, key)))
   end
 end
