@@ -486,7 +486,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       render_async(view)
       pick!(view, html)
       assert has_element?(view, "#artifact-facts dt", "Updated")
-      view |> element("#artifacts-close-phone") |> render_click()
+      view |> element("#artifacts-close") |> render_click()
       refute has_element?(view, "#artifacts-sheet")
     end
 

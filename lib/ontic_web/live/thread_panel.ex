@@ -16,8 +16,9 @@ defmodule OnticWeb.ThreadPanel do
   agent asked, waiting and answered. Its older ones are read as the tab opens. Each list keeps
   what was open in it, and a card stands once in the page however it was reached.
 
-  On the desk its place is one card with a tab row, Workbench, Artifacts, Decisions and Logs
-  (ontic.web.threads.req.panel_tabs). Artifacts (`OnticWeb.ArtifactsDrawer`) and Logs, the page's
+  Its place is one card with a tab row, Workbench, Artifacts, Decisions and Logs
+  (ontic.web.threads.req.panel_tabs). On the phone it is one sheet, whose tabs hand it on
+  (`phone_tabs/1`). Artifacts (`OnticWeb.ArtifactsDrawer`) and Logs, the page's
   Inspector, take the same place, and the workbench waits under them. The row belongs to the place and not to a card, so it stands still
   while they change.
 
@@ -43,7 +44,8 @@ defmodule OnticWeb.ThreadPanel do
 
   @doc "Opens the workbench on the item `key`, or with nil on what waits."
   @spec open(String.t() | nil) :: JS.t()
-  def open(key), do: hold() |> JS.push("open_workbench", value: %{id: key})
+  def open(key),
+    do: hold() |> JS.push("open_workbench", value: %{id: key}, loading: "#panel-opening")
 
   defp close, do: hold() |> JS.push("close_workbench")
 
@@ -52,8 +54,9 @@ defmodule OnticWeb.ThreadPanel do
     do: JS.dispatch(js, @lock, detail: %{reason: "workbench", on: true})
 
   @doc """
-  The header's way in, with how many wait. On the phone and at half a screen, where the title
-  needs the room, it shows only while something does: `from_more/1` is the way in there.
+  The header's way in, with how many wait. On the phone it is the one way to all of the panel. At
+  half a screen, where the title needs the room, it shows only while something waits:
+  `from_more/1` is the way in there.
   """
   attr :count, :integer, required: true
   attr :open, :boolean, required: true
@@ -70,7 +73,7 @@ defmodule OnticWeb.ThreadPanel do
       title={words(@count)}
       aria-expanded={to_string(@open)}
       phx-click={if @open and !@stands, do: close(), else: open(nil)}
-      class={["relative desk:@max-lg:-mx-1", @count == 0 && "max-desk:hidden @max-sm:hidden"]}
+      class={["relative desk:@max-lg:-mx-1", @count == 0 && "desk:@max-sm:hidden"]}
     >
       <.icon name="hero-numbered-list" class="size-5 shrink-0" />
       <%!-- Where room is short it stands on the glyph's corner, so the title keeps its own. --%>
@@ -90,13 +93,43 @@ defmodule OnticWeb.ThreadPanel do
   defp words(0), do: "Workbench"
   defp words(count), do: "Workbench, #{count} waiting"
 
+  @doc """
+  The tab row at the top of each sheet of the phone, where the panel is one sheet
+  (ontic.web.threads.req.panel_tabs). A tap opens the sheet of that tab in the place of this one.
+  Beside the text the row of the place does this.
+  """
+  attr :id, :string, required: true
+  attr :tab, :string, default: nil, doc: "the one that is open, or nil before it is known"
+  attr :asks, :integer, default: 0
+  attr :asked?, :boolean, default: false, doc: "whether a decision waits"
+  attr :artifacts, :atom, default: nil, doc: ":offer where the thread has them"
+  attr :logs, :atom, default: :offer
+  attr :hidden, :boolean, default: false, doc: "in full screen"
+
+  def phone_tabs(assigns) do
+    ~H"""
+    <div class="o-phone-tabs" hidden={@hidden}>
+      <.segmented
+        id={@id}
+        class="o-panel-tabs"
+        label="Beside the thread"
+        size="sm"
+        name="tab"
+        value={@tab}
+        on_pick="panel_tab"
+        options={panel_tabs(assigns)}
+      />
+    </div>
+    """
+  end
+
   @doc "The way in from More, for a header with no room for one more button."
   def from_more(assigns) do
     ~H"""
     <.button
       id="thread-more-workbench"
       intent={:tertiary}
-      class="w-full justify-start! gap-2"
+      class="w-full justify-start! gap-2 max-desk:hidden"
       phx-click={"thread-more" |> close_sheet() |> JS.concat(open(nil))}
     >
       <.icon name="hero-numbered-list-mini" class="size-4" /> Workbench
@@ -474,8 +507,33 @@ defmodule OnticWeb.ThreadPanel do
 
     ~H"""
     <div id={@id} class="contents">
+      <%!-- On the phone a tap on what opens the panel shows this at once (preopen), and the sheet
+           the server renders takes its place (docs/design/STYLE.md, Phone sheets). It reads no
+           assigns, so a streaming turn never sends it again. --%>
+      <.sheet
+        id="panel-opening"
+        desk={:none}
+        pad={false}
+        detents={[:medium, :large]}
+        header_clear
+        preopen
+        role="dialog"
+        aria-label="Beside the thread"
+      >
+        <div class="contents" inert>
+          <.phone_tabs id="opening-panel-tabs" artifacts={:offer} />
+        </div>
+        <div
+          id="panel-opening-loading"
+          role="status"
+          class="flex items-center gap-2 px-4 py-2 text-meta text-graphite"
+        >
+          <.spinner size="sm" /> Loading
+        </div>
+      </.sheet>
       <.sheet
         id="thread-workbench"
+        stand_in="panel-opening"
         class="o-workbench"
         header_clear
         data-under={@under}
@@ -520,15 +578,22 @@ defmodule OnticWeb.ThreadPanel do
         >
           <%!-- First, so nothing that comes or goes ever moves it: a frame that moves loads again. --%>
           <PartComponents.workbench_frames entry={@widget} owner={@owner} />
+          <.phone_tabs
+            id="workbench-panel-tabs"
+            tab={to_string(@view)}
+            asks={@asks}
+            asked?={@asked?}
+            artifacts={@artifacts && :offer}
+            logs={@logs && :offer}
+            hidden={@full?}
+          />
           <header
             :if={@turn}
             data-sheet-step={@brief != nil}
             class={[
               "flex shrink-0 items-center gap-1 border-line px-3 desk:pl-4",
-              if(@brief || @full?,
-                do: "min-h-(--o-hit) border-b desk:min-h-(--o-sp-12) desk:bg-tray",
-                else: "max-desk:min-h-(--o-hit) max-desk:border-b"
-              )
+              (@brief || @full?) &&
+                "min-h-(--o-hit) border-b desk:min-h-(--o-sp-12) desk:bg-tray"
             ]}
           >
             <.icon_button
@@ -561,17 +626,14 @@ defmodule OnticWeb.ThreadPanel do
               id="workbench-title"
               class={[
                 "min-w-0 truncate text-body font-semibold text-ink",
-                @brief && if(@full?, do: "max-desk:sr-only", else: "sr-only"),
-                !@brief && !@full? && "desk:sr-only"
+                @brief && @full? && "max-desk:sr-only",
+                !@full? && "sr-only"
               ]}
             >
               {if @full? && @agent, do: "#{@agent} · #{title(@view)}", else: title(@view)}
             </h2>
-            <%!-- Beside the thread the tab row has it. --%>
-            <span
-              id="workbench-count"
-              class={["ml-1 flex items-center", !@full? && "desk:hidden"]}
-            >
+            <%!-- But for full screen the tab row has it. --%>
+            <span id="workbench-count" class={["ml-1 flex items-center", !@full? && "hidden"]}>
               <OnticWeb.ShellComponents.badge :if={@waits != []}>
                 {length(@waits)}
               </OnticWeb.ShellComponents.badge>
@@ -886,6 +948,7 @@ defmodule OnticWeb.ThreadPanel do
       >
         <.segmented
           id="panel-tabs"
+          class="o-panel-tabs"
           label="Beside the thread"
           size="sm"
           name="tab"
@@ -961,9 +1024,9 @@ defmodule OnticWeb.ThreadPanel do
           stand() {
             const overlays = document.getElementById("page-overlays")
             this.js().ignoreAttributes(overlays, ["style"])
-            const top = document.getElementById("thread-top"), dock = document.getElementById("composer-dock")
             const measure = () => {
               const room = workbenchRoom()
+              const top = document.getElementById("thread-top"), dock = document.getElementById("composer-dock")
               const from = top?.getBoundingClientRect().bottom, to = dock && innerHeight - dock.getBoundingClientRect().top
               return () => {
                 if (root.dataset.room !== room) root.dataset.room = room
@@ -979,7 +1042,7 @@ defmodule OnticWeb.ThreadPanel do
             // what others observe in this one. A read then would lay out the page before the
             // thread's own observer, which then misses that the browser pulled the text down.
             this.sizes = new ResizeObserver(() => requestAnimationFrame(measure()))
-            for (const el of [document.getElementById("main"), top, dock]) if (el) this.sizes.observe(el)
+            this.parts()
             this.resized = () => { measure()(); this.rail() }
             window.addEventListener("resize", this.resized)
             this.resized()
@@ -990,6 +1053,16 @@ defmodule OnticWeb.ThreadPanel do
             this.sides = new MutationObserver(() => this.beside())
             this.sides.observe(document.getElementById("thread"), {attributes: true, attributeFilter: ["data-workbench-open", "data-inspector-open", "data-diff-beside"]})
             this.beside()
+          },
+          // A linked thread gets its header and its message field later than the workbench.
+          parts() {
+            this.watched ||= new Set()
+            for (const id of ["main", "thread-top", "composer-dock"]) {
+              const el = document.getElementById(id)
+              if (!el || this.watched.has(el)) continue
+              this.watched.add(el)
+              this.sizes.observe(el)
+            }
           },
           // The server opens it where it has room beside the text.
           tell(room) { this.pushEvent("workbench_room", {room, item: !!this.el.dataset.at || "full" in this.el.dataset}) },
@@ -1004,7 +1077,7 @@ defmodule OnticWeb.ThreadPanel do
           // On the phone the list is a sheet of 64 percent and an item one of 92.
           shape(now) {
             const at = now && (this.el.dataset.at ? "large" : "medium")
-            if (at && at !== this.shaped) this.sheet.dispatchEvent(new CustomEvent("overlay:detent", {detail: at}))
+            if (at && at !== this.shaped) this.sheet.dispatchEvent(new CustomEvent("overlay:detent", {detail: {at}}))
             this.shaped = at
           },
           // The page that comes back after a dropped line opens again what was open, as large as it was.
@@ -1015,7 +1088,7 @@ defmodule OnticWeb.ThreadPanel do
             this.tell(this.room)
             if (document.hidden) this.looks()
             // Beside the text it opens by itself, so only an item or full screen is asked for.
-            if (this.lost && (this.lost.id || this.lost.full || this.room === "over")) this.pushEvent("open_workbench", this.lost)
+            if (this.lost && (this.lost.id || this.lost.full || !["one", "both"].includes(this.room))) this.pushEvent("open_workbench", this.lost)
             this.lost = null
           },
           beforeUpdate() {
@@ -1027,6 +1100,7 @@ defmodule OnticWeb.ThreadPanel do
           updated() {
             const now = "open" in this.el.dataset, under = "under" in this.el.dataset, itself = "itself" in this.el.dataset
             this.beside()
+            this.parts()
             this.shape(now)
             // It is open already where it stands, so the keys go in with what they opened there.
             if (now && this.was && !itself && this.turn !== this.el.dataset.turn && !this.inside) this.sheet.focus({preventScroll: true})
@@ -1300,16 +1374,15 @@ defmodule OnticWeb.ThreadPanel do
   defp machine({machine, _slug}), do: machine
   defp machine(_here), do: Ontic.Instances.name()
 
-  # The next one down the list, else from its top.
   # What stands beside the workbench as a second card is open already. In a narrow card a tab shows
   # its icon alone, but for the open one (app.css).
   defp panel_tabs(a) do
     [
       %{value: "work", label: "Workbench", icon: "hero-numbered-list", count: a.asks},
-      offered?(a.artifacts, a.covers) &&
+      offered?(a.artifacts, a[:covers]) &&
         %{value: "artifacts", label: "Artifacts", icon: "hero-window"},
       %{value: "decisions", label: "Decisions", icon: "hero-scale", dot: a.asked?},
-      offered?(a.logs, a.covers) && %{value: "logs", label: "Logs", icon: "hero-view-columns"}
+      offered?(a.logs, a[:covers]) && %{value: "logs", label: "Logs", icon: "hero-view-columns"}
     ]
     |> Enum.filter(& &1)
     |> Enum.map(&Map.put(&1, :title, &1.label))
@@ -1318,6 +1391,7 @@ defmodule OnticWeb.ThreadPanel do
   defp offered?(:offer, _covers?), do: true
   defp offered?(state, covers?), do: state == :open and covers?
 
+  # The next one down the list, else from its top.
   defp next_wait([], _rows, _place), do: nil
 
   defp next_wait(waits, rows, place) do

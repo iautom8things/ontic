@@ -2959,7 +2959,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       {:noreply, if(takes?(socket, "artifacts"), do: open_tab(socket, "artifacts"), else: socket)}
 
   def handle_info({:inspect_artifacts, false}, socket),
-    do: {:noreply, socket |> Panel.close_diff() |> put(tab: nil)}
+    do: {:noreply, socket |> Panel.close_diff() |> put(tab: nil) |> close_sheet_whole()}
 
   def handle_info({:shown_later, key, id}, %{assigns: %{remote: %{key: key} = remote}} = socket) do
     if match?(%{^id => {:paused, _entry}}, remote.shown),
@@ -4700,7 +4700,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> mark_open()
   end
 
-  def activity(socket, _params), do: socket |> put(activity: nil) |> mark_open()
+  # A tab that replaced Activity took it from here already, so what is still open closes.
+  def activity(%{assigns: %{remote: %{activity: %{}}}} = socket, _params),
+    do: socket |> put(activity: nil) |> close_sheet_whole() |> mark_open()
+
+  def activity(socket, _params), do: mark_open(socket)
 
   # The line of the turn that Activity shows is drawn open, and a tap on it closes Activity.
   defp mark_open(%{assigns: %{remote: %{activity: activity, open_run: was}}} = socket) do
@@ -5511,7 +5515,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: {:noreply, if(takes?(socket, "diff"), do: diff_tab(socket), else: socket)}
 
   # The diff can wait under the tab that closes, and Logs closes as a whole.
-  def handle_event("close_diff", _params, socket), do: {:noreply, Panel.close_diff(socket)}
+  def handle_event("close_diff", _params, socket),
+    do: {:noreply, socket |> Panel.close_diff() |> close_sheet_whole()}
 
   def handle_event("inspect_tab", %{"tab" => "artifacts"}, socket),
     do:
@@ -5559,7 +5564,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   # It closes whatever stands there, and else opens Activity.
   def handle_event("toggle_inspector", _params, %{assigns: %{remote: remote}} = socket) do
     if Panel.inspecting?(socket.assigns),
-      do: {:noreply, socket |> Panel.close_diff() |> leave_tab()},
+      do: {:noreply, socket |> Panel.close_diff() |> close_sheet_whole() |> leave_tab()},
       else: {:noreply, push_patch(socket, to: activity_path(remote, "overview"))}
   end
 
@@ -5701,7 +5706,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("close_inspector", _, socket),
-    do: {:noreply, socket |> Panel.close_diff() |> put(usage: false, tab: nil)}
+    do:
+      {:noreply,
+       socket |> Panel.close_diff() |> put(usage: false, tab: nil) |> close_sheet_whole()}
 
   def handle_event("open_workbench", _params, %{assigns: %{remote: %{closed: true}}} = socket),
     do: {:reply, %{open: false}, socket}
@@ -7420,6 +7427,10 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp clear_side(socket),
     do: socket |> Panel.close_diff() |> put(usage: false, info: false, activity: nil, tab: nil)
 
+  # Close, unlike another tab, closes all of the panel on the phone.
+  defp close_sheet_whole(%{assigns: %{phone?: true}} = socket), do: shut_workbench(socket)
+  defp close_sheet_whole(socket), do: socket
+
   # The address holds the activity that was open.
   defp leave_activity(socket, %{activity: nil}), do: socket
 
@@ -7497,6 +7508,19 @@ defmodule OnticWeb.ThreadLive.Remote do
     }
   end
 
+  # What the tab row in each sheet of the phone says while one of them is open.
+  defp phone_tabs(%{inspecting?: true, remote: %{closed: false}} = a),
+    do: %{
+      phone_tabs:
+        Panel.tabs(a.briefs,
+          asks: a.asks,
+          artifacts?: a.artifacts?,
+          logs?: activity?(a.remote) or a.diff?
+        )
+    }
+
+  defp phone_tabs(_closed), do: %{phone_tabs: nil}
+
   defp artifacts?(remote),
     do: not remote.closed and "artifacts" in (remote.thread[:takes] || [])
 
@@ -7522,6 +7546,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         [:remote, :both?, :diff_beside?],
         &Panel.shown/1
       )
+      |> ThreadLive.derive([:inspecting?, :briefs, :artifacts?, :diff?, :remote], &phone_tabs/1)
 
     ~H"""
     <Layouts.app
@@ -7601,13 +7626,15 @@ defmodule OnticWeb.ThreadLive.Remote do
           id="thread-inspector"
           class="o-inspector"
           keep="#usage-rings, #toolbar-rings"
+          stand_in="panel-opening"
           desk={:drawer}
           pad={false}
-          detents={[:large]}
+          detents={[:medium, :large]}
           close="close_inspector"
           role="dialog"
           aria-label="Inspector"
         >
+          <ThreadPanel.phone_tabs :if={@phone_tabs} id="logs-panel-tabs" tab="logs" {@phone_tabs} />
           <OnticWeb.Inspector.tabs :if={activity?(@remote)} tab="usage" only={tabs(@remote)} />
           <div
             :if={!activity?(@remote)}
@@ -7650,6 +7677,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             remote={@remote}
             links={links(@remote.instance, @remote.activity.run, @domain_focus)}
             domain_focus={@domain_focus}
+            phone_tabs={@phone_tabs}
           />
           <.portal
             :if={newer_turn?(@remote)}
@@ -7698,13 +7726,14 @@ defmodule OnticWeb.ThreadLive.Remote do
           :if={@remote.tab && @remote.tab.name != "artifacts"}
           remote={@remote}
           answers={@answers}
+          phone_tabs={@phone_tabs}
         />
         <.live_component
           :if={@artifacts?}
           module={ArtifactsDrawer}
           id="artifacts-drawer"
           active={match?(%{name: "artifacts"}, @remote.tab)}
-          only={tabs(@remote)}
+          phone_tabs={@phone_tabs}
           of={
             {:linked,
              %{
@@ -7741,6 +7770,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           remote={@remote}
           presence={@linked_presence}
           permission?={@permission?}
+          phone_tabs={@phone_tabs}
         />
         <.thread_more
           thread={@remote.thread}
@@ -8569,8 +8599,6 @@ defmodule OnticWeb.ThreadLive.Remote do
         target="_blank"
         class="max-desk:hidden @max-sm:hidden"
       />
-      <%!-- On the phone the machine's name needs room too, so while something waits this
-      stands in Activity's place, and More has Activity. --%>
       <ThreadPanel.toggle
         :if={!@remote.closed}
         count={@asks}
@@ -8586,11 +8614,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         aria-label={"Activity, #{@active} active"}
         aria-expanded={to_string(@inspecting?)}
         phx-click="toggle_inspector"
-        class={[
-          "desk:@max-lg:-mx-1",
-          (@asks > 0 or @ledger?) && "max-desk:hidden",
-          @ledger? && "@max-sm:hidden"
-        ]}
+        class={["max-desk:hidden desk:@max-lg:-mx-1", @ledger? && "@max-sm:hidden"]}
       >
         <.icon name="hero-view-columns" class="size-5" />
         <span class="max-desk:sr-only @max-2xl:sr-only">Activity</span>
@@ -8631,6 +8655,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   attr :presence, :atom, required: true
   attr :permission?, :boolean, required: true
   attr :profiles, :list, required: true
+  attr :phone_tabs, :map, default: nil
 
   # Session info for another machine's thread: where it runs, its state,
   # on the phone its usage and Run free, and End session while a session
@@ -8660,6 +8685,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       role="dialog"
       aria-label="Session info"
     >
+      <ThreadPanel.phone_tabs :if={@phone_tabs} id="logs-panel-tabs" tab="logs" {@phone_tabs} />
       <OnticWeb.Inspector.tabs tab="context" close="close_info" only={tabs(@remote)} />
       <div class="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto px-4 pb-safe-sheet">
         <div :if={"context" in tabs(@remote)} class="-ml-2 flex items-center">
@@ -9131,13 +9157,15 @@ defmodule OnticWeb.ThreadLive.Remote do
       id="evidence-drawer"
       class="o-inspector"
       keep="#inspector-toggle"
+      stand_in="panel-opening"
       close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
       desk={:drawer}
-      detents={[:large]}
+      detents={[:medium, :large]}
       pad={false}
       role="dialog"
       aria-label="Activity"
     >
+      <ThreadPanel.phone_tabs :if={@phone_tabs} id="logs-panel-tabs" tab="logs" {@phone_tabs} />
       <OnticWeb.Inspector.tabs
         tab="work"
         only={tabs(@remote)}
@@ -9205,6 +9233,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       domain_focus={@domain_focus}
       remote={@remote}
       tabs={tabs(@remote)}
+      phone_tabs={@phone_tabs}
       started={@remote.counts.active}
       thread={voice(@remote.thread)}
       detail={@remote.activity.detail}
@@ -9235,13 +9264,15 @@ defmodule OnticWeb.ThreadLive.Remote do
       id="evidence-drawer"
       class="o-inspector"
       keep="#inspector-toggle"
+      stand_in="panel-opening"
       close={leave_logs(Fleet.thread_path(@remote.instance, @remote.slug))}
       desk={:drawer}
-      detents={[:large]}
+      detents={[:medium, :large]}
       pad={false}
       role="dialog"
       aria-label="Activity"
     >
+      <ThreadPanel.phone_tabs :if={@phone_tabs} id="logs-panel-tabs" tab="logs" {@phone_tabs} />
       <OnticWeb.Inspector.tabs
         tab="evidence"
         only={tabs(@remote)}
@@ -9277,6 +9308,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   attr :remote, :map, required: true
   attr :answers, :map, required: true
+  attr :phone_tabs, :map, default: nil
 
   # Ledger or Context, drawn as on a thread of this machine from what that one sent.
   defp remote_tab(assigns) do
@@ -9285,13 +9317,15 @@ defmodule OnticWeb.ThreadLive.Remote do
       id="thread-inspector"
       class="o-inspector"
       keep="#inspector-toggle, #usage-rings, #toolbar-rings"
+      stand_in="panel-opening"
       desk={:drawer}
       pad={false}
-      detents={[:large]}
+      detents={[:medium, :large]}
       close="close_inspector"
       role="dialog"
       aria-label="Inspector"
     >
+      <ThreadPanel.phone_tabs :if={@phone_tabs} id="logs-panel-tabs" tab="logs" {@phone_tabs} />
       <OnticWeb.Inspector.tabs tab={@remote.tab.name} only={tabs(@remote)} />
       <p
         :if={@remote.tab.state != :ok}

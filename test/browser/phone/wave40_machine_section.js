@@ -31,10 +31,7 @@ async (page, {act}) => {
         await tab.waitForTimeout(400)
       }
       const open = async () => {
-        if (phone && !await tab.locator("#workbench-toggle").isVisible()) {
-          await tab.locator("#thread-more-toggle").tap()
-          await tab.locator("#thread-more-workbench").tap()
-        } else await tab.locator("#workbench-toggle").click()
+        await tab.locator("#workbench-toggle").click()
         await tab.locator("#thread-workbench[data-state=open]").waitFor()
       }
       // The page with the chart of this machine, or of the linked one.

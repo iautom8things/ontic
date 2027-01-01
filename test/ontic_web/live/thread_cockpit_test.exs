@@ -113,42 +113,40 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
   end
 
   @tag spec: "ontic.web.threads.req.cockpit_flows_and_peek"
-  test "Inspector's stand-in shows on the phone's tap before the server renders Inspector",
+  test "the panel's stand-in shows on the phone's tap before the server renders its sheet",
        %{conn: conn} do
     {_project, agent} = project_and_pm!()
     {:ok, view, html} = live(conn, "/chat/" <> agent.slug)
 
     # The stand-in waits closed, phone only, and the tap names it as the
     # loading target, so it slides up before the reply.
-    assert has_element?(view, "#thread-inspector-opening[data-state=closed][data-preopen]")
-    assert has_element?(view, "#thread-inspector-opening #inspector-opening-loading", "Loading")
-    refute has_element?(view, "#inspector-opening-tabs [aria-checked=true]")
+    assert has_element?(view, "#panel-opening[data-state=closed][data-preopen]")
+    assert has_element?(view, "#panel-opening #panel-opening-loading", "Loading")
+    refute has_element?(view, "#opening-panel-tabs [aria-checked=true]")
     refute has_element?(view, "#thread-inspector")
 
     [toggle] =
       html
       |> LazyHTML.from_document()
-      |> LazyHTML.query("#inspector-toggle")
+      |> LazyHTML.query("#workbench-toggle")
       |> LazyHTML.attribute("phx-click")
 
-    assert [["push", %{"event" => "toggle_inspector", "loading" => "#thread-inspector-opening"}]] =
-             Jason.decode!(toggle)
+    assert ["push", %{"event" => "open_workbench", "loading" => "#panel-opening"}] =
+             toggle |> Jason.decode!() |> List.last()
 
-    # Inspector takes the stand-in's place, its tabs heading the sheet.
+    # Every sheet of the panel takes the stand-in's place, the tabs heading it.
+    assert has_element?(view, "#thread-workbench[data-stand-in=panel-opening]")
     view |> element("#inspector-toggle") |> render_click()
     render_async(view)
 
     assert has_element?(
              view,
-             "#thread-inspector[data-state=open][data-stand-in=thread-inspector-opening]"
+             "#thread-inspector[data-state=open][data-stand-in=panel-opening]"
            )
+
+    assert has_element?(view, "#logs-panel-tabs-logs[aria-checked=true]", "Logs")
 
     assert has_element?(view, "#inspector-tabs-evidence[aria-checked=true]", "Activity")
-
-    assert has_element?(
-             view,
-             "div[class*='max-desk:not-focus-within:sr-only'] > #inspector-title"
-           )
 
     view |> element("#inspector-close") |> render_click()
     refute has_element?(view, "#thread-inspector")

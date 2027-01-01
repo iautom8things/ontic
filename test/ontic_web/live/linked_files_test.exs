@@ -296,7 +296,12 @@ defmodule OnticWeb.LinkedFilesTest do
     assert has_element?(view, "#palette button", "Open Artifacts")
 
     artifacts!(view)
-    assert has_element?(view, "#artifacts-sheet.o-inspector #artifacts-tabs")
+
+    assert has_element?(
+             view,
+             "#artifacts-sheet.o-inspector #artifacts-panel-tabs-artifacts[aria-checked=true]"
+           )
+
     assert has_element?(view, "#artifact-row-#{page}", "Retry report")
     assert has_element?(view, "#artifact-row-p-c-widget[data-provider=widget]", "Queue layout")
     # A picture is asked of annex, never looked for here.

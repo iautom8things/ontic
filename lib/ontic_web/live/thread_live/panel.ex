@@ -12,7 +12,7 @@ defmodule OnticWeb.ThreadLive.Panel do
 
   alias Ontic.Repo
   alias OnticWeb.{ArtifactsDrawer, DiffDrawer, ThreadGuard, ThreadLive}
-  alias OnticWeb.ThreadLive.Swarm
+  alias OnticWeb.ThreadLive.{Answered, Swarm}
   alias Phoenix.LiveView.Socket
 
   @typedoc """
@@ -53,10 +53,12 @@ defmodule OnticWeb.ThreadLive.Panel do
 
   @doc """
   What the window has room for, as the browser says it: the workbench beside the text and the
-  Inspector too ("both"), the workbench alone ("one"), or neither.
+  Inspector too ("both"), the workbench alone ("one"), or neither. On the phone all of it is one
+  sheet, and closing one tab closes it.
   """
-  @spec room(String.t() | nil) :: %{both?: boolean(), stands?: boolean()}
-  def room(room), do: %{both?: room == "both", stands?: room in ["both", "one"]}
+  @spec room(String.t() | nil) :: %{both?: boolean(), stands?: boolean(), phone?: boolean()}
+  def room(room),
+    do: %{both?: room == "both", stands?: room in ["both", "one"], phone?: room == "phone"}
 
   @doc "Whether the Inspector, Session info or a turn's evidence is open."
   @spec inspecting?(map()) :: boolean()
@@ -105,6 +107,20 @@ defmodule OnticWeb.ThreadLive.Panel do
       covers?: covers?(a),
       under?: under?(a)
     }
+
+  @doc """
+  What the row of tabs in a sheet of the phone says (`OnticWeb.ThreadPanel.phone_tabs/1`), from
+  the thread's briefs and the count of what waits there.
+  """
+  @spec tabs([map()], keyword()) :: map()
+  def tabs(briefs, opts) do
+    %{
+      asks: opts[:asks],
+      asked?: Enum.any?(briefs, &(&1.asks? and Answered.decision?(&1))),
+      artifacts: if(opts[:artifacts?], do: :offer),
+      logs: if(opts[:logs?], do: :offer)
+    }
+  end
 
   defp workbench(%{remote: %{workbench: workbench}}), do: workbench
   defp workbench(%{workbench: workbench}), do: workbench

@@ -162,12 +162,11 @@ defmodule OnticWeb.LinkedTabsTest do
   end
 
   @tag spec: "ontic.web.threads.req.workbench_place"
-  test "on the phone the Workbench button takes Activity's place while something waits", c do
+  test "on the phone the header has the one button of the panel, and More has Activity", c do
     off_phone = "[class*='max-desk:hidden']"
     annex!(fn _name -> 503 end, %{"waiting" => []})
     {:ok, view, _html} = live(c.conn, @path)
-    assert has_element?(view, "#workbench-toggle#{off_phone}")
-    refute has_element?(view, "#inspector-toggle#{off_phone}")
+    refute has_element?(view, "#workbench-toggle#{off_phone}")
     refute has_element?(view, "#thread-more-activity")
 
     item = %{
@@ -254,6 +253,36 @@ defmodule OnticWeb.LinkedTabsTest do
 
     render_async(view)
     refute has_element?(view, card)
+  end
+
+  @tag spec: "ontic.web.threads.req.panel_tabs"
+  test "on the phone Close and Back under Activity close all of the panel", c do
+    annex!()
+    {:ok, view, _html} = live(c.conn, @path)
+    render_hook(view, "workbench_room", %{"room" => "phone"})
+    open = "#thread-workbench[data-state=open]"
+
+    for leave <- [:close, :back] do
+      view |> element("#workbench-toggle") |> render_click()
+      view |> element("#workbench-panel-tabs-logs") |> render_click()
+      assert_patch(view, @path <> "?evidence=overview")
+      assert has_element?(view, "#evidence-drawer #logs-panel-tabs-logs[aria-checked=true]")
+      assert has_element?(view, open)
+
+      if leave == :close,
+        do: view |> element("#evidence-close") |> render_click(),
+        else: render_patch(view, @path)
+
+      refute has_element?(view, "#evidence-drawer")
+      refute has_element?(view, open)
+    end
+
+    # Another tab closes Activity alone.
+    view |> element("#workbench-toggle") |> render_click()
+    view |> element("#workbench-panel-tabs-logs") |> render_click()
+    view |> element("#logs-panel-tabs-work") |> render_click()
+    refute has_element?(view, "#evidence-drawer")
+    assert has_element?(view, "#{open}:not([data-under])")
   end
 
   test "Ledger shows what annex's thread has, and its buttons run there", c do

@@ -5480,12 +5480,12 @@ defmodule OnticWeb.ThreadLive do
   # A workbench that stood beside the text would cover it in a window made narrower, so it
   # closes then, unless they have an item open in it.
   def handle_event("workbench_room", %{"room" => room} = params, socket)
-      when room in ~w(both one over) do
+      when room in ~w(both one over phone) do
     stood? = socket.assigns.stands?
     socket = assign(socket, Panel.room(room))
 
     {:noreply,
-     if(stood? and room == "over" and params["item"] != true,
+     if(stood? and room in ["over", "phone"] and params["item"] != true,
        do: shut_workbench(socket),
        else: stand(socket)
      )}
@@ -6035,7 +6035,7 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("toggle_inspector", _, socket) do
     if Panel.inspecting?(socket.assigns),
-      do: {:noreply, socket |> clear_side() |> Panel.read_tab(nil)},
+      do: {:noreply, socket |> close_side() |> Panel.read_tab(nil)},
       else: {:noreply, socket |> inspect_tab("work") |> Panel.read_tab("work")}
   end
 
@@ -6094,10 +6094,11 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}
 
   def handle_event("close_inspector", _, socket),
-    do: {:noreply, socket |> assign(inspector_loading: nil) |> clear_side()}
+    do: {:noreply, socket |> assign(inspector_loading: nil) |> close_side()}
 
   # The diff can wait under the tab that closes, and Logs closes as a whole.
-  def handle_event("close_diff", _params, socket), do: {:noreply, Panel.close_diff(socket)}
+  def handle_event("close_diff", _params, socket),
+    do: {:noreply, socket |> Panel.close_diff() |> close_sheet_whole()}
 
   def handle_event("inspect_tab", %{"tab" => "diff"}, socket),
     do: {:noreply, if(socket.assigns.diff_available, do: diff_tab(socket), else: socket)}
@@ -8833,7 +8834,7 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, WorkerCards.operate(socket, machine, act, ref)}
 
   def handle_info({:inspect_artifacts, open?}, socket),
-    do: {:noreply, if(open?, do: inspect_tab(socket, "artifacts"), else: clear_side(socket))}
+    do: {:noreply, if(open?, do: inspect_tab(socket, "artifacts"), else: close_side(socket))}
 
   def handle_info(
         {:session, id, payload},
@@ -10334,6 +10335,12 @@ defmodule OnticWeb.ThreadLive do
   defp shut_workbench(socket), do: assign(socket, workbench: nil)
 
   defp clear_side(socket), do: socket |> Panel.close_diff() |> inspect_tab(nil)
+
+  # Close, unlike another tab, closes all of the panel on the phone.
+  defp close_side(socket), do: socket |> clear_side() |> close_sheet_whole()
+
+  defp close_sheet_whole(%{assigns: %{phone?: true}} = socket), do: shut_workbench(socket)
+  defp close_sheet_whole(socket), do: socket
 
   # What waits here, also from an earlier session or with no row on the page.
   defp load_waits(%{assigns: %{thread: thread}} = socket) do
@@ -11944,6 +11951,20 @@ defmodule OnticWeb.ThreadLive do
     """
   end
 
+  # What the tab row in each sheet of the phone says while one of them is open.
+  defp phone_tabs(%{inspecting?: true, thread: %{} = thread} = assigns) do
+    %{
+      phone_tabs:
+        Panel.tabs(briefs(assigns),
+          asks: assigns.held_here,
+          artifacts?: thread.agent != nil,
+          logs?: true
+        )
+    }
+  end
+
+  defp phone_tabs(_closed), do: %{phone_tabs: nil}
+
   # A closed workbench shows none of them, and the state changes with each piece of a reply.
   defp own_agents(%{workbench: nil}), do: []
   defp own_agents(assigns), do: Entries.own_agents(assigns.state, assigns.runs)
@@ -12048,6 +12069,7 @@ defmodule OnticWeb.ThreadLive do
         ~w(inspector info_open evidence runs progress workbench both? diff_available diff_beside?)a,
         &Panel.shown/1
       )
+      |> derive([:inspecting?, :held_here, :asks, :waits, :item, :thread], &phone_tabs/1)
       |> derive([:workbench, :state, :runs], &%{own_agents: own_agents(&1)})
       # The state changes with each piece of a reply, and what the page says of it seldom does.
       |> derive(
@@ -12175,27 +12197,10 @@ defmodule OnticWeb.ThreadLive do
           module={OnticWeb.ArtifactsDrawer}
           id="artifacts-drawer"
           active={@inspector == "artifacts" and not @room?}
-          only={OnticWeb.Inspector.all(@diff_available)}
+          phone_tabs={@phone_tabs}
           of={{:thread, @thread}}
         />
 
-        <%!-- On the phone a tap on Activity or Ledger shows Inspector's
-             stand-in at once (preopen), and Inspector takes its place when
-             the server renders it, at 64 percent with a drag to 92
-             (docs/design/STYLE.md, Phone sheets). The stand-in reads no
-             assigns, so a streaming turn never sends it again. --%>
-        <.sheet
-          id="thread-inspector-opening"
-          desk={:none}
-          pad={false}
-          detents={[:medium, :large]}
-          header_clear
-          preopen
-          role="dialog"
-          aria-label="Inspector"
-        >
-          <OnticWeb.Inspector.opening />
-        </.sheet>
         <.sheet
           :if={@inspector in ["usage", "evidence", "work", "ledger", "context"] and not @room?}
           id="thread-inspector"
@@ -12204,15 +12209,15 @@ defmodule OnticWeb.ThreadLive do
           desk={:drawer}
           pad={false}
           detents={[:medium, :large]}
-          stand_in="thread-inspector-opening"
+          stand_in="panel-opening"
           close="close_inspector"
           role="dialog"
           aria-label="Inspector"
         >
+          <ThreadPanel.phone_tabs :if={@phone_tabs} id="logs-panel-tabs" tab="logs" {@phone_tabs} />
           <OnticWeb.Inspector.tabs
             tab={@inspector}
             only={OnticWeb.Inspector.all(@diff_available)}
-            phone_tabs_only
           />
           <div
             :if={@inspector_loading != nil && @inspector in ["work", "ledger", "context"]}
@@ -12314,6 +12319,7 @@ defmodule OnticWeb.ThreadLive do
           :if={@info_open && @thread && @thread.version}
           thread={@thread}
           tabs={OnticWeb.Inspector.all(@diff_available)}
+          phone_tabs={@phone_tabs}
           watches={@watches}
           groups={assigns[:group_picker]}
           projects={assigns[:project_picker]}
@@ -12859,6 +12865,7 @@ defmodule OnticWeb.ThreadLive do
               :if={@shown_run}
               run={@shown_run}
               tabs={OnticWeb.Inspector.all(@diff_available)}
+              phone_tabs={@phone_tabs}
               started={started_count(@delegated_workers, @linked_workers, @active_flows)}
               links={@links}
               tickets={@tickets}

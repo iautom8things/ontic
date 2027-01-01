@@ -1,7 +1,6 @@
 // Run with playwright-cli run-code on a thread with a weekly or monthly limit.
 async page => {
   const thread = page.locator("#thread")
-  const toggle = page.locator("#inspector-toggle")
   const drawer = page.locator("#thread-inspector")
   const layout = () => thread.evaluate(el => ({
     width: el.getBoundingClientRect().width,
@@ -30,8 +29,9 @@ async page => {
     })
   })
   if (!headroom.length || Math.min(...headroom) < 1) throw Error("Missing or clipped outer ring")
-  // On the phone Inspector's Close is for screen readers, and the back
-  // gesture closes the sheet (docs/design/STYLE.md, Phone sheets).
+  // On the phone the workbench's button leads to it, and the back gesture closes the sheet
+  // (docs/design/STYLE.md, Phone sheets).
+  const toggle = page.locator(phone ? "#workbench-toggle" : "#inspector-toggle")
   if (phone) {
     await rings.locator("button").first().click()
     await drawer.waitFor()
@@ -43,6 +43,7 @@ async page => {
   const results = []
   for (const close of split ? ["Close", "Escape", "toggle"] : [phone ? "Back" : "Close", "Escape"]) {
     await toggle.click()
+    if (phone) await page.locator("#workbench-panel-tabs-logs").click()
     await drawer.waitFor()
     const open = await layout()
     // From 1280 px the thread's commands stand beside it.

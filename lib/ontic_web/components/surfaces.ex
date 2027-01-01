@@ -717,6 +717,8 @@ defmodule OnticWeb.Components.Surfaces do
       // Close all does, never step back twice.
       const released = new Set()
       let settling = false
+      // What the last sheet of the panel beside a thread held (panel), until the next one takes it.
+      let handed = null
       // What a closing sheet asks of the server runs once history stands still
       // (after_close/3): a patch pushed during the step back would be undone by it.
       const after = []
@@ -847,11 +849,13 @@ defmodule OnticWeb.Components.Surfaces do
             this.sync()
             if (this.isOpen) this.focusIn()
           })
+          this.el.addEventListener("overlay:sync", () => this.sync())
           this.el.addEventListener("overlay:layout", () => { if (this.isOpen) this.layout() })
           // What the sheet shows now needs another height on the phone.
           this.el.addEventListener("overlay:detent", e => {
-            this.detent = e.detail === "large" ? this.tall() : 0.64
+            this.detent = e.detail.at === "large" ? this.tall() : 0.64
             if (this.isOpen) this.layout()
+            else this.asked = this.detent
           })
           this.onDown = e => this.pointerdown(e)
           this.onResize = () => {
@@ -886,7 +890,7 @@ defmodule OnticWeb.Components.Surfaces do
           })
           this.watch = new MutationObserver(() => this.sync())
           // A preopen sheet also opens on LiveView's loading class (preopened).
-          const watched = "preopen" in this.el.dataset ? ["data-state", "class"] : ["data-state"]
+          const watched = ["data-state", ..."preopen" in this.el.dataset ? ["class"] : [], ...this.panel() ? ["data-under"] : []]
           this.watch.observe(this.el, {attributes: true, attributeFilter: watched})
           window.addEventListener("resize", this.onResize)
           this.grab()
@@ -955,6 +959,10 @@ defmodule OnticWeb.Components.Surfaces do
         floating() { return this.menu() || this.combo() },
         medium() { return (this.el.dataset.detents || "").split(" ").includes("medium") },
         tall() { return this.el.dataset.detents === "full" ? 1 : 0.92 },
+        // On the phone all that opens beside a thread is one sheet with tabs, but for the diff, which
+        // fills the screen. The workbench stays in the page under another tab and counts as closed.
+        panel() { return this.el.matches(".o-workbench, .o-inspector") && !(this.el.dataset.detents || "").includes("full") },
+        under() { return phone() && this.panel() && "under" in this.el.dataset },
         held() { return !this.el.dataset.close },
         trigger() {
           const sel = this.el.dataset.trigger
@@ -968,7 +976,11 @@ defmodule OnticWeb.Components.Surfaces do
         },
         items() { return [...this.el.querySelectorAll(ITEMS)].filter(i => shown(i) && !i.disabled) },
         sync() {
-          const want = this.el.dataset.state === "open" || this.preopened()
+          // The sheet that takes a stand-in's place can be in the page already, as the workbench is.
+          // It goes first, while the stand-in still holds what it hands on.
+          if ("preopen" in this.el.dataset && !this.preopened())
+            for (const el of document.querySelectorAll(`[data-stand-in="${this.el.id}"][data-state=open]`)) el.dispatchEvent(new CustomEvent("overlay:sync"))
+          const want = (this.el.dataset.state === "open" && !this.under()) || this.preopened()
           if (want && !this.isOpen) {
             const standIn = this.el.dataset.standIn && document.getElementById(this.el.dataset.standIn)
             if (standIn?.hasAttribute("data-cancelled")) {
@@ -1016,6 +1028,14 @@ defmodule OnticWeb.Components.Surfaces do
             if (entries.includes(standIn.entry)) this.entry = standIn.entry
             standIn.entry = null
           }
+          // Another tab of the panel stands in the place of the one before it in the same way.
+          const last = !standIn && phone() && this.panel() && this.take()
+          if (last) {
+            this.mark(this.el, "data-handoff", true)
+            if (this.medium() && last.medium) this.detent = last.detent
+            if (entries.includes(last.entry) && this.ownsEntry()) this.entry = last.entry
+            else release([last.entry])
+          }
           // A sheet pushed over another opens at that sheet's detent.
           const under = "stacked" in this.el.dataset && open.findLast(layer => layer !== this && layer.medium())
           if (under && this.medium()) {
@@ -1023,8 +1043,16 @@ defmodule OnticWeb.Components.Surfaces do
             this.layout()
           }
           // It takes that height at once, and its later detents move as any sheet's do.
-          if ("stacked" in this.el.dataset)
-            requestAnimationFrame(() => requestAnimationFrame(() => { if (this.isOpen) this.mark(this.el, "data-settled", true) }))
+          // One that asked for another height before it came goes there from the height it took.
+          const asked = this.asked
+          this.asked = null
+          if ("stacked" in this.el.dataset || this.el.hasAttribute("data-handoff"))
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              if (!this.isOpen) return
+              this.mark(this.el, "data-settled", true)
+              if (asked) this.detent = asked
+              if (asked) this.layout()
+            }))
           if (!this.entry && this.ownsEntry()) this.entry = mint()
           const now = document.activeElement
           const outside = el => el && el !== document.body && el.isConnected && !this.el.contains(el)
@@ -1038,6 +1066,10 @@ defmodule OnticWeb.Components.Surfaces do
           if (standIn?.back) {
             this.back = standIn.back
             this.backId = standIn.backId
+          }
+          if (last?.backId) {
+            this.back = last.back
+            this.backId = last.backId
           }
           if (this.lifts) this.lift()
           if (this.held()) for (const t of this.triggers()) this.js().setAttribute(t, "aria-expanded", "true")
@@ -1066,7 +1098,9 @@ defmodule OnticWeb.Components.Surfaces do
           if (at >= 0) open.splice(at, 1)
           this.mark(this.el, "data-handoff", false)
           this.mark(this.el, "data-settled", false)
-          release([this.entry, this.stepEntry])
+          release([this.stepEntry])
+          if (phone() && this.panel() && !this.el.hasAttribute("data-handed")) this.hand()
+          else release([this.entry])
           this.entry = this.stepEntry = null
           window.removeEventListener("keydown", this.onKey)
           document.removeEventListener("pointerdown", this.onDown, true)
@@ -1090,6 +1124,27 @@ defmodule OnticWeb.Components.Surfaces do
           if (!this.tabbing && lost && back && !this.el.hasAttribute("data-handed")) back.focus({preventScroll: true})
           this.tabbing = false
           announce()
+        },
+        // A tab that opens draws in the same patch as the one that closes, before or after it. With no
+        // new one in that patch the panel closed, and its entry goes.
+        hand() {
+          const mine = handed = {el: this.el, entry: this.entry, detent: this.detent, medium: this.medium(), back: this.back, backId: this.backId}
+          setTimeout(() => {
+            if (handed !== mine) return
+            handed = null
+            release([mine.entry])
+          })
+        },
+        take() {
+          const over = open.find(layer => layer !== this && layer.panel() && (layer.under() || layer.el.dataset.state !== "open"))
+          if (over) {
+            over.hand()
+            over.entry = null
+          }
+          const last = handed
+          handed = null
+          if (last?.el.isConnected) this.mark(last.el, "data-handed", true)
+          return last
         },
         // A detail pushed inside the sheet, under a [data-sheet-step] Back
         // row, owns an entry above the sheet's: the back gesture presses

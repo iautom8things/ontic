@@ -10,10 +10,6 @@ defmodule OnticWeb.Inspector do
   attr :close, :any, default: "close_inspector"
   attr :close_id, :string, default: "inspector-close"
 
-  attr :phone_tabs_only, :boolean,
-    default: false,
-    doc: "on the phone the tabs head the sheet and the title row is for screen readers"
-
   attr :only, :list,
     default: nil,
     doc: "the values of the tabs to draw (`all/1`), or nil for all but the diff"
@@ -32,16 +28,7 @@ defmodule OnticWeb.Inspector do
     assigns = assign(assigns, :selected, selected)
 
     ~H"""
-    <%!-- On the phone the sheet's head is its grab bar and tabs
-         (docs/design/STYLE.md, Phone sheets); its Close shows when focus
-         reaches it, and a drag down, a tap outside or Back closes it. --%>
-    <div
-      data-panel-head
-      class={[
-        "flex shrink-0 items-center justify-between px-3",
-        @phone_tabs_only && "max-desk:not-focus-within:sr-only"
-      ]}
-    >
+    <div data-panel-head class="flex shrink-0 items-center justify-between px-3">
       <h2 id="inspector-title" class="text-body font-semibold">Logs</h2>
       <span :if={@tab in ~w(evidence work)} id="evidence-jump" class="ml-auto" />
       <.icon_button id={@close_id} label="Close" icon="hero-x-mark" phx-click={@close} />
@@ -86,35 +73,6 @@ defmodule OnticWeb.Inspector do
   @doc "The tabs of a thread of this machine, with the diff where it has one."
   @spec all(boolean()) :: [String.t()]
   def all(diff?), do: ~w(evidence ledger context usage) ++ if(diff?, do: ["diff"], else: [])
-
-  @doc """
-  Inspector's stand-in on the phone (docs/design/STYLE.md, Phone sheets):
-  the tabs with none current over Loading, which shows from the tap until
-  the server renders Inspector in its place. It reads no assigns.
-  """
-  def opening(assigns) do
-    ~H"""
-    <div class="shrink-0 p-2" inert>
-      <.segmented
-        id="inspector-opening-tabs"
-        label="Inspector"
-        size="sm"
-        value={nil}
-        name="tab"
-        options={
-          for o <- tab_options(), o.value != "diff", do: %{o | value: String.downcase(o.label)}
-        }
-      />
-    </div>
-    <div
-      id="inspector-opening-loading"
-      role="status"
-      class="flex items-center gap-2 border-b border-line px-4 py-2 text-meta text-graphite"
-    >
-      <.spinner size="sm" /> Loading
-    </div>
-    """
-  end
 
   defp tab_options,
     do: [

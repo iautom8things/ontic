@@ -152,7 +152,7 @@ async (page, {act}) => {
             want(now === before, "closing it moves " + before + " to " + now)
           }
         } else {
-          await el("#artifacts-close-phone").tap()
+          await el("#artifacts-close").tap()
           await el("#artifacts-sheet").waitFor({state: "detached"})
         }
       }
