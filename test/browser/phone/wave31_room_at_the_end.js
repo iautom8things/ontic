@@ -31,6 +31,8 @@ async (page, {act}) => {
       if (now.room < now.fade) misses.push(where + ": " + now.room + " px of room under a fade of " + now.fade)
     }
     for (const {tab, width, at} of tabs) {
+      // The last reply can still be on its way to the page.
+      if (at === "here") await tab.locator("#entries", {hasText: "Row 12 matches its notes and needs nothing more."}).waitFor({state: "attached"})
       // What waits from other checks is put away first.
       if (await line(tab).count()) await tab.locator("#question-line [data-later]:visible").click()
       await tab.evaluate(() => document.activeElement?.blur())

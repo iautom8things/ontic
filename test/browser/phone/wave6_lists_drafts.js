@@ -39,7 +39,7 @@ async page => {
     // have added chats of their own.
     const unfold = async row => {
       for (let i = 0; i < 12 && !await find(row).count(); i++) {
-        const shut = find("[id$=-older-toggle][aria-expanded=false]:visible, #threads-page-more:visible, #threads-more[aria-expanded=false]:visible")
+        const shut = find("[id$=-older-toggle][aria-expanded=false]:visible, #threads-page-more:visible, :is(#threads-more, #rail-more)[aria-expanded=false]:visible")
         if (await shut.count()) await shut.first().click()
         await tab.waitForTimeout(700)
       }

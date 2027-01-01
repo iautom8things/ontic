@@ -48,6 +48,8 @@ export const ThreadScroll = {
     this.historySeq = this.el.dataset.historySeq
     this.last = s.scrollTop
     this.size = null
+    // Whether the page had another height since its last scroll.
+    this.resized = false
     this.colWidth = this.col?.offsetWidth || 0
     this.colGuardUntil = 0
     this.colAnchor = null
@@ -150,12 +152,14 @@ export const ThreadScroll = {
         this.userScrolledUp = true
       }
       // The keyboard's focus scrolls too, with no wheel, touch or key of its own. A page
-      // as tall as before did not move by itself, so they went up.
-      if (up && size === this.size && this.follows() && !this.gliding && !this.restoring && this.gap() > NEAR) {
+      // as tall as before did not move by itself, so they went up. One that got lower and
+      // as tall again, as when the keyboard opens and closes at once, did.
+      if (up && size === this.size && !this.resized && this.follows() && !this.gliding && !this.restoring && this.gap() > NEAR) {
         this.userScrolledUp = true
         this.release()
       }
       this.size = size
+      this.resized = false
       if (up && !pulled && this.blank()) this.room()
       const readerDown = down && !this.gliding && (this.dragging || this.down > Date.now())
       s.dispatchEvent(new CustomEvent("thread:scroll", {detail: {readerDown}}))
@@ -1199,6 +1203,7 @@ export const ThreadScroll = {
     return this.scroller.clientHeight - (this.dock?.offsetHeight || 0)
   },
   changed(entries) {
+    if (this.scroller.scrollHeight + " " + this.scroller.clientHeight !== this.size) this.resized = true
     const nextWidth = this.col?.offsetWidth || 0
     const widthChanged = nextWidth > 0 && this.colWidth > 0 && nextWidth !== this.colWidth
     if (widthChanged) {
