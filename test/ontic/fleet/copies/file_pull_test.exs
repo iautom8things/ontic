@@ -116,7 +116,12 @@ defmodule Ontic.Fleet.Copies.FilePullTest do
   defp copy(key),
     do: "annex" |> KeptFile.stream!("transcript", key) |> Enum.into([]) |> IO.iodata_to_binary()
 
-  defp receipt(key), do: Repo.one(from r in Receipt, where: r.keeper == "annex" and r.key == ^key)
+  defp receipt(key),
+    do:
+      Repo.one(
+        from r in Receipt,
+          where: r.keeper == "annex" and r.key == ^key and r.kind != "session_file"
+      )
 
   test "a transcript arrives whole, and one that grew goes on where it stopped", ctx do
     text = lines(2 * @piece + 1_000)
@@ -245,7 +250,7 @@ defmodule Ontic.Fleet.Copies.FilePullTest do
     {key, _path} = transcript!(ctx.home, lines(1_000))
     online!()
 
-    for bad <- ["claude:../../etc/passwd", "grok:abc", key <> "/x", nil],
+    for bad <- ["claude:../../etc/passwd", "gemini:abc", key <> "/x", nil],
         do: assert(FilePull.run("annex", bad) == {:error, :skipped})
 
     link!(%{accepts_offload: false})
@@ -521,6 +526,100 @@ defmodule Ontic.Fleet.Copies.FilePullTest do
       none = %{key: nil, more: false}
       assert Files.next("annex", @both, [], ["transcript"]) == none
       assert %{key: "attachment:" <> _} = Files.next("annex", @both, [], Files.kinds())
+    end
+  end
+
+  describe "what lies beside a conversation, and the other programs" do
+    @describetag spec: "ontic.platform.copy_session_files"
+
+    defp saved!("claude:" <> id, ctx, name, text) do
+      path = Path.join([ctx.home, "projects/-srv-birch", id, name])
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+      path
+    end
+
+    defp folder("claude:" <> _ = key),
+      do: Repo.one(from r in Receipt, where: r.kind == "session_file" and r.key == ^key)
+
+    test "the subagents and tool results of a conversation go with it", ctx do
+      "claude:" <> id = key = old!(ctx, 1)
+      names = ["subagents/agent-a1.jsonl", "subagents/workflows/wf_1/journal.jsonl"]
+      [agent | _] = for name <- names, do: saved!(key, ctx, name, "#{name}\n")
+      saved!(key, ctx, "tool-results/b2.txt", "much text")
+      online!()
+
+      assert Run.run("annex", []) == {:ok, :done}
+      all = ["tool-results/b2.txt" | names] |> Enum.map(&"claude-file:#{id}:#{&1}") |> Enum.sort()
+      assert "session_file" |> kept() |> Enum.map(&elem(&1, 0)) == all
+      assert folder(key).version == "seen"
+
+      # A subagent that went on, seen once the conversation did.
+      File.write!(agent, "more\n", [:append])
+      assert Run.run("annex", []) == {:ok, :done}
+      assert length(pieces_asked()) == 4
+      used!(key)
+      assert Run.run("annex", []) == {:ok, :done}
+      assert pieces_asked() == [0]
+      text = "subagents/agent-a1.jsonl\nmore\n"
+      assert {"claude-file:#{id}:subagents/agent-a1.jsonl", text} in kept("session_file")
+    end
+
+    test "nothing is followed out of the folder, and the look says so", ctx do
+      "claude:" <> id = key = old!(ctx, 1)
+
+      link =
+        key |> saved!(ctx, "tool-results/a.txt", "fine") |> Path.dirname() |> Path.join("b.txt")
+
+      outside = Path.join(ctx.home, "outside.txt")
+      File.write!(outside, "not beside it")
+      File.ln_s!(outside, link)
+      online!()
+
+      assert Run.run("annex", []) == {:ok, :done}
+      assert [{_key, "fine"}] = kept("session_file")
+      assert folder(key).version == "closed"
+
+      for name <- ["tool-results/b.txt", "../#{id}.jsonl", "tool-results/../../x", "/etc/passwd"],
+          do: refute(match?({:ok, _found}, Files.find("claude-file:#{id}:#{name}", @both)))
+
+      assert {:error, :closed} = Files.find("claude-file:#{id}:tool-results/a.txt", [:personal])
+    end
+
+    test "Antigravity's transcript and Grok's go, and never a database", ctx do
+      root = Path.dirname(ctx.home)
+
+      files = [
+        antigravity: "antigravity-cli/brain/ID/.system_generated/logs/transcript_full.jsonl",
+        antigravity: "antigravity-cli/conversations/ID.db",
+        grok: "sessions/%2Fsrv%2Fbirch/ID/updates.jsonl"
+      ]
+
+      [full, database, updates] =
+        for {harness, name} <- files do
+          id = Ecto.UUID.generate()
+          home = Path.join(root, to_string(harness))
+          path = Path.join(home, String.replace(name, "ID", id))
+          File.mkdir_p!(Path.dirname(path))
+          File.write!(path, "#{harness} #{id}")
+
+          session!(Agents.get("triage-pm"), %{
+            harness: harness,
+            domain: :work,
+            harness_session_id: id,
+            pointer: %{"harness" => to_string(harness), "home" => home, "id" => id},
+            status: :idle,
+            turn: 0
+          })
+
+          "#{harness}:#{id}"
+        end
+
+      online!()
+      assert Run.run("annex", []) == {:ok, :done}
+      for key <- [full, updates], do: assert(copy(key) == String.replace(key, ":", " "))
+      assert KeptFile.list("annex", "transcript", updates).harness == "grok"
+      assert receipt(database).version == "gone"
     end
   end
 end

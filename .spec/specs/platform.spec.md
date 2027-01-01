@@ -108,7 +108,9 @@ surface:
   - lib/ontic/fleet/copies/turn_use.ex
   - lib/ontic/fleet/copies/pieces.ex
   - lib/ontic/fleet/copies/files.ex
+  - lib/ontic/fleet/copies/conversations.ex
   - lib/ontic/fleet/copies/transcripts.ex
+  - lib/ontic/fleet/copies/session_files.ex
   - lib/ontic/fleet/copies/artifact_files.ex
   - lib/ontic/fleet/copies/attachment_files.ex
   - lib/ontic/fleet/copies/kept_file.ex
@@ -885,11 +887,11 @@ decisions:
   stability: evolving
 - id: ontic.platform.copy_transcripts
   statement: >-
-    Ontic.Fleet.Copies.FilePull.run/2 takes one Claude or Codex transcript
-    of a temporary machine to the one that keeps its copies.
+    Ontic.Fleet.Copies.FilePull.run/2 takes one Claude, Codex, Antigravity
+    or Grok transcript of a temporary machine to the one that keeps its copies.
     ontic.platform.copy_files_run says when. A transcript goes by the program and the program's own id
-    (claude:ID, codex:ID), never by a path, and only a file that a session there
-    names is found. When one of its sessions is of a domain the link does not
+    (claude:ID), never by a path, and only a file that a session there names is
+    found. Antigravity's is transcript_full.jsonl, never its database. When one of its sessions is of a domain the link does not
     have, it is not found. A file is a row of pieces of 4 MiB, each with its
     sha256 (Ontic.Fleet.Copies.Pieces), so its size has no limit. Under POST
     /peer/v1/operator/copies/transcripts, look answers the size and the sha256
@@ -914,7 +916,7 @@ decisions:
     After the records a run takes files one at a time, first transcripts
     (ontic.platform.copy_transcripts), then those of ontic.platform.copy_files. POST
     /peer/v1/operator/copies/transcripts/next names the one that waits: of the
-    Claude and Codex conversations in the link's domains, the one whose session
+    conversations in the link's domains, the one whose session
     changed last, when its file is not as long as its receipt says. So a
     conversation goes after each of its turns, and the older ones follow,
     newest first. One whose turn runs goes at most once an hour. One whose file
@@ -928,9 +930,22 @@ decisions:
     gets one report of it, which settles by itself when copying goes on.
   priority: must
   stability: evolving
+- id: ontic.platform.copy_session_files
+  statement: >-
+    After the transcripts a run takes what Claude saved in the folder beside
+    one (Ontic.Fleet.Copies.SessionFiles): the transcripts of its subagents,
+    the tool results it put in files and its workflows. A file is
+    claude-file:ID:NAME, with its place in that folder as the name. The folder
+    is looked at once a session of the conversation changed, at most once an
+    hour while its turn runs, and a file goes when its size is not what its
+    receipt says. Nothing that leads out of the folder is copied. When it holds
+    a link or a file with an unusual name, the receipt of the folder says
+    closed.
+  priority: must
+  stability: evolving
 - id: ontic.platform.copy_files
   statement: >-
-    After the transcripts a run takes the local artifacts of threads and then
+    After what belongs to a conversation a run takes the local artifacts of threads and then
     their attachments, with the routes, pieces and receipts of
     ontic.platform.copy_transcripts (Ontic.Fleet.Copies.Files). The asking
     machine names the kinds it knows, and one that names none gets transcripts
@@ -2393,6 +2408,7 @@ decisions:
     - ontic.platform.copy_transcripts
     - ontic.platform.copy_files_run
     - ontic.platform.copy_files
+    - ontic.platform.copy_session_files
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport
