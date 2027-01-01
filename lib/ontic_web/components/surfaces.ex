@@ -123,19 +123,28 @@ defmodule OnticWeb.Components.Surfaces do
     <script :type={Phoenix.LiveView.ColocatedHook} name=".DockStack">
       // On the phone the stack stands GAP px under the page's sticky top
       // ([data-band=top]), away from the buttons under the thumb, or at the
-      // viewport's top while a sheet covers that header. On the desk a docked
+      // viewport's top while a sheet covers that header. A sheet that reaches up
+      // there, as with the keyboard open, has it under its own top row, so
+      // its tabs and its Close stay free. On the desk a docked
       // stack (data-dock composer or save_bar) stands GAP px above the page's
       // dock: the highest visible [data-band=bottom] (the composer's dock, a
       // save bar) or the ask pill over the composer. It moves when the stack,
       // a dock or a sheet changes size, when a sheet opens or closes
       // (ontic:layers from the .Overlay hook), when the page scrolls (a save
       // bar not yet stuck rides the page) and when the window resizes.
-      const GAP = 8
+      const GAP = 8, HIT = 44
       const phone = matchMedia("(width < 47.5625rem)")
       const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 }
       const bottomSheet = (el, bottom) => {
         const r = el.getBoundingClientRect()
         return getComputedStyle(el).position === "fixed" && r.width >= window.innerWidth - 1 && r.bottom >= bottom - 1
+      }
+      // Where the row with the sheet's tabs and its Close ends, also while the sheet slides in.
+      const topRow = sheet => {
+        const top = sheet.getBoundingClientRect().top
+        const ends = [...sheet.querySelectorAll("[aria-label^=Close], .o-phone-tabs")].filter(shown)
+          .map(el => el.parentElement.getBoundingClientRect().bottom - top).filter(end => end < 3 * HIT)
+        return sheet.offsetTop + Math.max(0, ...ends)
       }
       export default {
         mounted() {
@@ -173,8 +182,11 @@ defmodule OnticWeb.Components.Surfaces do
             window.innerHeight - (parseFloat(root.getPropertyValue("--o-kb-h")) || 0)
           const bottom = Math.min(window.innerHeight, inset + height)
           if (phone.matches) {
-            const covered = sheets.some(el => el.dataset.state !== "closed" && shown(el) && bottomSheet(el, bottom))
-            const under = Math.max(inset, ...(covered ? [] : tops.filter(shown).map(el => el.getBoundingClientRect().bottom)))
+            const covers = sheets.filter(el => el.dataset.state !== "closed" && shown(el) && bottomSheet(el, bottom))
+            const reach = inset + GAP + Math.max(this.el.offsetHeight, HIT)
+            const under = Math.max(inset, ...(covers.length
+              ? covers.filter(el => !("under" in el.dataset) && el.offsetTop < reach).map(topRow)
+              : tops.filter(shown).map(el => el.getBoundingClientRect().bottom)))
             this.js().setAttribute(this.el, "style", "top: " + Math.round(under + GAP) + "px")
             return
           }
