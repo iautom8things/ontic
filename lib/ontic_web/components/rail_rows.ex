@@ -283,15 +283,28 @@ defmodule OnticWeb.RailRows do
   def thread_block(assigns) do
     row = assigns.row
     live? = row[:presence] in [:working, :waiting, :stuck] and row[:tuck] == nil
+    dom = row[:id] || "thread-row-" <> row.slug
+
+    swipe =
+      if assigns.target == nil and assigns.selecting == nil,
+        do: RailTriage.swipe_actions(row),
+        else: %{right: [], left: []}
 
     assigns =
       assign(assigns,
-        dom: row[:id] || "thread-row-" <> row.slug,
-        machine: row[:instance] || if(live?, do: assigns.here)
+        dom: dom,
+        machine: row[:instance] || if(live?, do: assigns.here),
+        swipe_right: if(swipe.right != [], do: Enum.join(swipe.right, " ")),
+        swipe_left: if(swipe.left != [], do: Enum.join(swipe.left, " "))
       )
 
     ~H"""
-    <div class="o-triage-row">
+    <div
+      class="o-triage-row"
+      data-swipe-row={(@swipe_right || @swipe_left) && @dom}
+      data-swipe-right={@swipe_right}
+      data-swipe-left={@swipe_left}
+    >
       <.thread_row
         row={@row}
         link={row_link(@link, @row.path, @selecting)}
@@ -872,16 +885,29 @@ defmodule OnticWeb.RailRows do
     %{row: row} = assigns
     # Under a row of another machine, one of this machine says so too.
     under_there? = match?(%{above: %{instance: name}} when is_binary(name), row)
+    dom = row[:id] || "thread-row-" <> row.slug
+
+    swipe =
+      if assigns.target == nil and assigns.selecting == nil,
+        do: RailTriage.swipe_actions(row),
+        else: %{right: [], left: []}
 
     assigns =
       assign(assigns,
-        dom: row[:id] || "thread-row-" <> row.slug,
+        dom: dom,
         machine: row[:instance] || if(under_there?, do: instance_name()),
-        row: Map.put_new_lazy(row, :sub, fn -> Presence.word(row.presence) end)
+        row: Map.put_new_lazy(row, :sub, fn -> Presence.word(row.presence) end),
+        swipe_right: if(swipe.right != [], do: Enum.join(swipe.right, " ")),
+        swipe_left: if(swipe.left != [], do: Enum.join(swipe.left, " "))
       )
 
     ~H"""
-    <div class="o-triage-row">
+    <div
+      class="o-triage-row"
+      data-swipe-row={(@swipe_right || @swipe_left) && @dom}
+      data-swipe-right={@swipe_right}
+      data-swipe-left={@swipe_left}
+    >
       <.nav_row
         {row_link(@link, @row.path, @selecting)}
         id={@dom}

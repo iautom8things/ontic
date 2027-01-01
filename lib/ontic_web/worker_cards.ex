@@ -140,7 +140,7 @@ defmodule OnticWeb.WorkerCards do
   def act(socket, "dismiss", ref, project, _watch_id) do
     case Workers.dismiss(Workers.owner(project), ref) do
       {:ok, answer} ->
-        put_flash(socket, :info, dismissed(ref, answer[:never_started]))
+        put_flash(socket, :info, dismissed_flash(ref, answer))
 
       {:error, message} ->
         put_flash(socket, :error, message)
@@ -316,6 +316,16 @@ defmodule OnticWeb.WorkerCards do
   @spec dismissed(String.t(), boolean() | nil) :: String.t()
   def dismissed(who, true), do: "Dismissed #{who}."
   def dismissed(who, _started), do: "Dismissed #{who}. Its worktree stays as it was."
+
+  @doc "Toast for a local worker dismissal, carrying Undo only when nothing irreversible was cancelled."
+  @spec dismissed_flash(String.t(), map()) :: String.t() | map()
+  def dismissed_flash(ref, answer) do
+    text = dismissed(ref, answer[:never_started])
+
+    if answer[:reversible] == true,
+      do: OnticWeb.Live.Shell.undo_flash(text, "shell_undismiss_worker", {:worker, ref}),
+      else: text
+  end
 
   def ordinal(1), do: "first"
   def ordinal(2), do: "second"

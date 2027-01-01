@@ -666,7 +666,7 @@ html[data-snapping] [data-snap-ui] * {
 }
 
 @media (hover: none) {
-  :is(button, [role="button"], [role="tab"], [role="option"], [role="menu"], [data-sheet-grab], [data-ctx-scrim], #tabbar, #thread-header, #page-bar, header, h1, h2, h3, a[class~="hover:bg-hover"], [data-row-link], [data-row-menus] a, [id^="worker-"], [id^="waiting-row-"]) {
+  :is(button, [role="button"], [role="tab"], [role="option"], [role="menu"], [data-sheet-grab], [data-ctx-scrim], #tabbar, #thread-header, #page-bar, header, h1, h2, h3, a[class~="hover:bg-hover"], [data-row-link], [data-row-menus] a, [id^="worker-"], [id^="waiting-row-"], [data-swipe-row]) {
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
@@ -5653,9 +5653,124 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   transition: transform var(--o-dur-press) var(--o-ease-out);
 }
 
+/* iOS Mail-style row swipe trays on phone thread (/threads) and worker (/workers)
+   lists, plus the right-edge Workbench pull cue. */
+@media (width < 47.5625rem) {
+  [data-swipe-row] {
+    position: relative;
+    touch-action: pan-y;
+    overscroll-behavior-x: contain;
+  }
+
+  [data-swipe-row][data-swiping] {
+    overflow: hidden;
+  }
+
+  [data-swipe-row][data-swiping] > :not(.o-swipe-tray) {
+    transform: translate3d(var(--swipe-x, 0px), 0, 0);
+    will-change: transform;
+  }
+
+  [data-swipe-row][data-swiping] > :is(a, div):not(.o-swipe-tray, .o-row-actions, .o-row-fold, .o-row-active, .o-row-count, .o-row-quick, [aria-current="page"]) {
+    background-color: var(--o-canvas);
+  }
+
+  [data-swipe-row][data-swipe-settle] > :not(.o-swipe-tray) {
+    transition: transform var(--o-dur-quick) var(--o-ease-out);
+  }
+
+  .o-swipe-tray {
+    position: absolute;
+    inset-block: 0;
+    display: flex;
+    align-items: stretch;
+    width: var(--swipe-reveal, 0px);
+    overflow: hidden;
+    border-radius: var(--o-radius-lg);
+  }
+
+  .o-swipe-tray[data-side="right"] { inset-inline-start: 0; }
+  .o-swipe-tray[data-side="left"] { inset-inline-end: 0; }
+
+  .o-swipe-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--o-sp-1);
+    padding-inline: var(--o-sp-2);
+    font-size: var(--o-fs-caption);
+    line-height: var(--o-lh-caption);
+    font-weight: var(--o-weight-semibold);
+    white-space: nowrap;
+    overflow: hidden;
+    cursor: pointer;
+    border: none;
+    transition: flex-grow var(--o-dur-press) var(--o-ease-out), opacity var(--o-dur-press) var(--o-ease-out);
+  }
+
+  .o-swipe-tray[data-full="true"] > .o-swipe-btn:not([data-swipe-primary]) {
+    flex: 0 0 0;
+    padding-inline: 0;
+    opacity: 0;
+  }
+
+  .o-swipe-primary {
+    background-color: var(--o-ink);
+    color: var(--o-canvas);
+  }
+
+  .o-swipe-quiet {
+    background-color: var(--o-well);
+    color: var(--o-ink);
+  }
+
+  .o-swipe-danger {
+    background-color: var(--o-stuck-ink);
+    color: var(--o-canvas);
+  }
+}
+
+.o-edge-cue {
+  position: fixed;
+  inset-inline-end: calc(var(--o-sp-1) * -1);
+  top: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--o-sp-6);
+  height: var(--o-sp-12);
+  border-radius: var(--o-radius-full) 0 0 var(--o-radius-full);
+  border: 1px solid var(--o-edge);
+  border-inline-end: none;
+  background-color: var(--o-raised);
+  box-shadow: var(--o-shadow-pop);
+  pointer-events: none;
+  @apply layer-toast;
+}
+
+.o-edge-cue-bar {
+  width: var(--o-sp-1);
+  height: var(--o-sp-5);
+  border-radius: var(--o-radius-full);
+  background-color: var(--o-line-strong);
+  transition: background-color var(--o-dur-press) var(--o-ease-out);
+}
+
+.o-edge-cue[data-ready="true"] > .o-edge-cue-bar {
+  background-color: var(--o-ink);
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-longpress="fired"] {
     transition: none;
     transform: none;
+  }
+
+  [data-swipe-row][data-swipe-settle] > :not(.o-swipe-tray),
+  .o-swipe-btn {
+    transition: none;
   }
 }

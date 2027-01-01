@@ -40,15 +40,36 @@ defmodule OnticWeb.RailMenu do
     assign(socket, ctx_menu: at_page(ctx, params), ctx_sheet: nil)
   end
 
-  # A row's own button (`OnticWeb.RailTriage.quick/1`). Archive asks first.
-  def handle("ctx_row", %{"row" => dom, "do" => act}, socket)
-      when act in ~w(pin unpin archive) do
+  # A row's own button (`OnticWeb.RailTriage.quick/1`) or phone row swipe
+  # (`assets/js/row_swipe.js`). Desktop quick Archive asks first; swipe Archive
+  # (`immediate: true`) archives at once with an Undo toast.
+  def handle("ctx_row", %{"row" => dom, "do" => act} = params, socket)
+      when act in ~w(pin unpin archive dismiss wake unsettle) do
+    immediate? = params["immediate"] == true
+
     case ctx_row(dom, {0, 0}, socket.assigns) do
       %{record: %{}} = ctx when act == "archive" ->
-        assign(socket, ctx_menu: nil, ctx_sheet: %{kind: :archive, ctx: ctx})
+        if immediate?,
+          do: ctx_pick("archive", %{}, ctx, socket),
+          else: assign(socket, ctx_menu: nil, ctx_sheet: %{kind: :archive, ctx: ctx})
 
-      %{pin: %{}} = ctx when act != "archive" ->
+      %{kind: :peer, tuck: %{}} = ctx when act == "archive" and immediate? ->
+        ctx_pick("archive", %{}, ctx, socket)
+
+      %{pin: %{}} = ctx when act in ~w(pin unpin) ->
         ctx_pick(act, %{}, ctx, show_pin(socket, act, ctx))
+
+      %{kind: :worker, stuck?: true} = ctx when act == "dismiss" ->
+        ctx_pick("dismiss", %{}, ctx, socket)
+
+      %{kind: :peer, tuck: %{}} = ctx when act in ~w(wake unsettle dismiss) ->
+        ctx_pick(act, %{}, ctx, socket)
+
+      %{tuck: %{}} = ctx when act in ~w(wake unsettle) ->
+        ctx_pick(act, %{}, ctx, socket)
+
+      %{tuck: %{}} = ctx when act == "dismiss" ->
+        RailTriage.handle(%{"do" => "dismiss", "slug" => ctx.slug}, socket)
 
       _gone ->
         socket
@@ -475,7 +496,7 @@ defmodule OnticWeb.RailMenu do
   defp ctx_pick("dismiss", _params, %{kind: :worker, slug: ref}, socket) do
     case Ontic.Workers.dismiss(Ontic.Workers.owner(), ref) do
       {:ok, answer} ->
-        flash(socket, :info, OnticWeb.WorkerCards.dismissed(ref, answer[:never_started]))
+        flash(socket, :info, OnticWeb.WorkerCards.dismissed_flash(ref, answer))
 
       {:error, message} ->
         flash(socket, :error, message)

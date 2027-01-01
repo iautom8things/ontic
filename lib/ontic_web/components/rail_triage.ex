@@ -105,6 +105,52 @@ defmodule OnticWeb.RailTriage do
     end
   end
 
+  @doc """
+  What a phone thread row offers on horizontal swipe (`assets/js/row_swipe.js`):
+  right swipe reveals Pin/Unpin and Snooze (or Bring back / Wake on tucked rows),
+  left swipe reveals Snooze and Archive (or Dismiss on a stuck local worker row).
+  """
+  @spec swipe_actions(map()) :: %{right: [atom()], left: [atom()]}
+  def swipe_actions(%{offline: true}), do: %{right: [], left: []}
+
+  def swipe_actions(row) do
+    name = row[:instance]
+
+    if is_binary(name) and Store.reads_only?(name) do
+      %{right: [], left: []}
+    else
+      tuck = row[:tuck]
+      pin_act = if pins?(row), do: [if(row[:pinned?], do: :unpin, else: :pin)], else: []
+      rests? = RailSelect.why_not(row) == nil
+      remote_worker? = is_binary(name) and is_binary(row[:ref])
+      stuck_dismiss? = not remote_worker? and :dismiss in for_row(row)
+
+      right =
+        case tuck do
+          :snoozed -> [:wake]
+          :settled -> [:unsettle]
+          _ -> pin_act ++ if(rests?, do: [:snooze], else: [])
+        end
+
+      left =
+        cond do
+          tuck != nil ->
+            []
+
+          stuck_dismiss? ->
+            [:dismiss]
+
+          rests? ->
+            [:snooze] ++ if(thread?(row), do: [:archive], else: [])
+
+          true ->
+            []
+        end
+
+      %{right: right, left: left}
+    end
+  end
+
   # Plain has no chat of its own to pin, only threads.
   defp pins?(%{instance: name} = row) when is_binary(name), do: row[:pins?] == true
   defp pins?(row), do: row.slug != "plain"
@@ -777,7 +823,7 @@ defmodule OnticWeb.RailTriage do
 
   defp dismiss_worker(ref) do
     case Workers.dismiss(Workers.owner(), ref) do
-      {:ok, answer} -> {:info, WorkerCards.dismissed(ref, answer[:never_started])}
+      {:ok, answer} -> {:info, WorkerCards.dismissed_flash(ref, answer)}
       {:error, message} -> {:error, message}
     end
   end

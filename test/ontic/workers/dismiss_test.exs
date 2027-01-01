@@ -401,4 +401,71 @@ defmodule Ontic.Workers.DismissTest do
         |> List.flatten()
         |> Enum.find(&(&1.slug == ref))
   end
+
+  describe "undismiss/2" do
+    @describetag spec: "ontic.workers.stop"
+
+    test "marks dismissal reversible only when no watches were cancelled, and refuses lossy undo",
+         %{seeded: s} do
+      {plain, plain_session} = live!(s)
+      ended!(plain_session, :crashed)
+
+      assert {:ok, %{status: "dismissed", reversible: true}} =
+               Workers.dismiss(Workers.owner(), plain)
+
+      assert {:ok, restored} = Workers.undismiss(Workers.owner(), plain)
+      assert restored.stopped_at == nil
+      assert rail(plain).presence == :stuck
+
+      {watched, watched_session} = live!(s)
+
+      {:ok, %{watch: %{id: watch_id}}} =
+        Tools.call(ToolsHelpers.ctx(watched_session), "watches.create", %{
+          "label" => "CI check",
+          "interval_seconds" => 120
+        })
+
+      ended!(watched_session, :crashed)
+
+      assert {:ok, %{status: "dismissed", reversible: false}} =
+               Workers.dismiss(Workers.owner(), watched)
+
+      assert %Watch{status: :cancelled, end_reason: :worker_stopped} = Repo.get!(Watch, watch_id)
+      assert {:error, :irreversible} = Workers.undismiss(Workers.owner(), watched)
+      assert worker!(watched).stopped_at != nil
+    end
+
+    test "restores a worker that became stuck after merging, while refusing a cleanly merged one",
+         %{seeded: s} do
+      merged_at = DateTime.add(DateTime.utc_now(), -300, :second)
+      {ref, first} = live!(s)
+      ended!(first, :finished)
+      change!(ref, %{stage: :merged, merged_at: merged_at})
+
+      # A later session crashes after the merge -> stuck-after-merge.
+      later =
+        worker_session!(ref, %{
+          project_id: s.triage.id,
+          status: :ended,
+          end_reason: :crashed,
+          ended_at: DateTime.utc_now()
+        })
+
+      assert Workers.for_thread(ref).state == :ended
+
+      assert {:ok, %{status: "dismissed", reversible: true}} =
+               Workers.dismiss(Workers.owner(), ref)
+
+      assert worker!(ref).stopped_at != nil
+
+      assert {:ok, restored} = Workers.undismiss(Workers.owner(), ref)
+      assert restored.stopped_at == nil
+      assert Workers.for_thread(ref).state == :ended
+
+      # Cleanly merged worker (no crash since merge) refuses undismiss.
+      ended!(later, :finished)
+      change!(ref, %{stopped_at: DateTime.utc_now()})
+      assert {:error, :moved} = Workers.undismiss(Workers.owner(), ref)
+    end
+  end
 end

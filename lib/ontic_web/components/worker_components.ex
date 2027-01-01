@@ -219,7 +219,10 @@ defmodule OnticWeb.WorkerComponents do
         ticket_line: ticket_line(ticket_fields),
         live?: view.state in [:running, :idle, :starting, :waiting],
         thread?: view.session != nil and not assigns.in_thread,
-        row?: not assigns.in_thread
+        row?: not assigns.in_thread,
+        swipe_dismiss?:
+          not assigns.in_thread and
+            (dismissable?(view) or (view.state == :ended and is_nil(worker.stopped_at)))
       )
       |> assign(:ask, not assigns.in_thread && ask(view, state, assigns))
 
@@ -233,6 +236,9 @@ defmodule OnticWeb.WorkerComponents do
     <section
       id={@id}
       data-state={@view.state}
+      data-swipe-row={@swipe_dismiss? && @id}
+      data-swipe-left={@swipe_dismiss? && "dismiss"}
+      data-swipe-ticket={@swipe_dismiss? && @ref}
       aria-label={Ontic.Workers.subject(@ref)}
       class={[
         "relative overflow-hidden rounded-obj border bg-raised transition-shadow duration-(--o-dur-fast)",

@@ -21,6 +21,8 @@ import {FrameLink, inFrame} from "./frame.js"
 import {readDraft} from "./stored_drafts.js"
 import {ThreadScroll} from "./thread_scroll.js"
 import {initTouchGestures} from "./touch_gestures.js"
+import {initRowSwipe, preserveRowSwipe} from "./row_swipe.js"
+import {initThreadTouch} from "./thread_touch.js"
 import {connectionBack, connectionLost, putBack, typedTextOpen} from "./typed_text.js"
 
 const root = document.documentElement
@@ -826,6 +828,7 @@ const liveSocket = new LiveSocket(prefix + "/live", Socket, {
     // A join draws first and brings LiveView's own recovery right after it.
     onPatchEnd() { setTimeout(putBack) },
     onBeforeElUpdated(from, to) {
+      preserveRowSwipe(from, to)
       if (from.classList?.contains("md-code") && from.hasAttribute("data-all")) to.setAttribute("data-all", "")
       // What ThreadScroll says of the thread's rows. Without it for one moment, the Copy of every
       // older reply shows and fades out again. The hook itself moves both to another row.
@@ -1270,6 +1273,8 @@ window.addEventListener("phx:page-loading-stop", _info => {
 window.addEventListener("phx:navigate", clearOptimisticNav)
 
 initTouchGestures()
+initRowSwipe()
+initThreadTouch()
 
 // connect if there are any LiveViews on the page
 liveSocket.connect()

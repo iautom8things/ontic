@@ -519,7 +519,7 @@ defmodule OnticWeb.ThreadsLive do
         </div>
         <.row_menus id="threads-menus" rows={RailMenu.rows()}>
           <HoldStill.watch id="threads-hold" list="threads-list" />
-          <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts">
+          <div id="threads-list" phx-hook="OnticWeb.Rail.Drafts" data-swipe-list="threads">
             <div :if={not @defer_home? or (@loaded? and not @threads_loading?)} class="o-triage-row">
               <.thread_row
                 id="threads-home"
