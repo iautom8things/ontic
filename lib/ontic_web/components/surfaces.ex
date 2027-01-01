@@ -621,17 +621,19 @@ defmodule OnticWeb.Components.Surfaces do
         if (!zoomed) {
           const height = live ? viewport.height : fallbackH
           const offsetTop = live ? viewport.offsetTop : 0
-          unzoomed = {height, offsetTop, innerHeight: window.innerHeight, docW, live}
+          const kb = document.documentElement.hasAttribute("data-keyboard-open")
+          unzoomed = {height, offsetTop, innerHeight: window.innerHeight, docW, live, kb}
           return unzoomed
         }
         if (unzoomed && unzoomed.docW === docW) return unzoomed
         const layoutH = docH >= 80 ? docH : fallbackH
-        return {height: layoutH, offsetTop: 0, innerHeight: layoutH, docW, live: false}
+        return {height: layoutH, offsetTop: 0, innerHeight: layoutH, docW, live: false, kb: false}
       }
       const vh = () => metrics().height
       metrics()
       const trackViewport = () => { if ((window.visualViewport?.scale ?? 1) <= 1.05) metrics() }
       window.addEventListener("resize", trackViewport)
+      window.addEventListener("ontic:viewport", trackViewport)
       window.visualViewport?.addEventListener("resize", trackViewport)
       window.visualViewport?.addEventListener("scroll", trackViewport)
       const still = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -1422,8 +1424,7 @@ defmodule OnticWeb.Components.Surfaces do
           }
           const detents = (this.el.dataset.detents || "").split(" ").filter(Boolean)
           if (this.isOpen && phone() && !this.menu()) {
-            const kb = document.documentElement.hasAttribute("data-keyboard-open")
-            const {height, offsetTop: vvTop, innerHeight: viewInnerH, live} = metrics()
+            const {height, offsetTop: vvTop, innerHeight: viewInnerH, live, kb} = metrics()
             if (this.el.id === "palette") css.height = height + "px"
             if (detents.length) css.height = (kb ? Math.max(0, Math.floor(height - GAP)) : Math.round(height * this.detent)) + "px"
             if (coarse() && live) css.bottom = Math.max(0, viewInnerH - height - vvTop) + "px"

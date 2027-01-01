@@ -682,6 +682,11 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert overlay =~
              ~s|const trackViewport = () => { if ((window.visualViewport?.scale ?? 1) <= 1.05) metrics() }|
 
+    assert overlay =~ ~s|window.addEventListener("ontic:viewport", trackViewport)|
+
+    assert overlay =~
+             ~s|const {height, offsetTop: vvTop, innerHeight: viewInnerH, live, kb} = metrics()|
+
     assert overlay =~ ~s|addEventListener("ontic:viewport", this.onResize)|
     assert overlay =~ ~s|removeEventListener("ontic:viewport", this.onResize)|
     assert overlay =~ ~s|this.el.addEventListener("focusin", this.onFocusIn)|
