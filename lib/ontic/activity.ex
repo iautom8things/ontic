@@ -259,7 +259,7 @@ defmodule Ontic.Activity do
   @ontic ~w(ontology.search ontology.get ontology.neighbors ontology.facts ontology.explain
             ontology.accounts ontology.assert ontology.replace ontology.link_artifact ontology.propose_kind
             ontology.propose_link_kind ontology.report outbox.draft outbox.withdraw
-            status.waiting status.agents status.workers status.sessions status.usage status.since status.project status.instances status.machine
+            status.waiting status.agents status.workers status.sessions status.usage status.since status.project status.instances status.machine machine.switches
             workers.status workers.start workers.stop workers.message workers.propose bw.list bw.show bw.create
             bw.update bw.label bw.comment bw.close bw.reopen bw.dep bw.history conversations.read archive.search archive.read_chunk sources.read
             sources.search sources.refresh sources.propose_list projects.create projects.update agents.create
@@ -1103,6 +1103,30 @@ defmodule Ontic.Activity do
       clause: clause,
       many: "showed you files %n times"
     )
+  end
+
+  defp describe({:ontic, "machine.switches"}, input, _raw) do
+    machine = text(input["instance"])
+
+    if Enum.any?(~w(terminals allow_terminals), &is_boolean(input[&1])) do
+      ontic_write(
+        "machine.switches",
+        "Set the switches",
+        "Setting the switches",
+        "hero-queue-list-micro",
+        prep: "of",
+        target: machine,
+        clause: "set the switches of a machine",
+        many: "set the switches of a machine %n times"
+      )
+    else
+      base(:status, :status, "Read the switches", "Reading the switches", "hero-queue-list-micro",
+        prep: "of",
+        target: machine,
+        clause: "checked status",
+        many: "checked status %n times"
+      )
+    end
   end
 
   defp describe({:ontic, "look.set_tokens"}, input, _raw) do

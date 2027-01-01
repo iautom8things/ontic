@@ -15,7 +15,7 @@ defmodule Ontic.Tools.ForLink.Acts do
 
   @doc "The tools that act here for an agent on another machine."
   @spec tools() :: [String.t()]
-  def tools, do: @tickets ++ ~w(helpers.ask helpers.settle)
+  def tools, do: @tickets ++ ~w(helpers.ask helpers.settle machine.switches)
 
   @doc """
   Does what `tool` does here for the remote `actor`. `opts` are those of `ForLink.read/4`, and
@@ -32,6 +32,12 @@ defmodule Ontic.Tools.ForLink.Acts do
 
   def run("helpers.ask", args, actor, opts), do: Guest.ask(actor, opts[:request], args)
   def run("helpers.settle", args, actor, _opts), do: Guest.settle(actor, args)
+
+  # A link for one domain, and an agent of work, see the links of that domain alone.
+  def run("machine.switches", args, actor, opts) do
+    domain = opts[:link] || if opts[:work_only], do: :work
+    Tools.Machine.for_link(args, actor, domain)
+  end
 
   # A new ticket has no board to be found on. A board that is not listed here opens no item.
   defp board("bw.create", args, seen) do

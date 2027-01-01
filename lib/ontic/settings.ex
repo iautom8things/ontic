@@ -57,6 +57,16 @@ defmodule Ontic.Settings do
   defp configured(:house_daily_cap), do: Ontic.Env.get(Ontic.House, [])[:daily_cap]
   defp configured(_), do: nil
 
+  @doc """
+  Whether `actor` may use the switches of this machine: the owner, and an agent here or on a
+  linked machine, whose tool (`Ontic.Tools.Machine`) asks which agents those are.
+  """
+  @spec switches?(Ledger.actor()) :: boolean()
+  def switches?(:owner), do: true
+  def switches?({:agent, _agent, _session, _turn}), do: true
+  def switches?({:remote_agent, _peer, _agent, _session, _domain}), do: true
+  def switches?(_other), do: false
+
   def put(actor, scope, key, value, expected_version) do
     key = Schema.canonical(key)
     {name, _} = scope_key(scope)

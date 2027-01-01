@@ -36,7 +36,7 @@ defmodule Ontic.Tools do
 
   Families: memory, ontology, status, projects and agents, look, bw, conversations,
   outbox, archive, candidates, sources, workers, watches, pr, helpers, flows,
-  swarm, events, messages, logs, thread, media and terminal.
+  swarm, events, messages, logs, thread, media, terminal and machine.
   """
   alias Ontic.Agents.Version
   alias Ontic.Evals.StandIns
@@ -87,7 +87,8 @@ defmodule Ontic.Tools do
     Ontic.Tools.Routines,
     Ontic.Tools.Flows,
     Ontic.Tools.Swarm,
-    Ontic.Tools.Events
+    Ontic.Tools.Events,
+    Ontic.Tools.Machine
   ]
 
   @always ["look.tokens", "remember", "recall"]
@@ -109,8 +110,10 @@ defmodule Ontic.Tools do
   # A tool granted with another: media.generate_image shows its image the
   # way thread.show_image does, so whatever may show images may make them. A
   # swarm is workers who write to each other, so it has no switch of its own. Events wake their
-  # reader later, as a watch does. A terminal stands beside the thread, as a shown file does.
+  # reader later, as a watch does. A terminal stands beside the thread, as a shown file does. Who
+  # sets the switches of a machine is asked of the session (`Ontic.Tools.Machine.may?/1`).
   @companions %{
+    "machine.switches" => "status.instances",
     "media.generate_image" => "thread.show_image",
     "workers.read" => "workers.status",
     "swarm.start" => "workers.start",
@@ -204,6 +207,7 @@ defmodule Ontic.Tools do
   defp specs(Ontic.Tools.Flows), do: Ontic.Tools.Flows.tools()
   defp specs(Ontic.Tools.Swarm), do: Ontic.Tools.Swarm.tools()
   defp specs(Ontic.Tools.Events), do: Ontic.Tools.Events.tools()
+  defp specs(Ontic.Tools.Machine), do: Ontic.Tools.Machine.tools()
   defp specs(Ontic.Tools.Terminal), do: Ontic.Tools.Terminal.tools()
   defp specs(extra), do: extra.tools()
 
@@ -250,6 +254,7 @@ defmodule Ontic.Tools do
 
   defp run(Ontic.Tools.Events, name, args, ctx), do: Ontic.Tools.Events.call(name, args, ctx)
 
+  defp run(Ontic.Tools.Machine, name, args, ctx), do: Ontic.Tools.Machine.call(name, args, ctx)
   defp run(Ontic.Tools.Terminal, name, args, ctx), do: Ontic.Tools.Terminal.call(name, args, ctx)
 
   defp run(extra, name, args, ctx), do: extra.call(name, args, ctx)
@@ -333,6 +338,7 @@ defmodule Ontic.Tools do
     do: Ontic.Tools.Media.available?(name, ctx)
 
   defp available?(%{family: Ontic.Tools.Events}, _ctx), do: Ontic.Events.tools?()
+  defp available?(%{family: Ontic.Tools.Machine}, ctx), do: Ontic.Tools.Machine.may?(ctx)
   defp available?(_spec, _ctx), do: true
 
   defp wire(specs) do
