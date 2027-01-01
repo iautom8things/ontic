@@ -309,7 +309,7 @@ defmodule Ontic.Swarms.SwarmTest do
     assert item.summary =~ "Ship the importer"
 
     # It has nothing to approve, so Home shows it as a note.
-    rows = Ontic.Attention.state(fleet: false).rows
+    rows = Ontic.Attention.state(fleet: false).notes
     assert %{kind: :note} = Enum.find(rows, &(&1.data[:item] == item))
   end
 

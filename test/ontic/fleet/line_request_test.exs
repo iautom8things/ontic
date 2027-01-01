@@ -355,7 +355,10 @@ defmodule Ontic.Fleet.LineRequestTest do
       for reads_only? <- [false, true] do
         annex!(reads_only?)
         {:ok, home, _html} = live(conn, "/")
-        assert eventually(fn -> has_element?(home, "[id^='waiting-row-peer-annex--']") end)
+        place = if reads_only?, do: "#waiting-there-annex ", else: ""
+        object = place <> "[id^='object-peer-annex--']"
+        assert eventually(fn -> has_element?(home, object) end)
+        assert has_element?(home, "[id^='waiting-row-peer-annex--']") != reads_only?
         acts = "[id^='object-peer-annex--'] [phx-click=att_remote]:not([disabled])"
         assert has_element?(home, acts) != reads_only?
 

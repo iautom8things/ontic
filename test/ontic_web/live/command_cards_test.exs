@@ -414,10 +414,11 @@ defmodule OnticWeb.CommandCardsTest do
 
       view = home(conn)
       row = "command-result-" <> run.id
-      assert has_element?(view, "#waiting-row-#{row}-dismiss[phx-click=att_deny]", "Dismiss")
-      view |> element("#waiting-row-#{row}-open", "3 suites failed") |> render_click()
+      refute has_element?(view, "#waiting-row-" <> row)
+      assert has_element?(view, "#waiting-notes-line", "1 note")
 
       object = "#object-" <> row
+      assert has_element?(view, "#waiting-notes " <> object, "3 suites failed")
       assert has_element?(view, object <> "-from", "Nightly tests · ")
       assert has_element?(view, object <> "-text", "suite 12 of 20")
       assert has_element?(view, object <> "-text-rest.hidden", "suite 13 of 20")
@@ -428,8 +429,8 @@ defmodule OnticWeb.CommandCardsTest do
 
       assert view |> element(object <> "-dismiss") |> render_click() =~ "Dismissed."
       render_async(view)
-      refute has_element?(view, "#waiting-row-#{row}")
-      refute has_element?(home(conn), "[id^=waiting-row-command-result-]")
+      refute has_element?(view, object)
+      refute has_element?(home(conn), "[id^=object-command-result-]")
       # The one it stood for is put away too, so no page looks for it again.
       assert Repo.reload!(older).seen_at != nil
     end

@@ -74,6 +74,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.Projects.Project
   alias Ontic.Repo
   alias Ontic.Sessions.Session
+  alias Ontic.Threads
   alias Ontic.Workers.Commitment
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Components.{CardChat, HomeOpsComponents}
@@ -2065,6 +2066,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp tap("att_batch_thumbs", _params, socket), do: answer_all(socket, :thumbs_up)
   defp tap("att_batch_ack", _params, socket), do: answer_all(socket, :ack)
+  defp tap("att_batch_notes", _params, socket), do: answer_all(socket, :notes)
   defp tap("att_batch_stale", _params, socket), do: answer_all(socket, :stale)
 
   # One Undo for every machine that a batch button reached.
@@ -2135,6 +2137,10 @@ defmodule OnticWeb.ThreadLive.Home do
     here = Attention.batch_candidates(state.rows, now: now, state: state)
     {older, there} = state |> Attention.linked_batch(now) |> Map.pop(:older)
 
+    notes = %{state | rows: state.notes}
+    here = Map.put(here, :notes, Attention.batch_candidates(state.notes, state: state).ack)
+    there = Map.put(there, :notes, Attention.linked_batch(notes, now).ack)
+
     here
     |> Map.new(fn {what, rows} ->
       {what, {rows, Enum.reject(there[what], &locked?(decisions[&1.id]))}}
@@ -2158,7 +2164,7 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp settle_here(:thumbs_up, rows, _now), do: Attention.batch_thumbs_up(rows)
-  defp settle_here(:ack, rows, _now), do: Attention.batch_ack(rows)
+  defp settle_here(what, rows, _now) when what in [:ack, :notes], do: Attention.batch_ack(rows)
   defp settle_here(:stale, rows, now), do: Attention.batch_clear_stale(rows, now: now)
 
   defp ask_all(socket, what, done, rows) do
@@ -2283,6 +2289,8 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp batch_text(:thumbs_up, n, confirmed), do: batch_thumbs_text(n, confirmed)
   defp batch_text(:ack, n, _confirmed), do: batch_ack_text(n)
+  defp batch_text(:notes, 1, _confirmed), do: "Read 1 note."
+  defp batch_text(:notes, n, _confirmed), do: "Read #{n} notes."
   defp batch_text(:stale, n, _confirmed), do: batch_stale_text(n)
 
   defp act("att_remote", %Row{source: :peer} = row, %{"decision" => decision} = params, socket),
@@ -2537,6 +2545,23 @@ defmodule OnticWeb.ThreadLive.Home do
     end
   end
 
+  defp act("att_move", %Row{data: %{item: %{kind: :thread_move} = item}}, _params, socket) do
+    case Threads.Move.accept(item) do
+      {:ok, _thread} ->
+        socket |> settled() |> put_flash(:info, "Moved. It goes on in the project.")
+
+      {:error, text} ->
+        put_flash(socket, :error, text)
+    end
+  end
+
+  defp act("att_stay", %Row{data: %{item: %{kind: :thread_move} = item}}, _params, socket) do
+    case Threads.Move.decline(item) do
+      {:ok, _item} -> socket |> settled() |> put_flash(:info, "The thread stays where it is.")
+      {:error, text} -> put_flash(socket, :error, text)
+    end
+  end
+
   # Runs in the background and says itself when it is done, also on every other page.
   defp act("att_check", %Row{data: %{check: %{harness: harness}}} = row, _params, socket) do
     socket
@@ -2752,6 +2777,9 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp starter(%Row{data: %{start?: true, path: "/chat/" <> slug, session: session}}),
     do: fn -> RailTriage.run(:retry, slug, nil, session.id) end
+
+  defp starter(%Row{data: %{again?: true, path: "/chat/" <> slug}}),
+    do: fn -> RailTriage.run(:try_again, slug, nil, nil) end
 
   defp starter(_row), do: nil
 
@@ -3334,6 +3362,7 @@ defmodule OnticWeb.ThreadLive.Home do
         row_projects: row_projects,
         batch_thumbs_count: batch_count(batch.thumbs_up),
         batch_ack_count: batch_count(batch.ack),
+        batch_notes_count: batch_count(batch.notes),
         batch_stale_count: batch_count(batch.stale),
         batch_older: batch.older,
         check_labels:
@@ -3447,7 +3476,7 @@ defmodule OnticWeb.ThreadLive.Home do
           @lead &&
             (@rows != [] or @lead[:kept?] or @failing != [] or @peers_down != [] or
                @silent_there != [] or @broken_boards != [] or is_map(@lead.backlog) or
-               @attention.flagged != [])
+               @attention.flagged != [] or @attention.notes != [] or @attention.elsewhere != [])
         }
         class="relative flex min-w-0 items-start gap-3"
       >
@@ -3487,6 +3516,18 @@ defmodule OnticWeb.ThreadLive.Home do
             names={@names}
             check_labels={@check_labels}
             remaining={length(@rows) + (@lead[:kept_rows] || 0) - @waiting_limit}
+          />
+          <.elsewhere
+            :for={{instance, rows} <- by_instance(@attention.elsewhere)}
+            instance={instance}
+            rows={rows}
+          />
+          <.notes
+            :if={@attention.notes != []}
+            attention={@attention}
+            read={@batch_notes_count}
+            decisions={@lead[:decisions] || %{}}
+            busy={@approving}
           />
           <.flagged
             :if={@attention.flagged != []}
@@ -3954,6 +3995,113 @@ defmodule OnticWeb.ThreadLive.Home do
         <% end %>
       <% end %>
     </span>
+    """
+  end
+
+  # The line of a quiet list under the index, which opens it.
+  attr :id, :string, required: true
+  attr :icon, :string, required: true
+  slot :inner_block, required: true
+
+  defp quiet_line(assigns) do
+    ~H"""
+    <summary
+      id={@id}
+      class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-1.5 px-4 font-semibold text-graphite hover:text-ink max-desk:px-0 desk:min-h-(--o-control-sm)"
+    >
+      <.icon name={@icon} class="size-4 shrink-0 text-icon" />
+      <span>{render_slot(@inner_block)}</span>
+      <.icon
+        name="hero-chevron-right-micro"
+        class="size-3.5 transition-transform group-open/quiet:rotate-90"
+      />
+    </summary>
+    """
+  end
+
+  defp by_instance(rows),
+    do: rows |> Enum.group_by(& &1.data.instance) |> Enum.sort_by(&elem(&1, 0))
+
+  # Questions of a linked machine that takes no answer from here (ontic.attention.notes_line).
+  # That machine counts them and alerts, so this one does neither.
+  attr :instance, :string, required: true
+  attr :rows, :list, required: true
+
+  defp elsewhere(assigns) do
+    ~H"""
+    <details
+      id={"waiting-there-" <> Row.dom_id([@instance])}
+      phx-mounted={JS.ignore_attributes(["open"])}
+      class="group/quiet max-w-(--o-layout-object) text-meta"
+    >
+      <.quiet_line
+        id={"waiting-there-" <> Row.dom_id([@instance]) <> "-line"}
+        icon="hero-computer-desktop-micro"
+      >
+        {length(@rows)} to answer on {@instance}
+      </.quiet_line>
+      <div class="grid grid-cols-1 gap-3 px-4 py-2 max-desk:px-0">
+        <.home_object
+          :for={row <- @rows}
+          :key={:erlang.phash2(row)}
+          row={row}
+          now={nil}
+          down={row.data.down}
+        />
+        <.button
+          id={"waiting-there-" <> Row.dom_id([@instance]) <> "-open"}
+          size="sm"
+          navigate={Remote.thread_path(@instance)}
+          class="justify-self-start"
+        >
+          Open {@instance}
+        </.button>
+      </div>
+    </details>
+    """
+  end
+
+  # What only tells something, on one quiet line (ontic.attention.notes_line).
+  attr :attention, Attention, required: true
+  attr :read, :integer, required: true, doc: "how many of them one button reads"
+  attr :decisions, :map, required: true
+  attr :busy, :list, required: true, doc: "the rows whose tap still runs"
+
+  defp notes(assigns) do
+    assigns = assign(assigns, count: length(assigns.attention.notes))
+
+    ~H"""
+    <details
+      id="waiting-notes"
+      phx-mounted={JS.ignore_attributes(["open"])}
+      class="group/quiet max-w-(--o-layout-object) text-meta"
+    >
+      <.quiet_line id="waiting-notes-line" icon="hero-information-circle-micro">
+        {@count} {if(@count == 1, do: "note", else: "notes")}
+      </.quiet_line>
+      <div class="grid grid-cols-1 gap-3 px-4 py-2 max-desk:px-0">
+        <%!-- Keyed by what it says, so a card that changed is drawn whole, its buttons' words too. --%>
+        <.home_object
+          :for={row <- @attention.notes}
+          :key={:erlang.phash2(row)}
+          row={row}
+          decision={@decisions[row.id]}
+          down={Attention.down?(@attention, row) or row.id in @busy or locked?(@decisions[row.id])}
+          now={nil}
+        />
+      </div>
+      <div :if={@read > 1} class="px-2 py-2 max-desk:px-0">
+        <.button
+          id="att-batch-notes"
+          type="button"
+          size="sm"
+          intent={:tertiary}
+          phx-click="att_batch_notes"
+        >
+          <.icon name="hero-check-mini" class="size-4" /> Got it, all {@read}
+        </.button>
+      </div>
+    </details>
     """
   end
 

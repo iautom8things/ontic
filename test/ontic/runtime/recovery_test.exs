@@ -583,6 +583,57 @@ defmodule Ontic.Runtime.RecoveryTest do
     assert there.() == []
   end
 
+  @tag spec: "ontic.runtime.session.req.recovery_report"
+  @tag spec: "ontic.attention.notes_line"
+  test "a session that could not start is told to the agent that started it, else Home has Try again",
+       %{seeded: s, log: log} do
+    put_env(Recovery, ready: true)
+    starter = row!(s.pm, %{thread_id: thread!(s, "Harbor plan").id})
+    from = %{started_by: :agent, parent_thread_id: starter.thread_id}
+
+    [theirs, own] =
+      for {title, by} <- [{"Oil the crane", from}, {"Late parcels", %{started_by: :owner}}] do
+        thread = s |> thread!(title) |> Ecto.Changeset.change(by) |> Repo.update!()
+        ended = %{status: :ended, end_reason: :error, ended_at: DateTime.utc_now()}
+        row!(s.pm, Map.put(ended, :thread_id, thread.id))
+      end
+
+    Report.begin([theirs, own])
+    :ok = Report.tell()
+    :ok = Report.tell()
+
+    told = Repo.all(from r in Inbox.Row, where: like(r.message_id, "stands-still-%"))
+    assert [%{session_id: session}] = told
+    assert Repo.get!(Session, session).thread_id == starter.thread_id
+    words = "did not go on after Ontic started again"
+    assert eventually(fn -> Enum.any?(FakeHarness.prompts(log), &(&1["text"] =~ words)) end)
+
+    rows = Ontic.Attention.state(cards: [], fleet: false).rows
+
+    assert [%{data: %{session: %{id: id}, again?: true}}] =
+             for(%{kind: :stuck_session} = r <- rows, do: r)
+
+    assert id == own.id
+
+    # It went on, and a later restart stopped it again.
+    theirs
+    |> Ecto.Changeset.change(ended_at: DateTime.add(DateTime.utc_now(), 60))
+    |> Repo.update!()
+
+    :ok = Report.tell()
+    :ok = Report.tell()
+
+    assert Repo.aggregate(
+             from(r in Inbox.Row, where: like(r.message_id, "stands-still-%")),
+             :count
+           ) == 2
+  end
+
+  defp thread!(s, title) do
+    {:ok, thread} = Ontic.Threads.create(Repo.reload!(s.triage), %{title: title}, by: :owner)
+    thread
+  end
+
   @tag spec: "ontic.platform.restart_storm"
   test "the owner hears once of a restart storm, and a recovery notice counts the restarts" do
     dir = Ontic.TestTmp.dir!("storm-told")

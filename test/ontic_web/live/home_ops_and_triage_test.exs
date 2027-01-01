@@ -459,13 +459,13 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
            agent_b: agent_b
          } do
       n1 =
-        item!(:unguarded_session, "Alpha notice", %{},
+        item!(:agent_changed, "Alpha changed", %{},
           project_id: project_a.id,
           agent_id: agent_a.id
         )
 
       n2 =
-        item!(:unguarded_session, "Beta notice", %{},
+        item!(:agent_changed, "Beta changed", %{},
           project_id: project_b.id,
           agent_id: agent_b.id
         )
@@ -504,8 +504,9 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
     @tag spec: "ontic.attention.home_ticks"
     test "the list opens with its project names, and what comes later sends no other row again",
          %{conn: conn, project_a: project} do
-      named = item!(:unguarded_session, "Alpha notice", %{}, project_id: project.id)
-      plain = item!(:unguarded_session, "Beta notice", %{}, [])
+      low = %{"about" => "low_disk"}
+      named = item!(:report, "Alpha is full", low, project_id: project.id)
+      plain = item!(:report, "Beta is full", low, [])
 
       {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
       :erlang.trace(view.pid, true, [:send])
@@ -621,41 +622,42 @@ defmodule OnticWeb.HomeOpsAndTriageTest do
     end
 
     @tag spec: "ontic.attention.safe_batch_triage"
-    test "Mark N handled and Clear N stale act only on eligible safe items (>1) with Undo", %{
-      conn: conn,
-      project_a: project_a
-    } do
+    test "Clear N stale and Got it on all notes act only on their own safe items (>1) with Undo",
+         %{
+           conn: conn,
+           project_a: project_a
+         } do
       old = DateTime.add(DateTime.utc_now(), -5, :day)
 
+      facts = %{"fact_ids" => [Ecto.UUID.generate()]}
+      r1 = item!(:report, "Old report 1", facts, project_id: project_a.id, at: old)
+      r2 = item!(:report, "Old report 2", facts, project_id: project_a.id, at: old)
       n1 = item!(:unguarded_session, "Old notice 1", %{}, project_id: project_a.id, at: old)
       n2 = item!(:protocol_drift, "Old notice 2", %{}, project_id: project_a.id, at: old)
-      # Stale conflict MUST NOT be counted or cleared by Clear stale or Mark handled
+      # Stale conflict MUST NOT be counted or cleared by either button
       c1 = item!(:conflict, "Old conflict", %{}, project_id: project_a.id, at: old)
 
       {:ok, view, _html} = live(conn, ~p"/")
       render_async(view)
 
-      assert has_element?(view, "#att-batch-ack", "Mark 2 handled")
+      assert has_element?(view, "#waiting-notes #att-batch-notes", "Got it, all 2")
       assert has_element?(view, "#att-batch-stale", "Clear 2 stale")
 
       # Test Clear 2 stale + Undo
       view |> element("#att-batch-stale") |> render_click()
+      status = &Pending.get(&1.id).status
 
-      assert Pending.get(n1.id).status == :settled
-      assert Pending.get(n2.id).status == :settled
-      assert Pending.get(c1.id).status == :open
+      assert Enum.map([r1, r2, n1, n2, c1], status) == [:settled, :settled, :open, :open, :open]
       assert has_element?(view, "#att-toast", "Cleared 2 stale items.")
 
       view |> element("#att-toast-undo") |> render_click()
-      assert Pending.get(n1.id).status == :open
-      assert Pending.get(n2.id).status == :open
+      assert Enum.map([r1, r2], status) == [:open, :open]
 
-      # Test Mark 2 handled + Undo (since both are safe notes)
-      view |> element("#att-batch-ack") |> render_click()
-      assert Pending.get(n1.id).status == :settled
-      assert Pending.get(n2.id).status == :settled
-      assert Pending.get(c1.id).status == :open
-      assert has_element?(view, "#att-toast", "Marked 2 items handled.")
+      # The button of the notes reads the notes alone.
+      view |> element("#att-batch-notes") |> render_click()
+      assert Enum.map([r1, r2, n1, n2, c1], status) == [:open, :open, :settled, :settled, :open]
+      assert has_element?(view, "#att-toast", "Read 2 notes.")
+      refute has_element?(view, "#waiting-notes")
     end
 
     test "hides batch buttons when only 1 eligible safe item exists", %{

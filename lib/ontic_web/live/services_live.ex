@@ -15,9 +15,10 @@ defmodule OnticWeb.ServicesLive do
   alias Phoenix.LiveView.AsyncResult
 
   @impl Phoenix.LiveView
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     socket =
       assign(socket,
+        asked: params["service"],
         services: AsyncResult.loading(),
         told: [],
         there: %{},
@@ -236,6 +237,12 @@ defmodule OnticWeb.ServicesLive do
                   id={"service-" <> service.provider}
                   class="grid min-w-0 gap-1"
                 >
+                  <%!-- A failing login on Home links to its service. --%>
+                  <.reveal
+                    :if={@asked == service.provider}
+                    id="services-reveal"
+                    target={"service-" <> service.provider}
+                  />
                   <span class="font-semibold text-ink">{EventComponents.service(service)}</span>
                   <span
                     :for={{login, i} <- Enum.with_index(service.logins)}

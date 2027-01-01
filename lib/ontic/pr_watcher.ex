@@ -41,6 +41,7 @@ defmodule Ontic.PrWatcher do
   alias Ontic.PrWatcher.{GitHub, Token, Watch}
   alias Ontic.Projects.Project
   alias Ontic.Repos.GitMeta
+  alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
@@ -1378,6 +1379,55 @@ defmodule Ontic.PrWatcher do
   @doc "The target a watch wakes."
   @spec target(Watch.t()) :: target()
   def target(%Watch{target_kind: kind, target_ref: ref}), do: {kind, ref}
+
+  @account_refusals [
+    "GitHub refused this account for the repo's organization until its SSO is authorized.",
+    "GitHub refused this account's token."
+  ]
+
+  @doc "What a watch says while GitHub takes no request of the account, by its cause."
+  @spec account_refusal(:sso | :unauthorized) :: String.t()
+  def account_refusal(:sso), do: hd(@account_refusals)
+  def account_refusal(:unauthorized), do: List.last(@account_refusals)
+
+  @doc "Whether `error` is one of `account_refusal/1`, which only the owner can end by signing in."
+  @spec account_refused?(String.t() | nil) :: boolean()
+  def account_refused?(error), do: error in @account_refusals
+
+  @doc """
+  Tells the agent of `watch` once that GitHub does not show it that pull request
+  (ontic.attention.notes_line). When nobody takes it, Home has a note.
+  """
+  @spec tell_refused(Watch.t(), String.t()) :: :ok | {:error, term()}
+  def tell_refused(%Watch{} = watch, error) do
+    from = %{via: "pr.watch", watch_domain: watch.domain}
+    Watches.Deliver.to_target(target(watch), refused_text(watch, error), from, refused_id(watch))
+  end
+
+  # copy: agent
+  defp refused_text(watch, error) do
+    "PR watch: #{watch.repo_slug}##{watch.pr_number}. #{error} Ontic stopped checking it. " <>
+      "Look whether the repo and the number are right and whether this account may read them. " <>
+      "Then watch it again with `pr_watch`. If nobody needs it any more, do nothing."
+  end
+
+  defp refused_id(%Watch{id: id, state_changed_at: at}),
+    do: "pr-refused-#{id}-#{if at, do: DateTime.to_unix(at, :microsecond)}"
+
+  @doc "The ids of those of `watches` whose agent got `tell_refused/2`."
+  @spec told_refusals([Watch.t()]) :: [String.t()]
+  def told_refusals(watches) do
+    case for %Watch{status: status} = w when status in [:errored, :paused] <- watches,
+             into: %{},
+             do: {refused_id(w), w.id} do
+      none when none == %{} ->
+        []
+
+      ids ->
+        got = from r in Inbox.Row, where: r.message_id in ^Map.keys(ids), select: r.message_id
+        got |> Repo.all() |> Enum.map(&ids[&1])
+    end
+  end
 
   @doc "The newest session of `target`, which `Ontic.Watches.Deliver.to_session/4` wakes or resumes."
   @spec newest_session(target()) :: String.t() | nil

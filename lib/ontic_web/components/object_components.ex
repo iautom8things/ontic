@@ -4512,7 +4512,7 @@ defmodule OnticWeb.ObjectComponents do
         item: item,
         place: assigns.row.data[:place],
         waits?: LeftWaiting.item?(item),
-        runs: runs_now(item.refs["about"])
+        more: note_more(item.refs["about"])
       )
 
     ~H"""
@@ -4530,12 +4530,22 @@ defmodule OnticWeb.ObjectComponents do
         >
           {@row.data.said_in}
         </.link>
-        <.lamp :if={@waits?} kind="turn">Your call</.lamp>
-        <.lamp :if={!@waits?} kind="quiet">Note</.lamp>
+        <.lamp :if={@waits? or @item.kind == :thread_move} kind="turn">Your call</.lamp>
+        <.lamp :if={!@waits? and @item.kind != :thread_move} kind="quiet">Note</.lamp>
       </:lamp>
       <:body>
         <.left_waiting :if={@waits?} id={@id} more={@item.refs["more"]} />
-        <p :if={@runs} id={@id <> "-runs"} class="text-meta text-graphite">{@runs}</p>
+        <p
+          :if={@item.kind == :thread_move and @item.refs["reason"] not in [nil, ""]}
+          id={@id <> "-reason"}
+          class="text-body-sm text-ink-2 wrap-anywhere"
+        >
+          {@item.refs["reason"]}
+        </p>
+        <.refusal :if={@row.data[:refusal]} id={@id <> "-refusal"}>
+          {@row.data.refusal} Open the thread to pick another login.
+        </.refusal>
+        <p :if={@more} id={@id <> "-more"} class="text-meta text-graphite">{@more}</p>
         <p
           :if={@item.kind == :unguarded_session and @item.refs["session_ended"] != true}
           id={@id <> "-ask-first"}
@@ -4567,13 +4577,36 @@ defmodule OnticWeb.ObjectComponents do
           Last checked {Ontic.Stamp.at(@row.data.check.at)}.
         </p>
       </:body>
-      <%!-- A move is answered where its card stands, so Home only opens the thread. --%>
+      <%!-- Where its login may not run the project, the card in the thread offers another one. --%>
       <:actions
         :if={@item.kind == :thread_move}
         id={@id <> "-open"}
+        intent={if(@row.data[:refusal], do: :secondary, else: :tertiary)}
         navigate={"/chat/" <> @item.refs["thread_id"]}
       >
         Open thread
+      </:actions>
+      <:actions
+        :if={@item.kind == :thread_move}
+        id={@id <> "-stay"}
+        type="button"
+        intent={:tertiary}
+        phx-click="att_stay"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Stay
+      </:actions>
+      <:actions
+        :if={@item.kind == :thread_move and @row.data[:refusal] == nil}
+        id={@id <> "-move"}
+        type="button"
+        intent={:reversible}
+        phx-click="att_move"
+        phx-value-row={@row.id}
+        disabled={@down}
+      >
+        Move
       </:actions>
       <:actions
         :if={@place}
@@ -5290,7 +5323,11 @@ defmodule OnticWeb.ObjectComponents do
           Agents that listen to it hear nothing new until it works again. Ontic tries every minute.
         </p>
       </:body>
-      <:actions id={@id <> "-services"} intent={:secondary} navigate="/settings/services">
+      <:actions
+        id={@id <> "-services"}
+        intent={:secondary}
+        navigate={"/settings/services" <> if(@login, do: "?service=" <> @login.provider, else: "")}
+      >
         Open Services
       </:actions>
       <:actions
@@ -5338,7 +5375,7 @@ defmodule OnticWeb.ObjectComponents do
         </.failure>
       </:body>
       <:actions
-        :if={@data[:start?]}
+        :if={@data[:start?] || @data[:again?]}
         id={@id <> "-start"}
         type="button"
         intent={:secondary}
@@ -5346,12 +5383,12 @@ defmodule OnticWeb.ObjectComponents do
         phx-value-row={@row.id}
         disabled={@down}
       >
-        Start it again
+        {if(@data[:again?], do: "Try again", else: "Start it again")}
       </:actions>
       <:actions
         :if={@data[:path]}
         id={@id <> "-open"}
-        intent={if(@data[:start?], do: :tertiary, else: :secondary)}
+        intent={if(@data[:start?] || @data[:again?], do: :tertiary, else: :secondary)}
         navigate={@data.path}
       >
         Open thread
@@ -5474,8 +5511,9 @@ defmodule OnticWeb.ObjectComponents do
   defp reset_line(%{reset_at: nil}), do: "gave no reset time."
   defp reset_line(session), do: "resets #{Stamp.at(session.reset_at)}."
 
-  # Whether Ontic runs well now, beside a note that it started again.
-  defp runs_now(about) when about in ["restart_storm", "database_started"] do
+  # What a note leaves open: whether Ontic runs well now after it started again, and what
+  # to do about a full disk.
+  defp note_more(about) when about in ["restart_storm", "database_started"] do
     {up, _since_last} = :erlang.statistics(:wall_clock)
     at = DateTime.add(DateTime.utc_now(), -up, :millisecond)
 
@@ -5484,7 +5522,12 @@ defmodule OnticWeb.ObjectComponents do
       else: "Ontic runs now. It started #{Stamp.at(at)}."
   end
 
-  defp runs_now(_about), do: nil
+  defp note_more("low_disk") do
+    "Delete what you no longer need there, such as old downloads, builds and containers. " <>
+      "This goes away by itself once there is room."
+  end
+
+  defp note_more(_about), do: nil
 
   defp thumbs_line(0), do: "Thumbs up clears it. Its facts are already reviewed."
   defp thumbs_line(1), do: "Thumbs up clears it and confirms its one unreviewed fact."

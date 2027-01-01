@@ -3724,7 +3724,13 @@ defmodule OnticWeb.Components.Surfaces do
         // smooth scroll already under way.
         later(id, ring, row, top) {
           const find = () => document.getElementById(id) || document.getElementById(row)?.querySelector("section")
-          requestAnimationFrame(() => requestAnimationFrame(() => { if (!this.gone) this.reveal(find(), ring, top) }))
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (this.gone) return
+            const target = find()
+            const fold = target?.closest("details:not([open])")
+            if (fold) fold.open = true
+            this.reveal(target, ring, top)
+          }))
         },
         scroller(target) {
           for (let p = target.parentElement; p && p !== document.body; p = p.parentElement) if (scrolls(p)) return p

@@ -763,7 +763,8 @@ defmodule OnticWeb.InstancesComponents do
       waiting:
         Enum.count(
           snapshot["waiting"] || [],
-          &(&1["kind"] != "bw" and not match?(%{"detail" => %{"waits" => true}}, &1))
+          &(&1["kind"] != "bw" and &1["quiet"] != true and
+              not match?(%{"detail" => %{"waits" => true}}, &1))
         ),
       working: Enum.count(snapshot["agents"] || [], &(&1["presence"] in ["working", "waiting"])),
       workers:

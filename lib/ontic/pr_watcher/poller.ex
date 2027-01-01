@@ -255,12 +255,12 @@ defmodule Ontic.PrWatcher.Poller do
       {:error, :sso} ->
         {refuse(
            chunk_watches,
-           "GitHub refused this account for the repo's organization until its SSO is authorized.",
+           PrWatcher.account_refusal(:sso),
            now
          ), nil}
 
       {:error, :unauthorized} ->
-        {refuse(chunk_watches, "GitHub refused this account's token.", now), nil}
+        {refuse(chunk_watches, PrWatcher.account_refusal(:unauthorized), now), nil}
 
       {:error, {:transient, reason}} ->
         Logger.warning("pr watcher request failed: #{inspect(reason)}")
@@ -357,7 +357,7 @@ defmodule Ontic.PrWatcher.Poller do
   end
 
   defp apply_result(watch, {:error, :not_found}, now) do
-    finish_if_active(
+    refused(
       watch,
       %{
         status: :paused,
@@ -370,7 +370,7 @@ defmodule Ontic.PrWatcher.Poller do
   end
 
   defp apply_result(watch, {:error, :forbidden}, now) do
-    finish_if_active(
+    refused(
       watch,
       %{status: :errored, error: "GitHub refused this account access to the PR."},
       now
@@ -1121,6 +1121,14 @@ defmodule Ontic.PrWatcher.Poller do
       end)
 
     if updated, do: PrWatcher.broadcast(PrWatcher.target(updated))
+    updated
+  end
+
+  # GitHub keeps one pull request from this account, which its agent can look into.
+  defp refused(watch, changes, now) do
+    with %Watch{} = updated <- finish_if_active(watch, changes, now),
+         {:error, reason} <- PrWatcher.tell_refused(updated, changes.error),
+         do: Logger.warning("pr watch #{watch.id} told nobody it was refused: #{inspect(reason)}")
   end
 
   @doc "The hash of a PR's state that tells a change from a repeat."

@@ -48,7 +48,7 @@ defmodule Ontic.Attention.CommandRowsTest do
   defp rows(now \\ @now) do
     [cards: [], agents: false, fleet: false, now: now]
     |> Attention.state()
-    |> Map.fetch!(:rows)
+    |> then(&(&1.rows ++ &1.notes))
     |> Enum.filter(&(&1.kind in [:failed_command, :command_result]))
   end
 

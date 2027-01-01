@@ -281,6 +281,35 @@ defmodule OnticWeb.WatchesLiveTest do
     assert has_element?(view, "#watches-toast", "Subscribed")
   end
 
+  @tag spec: "ontic.events.failing_login"
+  test "a failing login on Home opens its own service in Settings", %{conn: conn} do
+    source = Enum.find(Events.connected(), &(&1.domain == :work))
+
+    row = %Ontic.Attention.Row{
+      id: "login-" <> source.id,
+      group: :retry,
+      kind: :failed_login,
+      source: :events,
+      title: "Ontic cannot read it",
+      who: %{tile: :login},
+      data: %{login: source, error: "It needs a sign-in."}
+    }
+
+    path = "/settings/services?service=" <> source.provider
+    html = render_component(&OnticWeb.ObjectComponents.home_object/1, row: row)
+    assert html =~ path
+
+    {:ok, settings, _html} = live(conn, path)
+    render_async(settings)
+    target = "service-" <> source.provider
+    assert has_element?(settings, "##{target} #services-reveal[data-reveal='#{target}']")
+
+    {:ok, settings, _html} = live(conn, ~p"/settings/services")
+    render_async(settings)
+    assert has_element?(settings, "#" <> target)
+    refute has_element?(settings, "#services-reveal")
+  end
+
   @tag spec: "ontic.web.shell.req.services_page"
   test "Include DMs in Settings offers all direct messages in the drawer, and off a watch waits",
        %{conn: conn, pm: pm} do

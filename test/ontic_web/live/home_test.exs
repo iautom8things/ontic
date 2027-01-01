@@ -331,11 +331,7 @@ defmodule OnticWeb.HomeTest do
       "fact_ids" => [Ecto.UUID.generate()]
     })
 
-    item!(
-      :unguarded_session,
-      "Bash ran without the safety check, so Ontic now checks each tool before it runs.",
-      %{}
-    )
+    item!(:report, "The disk at /data is almost full.", %{"about" => "low_disk"})
 
     Attention.refresh()
     view = home(conn)
@@ -617,11 +613,11 @@ defmodule OnticWeb.HomeTest do
           error: "GitHub refused this account access to the PR."
         })
 
-      row = row(:errored_pr_watch)
-      view = home(conn) |> open_row(row.id)
-      view |> element("#object-#{row.id}-stop") |> render_click()
+      assert [row] = Attention.state().notes
+      view = home(conn)
+      view |> element("#waiting-notes #object-#{row.id}-stop") |> render_click()
       assert Repo.reload!(watch).status == :stopped
-      assert row(:errored_pr_watch) == nil
+      assert Attention.state().notes == []
     end
   end
 
@@ -1856,20 +1852,19 @@ defmodule OnticWeb.HomeTest do
     view = home(conn)
     refute has_element?(view, "#waiting-row-item-#{quota.id}")
 
-    for id <- [made.id, start.id],
-        not has_element?(view, "#object-item-#{id}"),
-        do: open_row(view, "item-" <> id)
+    refute has_element?(view, "#waiting-on-you")
+    assert has_element?(view, "#waiting-notes-line", "2 notes")
 
     object = "#object-item-" <> start.id
     assert has_element?(view, object <> "-open[href='/instances']", "Open Instances")
-    assert has_element?(view, object <> "-runs", "Ontic runs")
+    assert has_element?(view, object <> "-more", "Ontic runs")
 
     object = "#object-item-" <> made.id
     refute has_element?(view, object <> "-thumbs")
     assert has_element?(view, object <> "-open[href='/agents/#{s.pm.slug}']", "Open agent")
     view |> element(object <> "-settle", "Got it") |> render_click()
     assert Pending.get(made.id).status == :settled
-    view |> element("#waiting-row-item-#{made.id}-answered-undo") |> render_click()
+    view |> element("#att-toast-undo") |> render_click()
     assert Pending.get(made.id).status == :open
   end
 
@@ -2442,7 +2437,7 @@ defmodule OnticWeb.HomeTest do
     items =
       for {kind, n} <- [report: 12, conflict: 6, proposal: 3],
           _ <- 1..n,
-          do: item!(kind, "#{kind} item", %{}, at: old)
+          do: item!(kind, "#{kind} item", %{"fact_ids" => [Ecto.UUID.generate()]}, at: old)
 
     mcpd!(fn -> [] end)
     codex = session!(s.pm, %{harness: :codex, profile: "work", turn: 0})
