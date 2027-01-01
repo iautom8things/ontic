@@ -13,8 +13,9 @@ defmodule Ontic.Terminals.Hub do
     * `{:output, bytes}` - what came after
     * `{:size, cols, rows, owner}`
     * `{:state, map}` - what stands around the screen (`t:state/0`), when it changed
-    * `{:staged, %{id: id, command: text, by: name} | nil}` - a command an agent proposes, which
-      waits for the owner, or that none waits any more
+    * `{:staged, %{id: id, command: text, by: name, why: text | nil} | nil}` - a command an agent
+      proposes, which waits for the owner, or that none waits any more. `why` says why it did not
+      run when the owner said so: the shell has to stand idle at its prompt
     * `{:keyboard, :owner | :agent}` - who types, in a terminal an agent opened
     * `{:closed, :exited | :gone | :slow}` - the last one
 
@@ -59,6 +60,7 @@ defmodule Ontic.Terminals.Hub do
   @look_old_ms 500
   @last_word_ms 1_000
   @late_enter_ms 1_000
+  @not_idle "A program runs in the terminal. Run it once the prompt is back."
   # What a terminal says by itself when its window gets or loses the focus.
   @not_typed [{:bytes, "\e[I"}, {:bytes, "\e[O"}]
   @owner_types "The owner has the keyboard of this terminal. Read it, or wait until they give it back."
@@ -195,7 +197,7 @@ defmodule Ontic.Terminals.Hub do
 
   def handle_call({:stage, command, by}, _from, state) do
     id = Ecto.UUID.generate()
-    {:reply, :ok, stage_now(state, %{id: id, command: command, by: by})}
+    {:reply, :ok, stage_now(state, %{id: id, command: command, by: by, why: nil})}
   end
 
   @impl true
@@ -222,15 +224,18 @@ defmodule Ontic.Terminals.Hub do
     {:noreply, if(late?, do: state, else: owner_types(state, input))}
   end
 
-  def handle_cast({:answer, id, answer}, %{staged: %{id: id, command: command}} = state) do
-    state = stage_now(state, nil)
+  def handle_cast({:answer, id, :dismiss}, %{staged: %{id: id}} = state),
+    do: {:noreply, stage_now(state, nil)}
 
-    if answer == :run do
-      state = typed(state)
-      type({:run, command, nil}, state)
-      {:noreply, look_soon(state)}
+  # The screen can have changed since the owner saw it. At a hidden prompt the command would be
+  # the password, and in an editor it would land in the file.
+  def handle_cast({:answer, id, :run}, %{staged: %{id: id} = staged} = state) do
+    with {:ok, %{idle_shell?: true} = facts} <- state.backend.facts(state.ref),
+         false <- Policy.hidden?(facts),
+         :ok <- type({:run, staged.command, nil}, state) do
+      {:noreply, state |> stage_now(nil) |> look_soon()}
     else
-      {:noreply, state}
+      _not_at_its_prompt -> {:noreply, stage_now(state, %{staged | why: @not_idle})}
     end
   end
 
