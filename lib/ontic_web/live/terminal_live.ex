@@ -83,6 +83,10 @@ defmodule OnticWeb.TerminalLive do
   def handle_info({:terminals_changed, id}, %{assigns: %{terminal: %{thread_id: id}}} = socket),
     do: {:noreply, read(socket)}
 
+  # The owner turned terminals off for this machine.
+  def handle_info({:terminals_switched, false}, socket),
+    do: {:noreply, assign(socket, thread: nil, terminal: nil)}
+
   def handle_info({:attention, :changed}, %{assigns: %{terminal: %{}}} = socket),
     do: {:noreply, read_held(socket)}
 

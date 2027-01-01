@@ -66,6 +66,7 @@ defmodule OnticWeb.InstancesComponents do
   attr :outbox, :list, default: []
   attr :remote_watches, :list, default: []
   attr :weight, :atom, default: nil, doc: "how strong the owner says this machine is"
+  attr :terminals?, :boolean, default: false, doc: "whether this machine has terminals"
   attr :item, :string, default: nil
   attr :github, :list, default: [], doc: "the GitHub account of each domain here"
   attr :linking?, :boolean, default: false, doc: "the link sheet is open in the drawer's place"
@@ -242,6 +243,20 @@ defmodule OnticWeb.InstancesComponents do
                     do: %{value: weight, label: weight |> Atom.to_string() |> String.capitalize()}
               }
               class="justify-self-start max-desk:grid max-desk:w-full max-desk:grid-cols-2"
+            />
+          </div>
+        </.fact_row>
+        <%!-- A frame on another machine has no switch for what reaches everything here. --%>
+        <.fact_row :if={not @framed?} id="instance-terminals" label="Terminals">
+          <div class="flex items-center justify-between gap-4">
+            <p id="instance-terminals-says" class="min-w-0 text-meta text-pretty text-graphite">
+              You and agents can open terminals in the threads here. Turning this off hides them and ends nothing that runs in one.
+            </p>
+            <OnticWeb.Components.Controls.switch
+              id="instance-terminals-switch"
+              on={@terminals?}
+              label={"Terminals on " <> Paths.this_machine()}
+              phx-click="switch-terminals"
             />
           </div>
         </.fact_row>

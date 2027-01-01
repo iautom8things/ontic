@@ -636,13 +636,13 @@ defmodule OnticWeb.TerminalComponents do
   # As the box is called there, and in the frame that the button opens (`InstancesLive.LinkSheet`).
   defp why(:not_allowed, %{machine: name, change: nil}),
     do:
-      "#{name} does not let this machine open terminals. Open Ontic on #{name}, and turn on " <>
-        "Allow terminals here in its link to #{Ontic.Instances.name()}."
+      "#{name} does not let this machine open terminals. Open Settings in Ontic on #{name}. Turn on " <>
+        "Terminals there, and then Allow terminals here in its link to #{Ontic.Instances.name()}."
 
   defp why(:not_allowed, %{machine: name}),
     do:
-      "#{name} does not let this machine open terminals. Turn on Allow terminals on #{name} in " <>
-        "its link to #{Ontic.Instances.name()}."
+      "#{name} does not let this machine open terminals. Turn on Terminals in the Settings of " <>
+        "#{name}, and then Allow terminals on #{name} in its link to #{Ontic.Instances.name()}."
 
   defp away(%{machine: name, heard: heard, tried?: tried?}) do
     still = if tried?, do: "still ", else: ""

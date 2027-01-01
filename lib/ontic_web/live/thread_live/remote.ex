@@ -8393,7 +8393,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 selected={@remote.activity && @remote.activity.work && @remote.activity.work.work_id}
               />
               <OnticWeb.TerminalComponents.waiting_rows
-                :if={@remote.loaded and not @remote.offline}
+                :if={@terminals_on? and @remote.loaded and not @remote.offline}
                 waits={@remote.terminal_waits}
               />
               <div

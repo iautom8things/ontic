@@ -39,6 +39,8 @@ defmodule Ontic.Settings.Resolve do
       Phoenix.PubSub.broadcast(Ontic.PubSub, topic, :shortcuts_changed)
     end
 
+    if changed["terminals"], do: Ontic.Terminals.switched(current["terminals"].value)
+
     if changes != %{} do
       Phoenix.PubSub.broadcast(
         Ontic.PubSub,

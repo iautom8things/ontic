@@ -83,7 +83,7 @@ config :ontic, Ontic.Bw, impl: Ontic.Bw.Forbidden
 config :ontic, Ontic.Usage, env: [{"PATH", ""}]
 
 # No test reaches the terminals of whoever runs it. One that wants a backend puts it here.
-config :ontic, Ontic.Terminals, backends: []
+config :ontic, Ontic.Terminals, backends: [], on?: false
 
 # Worktree commands see the system's git and no wt from the shell that runs
 # the tests; a test that wants one puts its own PATH here.

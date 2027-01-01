@@ -131,6 +131,12 @@ defmodule OnticWeb.Peer.PageControllerTest do
     profiles |> element("#add-profile") |> render_click()
     assert has_element?(profiles, "#add-profile-sheet", "in a terminal on " <> Instances.name())
 
+    # Terminals are the machine's own to switch, so the frame has no switch and takes no tap.
+    refute has_element?(view, "#instance-terminals")
+    Ontic.TestEnv.put(Ontic.Terminals, backends: [])
+    render_hook(view, "switch-terminals", %{})
+    refute Ontic.Terminals.on?()
+
     # The linked machines are why it has a weight.
     assert has_element?(view, "#machine-weight")
     view |> element("#instance-github-change") |> render_click()

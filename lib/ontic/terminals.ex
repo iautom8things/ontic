@@ -6,12 +6,14 @@ defmodule Ontic.Terminals do
 
   `config :ontic, Ontic.Terminals, backends: [{"name", Module}]` lists the backends, the one to
   prefer first. `{"terminals": {"backend": "tmux"}}` in a host's `host.json` puts another one first.
-  A terminal stays on the backend that made it. Until `on?: true` stands beside
-  the backends no page shows terminals.
+  A terminal stays on the backend that made it.
+
+  The owner turns terminals on for this machine on /instances, and until then no page shows one and
+  no agent has a tool for them. `on?` beside the backends wins over that, for tests.
   """
   import Ecto.Query
 
-  alias Ontic.Repo
+  alias Ontic.{Repo, Settings}
   alias Ontic.Terminals.Terminal
   alias Ontic.Threads.Thread
 
@@ -29,9 +31,41 @@ defmodule Ontic.Terminals do
           optional(:launch) => :shell | {:command, [String.t(), ...]}
         }
 
-  @doc "Whether pages show terminals."
+  @doc "Whether this machine has terminals: its pages show them, and agents and links can have them."
   @spec on?() :: boolean()
-  def on?, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :on?, false)
+  def on?, do: Keyword.get_lazy(Ontic.Env.get(__MODULE__, []), :on?, &saved_on?/0)
+
+  # bin/ontic-ship asks from a release eval, which has no database.
+  defp saved_on? do
+    GenServer.whereis(Repo.get_dynamic_repo()) != nil and
+      Settings.Resolve.committed()["terminals"].value
+  end
+
+  @doc """
+  Turns terminals on or off for this machine. Only the owner can, and no agent's tool reaches it.
+  It ends no terminal: what runs in one goes on.
+  """
+  @spec switch(Ontic.Ledger.actor(), boolean()) :: :ok | {:error, term()}
+  def switch(:owner, on?) when is_boolean(on?) do
+    with {:ok, _} <- save(on?, 2), do: Settings.Resolve.catch_up()
+  end
+
+  def switch(_agent_or_system, _on?), do: {:error, :owner_only}
+
+  # Another change of the settings can land between the read and the write.
+  defp save(on?, tries) do
+    head = Settings.current(:workspace)
+
+    case Settings.put(:owner, :workspace, "terminals", on?, (head && head.version) || 0) do
+      {:error, {:stale, _}} when tries > 1 -> save(on?, tries - 1)
+      result -> result
+    end
+  end
+
+  @doc "Tells pages, streams and open sockets that the owner turned terminals on or off."
+  @spec switched(boolean()) :: :ok | {:error, term()}
+  def switched(on?),
+    do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:terminals_switched, on?})
 
   @doc "Whether the owner on the linked machine `name` may reach the terminals here."
   @spec for_link?(String.t()) :: boolean()

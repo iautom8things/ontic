@@ -29,6 +29,7 @@ defmodule OnticWeb.ThreadTerminals do
     do:
       [
         terminals: nil,
+        term_on?: Terminals.on?(),
         term: nil,
         term_list?: true,
         term_live: %{},
@@ -44,9 +45,9 @@ defmodule OnticWeb.ThreadTerminals do
   panel tells the page in turn which commands of agents wait beside them.
   """
   def attach(socket) do
-    socket = assign(socket, terminal_waits: nil)
+    socket = assign(socket, terminal_waits: nil, terminals_on?: Terminals.on?())
 
-    if Terminals.on?() and connected?(socket) do
+    if connected?(socket) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
       attach_hook(socket, :terminals, :handle_info, &told/2)
     else
@@ -59,6 +60,19 @@ defmodule OnticWeb.ThreadTerminals do
          do: send_update(ThreadPanel, id: "workbench-" <> slug, terminals_changed: true)
 
     {:halt, socket}
+  end
+
+  # The owner turned terminals on or off on /instances.
+  defp told({:terminals_switched, on?}, socket) do
+    panel =
+      case socket.assigns do
+        %{remote: %{}} -> "workbench-linked"
+        %{thread: %{slug: slug}} -> "workbench-" <> slug
+        _no_thread -> nil
+      end
+
+    if panel, do: send_update(ThreadPanel, id: panel, terminals_switched: true)
+    {:halt, assign(socket, terminal_waits: nil, terminals_on?: on?)}
   end
 
   # How a command of Ontic's ended (`Ontic.Terminals.Hub`).

@@ -100,6 +100,7 @@ defmodule OnticWeb.InstancesLive do
         peers: [],
         checking: MapSet.new(),
         weight: nil,
+        terminals?: Ontic.Terminals.on?(),
         outbox: [],
         remote_watches: [],
         domains: nil,
@@ -117,6 +118,7 @@ defmodule OnticWeb.InstancesLive do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Peer.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Outbox.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, House.topic())
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Terminals.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, "workers")
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Env.test_topic(Workers.Server.topic()))
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Env.test_topic("flows"))
@@ -426,6 +428,20 @@ defmodule OnticWeb.InstancesLive do
     end
   end
 
+  # Terminals of this machine (ontic.terminals.switch). Only its own page has it, and no frame.
+  def handle_event("switch-terminals", _params, %{assigns: %{framed?: false}} = socket) do
+    case Ontic.Terminals.switch(@actor, not socket.assigns.terminals?) do
+      :ok ->
+        {:noreply, assign(socket, :terminals?, Ontic.Terminals.on?())}
+
+      {:error, reason} ->
+        Logger.warning("Could not switch terminals: #{inspect(reason)}")
+        {:noreply, put_flash(socket, :error, "Could not switch terminals. Try again.")}
+    end
+  end
+
+  def handle_event("switch-terminals", _params, socket), do: {:noreply, socket}
+
   def handle_event("github-accounts", _params, socket),
     do: {:noreply, assign(socket, github_open?: true, link: nil, problem: nil)}
 
@@ -722,6 +738,9 @@ defmodule OnticWeb.InstancesLive do
      |> put_flash(:info, "The GitHub accounts are saved.")}
   end
 
+  def handle_info({:terminals_switched, on?}, socket),
+    do: {:noreply, assign(socket, :terminals?, on?)}
+
   def handle_info({:machine_link, :closed}, %{assigns: %{framed?: true}} = socket),
     do: {:noreply, push_patch(socket, to: tab_path("machines"))}
 
@@ -943,6 +962,7 @@ defmodule OnticWeb.InstancesLive do
           mcpd={@mcpd}
           peers={@peers}
           weight={@weight}
+          terminals?={@terminals?}
           outbox={@outbox}
           remote_watches={@remote_watches}
           item={@item}

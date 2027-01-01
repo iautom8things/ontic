@@ -74,6 +74,8 @@ defmodule OnticWeb.TerminalSocket do
   # It listens for the sign-out before it asks, so one in between is not missed.
   @impl true
   def init(%{claims: {who, thread, id, domain}} = state) do
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+
     with {:device, true} <- {:device, signed_in?(who)},
          %Terminal{thread_id: ^thread, domain: ^domain} <- Terminals.get(id),
          {:ok, hub} <- Hub.join(id) do
@@ -159,6 +161,8 @@ defmodule OnticWeb.TerminalSocket do
   def handle_info({:terminal, {:closed, :exited}}, state), do: close(@ended, state)
   def handle_info({:terminal, {:closed, :gone}}, state), do: close(@gone, state)
   def handle_info({:terminal, {:closed, :slow}}, state), do: close(@slow, state)
+  # The owner turned terminals off for this machine. The program goes on.
+  def handle_info({:terminals_switched, false}, state), do: close(@gone, state)
   def handle_info(%Broadcast{event: "disconnect"}, state), do: close(@refused, state)
   def handle_info({:DOWN, _, :process, hub, _}, %{hub: hub} = state), do: close(@gone, state)
   def handle_info(_other, state), do: {:ok, state}
