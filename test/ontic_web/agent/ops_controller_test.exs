@@ -43,6 +43,16 @@ defmodule OnticWeb.Agent.OpsControllerTest do
     refute build_conn() |> ping("Bearer wrong") |> response(401) =~ key
   end
 
+  @tag spec: "ontic.platform.copy_keep_status"
+  test "/ops/keep says how the machine stands, and takes only a time as since" do
+    write_key("letmein\n")
+    ask = &(build_conn() |> put_req_header("authorization", "Bearer letmein") |> get(&1))
+    assert %{"state" => "off", "looking" => false} = json_response(ask.("/ops/keep"), 200)
+    since = DateTime.to_iso8601(DateTime.utc_now())
+    assert %{"state" => "off"} = json_response(ask.("/ops/keep?since=#{since}"), 200)
+    assert %{"error" => _} = json_response(ask.("/ops/keep?since=soon"), 400)
+  end
+
   @tag spec: "ontic.access.req.ops_bearer"
   test "the key is compared in constant time" do
     source = File.read!("lib/ontic/ops/key.ex")

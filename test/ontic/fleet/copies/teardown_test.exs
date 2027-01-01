@@ -25,6 +25,7 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
   alias Ontic.Fleet.Copies.{Check, Preparing, Teardown}
   alias Ontic.Fleet.{FactSync, Outbox, Served, Store}
   alias Ontic.Harness.Antigravity
+  alias Ontic.Repos.Catalog
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Turn
   alias Ontic.Usage.ForLink
@@ -83,6 +84,23 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
 
     Served.learn_keeps("annex", ["no"])
     assert %{state: :safe, to: []} = Teardown.status()
+  end
+
+  test "a look at Git from before the question does not count", %{root: root} do
+    prepared!()
+    assert %{state: :safe} = Teardown.status()
+    repo = Path.join(root, "birch")
+    {_out, 0} = System.cmd("git", ["init", "-q", "-b", "main", repo])
+    File.write!(Path.join(repo, "a.txt"), "not committed")
+    Catalog.put_for_test(%{repo_key: "birch", display_name: "birch", domain: :work, path: repo})
+
+    # The last look is not a minute old, so without the question it stands.
+    assert %{state: :safe, looking: false} = Teardown.status()
+    since = DateTime.utc_now()
+    assert %{state: :copying, looking: true, waits: [%{words: words}]} = Teardown.status(since)
+    assert words == "Ontic looks once more for commits and files that are only here."
+    assert eventually(fn -> not Teardown.status(since).looking end)
+    assert %{state: :would_lose, lost: [%{kind: :changes}]} = Teardown.status(since)
   end
 
   test "what waits for the owner or for work to start again would be lost", %{s: s} do

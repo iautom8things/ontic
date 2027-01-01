@@ -72,6 +72,7 @@ defmodule OnticWeb.AgentRouter do
     get "/turns", OpsController, :turns
     get "/quiet", OpsController, :quiet
     get "/recovery", OpsController, :recovery
+    get "/keep", OpsController, :keep
     post "/look", OpsController, :look
   end
 

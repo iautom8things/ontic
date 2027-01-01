@@ -14,6 +14,10 @@ defmodule OnticWeb.OpsController do
       out the session the ship runs from.
     * GET /ops/recovery answers how many of the agents a restart cut work
       again (`Ontic.Runtime.Recovery.Report`), which the updater waits for.
+    * GET /ops/keep answers whether this temporary machine can be torn down
+      (`Ontic.Fleet.Copies.Teardown`), with the words of what it waits for and of
+      what would be lost. `ontic keep status` prints them. With `since`, a time, it goes
+      by no look at Git that began before.
     * POST /ops/look changes the look as `{:system, :ops}` through
       `Ontic.Look.set/4` and answers with the new version
       (ontic.look.req.ops_endpoint). The JSON body:
@@ -27,6 +31,7 @@ defmodule OnticWeb.OpsController do
 
   use OnticWeb, :controller
 
+  alias Ontic.Fleet.Copies.Teardown
   alias Ontic.Look
   alias Ontic.Ops.Quiet
   alias Ontic.Runtime.Recovery.Report
@@ -46,6 +51,23 @@ defmodule OnticWeb.OpsController do
 
   def recovery(conn, _params) do
     json(conn, Map.put(Report.status(), :ready, Ontic.Runtime.Recovery.ready?()))
+  end
+
+  def keep(conn, %{"since" => text}) do
+    case DateTime.from_iso8601(text) do
+      {:ok, since, _offset} -> json(conn, kept(Teardown.status(since)))
+      {:error, _why} -> conn |> put_status(400) |> json(%{error: "since is no time"})
+    end
+  end
+
+  def keep(conn, _params), do: json(conn, kept(Teardown.status()))
+
+  defp kept(status) do
+    %{
+      status
+      | waits: Enum.map(status.waits, & &1.words),
+        lost: Enum.map(status.lost, & &1.words)
+    }
   end
 
   def look(conn, params) do

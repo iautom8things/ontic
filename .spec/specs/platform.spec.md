@@ -1076,6 +1076,18 @@ decisions:
     changed for it.
   priority: must
   stability: evolving
+- id: ontic.platform.copy_keep_status
+  statement: >-
+    `ontic keep status` prints what Ontic.Fleet.Copies.Teardown says, from GET /ops/keep
+    behind the ops key, for a script that tears the machine down. It ends with 0 when
+    the machine is safe to tear down, 2 when something would be lost, and 1 else, also
+    when the machine is not being prepared or Ontic does not answer. With --wait it
+    asks every 5 seconds while it is copying, prints what changed, and goes on over a
+    restart of Ontic for up to 10 minutes. It sends the time it began, and no look at Git
+    that began before counts, so it ends with 0 or 2 only after a later one, also without
+    --wait. Safe says that files Git ignores were not looked at. It changes nothing.
+  priority: must
+  stability: evolving
 - id: ontic.platform.peer_registry
   statement: >-
     Ontic.Instances shall read the other machines the owner runs Ontic on
@@ -2531,6 +2543,7 @@ decisions:
     - ontic.platform.copy_antigravity_stores
     - ontic.platform.copy_teardown
     - ontic.platform.copy_commits
+    - ontic.platform.copy_keep_status
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport
