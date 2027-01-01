@@ -21,7 +21,7 @@ defmodule OnticWeb.PageLinks do
     "/projects" => [],
     "/agents" => [],
     "/sessions" => [],
-    "/usage" => [],
+    "/usage" => ~w(tab period by login thread),
     "/memory" => [],
     "/evals" => [],
     "/instances" => [],

@@ -84,7 +84,7 @@ defmodule Ontic.Usage.Summary do
         fn -> by_profile(since, focus) end,
         fn -> by_project(since, focus) end,
         fn -> pauses(since, now, focus) end,
-        fn -> tools(since, focus) end,
+        fn -> tools(since, nil, focus) end,
         fn -> ran_ms(since, focus) end
       ])
 
@@ -97,6 +97,21 @@ defmodule Ontic.Usage.Summary do
       tools: tools,
       ran_ms: ran_ms
     }
+  end
+
+  @doc """
+  What the tools did in the turns that started from `from` up to `to`, each nil for no end.
+  `sessions:` is that of `load/3`.
+  """
+  @spec tools_in({DateTime.t() | nil, DateTime.t() | nil}, focus(), keyword()) :: tools()
+  def tools_in({from, to}, focus, opts \\ []),
+    do: tools(from || ~U[2000-01-01 00:00:00.000000Z], to, {focus, opts[:sessions]})
+
+  @doc "The quota pauses of the last 30 days."
+  @spec recent_pauses(focus()) :: [map()]
+  def recent_pauses(focus) do
+    now = DateTime.utc_now()
+    pauses(since(:month, now), now, {focus, nil})
   end
 
   @doc "When `range` starts, if it ends at `now`."
@@ -194,10 +209,13 @@ defmodule Ontic.Usage.Summary do
 
   # One small map a turn, so a month of them is added up here. Two programs can call one tool
   # by two names.
-  defp tools(since, focus) do
+  defp tools(since, to, focus) do
+    turns = turns(since, focus)
+    turns = if to, do: where(turns, [t], t.started_at < ^to), else: turns
+
     counted =
       Repo.all(
-        from [t] in turns(since, focus),
+        from [t] in turns,
           where: not is_nil(t.tools),
           order_by: t.started_at,
           select: {t.started_at, t.tools}

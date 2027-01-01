@@ -118,7 +118,7 @@ defmodule OnticWeb.Inspector do
     ~H"""
     <div data-reveal-scope class="grid min-w-0 content-start gap-5 overflow-y-auto px-3 pb-safe-sheet">
       <.live_component :if={@thread} module={OnticWeb.ThreadUsage} id="thread-usage" {@thread} />
-      <.button navigate="/usage" id="inspector-usage-link">Open in Usage</.button>
+      <.button navigate={spend_path(@thread)} id="inspector-usage-link">Open in Usage</.button>
       <section :if={@own != []} aria-labelledby="usage-own-title" class="grid min-w-0 gap-1">
         <h3 id="usage-own-title" class="px-2 text-meta font-semibold text-graphite">
           Login limits
@@ -384,6 +384,12 @@ defmodule OnticWeb.Inspector do
   # this machine's logins alone, so the ring opens that machine.
   defp ring_action(:linked, p),
     do: %{navigate: OnticWeb.InstancesComponents.tab_path("machines", p.machine)}
+
+  # Spend has the threads of this machine by their key. What a linked one used is in it too.
+  defp spend_path(%{place: "" <> _ = key}),
+    do: ~p"/usage?#{[tab: "spend", period: "all", thread: key]}"
+
+  defp spend_path(_linked_or_none), do: ~p"/usage?tab=spend"
 
   defp usage_path(key), do: ~p"/usage?profile=#{key}"
 

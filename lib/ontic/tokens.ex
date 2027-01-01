@@ -6,9 +6,9 @@ defmodule Ontic.Tokens do
   """
 
   @doc """
-  A token count in at most four characters: the count itself under a
-  thousand, thousands with one decimal under ten thousand, whole thousands
-  under a million, and millions with one decimal. A trailing ".0" drops.
+  A token count in a few characters: the count itself under a thousand,
+  thousands with one decimal under ten thousand, whole thousands under a
+  million, and millions and billions with one decimal. A trailing ".0" drops.
 
       iex> Ontic.Tokens.short(950)
       "950"
@@ -18,9 +18,12 @@ defmodule Ontic.Tokens do
       "142k"
       iex> Ontic.Tokens.short(1_240_000)
       "1.2M"
+      iex> Ontic.Tokens.short(1_317_200_000)
+      "1.3B"
   """
   @spec short(number()) :: String.t()
   def short(n) when is_number(n) and n < 0, do: "-" <> short(-n)
+  def short(n) when is_number(n) and n >= 999_950_000, do: decimal(n / 1_000_000_000) <> "B"
   def short(n) when is_number(n) and n >= 999_500, do: decimal(n / 1_000_000) <> "M"
   def short(n) when is_number(n) and n >= 9_950, do: "#{round(n / 1_000)}k"
   def short(n) when is_number(n) and n >= 1_000, do: decimal(n / 1_000) <> "k"

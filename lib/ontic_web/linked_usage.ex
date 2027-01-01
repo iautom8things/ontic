@@ -1,9 +1,9 @@
 defmodule OnticWeb.LinkedUsage do
   @moduledoc """
-  What the sessions of linked machines spent, on /usage (ontic.web.shell.req.linked_usage).
+  The quota pauses and the tools of linked machines, on /usage (ontic.web.shell.req.linked_usage).
 
   `OnticWeb.Peer.UsageController` answers with `answer/2`, in the domains the link serves,
-  and `read/3` asks it from the other side, only while the owner has Activity open. What
+  and `read/3` asks it from the other side, only while the owner has the page open. What
   comes back has the shape of `Ontic.Usage.Summary.load/3`, so the same components draw both.
   Only sums cross, with the names of logins, projects, tools and paused agents. A cost or a token
   count that a program did not report stays unknown, never zero.
@@ -15,6 +15,7 @@ defmodule OnticWeb.LinkedUsage do
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Usage.Summary
   alias OnticWeb.Peer.Scope
+  alias OnticWeb.UsageLive.Spend
 
   @path "/peer/v1/operator/usage"
   @wait_ms to_timeout(second: 10)
@@ -24,6 +25,7 @@ defmodule OnticWeb.LinkedUsage do
   @counts ~w(turns sessions input cache_read cache_write output)a
   @tool_counts ~w(calls failed denied ms asked waited_ms)a
   @most_tools 200
+  @first ~U[2000-01-01 00:00:00.000000Z]
 
   ## The machine that answers
 
@@ -37,22 +39,57 @@ defmodule OnticWeb.LinkedUsage do
     asked = atom(params["domain"], @domains)
 
     if range,
-      do: {:ok, range |> load(asked, Enum.uniq(domains)) |> to_json()},
+      do:
+        {:ok, range |> load(asked, Enum.uniq(domains)) |> to_json() |> in_period(params, domains)},
       else: {:error, "Name a range: day, week or month."}
+  end
+
+  # The tools for the time that the page there shows. An older Ontic there names none.
+  defp in_period(json, %{"period" => period} = params, domains) do
+    case Spend.picks(params) do
+      %{period: ^period} ->
+        {from, _to} = times = Spend.range(period)
+        tools = tools_json(times, from, atom(params["domain"], @domains), Enum.uniq(domains))
+        Map.merge(json, %{"period" => period, "tools" => tools})
+
+      _unknown ->
+        json
+    end
+  end
+
+  defp in_period(json, _params, _domains), do: json
+
+  defp tools_json(times, _from, asked, [_work, _personal]),
+    do: times |> Summary.tools_in(asked || :all) |> tools_json()
+
+  defp tools_json(times, from, asked, [only]) when asked in [nil, only],
+    do: times |> Summary.tools_in(only, sessions: shared(only, from || @first)) |> tools_json()
+
+  defp tools_json(times, _from, _other, _domains),
+    do: times |> Summary.tools_in(:all, sessions: []) |> tools_json()
+
+  defp tools_json(tools) do
+    %{
+      "rows" =>
+        tools.rows |> Enum.take(@most_tools) |> Enum.map(&Map.take(&1, [:tool | @tool_counts])),
+      "from" => tools.from
+    }
   end
 
   defp load(range, asked, [_work, _personal]), do: Summary.load(range, asked || :all)
 
   defp load(range, asked, [only]) when asked in [nil, only] do
     now = DateTime.utc_now()
-    summary = Summary.load(range, only, now: now, sessions: shared(only, range, now))
+
+    summary =
+      Summary.load(range, only, now: now, sessions: shared(only, Summary.since(range, now)))
+
     %{summary | by_project: Enum.filter(summary.by_project, &(&1.domain in [nil, only]))}
   end
 
   defp load(range, _other, _domains), do: Summary.load(range, :all, sessions: [])
 
-  defp shared(only, range, now) do
-    since = Summary.since(range, now)
+  defp shared(only, since) do
     used = from t in Turn, where: t.started_at >= ^since, select: t.session_id
 
     sessions =
@@ -74,13 +111,7 @@ defmodule OnticWeb.LinkedUsage do
     %{
       "since" => summary.since,
       "ran_ms" => summary.ran_ms,
-      "tools" => %{
-        "rows" =>
-          summary.tools.rows
-          |> Enum.take(@most_tools)
-          |> Enum.map(&Map.take(&1, [:tool | @tool_counts])),
-        "from" => summary.tools.from
-      },
+      "tools" => tools_json(summary.tools),
       "by_profile" => Enum.map(summary.by_profile, &row_json(&1, [:harness, :profile, :domain])),
       "by_project" => Enum.map(summary.by_project, &row_json(&1, [:slug, :name, :domain])),
       "pauses" =>
@@ -114,11 +145,11 @@ defmodule OnticWeb.LinkedUsage do
 
   defp silent(%{status: :online, name: name} = peer) do
     if Ontic.Fleet.Protocol.too_old?(peer),
-      do: "#{name} runs an older Ontic, so its activity is not shown."
+      do: "#{name} runs an older Ontic, so its pauses and tools are not shown."
   end
 
   defp silent(%{name: name}), do: away(name)
-  defp away(name), do: "#{name} is out of reach, so its activity is not shown."
+  defp away(name), do: "#{name} is out of reach, so its pauses and tools are not shown."
 
   @doc "What the limits of linked machines leave out, one line per machine with something to say."
   @spec limit_notes() :: [{String.t(), String.t()}]
@@ -138,10 +169,15 @@ defmodule OnticWeb.LinkedUsage do
 
   defp limit_note(name, _peer), do: "#{name} is out of reach, so its logins are not shown."
 
-  @doc "What the sessions of the machine `name` spent over `range` under `focus`, or why nobody knows."
-  @spec read(String.t(), Summary.range(), Summary.focus()) :: {:ok, map()} | {:error, String.t()}
-  def read(name, range, focus) do
+  @doc """
+  What the sessions of the machine `name` did over `range` under `focus`, or why nobody knows. With
+  a `period` of Spend its tools are those of that time, and nil when its Ontic is too old for it.
+  """
+  @spec read(String.t(), Summary.range(), Summary.focus(), String.t() | nil) ::
+          {:ok, map()} | {:error, String.t()}
+  def read(name, range, focus, period \\ nil) do
     params = if focus == :all, do: [range: range], else: [range: range, domain: focus]
+    params = if period, do: [{:period, period} | params], else: params
 
     with %{allowed_domains: allowed} <- Shown.get(name),
          {:ok, req} <- Peer.rpc(name),
@@ -150,6 +186,7 @@ defmodule OnticWeb.LinkedUsage do
       case {response.status, decoded(response.body)} do
         {200, %{"by_profile" => profiles, "by_project" => projects} = body}
         when is_list(profiles) and is_list(projects) ->
+          body = if period in [nil, body["period"]], do: body, else: Map.delete(body, "tools")
           {:ok, summary(name, body, allowed)}
 
         {200, _other} ->
