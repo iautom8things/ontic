@@ -261,7 +261,8 @@ defmodule OnticWeb.LinkedTerminals do
       when is_binary(text) and is_binary(lang) do
     now? = params["now"] == true
     key = if is_binary(params["key"]), do: params["key"]
-    code = %{text: text, lang: lang, at: socket.assigns.term, now: now?}
+    size = socket.assigns[:term_room]
+    code = %{text: text, lang: lang, at: socket.assigns.term, now: now?, size: size}
 
     if socket.assigns.term_busy?,
       do: {:noreply, socket},
@@ -346,7 +347,7 @@ defmodule OnticWeb.LinkedTerminals do
   defp create(socket, like) do
     socket
     |> assign(term_busy?: true, term_failed: nil)
-    |> send_off(:new, like, &Linked.create(&1, &2, like))
+    |> send_off(:new, like, &Linked.create(&1, &2, like, socket.assigns[:term_room]))
   end
 
   defp act(socket, act, id, ask),

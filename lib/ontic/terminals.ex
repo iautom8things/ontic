@@ -28,6 +28,7 @@ defmodule Ontic.Terminals do
           required(:origin) => :human | :run_in_terminal | :agent,
           required(:cwd) => String.t(),
           optional(:title) => String.t(),
+          optional(:size) => Ontic.Terminals.Backend.size() | nil,
           optional(:launch) => :shell | {:command, [String.t(), ...]}
         }
 
@@ -168,7 +169,7 @@ defmodule Ontic.Terminals do
       title: attrs[:title],
       cwd: attrs.cwd,
       launch: Map.get(attrs, :launch, :shell),
-      size: @size
+      size: attrs[:size] || @size
     }
 
     with :ok <- room(thread),
@@ -198,6 +199,14 @@ defmodule Ontic.Terminals do
       end
     end
   end
+
+  @doc """
+  The size that a page says its terminals have, or nil when it says none that can be. A shell that
+  starts at that size has no long lines to fold when its page shows it.
+  """
+  @spec size(term(), term()) :: Ontic.Terminals.Backend.size() | nil
+  def size(cols, rows) when cols in 20..1_000 and rows in 4..1_000, do: {cols, rows}
+  def size(_cols, _rows), do: nil
 
   defp room(thread), do: if(length(list(thread.id)) < @most, do: :ok, else: {:error, :full})
 

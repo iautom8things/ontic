@@ -109,6 +109,13 @@ defmodule OnticWeb.TerminalComponents do
         document.head.append(css, js)
       })
       const phone = () => matchMedia("(width < 47.5625rem)").matches
+      // The size of one character as xterm.js draws it, without xterm.js.
+      const character = () => {
+        const css = getComputedStyle(document.documentElement), pen = document.createElement("canvas").getContext("2d")
+        pen.font = (parseFloat(css.getPropertyValue("--o-fs-caption")) || 12) + "px " + (css.getPropertyValue("--o-font-mono").trim() || "monospace")
+        const {width, fontBoundingBoxAscent: over, fontBoundingBoxDescent: under} = pen.measureText("W")
+        return {wide: width, high: Math.ceil((over + under) * devicePixelRatio) / devicePixelRatio}
+      }
       const path = document.querySelector("meta[name='prefix']")?.content || ""
 
       export default {
@@ -128,8 +135,27 @@ defmodule OnticWeb.TerminalComponents do
           this.acts = e => this.act(e.detail)
           this.el.addEventListener("ontic:terminal", this.acts)
           this.windows()
-          if (this.el.dataset.window === undefined) this.codes()
+          if (this.el.dataset.window === undefined) {
+            this.codes()
+            this.width = new ResizeObserver(() => { clearTimeout(this.measuring); this.measuring = setTimeout(() => this.measure(), 150) })
+            this.width.observe(this.body)
+          }
           this.sync()
+        },
+        // How much will fit, before there is a terminal, so that its shell starts at that size. A line
+        // that is drawn wider first folds, and tmux pushes the top of the screen away for it. The rows
+        // are a guess. The columns are those of the fit addon: less its scrollbar and the padding (app.css).
+        measure() {
+          const place = document.getElementById(this.el.dataset.room), list = document.getElementById("workbench-list")
+          const rail = this.el.closest(".o-workbench[data-rail]") && list ? list.offsetWidth : 0
+          const width = place?.offsetWidth || this.body.clientWidth - rail
+          const height = place?.offsetHeight || this.body.clientHeight * (phone() || rail ? 1 : .54) - 84
+          const {wide, high} = character()
+          if (width <= 0 || !wide || !high) return
+          const now = {cols: Math.floor((width - 34) / wide), rows: Math.max(4, Math.floor((height - 14) / high))}
+          if (this.fits === now.cols + "x" + now.rows) return
+          this.fits = now.cols + "x" + now.rows
+          this.pushEventTo(this.el, "terminal_room", now).catch(() => { this.fits = null })
         },
         // The messages offer a terminal for their code (app.css).
         offer() {
@@ -180,6 +206,8 @@ defmodule OnticWeb.TerminalComponents do
         },
         updated() { this.offer(); this.sync() },
         reconnected() {
+          this.fits = null
+          if (this.width) this.measure()
           this.out.forEach(id => this.say(id, {out: true}))
           this.views.forEach(({view}) => view?.connect())
           this.ran?.forEach(now => this.mark(now))
@@ -188,6 +216,8 @@ defmodule OnticWeb.TerminalComponents do
           if (this.el.dataset.window !== undefined) this.channel.postMessage({out: false, id: this.el.dataset.open})
           this.views.forEach((_, id) => this.drop(id))
           this.room.disconnect()
+          this.width?.disconnect()
+          clearTimeout(this.measuring)
           this.looks.disconnect()
           if (this.code) {
             document.removeEventListener("click", this.code)

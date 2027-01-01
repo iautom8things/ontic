@@ -83,6 +83,24 @@ defmodule OnticWeb.ThreadTerminalsTest do
     assert [%{title: "shell"}] = Terminals.list(c.thread.id)
   end
 
+  @tag spec: "ontic.terminals.page_list"
+  test "a new terminal starts at the size that the panel measured", c do
+    view = page!(c)
+    room = &(view |> element(".o-terminals") |> render_hook("terminal_room", &1))
+    size = fn -> c.thread.id |> Terminals.list() |> List.last() |> Terminals.facts() end
+
+    view |> element("#terminals-first") |> render_click()
+    assert {:ok, %{size: {80, 24}}} = size.()
+    room.(%{cols: 53, rows: 14})
+    view |> element("#terminals-new") |> render_click()
+    assert {:ok, %{size: {53, 14}}} = size.()
+
+    # What no screen can be counts as nothing said.
+    room.(%{cols: "53; ls", rows: 0})
+    view |> element("#terminals-new") |> render_click()
+    assert {:ok, %{size: {80, 24}}} = size.()
+  end
+
   @tag :tmp_dir
   @tag spec: "ontic.terminals.setup"
   test "one tap installs tmux and opens the terminal, and a failure leaves the command", c do

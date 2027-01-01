@@ -66,12 +66,14 @@ defmodule Ontic.Terminals.Linked do
 
   @doc """
   Opens a terminal in the folder of the thread there. `again` is the id of an ended one that it
-  takes the place, title and folder of.
+  takes the place, title and folder of. An older Ontic there passes over the `size`.
   """
-  @spec create(String.t(), String.t(), String.t() | nil) ::
+  @spec create(String.t(), String.t(), String.t() | nil, Ontic.Terminals.Backend.size() | nil) ::
           {:ok, Terminal.t()} | {:error, reason()}
-  def create(instance, slug, again \\ nil) do
-    with {:ok, %{"terminal" => one}} <- ask(instance, :post, path(slug), json: %{again: again}),
+  def create(instance, slug, again \\ nil, size \\ nil) do
+    asked = Map.merge(%{again: again}, sized(size))
+
+    with {:ok, %{"terminal" => one}} <- ask(instance, :post, path(slug), json: asked),
          do: {:ok, read(one)}
   end
 
@@ -85,15 +87,18 @@ defmodule Ontic.Terminals.Linked do
           text: String.t(),
           lang: String.t(),
           at: String.t() | nil,
-          now: boolean()
+          now: boolean(),
+          size: Ontic.Terminals.Backend.size() | nil
         }) ::
           {:ok, %{terminal: Terminal.t(), run: String.t() | nil, ran?: boolean()}}
           | {:error, reason()}
   def code(instance, slug, %{text: _, lang: _, at: _, now: _} = code) do
+    {size, code} = Map.pop(code, :size)
+
     with :ok <- way(instance),
          {:knows, true} <- {:knows, Protocol.knows?(Store.get(instance), :terminal_code)},
          {:ok, %{"terminal" => one} = sent} <-
-           ask(instance, :post, path(slug) <> "/code", json: code) do
+           ask(instance, :post, path(slug) <> "/code", json: Map.merge(code, sized(size))) do
       {:ok, %{terminal: read(one), run: sent["run"], ran?: sent["ran"] == true}}
     else
       {:knows, false} ->
@@ -103,6 +108,9 @@ defmodule Ontic.Terminals.Linked do
         no
     end
   end
+
+  defp sized({cols, rows}), do: %{cols: cols, rows: rows}
+  defp sized(nil), do: %{}
 
   @doc "Ends a terminal there, or takes an ended one out of the list."
   @spec close(String.t(), String.t(), String.t()) :: :ok | {:error, reason()}
