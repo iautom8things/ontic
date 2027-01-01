@@ -218,6 +218,11 @@ defmodule OnticWeb.ThreadCraftTest do
     js = File.read!("assets/js/app.js")
     assert js =~ "height >= 80"
     assert js =~ ~s|new Event("ontic:viewport")|
+
+    # Lock document overscroll so pulling at the top of a thread never reloads Safari.
+    assert css =~ ~r/:root \{\s*color-scheme: light dark;\s*overscroll-behavior-y: none;/
+    assert css =~ ~r/body \{\s*overscroll-behavior-y: none;/
+    assert has_element?(view, "main#main.overscroll-y-contain")
   end
 
   @tag spec: ["ontic.web.threads.req.switch_dividers", "ontic.web.threads.req.copy_reply"]

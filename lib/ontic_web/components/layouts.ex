@@ -108,7 +108,7 @@ defmodule OnticWeb.Layouts do
         <main
           id="main"
           class={[
-            "relative min-h-0 min-w-0 flex-1 overflow-auto",
+            "relative min-h-0 min-w-0 flex-1 overflow-auto overscroll-y-contain",
             not thread?(@nav_active) && "o-page max-desk:pb-safe-tabbar"
           ]}
         >
