@@ -33,7 +33,20 @@ defmodule OnticWeb.TerminalsSwitchTest do
   defp tap!(view), do: view |> element("#instance-terminals-switch") |> render_click()
   defp tools, do: for(%{family: Ontic.Tools.Terminal, name: name} <- Tools.all(), do: name)
 
-  test "it is off at first, and a tap shows terminals on open pages and takes them away", c do
+  test "it is on with nothing set, also where other settings were saved before, and a stored off stays" do
+    assert Terminals.on?()
+    {:ok, _} = Settings.put_limits(:owner, %{"worker_cap" => 3}, 0)
+    assert Terminals.on?()
+    assert length(tools()) == 6
+
+    :ok = Terminals.switch(:owner, false)
+    {:ok, _} = Settings.put_limits(:owner, %{"worker_cap" => 4}, 2)
+    refute Terminals.on?()
+    assert tools() == []
+  end
+
+  test "a tap takes terminals off open pages, and the next shows them again", c do
+    :ok = Terminals.switch(:owner, false)
     {:ok, page, _html} = live(c.conn, "/chat/#{c.thread.id}")
     render_hook(page, "workbench_room", %{"room" => "one"})
     view = instances!(c.conn)
@@ -65,16 +78,15 @@ defmodule OnticWeb.TerminalsSwitchTest do
     {:ok, _} = Settings.put_limits(:owner, %{"worker_cap" => 3}, 0)
 
     for actor <- [{:agent, "a"}, {:system, :seeds}, {:owner, "peer:laptop"}],
-        do: assert({:error, :owner_only} = Terminals.switch(actor, true))
+        do: assert({:error, :owner_only} = Terminals.switch(actor, false))
 
-    refute Terminals.on?()
-    tap!(instances!(c.conn))
     assert Terminals.on?()
+    tap!(instances!(c.conn))
+    refute Terminals.on?()
     assert Settings.limit(:worker_cap) == 3
   end
 
   test "an open socket closes as the owner turns terminals off", c do
-    :ok = Terminals.switch(:owner, true)
     {:ok, state} = OnticWeb.TerminalSocket.init(OnticWeb.TerminalSocket.linked(c.terminal))
     :ok = Terminals.switch(:owner, false)
     assert_receive {:terminals_switched, false} = told

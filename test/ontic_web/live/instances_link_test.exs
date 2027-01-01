@@ -351,36 +351,57 @@ defmodule OnticWeb.InstancesLinkTest do
 
     defp save(view), do: view |> form("#link-form") |> render_submit()
 
-    test "is off until the owner ticks it, and every change tells the open sockets", c do
+    test "is on with nothing set, and every change tells the open sockets", c do
       view = c.conn |> open() |> sheet(c.name)
-      refute has_element?(view, "#link-may-terminal-here[checked]")
+      assert has_element?(view, "#link-may-terminal-here[checked]")
       said = view |> element("#link-terminals") |> render()
       assert said =~ "The owner on #{c.name} can open and use terminals here."
       assert said =~ "also personal files"
 
-      save(view)
-      refute Instances.may_terminal_here?(c.name)
-
-      :ok = Ontic.Fleet.Manager.subscribe()
-      view |> sheet(c.name) |> tick(%{may_terminal_here: "true"})
+      # A save without a word on it leaves the entry without one.
       save(view)
       assert Instances.may_terminal_here?(c.name)
-      assert_received :links_changed
+      [entry] = entries()
+      refute is_map_key(entry, "may_terminal_here")
 
+      :ok = Ontic.Fleet.Manager.subscribe()
       view |> sheet(c.name) |> tick(%{may_terminal_here: "false"})
       save(view)
       refute Instances.may_terminal_here?(c.name)
       assert_received :links_changed
+
+      view |> sheet(c.name) |> tick(%{may_terminal_here: "true"})
+      save(view)
+      assert Instances.may_terminal_here?(c.name)
+      assert_received :links_changed
     end
 
-    test "goes with the right to connect, and does not come back with it", c do
+    test "goes and comes with the right to start work, and an off stays off", c do
       view = c.conn |> open() |> sheet(c.name)
-      tick(view, %{may_terminal_here: "true"})
+      tick(view, %{whole_machine: "false"})
+      assert has_element?(view, "#link-may-terminal-here[checked]")
+      tick(view, %{agents: ["write", "ask"]})
+      refute has_element?(view, "#link-may-terminal-here[checked]")
+      tick(view, %{agents: ["write", "ask", "start"]})
+      assert has_element?(view, "#link-may-terminal-here[checked]")
+
+      tick(view, %{may_terminal_here: "false"})
       tick(view, %{may_call_here: "false"})
       refute has_element?(view, "#link-terminals")
       tick(view, %{may_call_here: "true"})
       assert has_element?(view, "#link-terminals")
       refute has_element?(view, "#link-may-terminal-here[checked]")
+      save(view)
+      refute Instances.may_terminal_here?(c.name)
+    end
+
+    test "a yes of its own goes with the right to connect", c do
+      view = c.conn |> open() |> sheet(c.name)
+      tick(view, %{whole_machine: "false"})
+      tick(view, %{agents: ["write"]})
+      tick(view, %{may_terminal_here: "true"})
+      assert has_element?(view, "#link-may-terminal-here[checked]")
+      tick(view, %{may_call_here: "false"})
       save(view)
       refute Instances.may_terminal_here?(c.name)
     end

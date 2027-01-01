@@ -174,7 +174,7 @@ defmodule Ontic.Instances do
           may_start_here: boolean(),
           spillover_here: boolean(),
           accepts_offload: boolean(),
-          may_terminal_here: boolean(),
+          may_terminal_here: boolean() | nil,
           whole_machine: boolean(),
           shared_projects: shares()
         }
@@ -200,7 +200,7 @@ defmodule Ontic.Instances do
   `may_ask_here` and `may_start_here` (what that machine's agents may do here, each as
   `may_call_here` when missing), `spillover_here` (default false,
   `spillover_here?/1`), `accepts_offload` (default false, `accepts_offload?/1`),
-  `may_terminal_here` (default false, `may_terminal_here?/1`), `whole_machine` (default true with both domains and false
+  `may_terminal_here` (nil when missing, `may_terminal_here?/1`), `whole_machine` (default true with both domains and false
   with one, `whole_machine?/1`) and `shared_projects` (`messages`, `files` or `full`, read as `messages` when it is
   missing or anything else, `shared_projects/1`). A missing file is no
   peers. An entry with a bad field, a name that repeats, or this machine's
@@ -283,8 +283,7 @@ defmodule Ontic.Instances do
          {:ok, spillover_here} <- flag("spillover_here", Map.get(entry, "spillover_here", false)),
          {:ok, accepts_offload} <-
            flag("accepts_offload", Map.get(entry, "accepts_offload", false)),
-         {:ok, may_terminal_here} <-
-           flag("may_terminal_here", Map.get(entry, "may_terminal_here", false)),
+         {:ok, may_terminal_here} <- word("may_terminal_here", entry["may_terminal_here"]),
          {:ok, whole_machine} <-
            flag("whole_machine", Map.get(entry, "whole_machine", length(domains) == 2)) do
       {:ok,
@@ -346,6 +345,9 @@ defmodule Ontic.Instances do
 
   defp flag(_field, value) when is_boolean(value), do: {:ok, value}
   defp flag(field, _value), do: {:error, "needs #{field} as true or false"}
+
+  defp word(_field, nil), do: {:ok, nil}
+  defp word(field, value), do: flag(field, value)
 
   # A word this release does not know opens no more than the least.
   defp shares("files"), do: :files
@@ -470,12 +472,23 @@ defmodule Ontic.Instances do
     do: not temporary?() and allows?(name, :accepts_offload, false)
 
   @doc """
-  Whether the owner on the machine `name` may open and use the terminals here. Only an entry that
-  says `"may_terminal_here": true` lets them, since whoever holds that link's key then types
-  commands here. Nothing but the owner sets it.
+  Whether the owner on the machine `name` may open and use the terminals here. Its entry says so
+  with `"may_terminal_here"`. One that does not say lets them where that machine may start work
+  here or manages this one, since it can run commands here already
+  (ontic.decision.terminals_need_no_setup). A machine the file does not list may not.
   """
   @spec may_terminal_here?(String.t()) :: boolean()
-  def may_terminal_here?(name), do: allows?(name, :may_terminal_here, false)
+  def may_terminal_here?(name) do
+    with {:ok, %{peers: peers}} <- read_peers(),
+         %{} = peer <- Enum.find(peers, &(&1.name == name)) do
+      if is_nil(peer.may_terminal_here), do: runs_here?(peer), else: peer.may_terminal_here
+    else
+      _unlisted_or_unread -> false
+    end
+  end
+
+  defp runs_here?(peer),
+    do: peer.may_call_here and (peer.may_start_here or peer.whole_machine)
 
   @doc """
   Whether the owner on the machine `name` manages this one from there: its settings, programs,

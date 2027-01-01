@@ -66,6 +66,7 @@ defmodule Ontic.Tools.TerminalTest do
 
   @tag spec: "ontic.terminals.tools"
   test "with the switch off no agent has a terminal tool, and none can call one", c do
+    Ontic.TestEnv.put(Ontic.Terminals, on?: false, backends: [{"fake", Fake}])
     version = %{c.ctx.version | tools: ["thread.*", "terminal.*"]}
     ctx = %{c.ctx | version: version}
     assert listed(ctx) == []
@@ -494,7 +495,7 @@ defmodule Ontic.Tools.TerminalTest do
     terminal = open!(ctx)
     assert {:error, _held} = run(terminal, "mix test", ctx)
     [hold] = Holds.in_terminal(terminal.id)
-    Ontic.TestEnv.put(Ontic.Terminals, backends: [{"fake", Fake}])
+    Ontic.TestEnv.put(Ontic.Terminals, on?: false, backends: [{"fake", Fake}])
 
     %{conn: conn} =
       OnticWeb.ConnCase.register_and_log_in_owner(%{conn: Phoenix.ConnTest.build_conn()})

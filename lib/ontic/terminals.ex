@@ -8,8 +8,8 @@ defmodule Ontic.Terminals do
   prefer first. `{"terminals": {"backend": "tmux"}}` in a host's `host.json` puts another one first.
   A terminal stays on the backend that made it.
 
-  The owner turns terminals on for this machine on /instances, and until then no page shows one and
-  no agent has a tool for them. `on?` beside the backends wins over that, for tests.
+  Every machine has terminals until the owner turns them off on /instances. Then no page shows one
+  and no agent has a tool for them. `on?` beside the backends wins over that, for tests.
   """
   import Ecto.Query
 

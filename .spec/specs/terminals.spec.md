@@ -2,7 +2,7 @@
 
 A thread can hold terminals that go on when Ontic restarts. A program beside Ontic, the backend, keeps the shell and its screen. Ontic keeps who may see it and what an agent may do there.
 
-Rex and tmux are the backends. No page shows terminals until `on?` is set, so nothing starts.
+Rex and tmux are the backends. Every machine has terminals until its owner turns them off. Nothing starts before somebody opens one.
 
 ```spec-meta
 id: ontic.terminals
@@ -44,6 +44,7 @@ surface:
   - assets/js/terminal.js
 decisions:
   - ontic.decision.test_tiers
+  - ontic.decision.terminals_need_no_setup
 ```
 
 ```spec-requirements
@@ -73,7 +74,7 @@ decisions:
   statement: "A new terminal goes to the first backend of the list that can be used. `terminals.backend` in host.json puts one first. When that one is not there, the next one is taken. A terminal stays on the backend that made it. In tests the list is empty, so none reaches a server of whoever runs them."
 - id: ontic.terminals.linked
   priority: must
-  statement: "The owner reaches the terminals of a thread on a linked machine from a page here, over /peer/v1/operator/threads/SLUG/terminals (`Ontic.Terminals.Linked`, `OnticWeb.Peer.TerminalsController`): the list, a new one in the folder of the thread, which the asking machine never names, the code of a message beside one, close, share, show in the app of its backend, and the WebSocket of one. That machine answers only while its own entry for the link says may_terminal_here true, asked on every request, and only for a thread of the link's domains. A project that is only shared with a link gives no terminal. `OnticWeb.LinkedTerminalSocket` carries the WebSocket to the page with its frames and close codes as they came. It takes a token that names the device, the machine, the thread and the terminal, and closes with 4401 when the owner signs out here. Taking back the switch, the key or the domain closes an open one at once (ontic.access.req.linked_socket), and the program runs on. Every no has its reason: offline, one_way, updating, not_allowed, no_such_terminal, full, unavailable, no_folder or no_app. Offline, one way and an older Ontic are found here before anything is asked. The socket says its reason with the code 4404. The tools of agents stay on their own machine."
+  statement: "The owner reaches the terminals of a thread on a linked machine from a page here, over /peer/v1/operator/threads/SLUG/terminals (`Ontic.Terminals.Linked`, `OnticWeb.Peer.TerminalsController`): the list, a new one in the folder of the thread, which the asking machine never names, the code of a message beside one, close, share, show in the app of its backend, and the WebSocket of one. That machine answers only while its own entry for the link allows terminals (`Ontic.Instances.may_terminal_here?/1`, ontic.platform.peer_registry), asked on every request, and only for a thread of the link's domains. A project that is only shared with a link gives no terminal. `OnticWeb.LinkedTerminalSocket` carries the WebSocket to the page with its frames and close codes as they came. It takes a token that names the device, the machine, the thread and the terminal, and closes with 4401 when the owner signs out here. Taking back the switch, the key or the domain closes an open one at once (ontic.access.req.linked_socket), and the program runs on. Every no has its reason: offline, one_way, updating, not_allowed, no_such_terminal, full, unavailable, no_folder or no_app. Offline, one way and an older Ontic are found here before anything is asked. The socket says its reason with the code 4404. The tools of agents stay on their own machine."
 - id: ontic.terminals.native_app
   priority: must
   statement: "A backend with an app of its own can show a terminal there (`Ontic.Terminals.open_native/1`), and `Ontic.Terminals.native?/1` says which can. Rex can, and tmux has no app. Rex's server starts no app. It asks one that is connected to it, on this machine or another, to go to the window of the terminal, and the focus goes to the terminal first. A desktop is asked before a phone and the newest connection first, and the next one when an app does not do it. Ontic's own connections are no app. With none the answer is :no_app, and no focus moves. Whether the app comes to the front is the app's own choice."
@@ -115,7 +116,7 @@ decisions:
   statement: "`canonical?` and `echo?` are what stty says of the terminal's tty, and :unknown when it says nothing. A shell is idle when it stands in the foreground of its own terminal with its line editor on."
 - id: ontic.terminals.switch
   priority: must
-  statement: "The owner turns terminals on for a machine with the switch Terminals in its card on /instances. It is off until then, and the setting is that machine's own (`Ontic.Terminals.switch/2`, in the workspace settings under terminals). No agent sets it, and the page that another machine shows in a frame has no switch and takes no such event. It counts at once, without a restart, both ways: open pages, streams and sockets hear `:terminals_switched`. While it is off no page shows a terminal, no agent has a tool for one, and no link reaches one. Turning it off ends nothing that runs in a terminal, and turning it on again shows it."
+  statement: "Terminals are on for every machine, also one set up before they came, until the owner turns them off with the switch Terminals in its card on /instances. An off stays off. The setting is that machine's own (`Ontic.Terminals.switch/2`, in the workspace settings under terminals). No agent sets it, and the page that another machine shows in a frame has no switch and takes no such event. It counts at once, without a restart, both ways: open pages, streams and sockets hear `:terminals_switched`. While it is off no page shows a terminal, no agent has a tool for one, and no link reaches one. Turning it off ends nothing that runs in a terminal, and turning it on again shows it."
 - id: ontic.terminals.page_off
   priority: must
   statement: "While terminals are off (ontic.terminals.switch) no page shows, names or reads a terminal, and the address of a terminal's window shows none. xterm.js stands in a script of its own that comes with the first terminal somebody opens."

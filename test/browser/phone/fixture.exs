@@ -212,7 +212,7 @@ defmodule Ontic.PhoneProbes do
       "terminal-long" => fn -> long_wave73() end,
       "terminal-fails" => fn -> Ontic.FakeTerminals.exit_program(ref_wave73("checks"), 2) end,
       "terminals-no-tmux" => &no_tmux_wave73/0,
-      "terminals-off" => fn -> TestEnv.put(Ontic.Terminals, backends: []) end,
+      "terminals-off" => fn -> TestEnv.put(Ontic.Terminals, on?: false, backends: []) end,
       "seed-move-there" => &seed_wave60/0,
       "seed-move-follows" => &seed_wave65/0,
       "crane-leaves" => &crane_leaves/0,
