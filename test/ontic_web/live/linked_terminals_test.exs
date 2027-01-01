@@ -79,6 +79,20 @@ defmodule OnticWeb.LinkedTerminalsTest do
     soon(view, "#workbench-terminal-list [aria-current=true] [data-instance=annex]")
     assert has_element?(view, "#terminal-machine", "annex")
     assert has_element?(view, ".o-terminals[data-linked]")
+
+    # Add output to message goes to the draft that the message field keeps.
+    [draft] =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(".o-terminals")
+      |> LazyHTML.attribute("data-thread")
+
+    assert has_element?(
+             view,
+             "#composer-input[data-thread='#{draft}'], #composer [data-thread='#{draft}'], #composer[data-thread='#{draft}']"
+           )
+
     # Its own window comes later.
     refute has_element?(view, "#terminal-pop")
 

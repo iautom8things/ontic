@@ -270,6 +270,9 @@ defmodule OnticWeb.LinkedTerminals do
     end)
   end
 
+  @doc "Under which name the browser keeps the draft of a linked thread's page."
+  def draft({name, slug}), do: "peer:" <> Fleet.Remote.key(name, slug)
+
   @doc "Whether nothing of that machine's terminals may stay on the page."
   def shut?(far), do: far != nil and far.way in (@ways -- [:offline])
 end
