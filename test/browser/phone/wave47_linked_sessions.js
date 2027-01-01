@@ -38,7 +38,7 @@ async (page, {act}) => {
       await tab.waitForFunction(n => document.querySelectorAll("#sessions > a").length > n, first)
       await tab.goto(path + "?machine=sparebox&why=crashed")
       await far.first().waitFor()
-      want(await rows.count() === await far.count(), "a row of this machine under the other's name")
+      want(!await tab.locator("#sessions > a:not([id^='session-row-sparebox--'])").count(), "a row of this machine under the other's name")
       await shot("2-machine")
       await tab.goto(path + "?machine=sparebox")
       await far.first().click()

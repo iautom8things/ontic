@@ -30,12 +30,20 @@ async (page, {act}) => {
     const pad = async (x, y, dx, dy, times = 6) => {
       await tab.waitForTimeout(400)
       await tab.mouse.move(x, y)
-      for (let n = 0; n < times; n++) await tab.mouse.wheel(dx / 6, dy / 6)
+      // All at once, since a pause between two of them would begin another swipe.
+      await Promise.all(Array.from({length: times}, () => tab.mouse.wheel(dx / 6, dy / 6)))
     }
     // In the middle of the panel, or on `what`.
     const swipe = async (dx, {dy = 0, what, from, times} = {}) => {
-      const panel = el("#thread-workbench:not([data-under]), .o-inspector").filter({visible: true}).last()
-      const b = await (what ? el(what).filter({visible: true}).first() : panel).boundingBox()
+      // The tab of the swipe before can still be on its way, with its picture over the panel.
+      const box = await tab.waitForFunction(what => {
+        if (document.querySelector(".o-slide:not([hidden])")) return null
+        const seen = [...document.querySelectorAll(what || "#thread-workbench:not([data-under]), .o-inspector")]
+          .filter(el => !el.closest(".o-slide") && el.checkVisibility({visibilityProperty: true}))
+        const r = seen.at(what ? 0 : -1)?.getBoundingClientRect()
+        return r?.width ? {x: r.x, y: r.y, width: r.width, height: r.height} : null
+      }, what)
+      const b = await box.jsonValue()
       const x = from ?? b.x + b.width / 2, y = b.y + (what ? b.height / 2 : b.height * 0.7)
       phone ? await finger(x, y, dx, dy) : await pad(x, y, -dx, -dy, times)
       await tab.waitForTimeout(700)

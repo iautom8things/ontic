@@ -143,6 +143,7 @@ defmodule Ontic.PhoneProbes do
       "seed-inputs-alone" => fn -> seed_wave55(true, false) end,
       "seed-inputs-handover" => fn -> seed_wave55(false, true) end,
       "seed-repos-there" => &seed_wave56/0,
+      "answer-card-c1" => fn -> send(:card_c1, :answer) end,
       "seed-kept-answers" => &seed_wave70/0,
       "kept-answer-too-late" => &too_late_wave70/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
@@ -4714,9 +4715,11 @@ defmodule Ontic.PhoneProbes do
         File.write!(requests, "#{Path.basename(conn.request_path)} #{decision}\n", [:append])
 
         if String.ends_with?(conn.request_path, "/card-c1") do
+          # It answers when the probe has seen the other card's answer.
+          Process.register(self(), :card_c1)
+
           receive do
-          after
-            to_timeout(second: 2) -> :ok
+            :answer -> Process.unregister(:card_c1)
           end
         end
 
