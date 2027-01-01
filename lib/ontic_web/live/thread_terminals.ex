@@ -33,6 +33,7 @@ defmodule OnticWeb.ThreadTerminals do
         term_list?: true,
         term_live: %{},
         term_failed: nil,
+        tapped: nil,
         term_taints: [],
         term_native: nil,
         term_runs: %{}
@@ -439,10 +440,13 @@ defmodule OnticWeb.ThreadTerminals do
       failure: %{what: what, error: inspect(why), at: DateTime.utc_now(), modules: [Terminals]}
     }
 
-  @doc "Shows a terminal of the list."
-  def open(socket, id) do
+  @doc """
+  Shows a terminal of the list. `tapped` is the hold whose row led here, and the tray shows it
+  before older ones.
+  """
+  def open(socket, id, tapped \\ nil) do
     if one(socket, id),
-      do: assign(socket, term: id, at: nil, view: :work, term_failed: nil),
+      do: assign(socket, term: id, tapped: tapped, at: nil, view: :work, term_failed: nil),
       else: socket
   end
 

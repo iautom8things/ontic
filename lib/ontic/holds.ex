@@ -89,6 +89,7 @@ defmodule Ontic.Holds do
 
   @turn_receipt "The turn ended before you answered; nothing ran."
   @in_thread "Allowed in this thread."
+  @terminal_over "Its terminal ended. Nothing ran."
   @session_over "Its session has ended. Choose Allow once, and the agent asks again in a new one."
   @ended "Approved, but it did not run. It asks again now."
   # The receipt of a hold that Run free let run (`Ontic.Runtime.Asks.run_free/1`).
@@ -175,10 +176,19 @@ defmodule Ontic.Holds do
             "paths" => call.paths,
             "tool_use_id" => call.tool_use_id
           },
-          if(thread?, do: %{"own_server" => call.server}, else: %{})
+          cond do
+            thread? -> %{"own_server" => call.server}
+            call.tool == "terminal.run" -> %{"terminal_title" => call.input["title"]}
+            true -> %{}
+          end
         ),
       # Ontic's own words, so the secret screen never takes the digest for a key.
-      bound: if(thread?, do: Allowances.bound(row, call), else: %{}),
+      bound:
+        cond do
+          thread? -> Allowances.bound(row, call)
+          call.tool == "terminal.run" -> Map.take(call.input, ["terminal"])
+          true -> %{}
+        end,
       summary: "#{Pending.who(actor)} wants to run #{clip(command)}: #{label}.",
       offers: if(thread?, do: ~w(approve allow_session deny), else: ~w(approve deny)),
       row: row
@@ -192,6 +202,36 @@ defmodule Ontic.Holds do
   @spec thread_server(Hold.t()) :: String.t() | nil
   def thread_server(%Hold{kind: :tool, payload: %{"own_server" => "" <> server}}), do: server
   def thread_server(_hold), do: nil
+
+  @doc "The terminal whose command `hold` holds (`Ontic.Runtime.Gate.terminal/5`), or nil."
+  @spec terminal(Hold.t()) :: %{id: String.t(), title: String.t()} | nil
+  def terminal(%Hold{kind: :tool, payload: %{"terminal" => "" <> id} = payload}),
+    do: %{id: id, title: with(t when not is_binary(t) <- payload["terminal_title"], do: "shell")}
+
+  def terminal(_hold), do: nil
+
+  @doc "The holds that ask for the owner about commands in the terminal `id`, the oldest first."
+  @spec in_terminal(Ecto.UUID.t()) :: [Hold.t()]
+  def in_terminal(id) do
+    Repo.all(
+      from h in Hold,
+        where: h.kind == :tool and json_text(h.payload, "terminal") == ^id,
+        where: ^Hold.asking(),
+        order_by: h.n
+    )
+  end
+
+  @doc """
+  Withdraws the holds on commands in the terminal `id`, which has ended, and tells their agents.
+  An approval that none used is over as well, since its digest names that terminal.
+  """
+  @spec end_terminal(Ecto.UUID.t()) :: :ok
+  def end_terminal(id) do
+    for hold <- Asks.withdraw_terminal(id, @terminal_over),
+        do: deliver(hold, "Hold #{hold.ref} withdrawn. #{@terminal_over}")
+
+    :ok
+  end
 
   @doc "Requests a one-time decision exception without storing the patch."
   def open_patch(row, summary, digest, receipt) do
@@ -2364,6 +2404,19 @@ defmodule Ontic.Holds do
     ```
     #{hold.payload["command"]}
     ```\
+    """
+  end
+
+  # The shell tool would be held again, since the yes is for this terminal.
+  def message(%Hold{payload: %{"terminal" => id}} = hold, :approved, _note) do
+    """
+    Hold #{hold.ref} approved. Run it now with terminal.run in the terminal "#{terminal(hold).title}" (#{id}).
+
+    ```
+    #{hold.payload["command"]}
+    ```
+
+    The approval covers that exact command once, in that terminal, while its shell stands in #{hold.payload["cwd"]}.\
     """
   end
 

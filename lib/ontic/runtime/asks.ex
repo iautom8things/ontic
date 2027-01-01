@@ -108,6 +108,16 @@ defmodule Ontic.Runtime.Asks do
     end)
   end
 
+  @doc "Withdraws the pending holds on commands in the terminal `id`. Returns them."
+  @spec withdraw_terminal(Ecto.UUID.t(), String.t()) :: [Hold.t()]
+  def withdraw_terminal(id, receipt) do
+    query = from h in Hold, where: h.kind == :tool and json_text(h.payload, "terminal") == ^id
+
+    with_pending(query, fn holds ->
+      withdraw_locked(holds, "Withdrew #{refs(holds)}: the terminal ended", receipt, [])
+    end)
+  end
+
   @doc false
   def withdraw(session_id, request_ids, receipt) do
     ids = Enum.map(request_ids, &to_string/1)

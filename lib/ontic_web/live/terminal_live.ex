@@ -6,7 +6,7 @@ defmodule OnticWeb.TerminalLive do
   """
   use OnticWeb, :live_view
 
-  alias Ontic.Terminals
+  alias Ontic.{Attention, Holds, Terminals}
   alias OnticWeb.{TerminalComponents, TerminalSocket}
   alias OnticWeb.ThreadLive.Thread
 
@@ -17,13 +17,17 @@ defmodule OnticWeb.TerminalLive do
     with %{record: %{id: thread_id}} <- thread,
          {:ok, id} <- Ecto.UUID.cast(id),
          %{thread_id: ^thread_id} = terminal <- Terminals.get(id) do
-      if connected?(socket), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+      if connected?(socket) do
+        Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+        Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
+      end
 
       {:ok,
        assign(socket,
          page_title: terminal.title,
          thread: thread,
          terminal: terminal,
+         held: Holds.in_terminal(id),
          now: TerminalComponents.quiet()
        )}
     else
@@ -63,12 +67,29 @@ defmodule OnticWeb.TerminalLive do
   def handle_event("terminal_now", %{"now" => now}, socket) when is_map(now),
     do: {:noreply, update(socket, :now, &Map.merge(&1, OnticWeb.ThreadTerminals.heard(now)))}
 
+  # One that could not be saved stays, and they can press again.
+  def handle_event("approve_hold", %{"id" => id}, socket) do
+    Holds.approve(:owner, id)
+    {:noreply, read_held(socket)}
+  end
+
+  def handle_event("deny_hold", %{"id" => id}, socket) do
+    Holds.deny(:owner, id)
+    {:noreply, read_held(socket)}
+  end
+
   # It ended, or they shared it in the workbench.
   @impl Phoenix.LiveView
   def handle_info({:terminals_changed, id}, %{assigns: %{terminal: %{thread_id: id}}} = socket),
     do: {:noreply, read(socket)}
 
+  def handle_info({:attention, :changed}, %{assigns: %{terminal: %{}}} = socket),
+    do: {:noreply, read_held(socket)}
+
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp read_held(%{assigns: %{terminal: %{id: id}}} = socket),
+    do: assign(socket, held: Holds.in_terminal(id))
 
   defp read(%{assigns: %{terminal: terminal}} = socket),
     do: assign(socket, terminal: Ontic.Repo.get(Terminals.Terminal, terminal.id) || terminal)
@@ -90,6 +111,7 @@ defmodule OnticWeb.TerminalLive do
       place={"/chat/" <> @thread.slug}
       thread={@thread.slug}
       agent={@thread.name}
+      held={@held}
     />
     """
   end

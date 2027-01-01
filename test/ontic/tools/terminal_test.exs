@@ -7,7 +7,7 @@ defmodule Ontic.Tools.TerminalTest do
   import Phoenix.ConnTest, only: [get: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{FakeHarness, Repo, Runtime, Terminals, Tools}
+  alias Ontic.{FakeHarness, Holds, Repo, Runtime, Terminals, Tools}
   alias Ontic.Jobs.ProposalEnded
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
@@ -425,6 +425,84 @@ defmodule Ontic.Tools.TerminalTest do
     {:ok, _} = Ontic.Holds.approve(:owner, Ontic.Holds.get(ref))
     assert {:ok, _} = run(terminal, "mix test", ctx)
     assert {:paste, "mix test"} in Fake.inputs(terminal.backend_ref)
+  end
+
+  @tag spec: "ontic.terminals.held"
+  test "a held command names its terminal, is answered in the tray, and goes with the terminal",
+       %{seeded: s} do
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"fake", Fake}])
+    thread = thread!(s)
+    ctx = ctx(s, thread, :ask)
+    terminal = open!(ctx)
+    assert {:error, _held} = run(terminal, "rm -rf build\nmake", ctx)
+    assert {:error, _held} = run(terminal, "make tides", ctx)
+    assert [first, second] = Holds.in_terminal(terminal.id)
+    assert Holds.terminal(first) == %{id: terminal.id, title: "server"}
+
+    text = Holds.message(first, :approved, nil)
+    assert text =~ ~s|terminal.run in the terminal "server" (#{terminal.id})|
+    assert text =~ "make\n"
+    assert text =~ "The approval covers that exact command once"
+
+    %{conn: conn} =
+      OnticWeb.ConnCase.register_and_log_in_owner(%{conn: Phoenix.ConnTest.build_conn()})
+
+    {:ok, view, _html} = live(conn, "/chat/#{thread.id}")
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    render_async(view)
+
+    # The one row that every hold has, with the terminal's name. A tap shows the terminal.
+    row = "#hold-#{first.ref}"
+    assert has_element?(view, row, "server")
+    assert has_element?(view, row, "rm -rf build ↵ make")
+    view |> element(row <> "-marker") |> render_click()
+    assert has_element?(view, "#terminal-tray[data-held=#{first.ref}]", "wants to run this")
+    assert has_element?(view, "#terminal-tray-more", "1 more waits after it.")
+    assert has_element?(view, "#terminal-says[data-says=held]", "waits")
+
+    # The tray shows the command they pressed, from the thread and from Needs you.
+    view |> element("#hold-#{second.ref}-marker") |> render_click()
+    assert has_element?(view, "#terminal-tray[data-held=#{second.ref}]", "make tides")
+    view |> element("#workbench-row-#{first.id}") |> render_click()
+    assert has_element?(view, "#terminal-tray[data-held=#{first.ref}]")
+    view |> element("#workbench-row-#{second.id}") |> render_click()
+    assert has_element?(view, "#terminal-tray[data-held=#{second.ref}]")
+    view |> element("#workbench-terminal-list button[data-item]", "server") |> render_click()
+    assert has_element?(view, "#terminal-tray[data-held=#{first.ref}]")
+
+    {:ok, window, _html} = live(conn, "/chat/#{thread.id}/terminal/#{terminal.id}")
+    assert has_element?(window, "#terminal-tray[data-held=#{first.ref}]")
+    window |> element("#terminal-allow") |> render_click()
+    assert %{status: :approved} = Holds.get(first.id)
+    assert has_element?(window, "#terminal-tray[data-held=#{second.ref}]", "make tides")
+    tray = "#terminal-tray[data-held=#{second.ref}]"
+    assert Ontic.RuntimeCase.eventually(fn -> has_element?(view, tray) end)
+
+    :ok = Terminals.closed(terminal.id, 0)
+
+    assert %{status: :withdrawn, result: "Its terminal ended. Nothing ran."} =
+             Holds.get(second.id)
+
+    assert Ontic.RuntimeCase.eventually(fn -> not has_element?(view, "#terminal-tray") end)
+  end
+
+  @tag spec: "ontic.terminals.held"
+  test "without a terminal to show, the row opens the card of the hold", %{seeded: s} do
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"fake", Fake}])
+    thread = thread!(s)
+    ctx = ctx(s, thread, :ask)
+    terminal = open!(ctx)
+    assert {:error, _held} = run(terminal, "mix test", ctx)
+    [hold] = Holds.in_terminal(terminal.id)
+    Ontic.TestEnv.put(Ontic.Terminals, backends: [{"fake", Fake}])
+
+    %{conn: conn} =
+      OnticWeb.ConnCase.register_and_log_in_owner(%{conn: Phoenix.ConnTest.build_conn()})
+
+    {:ok, view, _html} = live(conn, "/chat/#{thread.id}")
+    view |> element("#hold-#{hold.ref}-marker") |> render_click()
+    refute has_element?(view, "#terminal-tray")
+    assert has_element?(view, "#workbench-meta[data-card]")
   end
 
   @tag spec: "ontic.terminals.tools"

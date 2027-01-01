@@ -2031,6 +2031,8 @@ defmodule OnticWeb.ObjectComponents do
 
     %{
       title: title,
+      mono?: is_nil(settled) and Holds.terminal(hold) != nil,
+      terminal: if(asks?, do: Holds.terminal(hold)),
       line: one_line(settled || line || who),
       pill: pill,
       status: hold_status(hold),
@@ -2107,6 +2109,15 @@ defmodule OnticWeb.ObjectComponents do
     {name, plain(payload["reason"]), "Approve " <> name}
   end
 
+  # A line break shows, or two commands would read as one wrong one.
+  defp hold_words(
+         %Hold{kind: :tool, payload: %{"terminal" => "" <> _, "command" => "" <> command}} = hold
+       ) do
+    title = Holds.terminal(hold).title
+    line = command |> String.split("\n", trim: true) |> Enum.join(" ↵ ")
+    {title, line, "Allow a command in " <> title}
+  end
+
   defp hold_words(hold) do
     what = held_what(hold)
     # A class of call is words, and a call is itself.
@@ -2151,7 +2162,7 @@ defmodule OnticWeb.ObjectComponents do
         type="button"
         data-control
         aria-controls="thread-workbench"
-        phx-click={OnticWeb.ThreadPanel.open(@brief.key)}
+        phx-click={OnticWeb.ThreadPanel.open(@brief.key, @brief[:terminal] != nil)}
         class={[
           "flex size-full min-w-0 cursor-pointer items-center gap-3 rounded-obj px-3 text-left hover:bg-hover",
           current_bar(:row),
