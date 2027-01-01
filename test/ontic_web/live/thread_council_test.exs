@@ -148,7 +148,10 @@ defmodule OnticWeb.ThreadCouncilTest do
     :ok = Runtime.end_session(a.session_id)
     assert eventually(fn -> not has_element?(view, "#waiting-" <> a.session_id) end, 5_000)
     assert has_element?(view, "#waiting-" <> b.session_id)
-    assert has_element?(view, "#pane-#{a.session_id}", "You stopped it")
+
+    # The pane hears of it in a message of its own.
+    stopped? = fn -> has_element?(view, "#pane-#{a.session_id}", "You stopped it") end
+    assert eventually(stopped?, 5_000)
     assert has_element?(view, "#pane-#{b.session_id}", "retry.ex")
     render_patch(view, "/chat/triage-pm")
     refute has_element?(view, "#council-room")
@@ -156,7 +159,7 @@ defmodule OnticWeb.ThreadCouncilTest do
 
     render_patch(view, "/chat/triage-pm?council=#{cid}")
     render_async(view)
-    assert has_element?(view, "#pane-#{a.session_id}", "You stopped it")
+    assert eventually(stopped?, 5_000)
     event.(b, {:text_delta, %{message_id: "next", text: "After reopening"}})
     assert has_element?(view, "#pane-#{b.session_id}", "After reopening")
     render_patch(view, "/?council=#{cid}")
