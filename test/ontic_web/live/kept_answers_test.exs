@@ -126,6 +126,7 @@ defmodule OnticWeb.KeptAnswersTest do
     render_async(view)
     said = "You chose Move them. It goes out when annex is back."
     assert has_element?(view, "#waiting-row-#{@row}", said)
+    assert has_element?(view, @card <> " [data-lamp=queued]", "Not sent yet")
     refute_received {:posted, _, _}
 
     # A restart loses what the store holds, and the job brings it back.
