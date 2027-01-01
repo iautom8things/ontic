@@ -23,24 +23,43 @@ defmodule Ontic.Instances.PeersTest do
   defp peer_rows, do: Repo.all(from i in Instance, where: not i.self, order_by: i.name)
 
   @tag spec: "ontic.platform.peer_registry"
-  test "the terminals here are closed to a linked machine until its entry opens them" do
+  test "a linked machine that can run work here has the terminals, unless its entry says otherwise" do
     Ontic.FleetStub.use_stub!()
     Ontic.FleetStub.link!("annex")
-    refute Instances.may_terminal_here?("annex")
-    refute Instances.may_terminal_here?("unlisted")
 
-    set = fn value ->
-      change = fn [entry] -> {:ok, [Map.put(entry, "may_terminal_here", value)]} end
+    may? = fn fields ->
+      change = fn [entry] ->
+        kept = Map.take(entry, ~w(name ssh_target ssh_key_path allowed_domains))
+        {:ok, [Map.merge(kept, fields)]}
+      end
+
       :ok = Ontic.HostFiles.update_json(Instances.peers_path(), [], change)
+      Instances.may_terminal_here?("annex")
     end
 
-    set.(true)
-    assert Instances.may_terminal_here?("annex")
+    reads = %{"may_start_here" => false, "whole_machine" => false}
+
+    # An entry from before says nothing of terminals.
+    assert may?.(%{})
+    assert may?.(%{reads | "may_start_here" => true})
+    assert may?.(%{reads | "whole_machine" => true})
+    assert may?.(%{"allowed_domains" => ["work"]})
+    refute may?.(%{"allowed_domains" => ["work"], "may_start_here" => false})
+    refute may?.(reads)
+    refute may?.(%{"may_call_here" => false})
+
+    # A false alone came from a save and not from the owner.
+    assert may?.(%{"may_terminal_here" => false})
+    refute may?.(Map.put(reads, "may_terminal_here", false))
+
+    # The owner's word wins over both.
+    refute may?.(%{"may_terminal_here" => false, "terminals_off" => true})
+    assert may?.(Map.put(reads, "may_terminal_here", true))
+
     refute Instances.may_terminal_here?("unlisted")
 
     # A word that is neither closes the whole entry, as with every other switch.
-    set.("yes")
-    refute Instances.may_terminal_here?("annex")
+    refute may?.(%{"may_terminal_here" => "yes"})
   end
 
   @tag :tmp_dir

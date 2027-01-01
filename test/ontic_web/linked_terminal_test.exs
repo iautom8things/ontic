@@ -59,7 +59,12 @@ defmodule OnticWeb.LinkedTerminalTest do
   # As the owner's editor would, and the page's Check now after it.
   defp allow!(there, on?) do
     SecondInstall.at(there, fn ->
-      change = &{:ok, Enum.map(&1, fn link -> Map.put(link, "may_terminal_here", on?) end)}
+      change =
+        &{:ok,
+         Enum.map(&1, fn link ->
+           Map.merge(link, %{"may_terminal_here" => on?, "terminals_off" => not on?})
+         end)}
+
       :ok = HostFiles.update_json(Instances.peers_path(), [], change)
       Manager.check_now()
     end)

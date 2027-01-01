@@ -135,7 +135,7 @@ defmodule OnticWeb.Peer.PageControllerTest do
     refute has_element?(view, "#instance-terminals")
     Ontic.TestEnv.put(Ontic.Terminals, backends: [])
     render_hook(view, "switch-terminals", %{})
-    refute Ontic.Terminals.on?()
+    assert Ontic.Terminals.on?()
 
     # The linked machines are why it has a weight.
     assert has_element?(view, "#machine-weight")
@@ -218,7 +218,6 @@ defmodule OnticWeb.Peer.PageControllerTest do
       assert entry("attic") == attic
       assert File.read!(Peer.key_path("annex")) == key
       assert Instances.may_terminal_here?("annex")
-      refute Instances.may_terminal_here?("attic")
 
       view = instances("?link=open")
       view |> with_target("[data-phx-component]:has(> #link-sheet)") |> render_hook("remove", %{})

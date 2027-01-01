@@ -12,8 +12,9 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   machine. What would cut the way that the owner came on is not there, and a save keeps it
   (ontic.decision.peer_ui_embed).
 
-  While no page shows terminals, the sheet has no Allow terminals here, and a save leaves what the
-  link says of it as it is.
+  Allow terminals here follows what the other machine may do here until the owner ticks or unticks
+  it (`Ontic.Instances.may_terminal_here?/1`). While no page shows terminals, the sheet does not
+  have it, and a save leaves what the link says of it as it is.
   """
   use OnticWeb, :live_component
 
@@ -52,7 +53,14 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     touched = event |> Map.get("_target", []) |> Enum.at(1)
     errors = Map.reject(socket.assigns.errors, fn {field, _} -> field(field) == touched end)
     was = socket.assigns.form
-    form = was |> merge(params) |> follow(touched) |> whole(was)
+    terminals = terminals_word(was, params["may_terminal_here"], touched)
+
+    form =
+      was
+      |> merge(Map.put(params, "may_terminal_here", terminals))
+      |> follow(touched)
+      |> whole(was)
+
     {:noreply, assign(socket, errors: errors, form: form)}
   end
 
@@ -81,7 +89,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
 
     link =
       if Terminals.on?(),
-        do: Map.put(link, :may_terminal_here, form["may_terminal_here"] == "true"),
+        do: Map.put(link, :may_terminal_here, said(form["may_terminal_here"])),
         else: link
 
     link =
@@ -130,13 +138,38 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
          Ontic.Instances.accepts_offload?(name))
   end
 
+  defp said(""), do: nil
+  defp said(word), do: word == "true"
+
+  # The box comes with every change of the form. It is the owner's word when they touched it, or
+  # when a page that connected again brings back a tick they had taken out.
+  defp terminals_word(_was, word, "may_terminal_here") when word in ["true", "false"], do: word
+
+  defp terminals_word(was, "false", _touched) do
+    if was["may_terminal_here"] == "" and terminals?(was),
+      do: "false",
+      else: was["may_terminal_here"]
+  end
+
+  defp terminals_word(was, _word, _touched), do: was["may_terminal_here"]
+
+  # What the box shows, as Ontic.Instances.may_terminal_here?/1 reads the saved link.
+  defp terminals?(%{"may_terminal_here" => ""} = form),
+    do:
+      form["may_call_here"] == "true" and
+        ("start" in form["agents"] or form["whole_machine"] == "true")
+
+  defp terminals?(form), do: form["may_terminal_here"] == "true"
+
   # Turning the whole machine away or letting it in answers for its agents too, so
   # nothing stays allowed unseen. Each one can be picked again after that.
   defp follow(%{"may_call_here" => "true"} = form, "may_call_here"),
     do: Map.put(form, "agents", @acts)
 
-  defp follow(form, "may_call_here"),
-    do: Map.merge(form, %{"agents" => [], "may_terminal_here" => "false"})
+  defp follow(form, "may_call_here") do
+    no = if form["may_terminal_here"] == "false", do: "false", else: ""
+    Map.merge(form, %{"agents" => [], "may_terminal_here" => no})
+  end
 
   defp follow(form, _touched), do: form
 
@@ -470,11 +503,11 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               id="link-may-terminal-here"
               type="checkbox"
               name="link[may_terminal_here]"
-              value={@form["may_terminal_here"]}
+              value={to_string(terminals?(@form))}
               label={"Allow terminals #{@at}"}
             />
             <p class="text-meta text-pretty text-graphite">
-              The owner on {@other} can open and use terminals {@at}. A terminal reaches everything {@account} can, also personal files.
+              {@other} gets this with the right to start work {@at} or to manage {@this}, unless you untick it. The owner on {@other} can open and use terminals {@at}. A terminal reaches everything {@account} can, also personal files.
             </p>
           </div>
 

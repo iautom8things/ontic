@@ -42,7 +42,7 @@ defmodule OnticWeb.ThreadTerminalsTest do
   @tag spec: "ontic.terminals.page_off"
   test "without the switch a thread shows no terminal and its window shows none", c do
     terminal = open!(c)
-    Ontic.TestEnv.put(Ontic.Terminals, backends: [{"fake", Fake}])
+    Ontic.TestEnv.put(Ontic.Terminals, on?: false, backends: [{"fake", Fake}])
     view = page!(c)
     refute has_element?(view, "#workbench-terminals")
     refute has_element?(view, "#terminals-first")

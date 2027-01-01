@@ -33,7 +33,7 @@ defmodule Ontic.Settings.Schema do
     "enabled_harnesses" => ~w(claude codex antigravity grok),
     "harnesses" => %{},
     "shortcuts" => %{},
-    "terminals" => false,
+    "terminals" => true,
     # Nil until the owner used the switch, and then the instance file says it.
     "temporary" => nil,
     "tailnet_opt_in" => false

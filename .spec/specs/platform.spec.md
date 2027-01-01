@@ -177,6 +177,7 @@ decisions:
   - ontic.decision.raw_transcripts
   - ontic.decision.host_config_read_only
   - ontic.decision.account_is_the_login
+  - ontic.decision.terminals_need_no_setup
 ```
 
 ## Requirements
@@ -1240,9 +1241,13 @@ decisions:
     (ontic.tools.remote_messages) and puts none of its words into a notice
     that wakes an agent (ontic.tools.remote_workers). spillover_here (default
     false) says whether its work may come here by itself
-    (ontic.workers.admission). may_terminal_here (default false) says
-    whether the owner on that machine may open and use the terminals here.
-    A save of the link's sheet keeps it.
+    (ontic.workers.admission). may_terminal_here says whether the
+    owner on that machine may open and use the terminals here. Without it they
+    may where that machine may call here and may start work here or manages this
+    one (ontic.decision.terminals_need_no_setup). A false counts only with
+    terminals_off true beside it, since the first builds stored one unasked. A
+    save of the link's sheet writes them only when the owner ticked or unticked
+    its box.
     Ontic.Instances.may_call_here?/1 reads the file on each use, and
     answers false while the file cannot be read or for a refused entry.
     A missing file is no peers. An entry whose name is not lowercase
@@ -1332,12 +1337,13 @@ decisions:
     here, one more box, off by default, lets its work come here by itself
     (spillover_here, ontic.workers.admission). A link for one domain also
     says how much it sees of the projects that the owner shares with it
-    (shared_projects, ontic.access.req.shared_project). Once pages show
-    terminals, Allow terminals here, off by default, lets the owner on that
+    (shared_projects, ontic.access.req.shared_project). While
+    terminals are on, Allow terminals here lets the owner on that
     machine use the terminals here (may_terminal_here,
     ontic.access.req.linked_socket), with words that a terminal reaches all
-    that the account can. It goes off with the right to connect and does not
-    come back with it. The box stands in the setup frame of a machine that
+    that the account can. Until the owner ticks or unticks it, it is on while
+    that machine may start work here or manages this one. It goes off with the
+    right to connect, and one the owner unticked does not come back with it. The box stands in the setup frame of a machine that
     manages this one too, since that one can run commands here already. No tool
     and no route of an agent sets it. Ontic.Fleet.Links writes
     peers.json and the operator key, derives an agent key from the shared key

@@ -27,7 +27,8 @@ defmodule Ontic.Fleet.Links do
 
   @typedoc """
   What the page's form holds. `:key` is blank to keep the one there is. Without
-  `:may_terminal_here` or `:accepts_offload` the entry keeps what it says of that.
+  `:may_terminal_here` or `:accepts_offload` the entry keeps what it says of that. With nil for
+  `:may_terminal_here` it says nothing (`Ontic.Instances.may_terminal_here?/1`).
   """
   @type link :: %{
           required(:name) => String.t(),
@@ -38,7 +39,7 @@ defmodule Ontic.Fleet.Links do
           required(:may_start_here) => boolean(),
           required(:spillover_here) => boolean(),
           required(:whole_machine) => boolean(),
-          optional(:may_terminal_here) => boolean(),
+          optional(:may_terminal_here) => boolean() | nil,
           optional(:accepts_offload) => boolean(),
           required(:shared_projects) => String.t(),
           required(:ssh_target) => String.t(),
@@ -207,11 +208,24 @@ defmodule Ontic.Fleet.Links do
   defp write_entry(old, link) do
     HostFiles.update_json(Instances.peers_path(), [], fn entries ->
       case Enum.find_index(entries, &named?(&1, old || link.name)) do
-        nil -> {:ok, entries ++ [entry(link)]}
-        index -> {:ok, List.update_at(entries, index, &Map.merge(&1, entry(link)))}
+        nil -> {:ok, entries ++ [change(%{}, entry(link))]}
+        index -> {:ok, List.update_at(entries, index, &change(&1, entry(link)))}
       end
     end)
   end
+
+  # A nil takes the field out of the entry.
+  defp change(before, entry),
+    do: before |> Map.merge(entry) |> Map.reject(fn {_field, value} -> value == nil end)
+
+  # An older Ontic reads the false, and this one the mark (`Ontic.Instances.may_terminal_here?/1`).
+  defp terminals(%{may_terminal_here: false}),
+    do: %{"may_terminal_here" => false, "terminals_off" => true}
+
+  defp terminals(%{may_terminal_here: yes_or_nil}),
+    do: %{"may_terminal_here" => yes_or_nil, "terminals_off" => nil}
+
+  defp terminals(_not_shown), do: %{}
 
   defp entry(link) do
     ssh =
@@ -219,13 +233,11 @@ defmodule Ontic.Fleet.Links do
         do: %{},
         else: %{"ssh_target" => link.ssh_target, "ssh_key_path" => ssh_key_path(link)}
 
-    shown =
-      link
-      |> Map.take([:may_terminal_here, :accepts_offload])
-      |> Map.new(fn {key, on?} -> {Atom.to_string(key), on?} end)
+    copies = for {:accepts_offload, on?} <- link, into: %{}, do: {"accepts_offload", on?}
 
     ssh
-    |> Map.merge(shown)
+    |> Map.merge(copies)
+    |> Map.merge(terminals(link))
     |> Map.merge(%{
       "name" => link.name,
       "remote_port" => String.to_integer(link.remote_port),
@@ -337,7 +349,10 @@ defmodule Ontic.Fleet.Links do
     end)
   end
 
-  @doc "The form for a new link, or for the one named `name`."
+  @doc """
+  The form for a new link, or for the one named `name`. `may_terminal_here` is empty until the
+  owner has said yes or no to it.
+  """
   @spec form(String.t() | nil) :: map()
   def form(nil),
     do: %{
@@ -347,7 +362,7 @@ defmodule Ontic.Fleet.Links do
       "agents" => ~w(write ask start),
       "spillover_here" => "false",
       "whole_machine" => "true",
-      "may_terminal_here" => "false",
+      "may_terminal_here" => "",
       "accepts_offload" => "false",
       "shared_projects" => "messages",
       "ssh_target" => "",
@@ -378,7 +393,7 @@ defmodule Ontic.Fleet.Links do
             ),
           "spillover_here" => to_string(peer[:spillover_here] == true),
           "whole_machine" => to_string(peer[:whole_machine] == true),
-          "may_terminal_here" => to_string(peer[:may_terminal_here] == true),
+          "may_terminal_here" => to_string(peer[:may_terminal_here]),
           "accepts_offload" => to_string(peer[:accepts_offload] == true),
           "shared_projects" => to_string(peer[:shared_projects] || :messages),
           "ssh_target" => peer.ssh_target || "",
