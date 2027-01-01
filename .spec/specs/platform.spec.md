@@ -923,7 +923,11 @@ decisions:
     how it ended, but not the log of its setup; swarm with its members, and swarm_post
     for each post on its board. hold also has each version of a draft's text and the
     receipt of whoever delivered it, and turn_use the facts the turn cited, each with the
-    digest of the version it was given. The rules are those of
+    digest of the version it was given. fact has each fact that belongs to no project, with
+    what it is about, its value, its sources and how it ended, since facts of a project go
+    between linked machines by themselves. Who made an artifact is in artifact_record alone.
+    Recall on the other machine does not find such a copy, and the page says so. A fact is
+    personal when what it is about or points to is. The rules are those of
     ontic.platform.copy_records: a checkpoint or a worker is personal also when its
     session or project is, and a post when its swarm is.
   priority: must
@@ -1090,8 +1094,8 @@ decisions:
     and every turn that ended has to be counted. Then it is would_lose while there
     is something in lost, in groups with a count and words: files nobody copies,
     sessions of a domain that no machine keeps, holds that wait for the owner,
-    messages and workers that wait to start, and facts that do not travel, with why,
-    also those that belong to no project.
+    messages and workers that wait to start, and facts that do not travel, with why. Facts that
+    belong to no project are records that are copied, so they are counted as kept.
     A machine that keeps copies and is away is named with when it was last heard.
     Else it is safe. gone counts files that were deleted before they could be
     copied, and they prevent nothing. It only reads.

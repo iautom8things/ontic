@@ -201,12 +201,14 @@ defmodule OnticWeb.TeardownSectionTest do
       @off
       | "state" => "safe",
         "read" => %{"done" => 5, "bytes" => 21_474_836_480},
-        "kept" => %{"conversations" => 412, "artifacts" => 96}
+        "kept" => %{"conversations" => 412, "artifacts" => 96, "facts" => 7}
     })
 
     view = open!(conn)
     assert words(view, "#teardown-kept") =~ ~r/studio has all of it.*Conversations\s*412/s
     assert words(view, "#teardown-kept") =~ "20 GB"
+    assert words(view, "#teardown-kept") =~ ~r/Facts of no project\s*7/
+    assert has_element?(view, "#teardown-facts", "recall on studio does not find them")
 
     assert has_element?(
              view,

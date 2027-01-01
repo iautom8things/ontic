@@ -3,7 +3,7 @@ defmodule OnticWeb.LinkedTeardown do
   How a temporary machine stands before its end, and the owner's taps on it, for the page there and
   on a linked machine (ontic.web.shell.req.teardown). Both ask with `ask/2`, so both show the same.
 
-  Names of folders, branches, machines and what facts are about cross the link, and no content. They are of both domains,
+  Names of folders, branches and machines cross the link, and no content. They are of both domains,
   so only a link asks that manages this machine and hides nothing of it
   (`OnticWeb.Peer.Scope.manages_all?/1`).
   """
@@ -44,7 +44,11 @@ defmodule OnticWeb.LinkedTeardown do
           waits: [line()],
           lost: [line()],
           gone: non_neg_integer(),
-          kept: %{conversations: non_neg_integer(), artifacts: non_neg_integer()},
+          kept: %{
+            conversations: non_neg_integer(),
+            artifacts: non_neg_integer(),
+            facts: non_neg_integer()
+          },
           retired: %{by: String.t(), at: DateTime.t()} | nil,
           since: String.t() | nil
         }
@@ -104,7 +108,7 @@ defmodule OnticWeb.LinkedTeardown do
   defp names(%{kind: kind, items: items})
        when kind in [:branch, :detached, :changes, :unread, :folder, :folder_name] or
               kind in [:watches, :routines, :subscriptions, :for_others] or
-              kind in [:projects, :agents, :changed, :suites, :facts_alone],
+              kind in [:projects, :agents, :changed, :suites],
        do: Enum.map(items, & &1.name)
 
   # A file by its name, and a conversation by its file's.
@@ -286,7 +290,7 @@ defmodule OnticWeb.LinkedTeardown do
         waits: lines(waits),
         lost: lines(lost),
         gone: number(answer["gone"]),
-        kept: numbers(answer["kept"], [:conversations, :artifacts]),
+        kept: numbers(answer["kept"], [:conversations, :artifacts, :facts]),
         retired: retired(answer["retired"]),
         since: text(answer["since"])
       }

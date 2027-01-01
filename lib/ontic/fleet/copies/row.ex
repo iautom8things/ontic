@@ -2,7 +2,7 @@ defmodule Ontic.Fleet.Copies.Row do
   @moduledoc """
   What the kinds of record that are rows of a table have in common
   (`Ontic.Fleet.Copies.ThreadRecord`, `SessionRecord`, `HoldRecord`, `ArtifactRecord`,
-  `CheckpointRecord`, `WorkerRecord`, `SwarmRecord` and `SwarmPostRecord`).
+  `CheckpointRecord`, `WorkerRecord`, `SwarmRecord`, `SwarmPostRecord` and `FactRecord`).
 
   A row goes by its id. Its version has its domain too, so one that turns personal goes again
   although nothing else of it changed.

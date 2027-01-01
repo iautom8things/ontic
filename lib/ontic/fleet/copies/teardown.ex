@@ -18,6 +18,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
   alias Ontic.Fleet.Copies.{
     Check,
     Commits,
+    FactRecord,
     Folders,
     Inventory,
     KeptFile,
@@ -59,7 +60,11 @@ defmodule Ontic.Fleet.Copies.Teardown do
           lost: [group()],
           gone: non_neg_integer(),
           looking: boolean(),
-          kept: %{conversations: non_neg_integer(), artifacts: non_neg_integer()}
+          kept: %{
+            required(:conversations) => non_neg_integer(),
+            required(:artifacts) => non_neg_integer(),
+            optional(:facts) => non_neg_integer()
+          }
         }
 
   @doc """
@@ -124,7 +129,6 @@ defmodule Ontic.Fleet.Copies.Teardown do
         live() ++
         alone(check) ++
         facts_lost ++
-        facts_alone() ++
         kept_here()
 
     state =
@@ -134,7 +138,9 @@ defmodule Ontic.Fleet.Copies.Teardown do
         true -> :safe
       end
 
-    %{status | state: state, waits: waits, lost: lost}
+    # They are among the records that are copied, and recall on the other machine does not see them.
+    kept = Map.put(status.kept, :facts, FactRecord.standing())
+    %{status | state: state, waits: waits, lost: lost, kept: kept}
   end
 
   ## What goes on by itself
@@ -466,29 +472,6 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
     told = List.flatten(told)
     Enum.split_with(told, &(&1.kind == :facts))
-  end
-
-  # Facts of no project go to no other machine. What Ontic wrote about an artifact is told by the
-  # artifact's own record, which is copied.
-  defp facts_alone do
-    subjects =
-      Repo.all(
-        from f in Fact,
-          join: n in assoc(f, :subject),
-          where: is_nil(f.project_id) and is_nil(f.retired_at) and f.status != :replaced,
-          where: not (n.kind_key == "artifact" and f.predicate in ["made_by", "made_in"]),
-          order_by: [desc: f.inserted_at, asc: n.name],
-          select: n.name
-      )
-
-    count = length(subjects)
-    belong = if count == 1, do: "belongs", else: "belong"
-
-    for group <-
-          named(:facts_alone, Enum.uniq(subjects), fn _n, names ->
-            "#{n(count, "fact")} that #{belong} to no project, and only facts of projects are shared: #{names}."
-          end),
-        do: %{group | count: count}
   end
 
   # One machine that has them all is enough.
