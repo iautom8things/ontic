@@ -272,4 +272,38 @@ defmodule Ontic.Terminals.HubTest do
     send(hub, :look)
     assert got(hub) == []
   end
+
+  @tag spec: "ontic.terminals.taint"
+  test "what is typed at a hidden prompt closes the terminal to agents for good", c do
+    tainted? = fn -> Repo.get!(Terminal, c.terminal.id).tainted_after_auth end
+    {:ok, hub} = Hub.join(c.terminal.id)
+    Hub.input(hub, {:bytes, "ls\r"})
+    got(hub)
+    send(hub, :look)
+    got(hub)
+    Fake.put_facts(c.ref, canonical?: true, echo?: false)
+    send(hub, :look)
+    got(hub)
+    # The prompt alone closes nothing.
+    refute tainted?.()
+    Hub.input(hub, {:bytes, "s"})
+    got(hub)
+    assert tainted?.()
+
+    Fake.put_facts(c.ref, canonical?: false)
+    send(hub, :look)
+    got(hub)
+    assert tainted?.()
+  end
+
+  @tag spec: "ontic.terminals.taint"
+  test "a secret typed before anybody looked at the prompt counts too", c do
+    {:ok, hub} = Hub.join(c.terminal.id)
+    got(hub)
+    Fake.put_facts(c.ref, canonical?: true, echo?: false)
+    Hub.input(hub, {:paste, "secret"})
+    send(hub, :look)
+    got(hub)
+    assert Repo.get!(Terminal, c.terminal.id).tainted_after_auth
+  end
 end

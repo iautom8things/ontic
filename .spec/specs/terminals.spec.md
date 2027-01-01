@@ -22,6 +22,7 @@ surface:
   - lib/ontic/terminals/backend/tmux/stream.ex
   - lib/ontic/terminals/backend/tmux/screen.ex
   - lib/ontic/terminals/terminal.ex
+  - lib/ontic/terminals/policy.ex
   - lib/ontic/terminals/supervisor.ex
   - lib/ontic/terminals/hub.ex
   - lib/ontic/terminals/query_filter.ex
@@ -63,6 +64,15 @@ decisions:
 - id: ontic.terminals.socket
   priority: must
   statement: "/live/terminal/websocket carries one terminal, uncompressed, since Bandit closes a compressed socket on a burst of output. Its token counts for 60 seconds and names the device, the thread, the terminal and the domain, and the row has to agree. Without a known device there is no token. Signing the device out closes the socket at once. Binary frames are the terminal's bytes, at most 256 KiB of input each, and text frames are the JSON messages that `OnticWeb.TerminalSocket` lists. The code it closes with says why."
+- id: ontic.terminals.policy
+  priority: must
+  statement: "`Policy.decide/4` answers what an agent may do in a terminal from its row and what the backend says at that moment. Its walls are the same in Ask first and Run free. A terminal the owner opened is for the agent as if it were not there. While a prompt is hidden, or a program that asks for secrets such as sudo is in front, nothing is read or typed. Where a secret was typed, the agent only reads. In a shared terminal it proposes a command and types nothing. In one of its own it runs a command only when the shell stands idle at its prompt. In Ask first it does not send up or down at a prompt, which would bring back a command nobody checked."
+- id: ontic.terminals.policy_gate
+  priority: must
+  statement: "`Gate.terminal/4` checks a command for a terminal with the floor of a shell call, in the folder the shell stands in now. The terminal tool itself has to ask it, since Ontic's own tools pass the gate unasked. Run free runs what it runs in a shell call. Ask first asks for everything but a plain read, and for a command with a control character or a recall of an earlier one. An approval is for one run of that text by that session in that terminal and folder."
+- id: ontic.terminals.taint
+  priority: must
+  statement: "The Hub marks a terminal when something is typed while a prompt is hidden, before it reaches the program, and when it finds a hidden prompt after something was typed since its last look. Nothing takes the mark back. Typing in the backend's own app does not pass the Hub and sets no mark."
 - id: ontic.terminals.tmux
   priority: must
   statement: "With tmux 3.2 or newer, each terminal is one session, named after its idempotency key, and a control client on pipes follows it. A seed is the scrollback that fits, the screen with its colors, the screen below a full-screen program, the modes tmux knows, the cursor and the start of a cut escape sequence. Typed bytes arrive unchanged. A paste holds no escape character, and tmux brackets it when the program asked for that. Ontic alone decides the size. When the program ends, the sink gets the whole screen once more and then the exit code, or 128 and the number of the signal. The name of a folder is never read as a tmux format."
@@ -87,6 +97,9 @@ decisions:
     - ontic.terminals.prefer
     - ontic.terminals.rex
     - ontic.terminals.socket
+    - ontic.terminals.policy
+    - ontic.terminals.policy_gate
+    - ontic.terminals.taint
     - ontic.terminals.tmux
     - ontic.terminals.tmux_apart
     - ontic.terminals.tmux_hidden_input

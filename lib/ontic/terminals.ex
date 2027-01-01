@@ -97,6 +97,16 @@ defmodule Ontic.Terminals do
     :ok
   end
 
+  @doc """
+  Notes that a password or another secret may have been typed in the terminal `id`. Nothing
+  takes it back, and no agent types there again (`Ontic.Terminals.Policy`).
+  """
+  @spec taint(Ecto.UUID.t()) :: :ok
+  def taint(id) do
+    Repo.update_all(from(t in Terminal, where: t.id == ^id), set: [tainted_after_auth: true])
+    :ok
+  end
+
   @doc "The module of the backend that a terminal runs on."
   @spec backend(Terminal.t()) :: {:ok, module()} | {:error, :unavailable}
   def backend(%Terminal{backend: name}) do
