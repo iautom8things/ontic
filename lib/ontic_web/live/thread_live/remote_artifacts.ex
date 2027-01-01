@@ -29,7 +29,19 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
-  @type of :: %{instance: String.t(), slug: String.t()}
+  @typedoc "The thread, and whether its machine keeps its artifacts to itself."
+  @type of :: %{
+          required(:instance) => String.t(),
+          required(:slug) => String.t(),
+          optional(:stays?) => boolean(),
+          optional(atom()) => term()
+        }
+
+  @typedoc """
+  The domains the asking machine may see, or `{:opened, domain}` for a thread of a project that the
+  owner opened to a link for `domain`. There an artifact that a closed project made too is left out.
+  """
+  @type reach :: [atom()] | {:opened, atom()}
 
   @pass "a widget over the link"
   @texts [:provider, :content_type, :url, :path, :summary, :part_ref]
@@ -38,21 +50,21 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
 
   ## The machine that runs the thread
 
-  @doc "The rows of `thread` in `domains`."
-  @spec list_json(Thread.t(), [atom()]) :: map()
-  def list_json(thread, domains),
-    do: %{"rows" => thread |> rows(domains) |> Enum.map(&thread_row_json(&1, thread))}
+  @doc "The rows of `thread` that a link which reads by `reach` may see."
+  @spec list_json(Thread.t(), reach()) :: map()
+  def list_json(thread, reach),
+    do: %{"rows" => thread |> rows(reach) |> Enum.map(&thread_row_json(&1, thread))}
 
   @doc "The widgets older sessions of `thread` showed, which take a few seconds to find."
-  @spec older_json(Thread.t(), [atom()]) :: map()
-  def older_json(thread, domains),
-    do: %{"rows" => thread |> older(domains) |> Enum.map(&thread_row_json(&1, thread))}
+  @spec older_json(Thread.t(), reach()) :: map()
+  def older_json(thread, reach),
+    do: %{"rows" => thread |> older(reach) |> Enum.map(&thread_row_json(&1, thread))}
 
   @doc "What the row `key` of `thread` shows, the words when it cannot, or nil when it has no such row."
-  @spec preview_json(Thread.t(), String.t(), [atom()]) ::
+  @spec preview_json(Thread.t(), String.t(), reach()) ::
           {:ok, map()} | {:error, String.t()} | nil
-  def preview_json(thread, key, domains) do
-    with %{} = row <- row(thread, key, domains), do: preview_json(row)
+  def preview_json(thread, key, reach) do
+    with %{} = row <- row(thread, key, reach), do: preview_json(row)
   end
 
   @doc "What `row`, one of this machine's, shows, or the words when it cannot."
@@ -62,10 +74,10 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   end
 
   @doc "The image the row `key` of `thread` is, checked again as it is read."
-  @spec image(Thread.t(), String.t(), [atom()]) :: {:ok, map()} | {:error, :not_found}
-  def image(thread, key, domains) do
+  @spec image(Thread.t(), String.t(), reach()) :: {:ok, map()} | {:error, :not_found}
+  def image(thread, key, reach) do
     with "n-" <> id <- key,
-         %{} <- row(thread, key, domains) do
+         %{} <- row(thread, key, reach) do
       Artifacts.read_image(id)
     else
       _none -> {:error, :not_found}
@@ -251,10 +263,22 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   defp writer_json(:changed), do: "changed"
   defp writer_json(nil), do: nil
 
-  @doc "The thread's artifacts that a link serving `domains` may see."
-  @spec rows(Thread.t(), [atom()]) :: [Artifacts.row()]
+  @doc "The thread's artifacts that a link which reads by `reach` may see."
+  @spec rows(Thread.t(), reach()) :: [Artifacts.row()]
+  def rows(thread, {:opened, _only} = reach),
+    do: Artifacts.list({:thread, thread.key}, &Scope.artifacts(&1, reach))
+
   def rows(thread, domains),
     do: {:thread, thread.key} |> Artifacts.list() |> seen(thread, domains)
+
+  # No session of an opened thread is of a closed project. But a file that one showed can be an
+  # artifact that a closed project made too, and then it stays here.
+  defp older(thread, {:opened, _only} = reach) do
+    scope = {:thread, thread.key}
+    kept = Artifacts.list(scope, &(&1 -- Scope.artifacts(&1, reach)))
+    paths = for row <- kept, one <- [row | row[:versions] || []], path = one[:path], do: path
+    scope |> Artifacts.past_parts() |> Enum.reject(&(&1[:path] in paths))
+  end
 
   defp older(thread, domains) do
     scope = {:thread, thread.key}
@@ -273,10 +297,10 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
 
   defp seen(rows, _thread, domains), do: Enum.filter(rows, &(&1.domain in domains))
 
-  defp row(thread, "p-" <> _ = key, domains),
-    do: thread |> older(domains) |> Enum.find(&(&1.key == key))
+  defp row(thread, "p-" <> _ = key, reach),
+    do: thread |> older(reach) |> Enum.find(&(&1.key == key))
 
-  defp row(thread, key, domains), do: thread |> rows(domains) |> Artifacts.find(key)
+  defp row(thread, key, reach), do: thread |> rows(reach) |> Artifacts.find(key)
 
   defp thread_row_json(row, thread) do
     row

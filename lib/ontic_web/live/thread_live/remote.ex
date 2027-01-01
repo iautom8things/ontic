@@ -925,7 +925,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # What the page of an opened thread has no button for, so that no tap there is refused. Those of
   # `@full` it has when the link gets all of the project.
-  @full ~w(switch switching next_switch permission chat watch new_thread)
+  @full ~w(switch switching next_switch permission chat watch new_thread made_by)
   @shut %{
     "shared" => true,
     "switch" => nil,
@@ -961,7 +961,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     messages: ["files"],
     files: ~w(files diff turn_diff councils),
     full: ~w(files activity work diff turn_diff councils ledger commands stop_started swarms
-             swarm_acts)
+             swarm_acts artifacts)
   }
   @started_line ~w(id type at text icon inner swarm worker open)
   @opened_run %{
@@ -2958,9 +2958,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # Artifacts holds the place of a tab, so whatever closes a tab closes it.
-  def handle_info({:inspect_artifacts, true}, socket),
-    do:
-      {:noreply, if(takes?(socket, "artifacts"), do: open_tab(socket, "artifacts"), else: socket)}
+  def handle_info({:inspect_artifacts, true}, socket), do: {:noreply, artifacts_tab(socket)}
 
   def handle_info({:artifact_elsewhere, item}, socket),
     do: {:noreply, push_navigate(socket, to: ~p"/artifacts?#{%{item: item}}")}
@@ -5468,6 +5466,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     leave_tab(socket)
   end
 
+  defp artifacts_tab(%{assigns: %{remote: remote}} = socket),
+    do: if(artifacts?(remote), do: open_tab(socket, "artifacts"), else: socket)
+
   defp leave_tab(%{assigns: %{remote: remote}} = socket),
     do: socket |> put(usage: false, info: false, tab: nil) |> leave_activity(remote)
 
@@ -5580,8 +5581,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: {:noreply, socket |> Panel.close_diff() |> close_sheet_whole()}
 
   def handle_event("inspect_tab", %{"tab" => "artifacts"}, socket),
-    do:
-      {:noreply, if(takes?(socket, "artifacts"), do: open_tab(socket, "artifacts"), else: socket)}
+    do: {:noreply, artifacts_tab(socket)}
 
   def handle_event("inspect_tab", %{"tab" => tab}, socket) when tab in ["ledger", "context"],
     do:
@@ -5845,9 +5845,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def handle_event("open_artifact", %{"item" => item}, socket) when is_binary(item) do
-    if takes?(socket, "artifacts") do
+    if artifacts?(socket.assigns.remote) do
       ArtifactsDrawer.open_item(item)
-      {:noreply, open_tab(socket, "artifacts")}
+      {:noreply, artifacts_tab(socket)}
     else
       {:noreply, push_navigate(socket, to: ~p"/artifacts?#{%{item: item}}")}
     end
@@ -7624,8 +7624,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp phone_tabs(_closed), do: %{phone_tabs: nil}
 
+  # A shared thread whose artifacts its machine keeps has the pane too, which says so.
   defp artifacts?(remote),
-    do: not remote.closed and "artifacts" in (remote.thread[:takes] || [])
+    do:
+      not remote.closed and
+        (artifacts_stay?(remote) or "artifacts" in (remote.thread[:takes] || []))
+
+  defp artifacts_stay?(%{thread: thread}),
+    do: part?(thread) and "artifacts" not in (thread[:takes] || [])
 
   @doc "Says to the palette whether the open linked thread has the Artifacts pane."
   @spec tell_palette(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
@@ -7852,6 +7858,7 @@ defmodule OnticWeb.ThreadLive.Remote do
              %{
                instance: @remote.instance,
                slug: @remote.slug,
+               stays?: artifacts_stay?(@remote),
                agent: @remote.thread[:made_by],
                project: @remote.thread[:project]
              }}

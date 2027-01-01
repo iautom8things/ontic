@@ -184,7 +184,10 @@ defmodule OnticWeb.Peer.SharedTurnFilesTest do
       assert activity(c, "/calls/c-0").body =~ "File written."
       assert activity(c, "/work/w-1?kind=job").status == 200
 
-      for rest <- ["/context", "/artifacts", "/sources/r-1/0"],
+      assert "artifacts" in takes
+      assert activity(c, "/artifacts").status == 200
+
+      for rest <- ["/context", "/sources/r-1/0"],
           do: assert(activity(c, rest).status == 403, rest)
     end
 

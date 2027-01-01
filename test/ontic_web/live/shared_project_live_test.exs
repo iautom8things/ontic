@@ -342,6 +342,35 @@ defmodule OnticWeb.SharedProjectLiveTest do
     assert_received {:posted, "/peer/v1/operator/threads/larkspur-lead/act/archive", _body}
   end
 
+  test "the Artifacts tab says that they stay on annex until it shares all of the project", %{
+    conn: conn
+  } do
+    annex!(%{"whole" => false})
+    {view, _stream} = open!(conn)
+    render_click(view, "inspect_tab", %{"tab" => "artifacts"})
+    assert has_element?(view, "#artifacts-stay", "The artifacts of this thread stay on annex.")
+
+    for id <- ~w(artifacts-find artifacts-failed artifacts-empty),
+        do: refute(has_element?(view, "#" <> id), id)
+
+    # A link to one in a message leads to the same line.
+    render_click(view, "close_diff")
+    render_click(view, "open_artifact", %{"item" => "annex--p-0011aabb"})
+    assert has_element?(view, "#artifacts-stay")
+  end
+
+  test "the Artifacts tab lists them where annex shares all of the project", %{conn: conn} do
+    lead = %{"slug" => "larkspur-pm", "name" => "Larkspur PM"}
+    annex!(%{"whole" => true, "takes" => ~w(files activity artifacts), "made_by" => lead})
+    {view, _stream} = open!(conn)
+    render_click(view, "inspect_tab", %{"tab" => "artifacts"})
+    render_async(view)
+    assert has_element?(view, "#artifacts-list")
+    refute has_element?(view, "#artifacts-stay")
+    assert has_element?(view, "#artifacts-scope", "Whole project")
+    refute has_element?(view, "#artifacts-older-ontic")
+  end
+
   test "the Ledger and the commands work where annex says that it takes them", %{conn: conn} do
     annex!(%{"whole" => true, "takes" => ~w(files activity ledger commands)})
     {view, _stream} = open!(conn)

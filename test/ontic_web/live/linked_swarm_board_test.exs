@@ -604,6 +604,36 @@ defmodule OnticWeb.LinkedSwarmBoardTest do
     refute has_element?(view, "#swarm-earlier")
   end
 
+  test "the pictures a member made go along by their keys, but not over a link that may not open them",
+       c do
+    worker = Repo.get_by!(Worker, ticket_ref: c.rates.target_id)
+    ran = %{kind: :worker, ticket_ref: worker.ticket_ref, project_id: worker.project_id}
+    session = Ontic.ToolsHelpers.session!(Ontic.Agents.get("triage-pm"), ran)
+    props = %{"provider" => "file", "content_type" => "image", "path" => "/gone/chart.png"}
+    attrs = %{kind: "artifact", name: "Chart", props: props, domain: :work}
+    {:ok, node} = Ontic.Ontology.create_node({:system, :test}, attrs)
+    Ontic.Artifacts.Membership.record(node, session, 1)
+    thread = Thread.load("triage-pm")
+    made = &for(row <- RemoteSwarm.found_json(thread, c.swarm.id, &1)["images"], do: row["made"])
+
+    assert [%{"key" => "n-" <> id, "name" => "Chart"}] = List.flatten(made.(nil))
+    assert id == node.id
+    assert [%{"name" => "Chart"}] = List.flatten(made.(:work))
+
+    {:ok, other} = Ontic.Projects.create(:owner, %{name: "Shed #{id}", domain: :personal})
+
+    Ontic.Artifacts.Membership.record(
+      node,
+      Ontic.ToolsHelpers.session!(Ontic.Agents.get("triage-pm"), %{
+        project_id: other.id,
+        domain: :personal
+      }),
+      1
+    )
+
+    assert List.flatten(made.(:work)) == []
+  end
+
   test "Artifacts reads a member's files there, and a file opens with its lines", c do
     found = %{
       "changes" => [

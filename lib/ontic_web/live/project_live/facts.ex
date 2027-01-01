@@ -580,7 +580,18 @@ defmodule OnticWeb.ProjectLive.Facts do
       end
 
     its = from p in Project, where: p.domain == ^only or p.id in ^opened, select: p.id
-    from s in sources, where: s.project_id in subquery(its)
+
+    # The file or link of an artifact that a closed project made too stays here.
+    kept =
+      from fs in FactSource,
+        join: f in Fact,
+        on: f.id == fs.fact_id,
+        where: f.subject_id in subquery(Ontic.Artifacts.made_outside(its)),
+        select: fs.source_id
+
+    from s in sources,
+      where: s.project_id in subquery(its),
+      where: s.project_id not in ^opened or s.kind != :artifact or s.id not in subquery(kept)
   end
 
   @doc "Those of the sources `ids` that a link which reads by `reach` may know of."

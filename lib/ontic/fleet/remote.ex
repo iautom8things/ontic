@@ -2201,14 +2201,16 @@ defmodule Ontic.Fleet.Remote do
   (ontic.access.req.shared_project).
   """
   @spec shared_whole?(String.t(), String.t()) :: boolean()
-  def shared_whole?(instance, slug) do
-    peers = List.wrap(Store.get(instance))
+  def shared_whole?(instance, slug), do: slug in shared_whole(instance)
 
-    Enum.any?(with_snapshot(peers), fn {_peer, snapshot} ->
-      snapshot["leads"]
-      |> List.wrap()
-      |> Enum.any?(&match?(%{"slug" => ^slug, "shared" => true, "whole" => true}, &1))
-    end)
+  @doc "Whether the machine `instance` shares all of some project over this link."
+  @spec shares_whole?(String.t()) :: boolean()
+  def shares_whole?(instance), do: shared_whole(instance) != []
+
+  defp shared_whole(instance) do
+    for {_peer, snapshot} <- instance |> Store.get() |> List.wrap() |> with_snapshot(),
+        %{"slug" => slug, "shared" => true, "whole" => true} <- List.wrap(snapshot["leads"]),
+        do: slug
   end
 
   # The list of leads has each project's name and its PM. An older Ontic sends none, so there a

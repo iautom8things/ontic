@@ -219,7 +219,11 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       for action <- ~w(ledger fact compaction swarm swarm_found swarm_lines preview)a,
           do: {ThreadTabsController, action}
 
-    steps = [{ThreadFilesController, :marks} | tabs ++ steps]
+    made =
+      for action <- ~w(marks artifacts artifact artifact_image)a,
+          do: {ThreadFilesController, action}
+
+    steps = made ++ tabs ++ steps
 
     acts =
       for action <- ~w(thread_permission thread_switch thread_end)a,
@@ -290,7 +294,8 @@ defmodule OnticWeb.Peer.SharedProjectTest do
   end
 
   @tag leak: 10
-  test "the calls, the tabs, the artifacts and the settings of an opened thread stay here", c do
+  test "below full the calls, the tabs, the artifacts and the settings of a thread stay here",
+       c do
     thread = thread!(c.opened, c.pm, "A plan")
 
     for {verb, rest} <- [

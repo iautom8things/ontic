@@ -25,7 +25,7 @@ defmodule OnticWeb.Peer.ThreadFilesController do
   # The turns that the history strip marks (ontic.web.threads.req.turn_marks). An older Ontic
   # does not ask for those of agents.
   def marks(conn, params) do
-    %{thread: thread, peer_domains: domains} = conn.assigns
+    thread = conn.assigns.thread
     session = Remote.session(thread, Ontic.Runtime.lookup(thread.key))
 
     from =
@@ -34,31 +34,26 @@ defmodule OnticWeb.Peer.ThreadFilesController do
            do: from,
            else: (_ -> nil)
 
-    reach = with only when is_atom(only) <- Scope.reach(conn), do: domains
-    json(conn, Marks.page(thread, session, from, 30, reach, params["agents"] == "1"))
+    json(conn, Marks.page(thread, session, from, 30, reach(conn), params["agents"] == "1"))
   end
 
   def artifacts(conn, params) do
-    %{thread: thread, peer_domains: domains} = conn.assigns
+    thread = conn.assigns.thread
 
     json(
       conn,
       if(params["older"],
-        do: RemoteArtifacts.older_json(thread, domains),
-        else: RemoteArtifacts.list_json(thread, domains)
+        do: RemoteArtifacts.older_json(thread, reach(conn)),
+        else: RemoteArtifacts.list_json(thread, reach(conn))
       )
     )
   end
 
-  def artifact(conn, %{"key" => key}) do
-    %{thread: thread, peer_domains: domains} = conn.assigns
-    answer(conn, RemoteArtifacts.preview_json(thread, key, domains))
-  end
+  def artifact(conn, %{"key" => key}),
+    do: answer(conn, RemoteArtifacts.preview_json(conn.assigns.thread, key, reach(conn)))
 
   def artifact_image(conn, %{"key" => key} = params) do
-    %{thread: thread, peer_domains: domains} = conn.assigns
-
-    case RemoteArtifacts.image(thread, key, domains) do
+    case RemoteArtifacts.image(conn.assigns.thread, key, reach(conn)) do
       {:ok, image} ->
         Piece.send_image(conn, params, image)
 
@@ -86,6 +81,10 @@ defmodule OnticWeb.Peer.ThreadFilesController do
 
   def diff_file(conn, params),
     do: answer(conn, RemoteDiff.lines_json(conn.assigns.thread, params, Scope.one(conn)))
+
+  # The domains of the link, or `{:opened, domain}` in a thread of a project that the owner opened.
+  defp reach(conn),
+    do: with(only when is_atom(only) <- Scope.reach(conn), do: conn.assigns.peer_domains)
 
   defp put_thread(%{params: %{"slug" => slug}} = conn, _opts) do
     with %Thread{} = thread <- Thread.load(slug),

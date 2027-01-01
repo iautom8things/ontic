@@ -11,8 +11,11 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
   The board (ontic.web.threads.req.linked_swarm_board) is read only while it is open there
   (`OnticWeb.ThreadLive.RemoteBoard`): `board_json/4`, `found_json/3` and `lines_json/4`.
   """
-  alias Ontic.{Fleet, Instances, Swarms, UUID, Workers}
+  import Ecto.Query, only: [from: 2]
+
+  alias Ontic.{Fleet, Instances, Repo, Swarms, UUID, Workers}
   alias Ontic.Agents.Icon
+  alias Ontic.Ontology.Node
   alias Ontic.Workers.Worker
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadGuard
@@ -179,6 +182,7 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
     with %{id: id} <- of(thread, id, only), %{} = view <- Swarm.view(id) do
       closed = closed(view, only)
       found = Swarm.found(view)
+      seen = seen(found.images, only)
 
       %{
         "changes" =>
@@ -202,11 +206,23 @@ defmodule OnticWeb.ThreadLive.RemoteSwarm do
           end,
         "images" =>
           for {handle, %{shown: shown, made: made}} <- found.images, handle not in closed do
-            made = Enum.map(made, &%{"key" => Path.basename(&1.href), "name" => &1.name})
+            made =
+              for %{href: href, name: name} <- made, id = Path.basename(href), id in seen do
+                %{"key" => "n-" <> id, "name" => name}
+              end
+
             %{"handle" => handle, "shown" => Enum.map(shown, &image_json/1), "made" => made}
           end
       }
     end
+  end
+
+  # The ids of the pictures that the link may open (`Scope.artifacts/2`).
+  defp seen(images, reach) do
+    ids = for {_handle, %{made: made}} <- images, %{href: href} <- made, do: Path.basename(href)
+    nodes = Repo.all(from n in Node, where: n.id in ^ids)
+    nodes = if reach, do: Scope.artifacts(nodes, reach), else: nodes
+    for %{id: id} <- nodes, do: id
   end
 
   defp image_json(image), do: Map.take(image, ~w(kind id name mime width height machine)a)

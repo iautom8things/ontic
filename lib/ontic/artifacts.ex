@@ -102,8 +102,16 @@ defmodule Ontic.Artifacts do
           | {:agent, Agent.t()}
           | {:project, Project.t()}
 
-  @typedoc "The domains and spaces the library shows. A space also shows its domain's rows of no project."
-  @type focus :: :all | {:domain, :work | :personal} | {:space, String.t()}
+  @typedoc """
+  The domains and spaces the library shows. A space also shows its domain's rows of no project.
+  `{:opened, domain, project_ids}` shows `domain` to a linked machine with these projects of the
+  other one. It is wider than what that machine may see, so it goes with `:keep`.
+  """
+  @type focus ::
+          :all
+          | {:domain, :work | :personal}
+          | {:space, String.t()}
+          | {:opened, :work | :personal, [String.t()]}
 
   @type cursor :: {String.t(), String.t(), :work | :personal}
 
@@ -225,10 +233,13 @@ defmodule Ontic.Artifacts do
 
   ## Rows
 
-  @doc "The scope's linked artifacts, the newest first."
-  @spec list(scope()) :: [row()]
-  def list(scope) do
-    folded = scope |> scoped() |> folded()
+  @doc """
+  The scope's linked artifacts, the newest first, or those that `keep` leaves, as for
+  `library/1`.
+  """
+  @spec list(scope(), ([Node.t()] -> [Node.t()]) | nil) :: [row()]
+  def list(scope, keep \\ nil) do
+    folded = scope |> scoped() |> folded(keep)
 
     nodes =
       Repo.all(
@@ -240,6 +251,7 @@ defmodule Ontic.Artifacts do
           limit: @limit
       )
 
+    nodes = if keep, do: keep.(nodes), else: nodes
     nodes |> rows(:all, folded) |> newest()
   end
 
@@ -306,6 +318,14 @@ defmodule Ontic.Artifacts do
       next = if head?, do: first, else: now
       if {next.key, next.at} != {row.key, row.at}, do: find(rows, next.key)
     end
+  end
+
+  @doc "The ids of the artifacts that a session of a project outside the query `projects` made too."
+  @spec made_outside(Ecto.Queryable.t()) :: Ecto.Query.t()
+  def made_outside(projects) do
+    from m in Membership,
+      where: not is_nil(m.project_id) and m.project_id not in subquery(projects),
+      select: m.artifact_id
   end
 
   ## One tile for each artifact
@@ -666,9 +686,19 @@ defmodule Ontic.Artifacts do
   defp visible(focus) do
     query = from n in active(), left_join: p in Project, as: :project, on: p.id == n.project_id
 
-    case domain(focus) do
-      nil -> query
-      domain -> query |> where([node: n], n.domain == ^domain) |> in_focus(focus)
+    case {focus, domain(focus)} do
+      {_all, nil} ->
+        query
+
+      {{:opened, _domain, _projects}, domain} ->
+        where(
+          query,
+          [node: n, project: p],
+          n.domain == ^domain or is_nil(p.id) or p.domain != ^domain
+        )
+
+      {_narrower, domain} ->
+        query |> where([node: n], n.domain == ^domain) |> in_focus(focus)
     end
   end
 
@@ -689,6 +719,16 @@ defmodule Ontic.Artifacts do
   # login, where one with no mark is work. Ontic's own show always. This is stricter than
   # OnticWeb.DomainFocus, which shows an agent of a work login under every focus.
   defp agents_in(:all), do: from(a in Agent, select: a.id)
+
+  defp agents_in({:opened, domain, projects}) do
+    leads = from p in Project, where: p.id in ^projects, select: p.lead_agent_id
+
+    from a in Agent,
+      where:
+        a.id in subquery(agents_in({:domain, domain})) or a.project_id in ^projects or
+          a.id in subquery(leads),
+      select: a.id
+  end
 
   defp agents_in(focus) do
     query =
@@ -711,6 +751,12 @@ defmodule Ontic.Artifacts do
   # The sessions whose thread a focus may name: the session, its project, its thread's
   # project and its agent are all of it now, wherever they were when it ran.
   defp sessions_in(:all), do: from(s in Session, select: s.id)
+
+  defp sessions_in({:opened, domain, projects}) do
+    from s in Session,
+      where: s.id in subquery(sessions_in({:domain, domain})) or s.project_id in ^projects,
+      select: s.id
+  end
 
   defp sessions_in(focus) do
     threads =
@@ -740,6 +786,7 @@ defmodule Ontic.Artifacts do
 
   defp domain(:all), do: nil
   defp domain({:domain, domain}), do: domain
+  defp domain({:opened, domain, _projects}), do: domain
   defp domain({:space, id}), do: Spaces.get(id).domain
 
   defp searched(query, q, focus) do
