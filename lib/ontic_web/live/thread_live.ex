@@ -12224,7 +12224,7 @@ defmodule OnticWeb.ThreadLive do
       waiting={@waiting}
       thread={@thread}
       dock={if(@thread, do: :composer, else: :tabbar)}
-      bench={@thread != nil and !@room? and @workbench != nil and not @under?}
+      bench={@thread != nil and !@room? and (@workbench != nil or @inspecting?)}
     >
       <:toast>
         <%!-- The page's one toast slot carries Archive thread's toast too. --%>

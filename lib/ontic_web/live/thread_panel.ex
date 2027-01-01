@@ -1170,6 +1170,8 @@ defmodule OnticWeb.ThreadPanel do
             const {workbenchOpen} = document.getElementById("thread").dataset
             const side = this.side()
             side ? this.waits = false : this.closed()
+            // The Update button stands at the foot of what is there (app.css).
+            root.toggleAttribute("data-panel", side || workbenchOpen !== undefined)
             const bench = workbenchOpen === undefined ? null : "under" in this.el.dataset ? "under" : side ? "beside" : "open"
             if (bench === (root.dataset.bench ?? null)) return
             bench ? root.dataset.bench = bench : delete root.dataset.bench
@@ -1232,7 +1234,7 @@ defmodule OnticWeb.ThreadPanel do
             const next = document.getElementById("workbench-body")
             clearTimeout(this.closing)
             if (!next || next === this.el) {
-              for (const mark of ["track", "room", "bench", "pair", "canPair"]) delete root.dataset[mark]
+              for (const mark of ["track", "room", "bench", "panel", "pair", "canPair"]) delete root.dataset[mark]
               if ("pairFold" in root.dataset) for (const mark of ["sidebar", "pairFold"]) delete root.dataset[mark]
             }
             clearInterval(this.watch)
@@ -1279,7 +1281,7 @@ defmodule OnticWeb.ThreadPanel do
             const full = "full" in this.el.dataset
             if (full === !!this.full) return
             this.full = full
-            // The sidebar behind it has no Update button then (app.css).
+            // The Update button stands at its foot then (app.css).
             root.toggleAttribute("data-bench-full", full)
             clearInterval(this.watch)
             if (!full) return this.free()

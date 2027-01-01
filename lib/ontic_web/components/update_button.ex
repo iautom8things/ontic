@@ -7,19 +7,19 @@ defmodule OnticWeb.UpdateButton do
   failed or is out of reach, and leaves once all run the build. The arrow beside it opens what
   is new, the machines and the changed release files.
 
-  Each `place` is a row of the page's own layout, so it lies on nothing and nothing moves it:
-  `:bench`, the foot of a thread's workbench, `:rail`, the last row of the desk rail, under
-  Projects, and `:phone`, a row on the phone's tab bar. A page holds all it has room for and
-  app.css shows one: on the desk the workbench's while that stands beside the text or fills the
-  screen, else the rail's. No script decides it, so the first paint is right.
+  Each `place` is a row of the page's own layout, so it lies on nothing. `:desk` is the desk's one
+  place, at the bottom right of every page: a row at the foot of the page, or the last row of what
+  stands at a thread's right, whichever of its tabs is open. It is one element in both, and app.css
+  alone says which, so the first paint is right and no tab moves it. On the phone `:phone` is a row
+  on the tab bar and `:bench` the foot of the workbench's sheet.
   """
   use OnticWeb, :live_component
 
   alias Ontic.Updates.Everywhere
 
-  @places [rail: "shell-update", bench: "bench-shell-update", phone: "phone-shell-update"]
+  @places [desk: "shell-update", bench: "bench-shell-update", phone: "phone-shell-update"]
   # What the ids inside it start with.
-  @prefixes %{rail: "update", bench: "bench-update", phone: "phone-update"}
+  @prefixes %{desk: "update", bench: "bench-update", phone: "phone-update"}
   # How long All on <version> stays once a page shows it.
   @said to_timeout(second: 6)
   @words %{
@@ -39,7 +39,7 @@ defmodule OnticWeb.UpdateButton do
   @owner [:by_hand | @again]
 
   @doc "The component's id in `place`."
-  @spec id(:rail | :bench | :phone) :: String.t()
+  @spec id(:desk | :bench | :phone) :: String.t()
   def id(place), do: Keyword.fetch!(@places, place)
 
   @doc "Puts a new state in the button of the calling page. A place it does not have hears nothing."
@@ -119,21 +119,25 @@ defmodule OnticWeb.UpdateButton do
 
   @impl Phoenix.LiveComponent
   def render(assigns) do
-    assigns = assign(assigns, p: @prefixes[assigns.place], phone?: assigns.place == :phone)
+    assigns =
+      assign(assigns,
+        p: @prefixes[assigns.place],
+        phone?: assigns.place == :phone,
+        # Its words and its buttons stand on one line.
+        line?: assigns.place != :bench
+      )
 
     ~H"""
-    <div id={@id} class={if @phone?, do: "contents", else: "shrink-0"}>
+    <div id={@id} class={place(@place)}>
       <div
         :if={@update.show}
         id={@p <> "-button"}
         role="status"
+        data-band={@place == :desk && "bottom"}
         data-show={@update.show}
         class={[
           "flex overflow-hidden",
-          if(@phone?,
-            do: "fixed inset-x-0 bottom-on-tabbar layer-header h-(--o-update-row) desk:hidden",
-            else: "relative mx-2.5 my-2 flex-wrap rounded-lg"
-          ),
+          row(@place),
           "text-body-sm font-semibold [:root[data-update-tap=connecting]_&]:brightness-75",
           fill(@update)
         ]}
@@ -157,8 +161,7 @@ defmodule OnticWeb.UpdateButton do
           data-drawn={drawn(@update)}
           class="relative flex min-h-(--o-hit) min-w-0 flex-1 cursor-pointer items-center gap-2 pr-3 pl-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-10"
         >
-          <%!-- The narrowest sidebar has no room for it beside the whole version. --%>
-          <.icon name="hero-arrow-down-circle-mini" class="size-5 shrink-0 @max-2xs:hidden" />
+          <.icon name="hero-arrow-down-circle-mini" class="size-5 shrink-0" />
           <span class="grid min-w-0 text-left">
             <span class="truncate [:root[data-update-tap]_&]:hidden">
               Update to {@update.version}
@@ -178,12 +181,12 @@ defmodule OnticWeb.UpdateButton do
           <.icon
             :if={@update.show == :done}
             name="hero-check-circle-mini"
-            class="size-5 shrink-0 text-live-ink @max-2xs:hidden"
+            class="size-5 shrink-0 text-live-ink"
           />
           <.icon
             :if={@update.show == :stopped}
             name="hero-exclamation-circle-mini"
-            class="size-5 shrink-0 @max-2xs:hidden"
+            class="size-5 shrink-0"
           />
           <span class="grid min-w-0">
             <span class="truncate tabular-nums [:root[data-update-tap]_&]:hidden">
@@ -192,9 +195,10 @@ defmodule OnticWeb.UpdateButton do
             <.early_tap />
             <span
               :if={names = away(@update)}
+              title={names}
               class={[
                 "text-caption font-medium",
-                if(@phone?, do: "truncate", else: "line-clamp-3 wrap-anywhere")
+                if(@line?, do: "truncate", else: "line-clamp-3 wrap-anywhere")
               ]}
             >
               {names}
@@ -211,8 +215,8 @@ defmodule OnticWeb.UpdateButton do
           phx-target={@myself}
           data-drawn={drawn(@update)}
           class={[
-            "relative min-h-(--o-hit) shrink-0 cursor-pointer border-current/25 px-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-9",
-            if(@phone?, do: "border-l", else: "order-last w-full border-t")
+            "relative min-h-(--o-hit) shrink-0 cursor-pointer border-current/25 px-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-10",
+            if(@line?, do: "border-l", else: "order-last w-full border-t")
           ]}
         >
           Now
@@ -227,8 +231,8 @@ defmodule OnticWeb.UpdateButton do
           phx-target={@myself}
           data-drawn={drawn(@update)}
           class={[
-            "relative min-h-(--o-hit) shrink-0 cursor-pointer border-current/25 px-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-9",
-            if(@phone?, do: "border-l", else: "order-last w-full border-t")
+            "relative min-h-(--o-hit) shrink-0 cursor-pointer border-current/25 px-3 outline-none hover:bg-ink/15 focus-visible:bg-ink/25 desk:min-h-10",
+            if(@line?, do: "border-l", else: "order-last w-full border-t")
           ]}
         >
           {if stands?(@update, [:asks]), do: "Update", else: "Retry"}
@@ -264,7 +268,7 @@ defmodule OnticWeb.UpdateButton do
         id={@p <> "-sheet"}
         trigger={"#" <> @p <> "-more"}
         anchor={"#" <> @p <> "-button"}
-        align={:start}
+        align={if @place == :desk, do: :end, else: :start}
         follow
         width={:panel}
         class="max-desk:max-h-sheet max-desk:overflow-y-auto max-desk:overscroll-contain"
@@ -328,6 +332,16 @@ defmodule OnticWeb.UpdateButton do
     </div>
     """
   end
+
+  defp place(:phone), do: "contents"
+  defp place(:bench), do: "shrink-0"
+  defp place(:desk), do: "o-update-seat shrink-0 max-desk:hidden"
+
+  defp row(:phone),
+    do: "fixed inset-x-0 bottom-on-tabbar layer-header h-(--o-update-row) desk:hidden"
+
+  defp row(:bench), do: "relative mx-2.5 my-2 flex-wrap rounded-lg"
+  defp row(:desk), do: "relative h-10 rounded-lg"
 
   # What the button says of a tap without a connection. The page shows them by itself, since the
   # server hears nothing then (assets/js/early_tap.js).

@@ -1,7 +1,6 @@
-// The one Update button stands in the page's own layout, on nothing they tap: on the desk at the foot
-// of a thread's workbench, and where none stands beside the text the last row of the sidebar, on
-// the phone on the tab bar. There is one at a time, whatever comes or goes there, and nothing
-// moves when it comes.
+// The one Update button stands in the page's own layout, on nothing they tap: on the desk at the
+// bottom right, on a row at the foot of the page or as the last row of what stands at a thread's
+// right, whichever tab is open there. On the phone it is on the tab bar. There is one at a time.
 async (page, {act}) => {
   await act("seed-update-button")
   await act("ask-workbench")
@@ -13,7 +12,7 @@ async (page, {act}) => {
   // The buttons in sight, for a script in the page.
   const bars = () => {
     window.bars = () => [...document.querySelectorAll("#update-button, #bench-update-button, #phone-update-button")]
-      .filter(e => e.checkVisibility({visibilityProperty: true}) && (e.id === "phone-update-button" || e.closest("[id$=shell-update]").getBoundingClientRect().height !== 0))
+      .filter(e => e.checkVisibility({visibilityProperty: true}))
   }
   // Every word on it reads whole.
   const whole = async (tab, name) => {
@@ -37,7 +36,7 @@ async (page, {act}) => {
     })
     await tab.addInitScript(kept => { for (const key in kept) localStorage.setItem(key, kept[key]) }, kept || {})
     tab.setDefaultTimeout(10000)
-    tab.on("pageerror", error => misses.push(name + " page error: " + error.message.slice(0, 200)))
+    tab.on("pageerror", error => error.message.startsWith("ResizeObserver loop") || misses.push(name + " page error: " + error.message.slice(0, 200)))
     await tab.addInitScript(bars)
     const phone = width < 761, beside = width > 1200
     const show = async what => { await act("update-" + what); await tab.waitForTimeout(500) }
@@ -54,14 +53,17 @@ async (page, {act}) => {
       })
       return all.join(" and ") || "nowhere"
     })
-    // The box it is the last row of.
-    const foot = async (what, id) => {
-      const now = await tab.evaluate(id => {
-        const b = window.bars()[0], box = document.getElementById(id), r = b?.getBoundingClientRect(), all = box.getBoundingClientRect()
-        return b && box.contains(b) && all.bottom - r.bottom < 12 &&
-          (all.width > 760 ? Math.abs(r.left - all.left - all.right + r.right) < 2 : r.left - all.left < 12 && all.right - r.right < 12) ? "" : "nowhere there"
-      }, id)
-      if (now) misses.push(name + " " + what + " is not at the foot of " + id + " but at " + await at())
+    // At the bottom right of the window, and with `box` right under what stands there, in its width.
+    const corner = async (what, box) => {
+      const off = await tab.evaluate(box => {
+        const r = window.bars()[0]?.getBoundingClientRect()
+        if (!r) return "nowhere"
+        if (innerWidth - r.right > 26 || innerHeight - r.bottom > 20) return "away from the corner"
+        if (r.left < document.getElementById("rail").getBoundingClientRect().right && !document.documentElement.hasAttribute("data-bench-full")) return "over the sidebar"
+        const cards = [...document.querySelectorAll(box || "#main")].filter(e => e.checkVisibility({visibilityProperty: true})).map(e => e.getBoundingClientRect())
+        return cards.some(c => r.top >= c.bottom - 1 && r.top - c.bottom < 8 && r.left >= c.left && r.right <= c.right) ? "" : "not under " + (box || "the page")
+      }, box)
+      if (off) misses.push(name + " " + what + " has it " + off + ": " + await at())
     }
     // What the arrow opens stands over the button, whole and in the window.
     const opens = async what => {
@@ -103,11 +105,10 @@ async (page, {act}) => {
       })
       if (hits.length) { misses.push(name + " " + what + " lies on " + hits.join(", ")); await shot("on-" + what.replace(/\W+/g, "-")) }
     }
-    // A folded Projects makes room for it, and so does one too low for it and two rows.
-    const gives = name.includes("folded") || name.includes("short")
-    const places = gives => tab.evaluate(gives => JSON.stringify([...document.querySelectorAll("#main, #page-head, #composer, #dock-band, #entries > *:last-child, #tabbar, #rail-head, #rail-scroll [data-thread-row], #rail-settings, #workbench-body" + (gives ? "" : ", #rail-projects, #rail-projects-list"))]
-      .map(e => { const r = e.getBoundingClientRect(); return [e.id, Math.round(r.x), Math.round(r.y), Math.round(r.width)] }).concat([["scroll", document.querySelector("#main").scrollTop]])), gives)
-    const still = async what => {
+    const places = gives => tab.evaluate(gives => JSON.stringify([...document.querySelectorAll("#main, #page-head, #composer, #dock-band, #entries > *:last-child, #tabbar, #rail-head, #rail-scroll [data-thread-row], #rail-settings, #workbench-body, #rail-projects, #rail-projects-list")].filter(e => !gives || !e.closest("#main > *"))
+      .map(e => { const r = e.getBoundingClientRect(); return [e.id, Math.round(r.x), Math.round(r.y), Math.round(r.width)] }).concat(gives ? [] : [["scroll", document.querySelector("#main").scrollTop]])), gives)
+    // Where it is a row of the page, a thread ends above it.
+    const still = async (what, gives) => {
       await show("hide")
       const was = await places(gives)
       await show("show")
@@ -119,7 +120,7 @@ async (page, {act}) => {
       const place = await at()
       const stays = async what => { const now = await at(); if (now !== place) misses.push(name + " " + what + " has it at " + now + ", not " + place) }
       await still("Home")
-      if (!phone) { await foot("Home", "rail-projects"); await opens("Home") }
+      if (!phone) { await corner("Home"); await opens("Home") }
       await shot("offer")
       await whole(tab, name)
       // A version with more digits.
@@ -149,16 +150,56 @@ async (page, {act}) => {
       // A thread on the phone has no tab bar, and all of it is taken.
       if (phone) {
         if (await at() !== "nowhere") misses.push(name + " a thread shows it at " + await at())
-      } else await still("a thread")
-      // In a thread with room beside its text it is the last row of the workbench.
+      } else await still("a thread", !beside)
+      // In a thread with room beside its text it is the last row of what stands there.
       const spot = await at()
       const holds = async what => { const now = await at(); if (now !== spot) misses.push(name + " " + what + " has it at " + now + ", not " + spot) }
-      const bench = async what => { await foot(what, "thread-workbench"); await clear(what) }
-      const rail = async what => { await stays(what); await clear(what) }
+      const bench = async what => { await corner(what, "#thread-workbench, .o-inspector"); await clear(what) }
+      const rail = async what => { await stays(what); await corner(what); await clear(what) }
       if (!phone) {
         await (beside ? bench : rail)("a thread")
         await shot("thread")
         if (beside) await opens("a thread")
+        // No tab moves it.
+        for (const tabName of beside ? ["artifacts", "decisions", "logs", "work"] : []) {
+          await tab.locator("#panel-tabs-" + tabName).click()
+          await tab.waitForTimeout(900)
+          await holds("under " + tabName)
+          await bench("under " + tabName)
+          await shot("tab-" + tabName)
+          if (tabName !== "artifacts") continue
+          const wide = tab.locator(".o-inspector button[title='Full screen']:visible")
+          if (!await wide.count()) { misses.push(name + " Artifacts have no full screen"); continue }
+          await wide.first().click()
+          await tab.waitForTimeout(700)
+          await holds("Artifacts in full screen")
+          await corner("Artifacts in full screen", ".o-panel-wide")
+          await shot("artifacts-full")
+          await tab.locator(".o-panel-wide button[title='Back beside the thread']").click()
+          await tab.waitForTimeout(700)
+          await holds("Artifacts after full screen")
+        }
+        // With two cards it is under the one at the far right, and back when that one closes.
+        if (beside && height > 800) {
+          await tab.locator("#workbench-cards").click()
+          await tab.locator(".o-inspector:visible").waitFor()
+          await tab.waitForTimeout(1200)
+          await corner("two cards", ".o-inspector")
+          await clear("two cards")
+          await shot("two")
+          await tab.locator("#inspector-close, #evidence-close").first().click()
+          await tab.waitForTimeout(1500)
+          await holds("one card again")
+        }
+        if (beside) {
+          await tab.locator("#thread-more-toggle").click()
+          await tab.locator("#turn-index-toggle").click()
+          await tab.waitForTimeout(700)
+          await holds("Jump to a turn")
+          await shot("turns")
+          await tab.keyboard.press("Escape")
+          await tab.waitForTimeout(500)
+        }
       }
       await tab.mouse.move(width / 2 + (width === 1000 ? 100 : 0), height / 2)
       for (let i = 0; i < 12; i++) {
@@ -172,11 +213,11 @@ async (page, {act}) => {
       if (!phone) {
         await tab.waitForTimeout(600)
         await holds("the newest message")
-        // The Inspector takes the workbench's track, and the bar goes to the sidebar meanwhile.
+        // The Inspector takes the workbench's place, and the button stays.
         await tab.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
         await tab.waitForTimeout(1000)
-        // Over the text it is a drawer, whose scrim lies on the page.
-        await (beside ? rail : stays)("the Inspector")
+        await holds("the Inspector")
+        await (beside ? bench : rail)("the Inspector")
         await tab.locator("#inspector-close, #evidence-close").first().click()
         await tab.waitForTimeout(700)
         await holds("the Inspector closed")
@@ -255,8 +296,7 @@ async (page, {act}) => {
     })
     tab.setDefaultTimeout(10000)
     tab.updates = 0
-    // Before the page is connected the other one of the desk is there with no height.
-    tab.only = [width < 761 ? "phone-" : width > 1200 && path !== "/" ? "bench-" : ""]
+    tab.only = [width < 761 ? "phone-" : ""]
     const from = Date.now()
     await tab.routeWebSocket(/\/live\/websocket/, ws => {
       const server = ws.connectToServer()

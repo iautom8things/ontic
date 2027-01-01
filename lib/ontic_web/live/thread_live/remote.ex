@@ -7668,7 +7668,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       waiting={@waiting}
       thread={@remote.thread}
       dock={:composer}
-      bench={!@remote.closed and @remote.workbench != nil and not @under?}
+      bench={!@remote.closed and (@remote.workbench != nil or @inspecting?)}
     >
       <:toast><ThreadLive.opened_toast toast={@home_toast} /></:toast>
       <:overlays>

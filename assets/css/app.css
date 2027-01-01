@@ -4768,10 +4768,99 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
-/* The desk has one Update button (ontic.web.shell.req.update_button): at the workbench's foot while
-   that stands beside the text or fills the screen, else at the sidebar's. Both are on the page.
-   Until the .Workbench hook has said how much room there is, a length that is nothing or more
-   than any height picks one, as it does for the workbench itself. */
+/* The desk's Update button stands at the bottom right (ontic.web.shell.req.update_button): on a row
+   at the foot of the page, or as the last row of what stands at the thread's right, which ends
+   that much higher. --o-update-foot is the row's height while there is something to update, and
+   --o-update-card is 1px where such a card stands and 0px elsewhere. Until the .Workbench hook has
+   said how much room there is, a length picks the place, as it does for the workbench itself. */
+@media (width >= 47.5625rem) {
+  :is(#update-row[data-shown] + #page-column, #shell:has(> #update-row[data-shown]) ~ #page-overlays) {
+    --o-update-foot: var(--o-sp-12);
+  }
+
+  :root:not([data-room]) #shell[data-bench] {
+    --o-update-card: clamp(0px, (var(--o-wb-left) - var(--o-layout-drawer) + 1px) * 9999, 1px);
+  }
+
+  :root:is([data-room="one"], [data-room="both"])[data-panel] #shell {
+    --o-update-card: 1px;
+  }
+
+  .o-update-seat {
+    --card: calc(var(--o-update-card, 0px) * 9999);
+    block-size: max(0px, var(--o-update-foot, 0px) - var(--card));
+
+    /* The button. In a card it fills the row, and on the page it is as wide as a card. */
+    > [role="status"] {
+      position: absolute;
+      inset-inline-end: calc(var(--o-sp-3) + min(var(--card), var(--o-sp-2) + 1px + var(--o-update-end, var(--o-side-end, 0px))));
+      inset-block-end: calc(var(--o-sp-1) + min(var(--card), var(--o-sp-3) + 1px));
+      inline-size: calc(var(--o-update-width, var(--o-wb-width)) - 2 * var(--o-sp-3));
+    }
+
+    /* The card goes on around it. */
+    &:has(> [role="status"])::before {
+      content: "";
+      position: absolute;
+      inset-inline-end: calc(var(--o-sp-3) + var(--o-side-end, 0px));
+      inset-block-end: var(--o-sp-3);
+      inline-size: min(var(--card), var(--o-update-width, var(--o-wb-width)));
+      block-size: min(var(--card), var(--o-update-foot, 0px) + 1px);
+      border: solid var(--o-line-strong);
+      border-width: 0 var(--o-update-card, 0px) var(--o-update-card, 0px);
+      border-end-start-radius: var(--o-radius-xl);
+      border-end-end-radius: var(--o-radius-xl);
+      background: var(--o-raised);
+      box-shadow: var(--o-shadow-raise);
+    }
+  }
+
+  /* With two cards it stands in the one at the far right. */
+  :root[data-bench="beside"] .o-update-seat { --o-update-width: calc(var(--o-layout-drawer) - var(--o-sp-3)); }
+  :root[data-bench="beside"][data-pair] .o-update-seat { --o-update-width: calc(var(--o-wb-both) - var(--o-sp-3)); }
+
+  /* Jump to a turn stands there instead, and is only as high as its list. */
+  @media (min-width: 80rem) {
+    :root[data-turn-index] #shell {
+      --o-update-card: 1px;
+      --o-update-end: 0px;
+
+      .o-update-seat::before { display: none; }
+    }
+  }
+
+  /* A page scrolls away under its row. A thread has its message field over it. */
+  #main.o-page + .o-update-seat:has(> [role="status"]) {
+    border-block-start: 1px solid var(--o-line);
+  }
+
+  :root:not([data-room="over"]) .o-sheet.o-inspector:not(.o-panel-wide),
+  :root:not([data-room="over"], [data-bench="beside"]) .o-sheet.o-workbench:not([data-fullscreen]),
+  :root .o-sheet.o-panel-wide,
+  :root[data-bench-full] .o-sheet.o-workbench[data-fullscreen="true"] {
+    inset-block-end: calc(var(--o-sp-3) + var(--o-update-foot, 0px));
+    border-end-start-radius: max(0px, var(--o-radius-xl) - var(--o-update-foot, 0px) * 9999);
+    border-end-end-radius: max(0px, var(--o-radius-xl) - var(--o-update-foot, 0px) * 9999);
+  }
+
+  /* In full screen the panel lies over the page, and its last row with it. */
+  :root:is([data-bench-full], [data-panel-wide]) #shell {
+    --o-update-card: 1px;
+
+    .o-update-seat > [role="status"],
+    .o-update-seat::before {
+      position: fixed;
+      z-index: 41;
+    }
+
+    .o-update-seat::before {
+      inset-inline: var(--o-sp-3);
+      inline-size: auto;
+    }
+  }
+}
+
+/* On the phone the workbench's sheet has one of its own. */
 #bench-shell-update {
   display: none;
 }
@@ -4780,67 +4869,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   :root:not([data-keyboard-open]) .o-workbench[data-state="open"]:not([data-under]) > #bench-shell-update:has(> #bench-update-button) {
     display: block;
     padding-bottom: env(safe-area-inset-bottom);
-  }
-}
-
-@media (width >= 47.5625rem) {
-  :root {
-    &:not([data-room]) {
-      #shell[data-bench] #shell-update {
-        max-height: clamp(0px, (var(--o-layout-drawer) - 1px - var(--o-wb-left)) * 9999, 100vh);
-        overflow: hidden;
-      }
-
-      .o-workbench[data-state="open"]:not([data-under]) > #bench-shell-update {
-        display: block;
-        max-height: clamp(0px, (var(--o-wb-left) - var(--o-layout-drawer) + 1px) * 9999, 100vh);
-        overflow: hidden;
-      }
-    }
-
-    &:is([data-room="one"], [data-room="both"]) {
-      &:is([data-bench="open"], [data-bench="beside"]) #shell-update {
-        display: none;
-      }
-
-      .o-workbench[data-state="open"]:not([data-under]) > #bench-shell-update {
-        display: block;
-      }
-    }
-
-    &[data-bench-full] #shell-update {
-      display: none;
-    }
-
-    .o-workbench[data-fullscreen="true"] > #bench-shell-update {
-      display: block;
-    }
-  }
-}
-
-/* Jump to a turn takes the workbench's place then. */
-@media (min-width: 80rem) {
-  :root[data-turn-index] {
-    #shell-update {
-      display: block !important;
-    }
-
-    #bench-shell-update {
-      display: none !important;
-    }
-  }
-}
-
-.o-workbench[data-fullscreen="true"] #bench-update-button {
-  margin-inline: auto;
-  width: calc(100% - var(--spacing) * 5);
-  max-width: calc(var(--spacing) * 180);
-}
-
-/* It opens inside the workbench on the desk, which can be narrower than it. */
-@media (width >= 47.5625rem) {
-  #bench-update-sheet {
-    max-width: calc(100% - var(--spacing) * 5);
   }
 }
 
