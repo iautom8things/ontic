@@ -111,7 +111,7 @@ defmodule OnticWeb.ArtifactsDrawer do
     do:
       {:ok,
        socket
-       |> assign(of: nil, phone_tabs: nil, load_seq: 0, thumb_theme: "light")
+       |> assign(of: nil, phone_tabs: nil, ahead?: false, load_seq: 0, thumb_theme: "light")
        |> reset()}
 
   @impl Phoenix.LiveComponent
@@ -146,6 +146,8 @@ defmodule OnticWeb.ArtifactsDrawer do
     {:ok, socket} = update(Map.delete(attrs, :active), socket)
 
     a = socket.assigns
+    ahead? = attrs[:ahead] == true
+    socket = assign(socket, ahead?: ahead?)
 
     cond do
       active and not a.open ->
@@ -153,12 +155,18 @@ defmodule OnticWeb.ArtifactsDrawer do
 
       active and a.under ->
         send_update(DrawerToggle, id: "artifacts-trigger", open: true)
-        socket = assign(socket, under: false)
-        {:ok, if(a.stale?, do: socket |> assign(stale?: false) |> load(), else: socket)}
+        {:ok, socket |> assign(under: false) |> catch_up()}
 
       not active and a.open and not a.under ->
         send_update(DrawerToggle, id: "artifacts-trigger", open: false)
         {:ok, assign(socket, under: true, wide: false, ctx: nil)}
+
+      # The phone's panel opened on another tab, so a swipe to this one finds its tiles.
+      ahead? and not a.open and a.of != nil ->
+        {:ok, socket |> start() |> assign(under: true)}
+
+      ahead? and not a.ahead? and a.under ->
+        {:ok, load(socket)}
 
       true ->
         {:ok, socket}
@@ -176,6 +184,15 @@ defmodule OnticWeb.ArtifactsDrawer do
       {:ok, socket}
     end
   end
+
+  # What was made while it waited, or could not be read then, is read as it opens.
+  defp catch_up(%{assigns: %{rows: %{ok?: false, failed: failed}}} = socket) when failed != nil,
+    do: socket |> assign(stale?: false, rows: nil) |> load()
+
+  defp catch_up(%{assigns: %{stale?: true}} = socket),
+    do: socket |> assign(stale?: false) |> load()
+
+  defp catch_up(socket), do: socket
 
   defp clear_preview(socket) do
     OnticWeb.WidgetController.prune(:artifact_preview)
@@ -318,6 +335,10 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   defp show(socket) do
     send_update(DrawerToggle, id: "artifacts-trigger", open: true)
+    start(socket)
+  end
+
+  defp start(socket) do
     socket = reset(socket)
     if thread?(socket.assigns.of), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Thumbs.topic())
 

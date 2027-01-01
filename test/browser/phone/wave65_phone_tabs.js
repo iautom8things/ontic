@@ -71,7 +71,8 @@ async (page, {act}) => {
           await pick(name, body)
           // At once, not after a slide: the new sheet is where the one before it was.
           const quick = await now()
-          want(quick.sheets.length === 1 && quick.place === first.place, name + " comes in from " + quick.place + ", not " + first.place)
+          // For a moment the one before can still lie there too.
+          want(quick.place.split("|").every(place => place === first.place), name + " comes in from " + quick.place + ", not " + first.place)
           await settle()
           const is = await now()
           want(is.sheets.length === 1 && is.scrims === 1, name + " shows " + is.sheets + " under " + is.scrims + " scrims")

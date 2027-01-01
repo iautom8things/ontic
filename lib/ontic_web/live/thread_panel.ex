@@ -183,6 +183,7 @@ defmodule OnticWeb.ThreadPanel do
      assign(socket,
        open: false,
        under: false,
+       phone: false,
        covers: false,
        logs: nil,
        ledger: nil,
@@ -228,7 +229,7 @@ defmodule OnticWeb.ThreadPanel do
        |> assign(
          Map.take(
            assigns,
-           ~w(id open under covers logs artifacts asks thread owner agent stands)a
+           ~w(id open under phone covers logs artifacts asks thread owner agent stands)a
          )
        )
        |> assign(full?: false)}
@@ -259,9 +260,10 @@ defmodule OnticWeb.ThreadPanel do
       |> put_order(briefs)
 
     socket =
-      if view == :decisions and (viewed? or turned? or (before.away && !socket.assigns.away)),
-        do: read_past(socket, before.owner),
-        else: socket
+      if (turned? and (view == :decisions or socket.assigns.phone)) or
+           (view == :decisions and (viewed? or (before.away && !socket.assigns.away))),
+         do: read_past(socket, before.owner),
+         else: socket
 
     wanted = socket.assigns.wanted
 
@@ -734,6 +736,20 @@ defmodule OnticWeb.ThreadPanel do
             </span>
           </header>
 
+          <%!-- On the phone a swipe that comes to Decisions for the first time shows this
+               (assets/js/panel_slide.js). --%>
+          <div :if={(@phone and @open and @turn) && @work?} id="decisions-ahead" hidden>
+            <div class="h-full overflow-hidden px-3">
+              <.decision_list
+                prefix="ahead-"
+                asks={@asks_here}
+                done={@done}
+                past={@past}
+                known={@known}
+                target={@myself}
+              />
+            </div>
+          </div>
           <div
             :if={@turn}
             id="workbench-list"
@@ -1345,11 +1361,12 @@ defmodule OnticWeb.ThreadPanel do
     """
   end
 
+  attr :prefix, :string, default: "", doc: "before each id, where the list stands there twice"
   attr :asks, :list, required: true
   attr :done, :list, required: true
   attr :past, :map, required: true
   attr :known, :map, required: true
-  attr :at, :string, required: true
+  attr :at, :string, default: nil
   attr :target, :any, required: true
 
   # What agents asked (ontic.web.threads.req.panel_decisions): what waits, then what is answered.
@@ -1357,18 +1374,32 @@ defmodule OnticWeb.ThreadPanel do
     assigns = assign(assigns, state: assigns.past[:state], more?: assigns.past[:next] != nil)
 
     ~H"""
-    <div id="panel-decisions">
+    <div id={@prefix <> "panel-decisions"}>
       <div :if={@asks != []}>
         <h3 class="flex min-h-(--o-hit) items-center text-meta font-semibold text-ink-2 desk:min-h-(--o-row)">
           Needs you
         </h3>
-        <.item_rows id="decision-asks" keys={@asks} known={@known} at={@at} target={@target} />
+        <.item_rows
+          id="decision-asks"
+          prefix={@prefix}
+          keys={@asks}
+          known={@known}
+          at={@at}
+          target={@target}
+        />
       </div>
-      <div :if={@done != []} id="decisions-answered">
+      <div :if={@done != []} id={@prefix <> "decisions-answered"}>
         <h3 class="flex min-h-(--o-hit) items-center text-meta font-semibold text-ink-2 desk:min-h-(--o-row)">
           Answered
         </h3>
-        <.item_rows id="decision-rows" keys={@done} known={@known} at={@at} target={@target} />
+        <.item_rows
+          id="decision-rows"
+          prefix={@prefix}
+          keys={@done}
+          known={@known}
+          at={@at}
+          target={@target}
+        />
       </div>
       <p
         :if={@state == :reading and @done == []}
@@ -1377,18 +1408,18 @@ defmodule OnticWeb.ThreadPanel do
       >
         <.spinner size="sm" /> Reading what was answered
       </p>
-      <p :if={@state == :older} id="decisions-older" class="py-3 text-meta text-graphite">
+      <p :if={@state == :older} id={@prefix <> "decisions-older"} class="py-3 text-meta text-graphite">
         That machine runs an older Ontic. Here is what this page has loaded.
       </p>
       <p
         :if={@state == :failed}
-        id="decisions-failed"
+        id={@prefix <> "decisions-failed"}
         role="status"
         class="flex items-center justify-between gap-2 py-3 text-meta text-graphite"
       >
         What was answered could not be read.
         <.button
-          id="decisions-retry"
+          id={@prefix <> "decisions-retry"}
           type="button"
           size="sm"
           phx-click="more_past"
@@ -1399,7 +1430,7 @@ defmodule OnticWeb.ThreadPanel do
       </p>
       <.button
         :if={@more? and @state in [:read, :reading]}
-        id="decisions-more"
+        id={@prefix <> "decisions-more"}
         type="button"
         intent={:tertiary}
         size="sm"
@@ -1412,7 +1443,7 @@ defmodule OnticWeb.ThreadPanel do
       </.button>
       <.empty_state
         :if={@asks == [] and @done == [] and @state == :read}
-        id="decisions-empty"
+        id={@prefix <> "decisions-empty"}
         icon="hero-check-circle"
       >
         Questions and decisions of this thread stand here.
@@ -1441,6 +1472,7 @@ defmodule OnticWeb.ThreadPanel do
   defp answer_waits?(_shown), do: false
 
   attr :id, :string, required: true
+  attr :prefix, :string, default: ""
   attr :keys, :list, required: true
   attr :known, :map, required: true
   attr :at, :string, required: true
@@ -1448,10 +1480,10 @@ defmodule OnticWeb.ThreadPanel do
 
   defp item_rows(assigns) do
     ~H"""
-    <ul id={@id} class="grid divide-y divide-line">
+    <ul id={@prefix <> @id} class="grid divide-y divide-line">
       <li :for={key <- @keys}>
         <button
-          id={"workbench-row-" <> key}
+          id={@prefix <> "workbench-row-" <> key}
           type="button"
           data-control
           data-item
