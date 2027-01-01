@@ -129,6 +129,22 @@ async (page, {act}) => {
       await el("#terminals-first").waitFor()
       await tab.waitForTimeout(500)
       await shot("none")
+
+      // A machine without tmux says what to install (ontic.terminals.setup).
+      await act("terminals-no-tmux")
+      await el("#terminals-first").click()
+      await el("#terminals-setup-command-copy").waitFor()
+      await tab.waitForTimeout(300)
+      await shot("setup")
+      await el("#terminals-setup-again").click()
+      await el("#terminals-setup [role=status]").waitFor()
+      await shot("setup-again")
+      const card = await tab.evaluate(() => {
+        const box = id => document.querySelector(id).getBoundingClientRect(), body = box("#workbench-body"), c = box("#terminals-setup")
+        return {inside: c.left >= body.left && c.right <= body.right, again: box("#terminals-setup-again").height, copy: box("#terminals-setup-command-copy").height}
+      })
+      want(card.inside, "the card leaves the panel")
+      if (phone) want(card.again >= 44 && card.copy >= 44, "a button of the card is " + card.again + " and " + card.copy + " px high")
     } catch (e) {
       misses.push(at + " " + e.message.split("\n")[0])
       await shot("miss").catch(() => {})

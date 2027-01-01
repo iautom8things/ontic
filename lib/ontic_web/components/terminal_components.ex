@@ -12,7 +12,14 @@ defmodule OnticWeb.TerminalComponents do
   use Phoenix.Component
 
   import OnticWeb.Components.Controls,
-    only: [icon_button: 1, segmented: 1, current_bar: 1, failure: 1]
+    only: [
+      icon_button: 1,
+      segmented: 1,
+      current_bar: 1,
+      failure: 1,
+      empty_state: 1,
+      copy_line: 1
+    ]
 
   import OnticWeb.Components.Surfaces, only: [menu: 1]
   import OnticWeb.CoreComponents, only: [button: 1, icon: 1]
@@ -303,7 +310,7 @@ defmodule OnticWeb.TerminalComponents do
           </button>
         </li>
       </ul>
-      <.refusal failed={@failed} />
+      <.refusal failed={@failed} target={@target} />
     </section>
     """
   end
@@ -325,12 +332,41 @@ defmodule OnticWeb.TerminalComponents do
       >
         <.icon name="hero-plus-micro" class="size-4 shrink-0 text-icon" /> New terminal
       </button>
-      <.refusal failed={@failed} />
+      <.refusal failed={@failed} target={@target} />
     </div>
     """
   end
 
   attr :failed, :any, required: true
+  attr :target, :any, required: true
+
+  defp refusal(%{failed: %{setup: card}} = assigns) do
+    assigns = assign(assigns, :card, card)
+
+    ~H"""
+    <.empty_state id="terminals-setup" icon="hero-command-line" class="py-6">
+      <span class="block font-semibold text-ink">{@card.title}</span>
+      {@card.body}
+      <:action>
+        <div :if={@card.command} class="w-full max-w-md text-left">
+          <.copy_line id="terminals-setup-command" text={@card.command} />
+        </div>
+        <.button
+          id="terminals-setup-again"
+          type="button"
+          size="sm"
+          phx-click="terminal_new"
+          phx-target={@target}
+        >
+          Check again
+        </.button>
+        <p :if={@failed.again} role="status" class="w-full text-meta text-graphite">
+          {@failed.again}
+        </p>
+      </:action>
+    </.empty_state>
+    """
+  end
 
   defp refusal(assigns) do
     ~H"""

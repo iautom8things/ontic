@@ -29,10 +29,17 @@ defmodule Ontic.Terminals.Backend.Tmux do
 
   @impl true
   def available? do
+    version = version()
+    version != nil and new_enough?(version)
+  end
+
+  @doc "The version of this machine's tmux, such as 3.4, or nil when there is none."
+  @spec version() :: String.t() | nil
+  def version do
     with exe when is_binary(exe) <- Server.executable(),
-         {:ok, {version, 0}} <- Cmd.run_leaf(exe, ["-V"], timeout: 5_000),
-         do: new_enough?(version),
-         else: (_ -> false)
+         {:ok, {said, 0}} <- Cmd.run_leaf(exe, ["-V"], timeout: 5_000),
+         do: said |> String.trim() |> String.replace_prefix("tmux ", ""),
+         else: (_ -> nil)
   end
 
   @doc false

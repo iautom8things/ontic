@@ -107,7 +107,10 @@ decisions:
   statement: "Until `on?` is set for Ontic.Terminals no page shows, names or reads a terminal, and the address of a terminal's window shows none. xterm.js stands in a script of its own that comes with the first terminal somebody opens."
 - id: ontic.terminals.page_list
   priority: must
-  statement: "The workbench lists the terminals of its thread below what waits and above Interactive, each with its title, what it does and what it is for an agent. Without one there is a single row, New terminal. A thread has at most four open ones, named shell, shell 2 and so on. A machine without a terminal program says so in one line."
+  statement: "The workbench lists the terminals of its thread below what waits and above Interactive, each with its title, what it does and what it is for an agent. Without one there is a single row, New terminal. A thread has at most four open ones, named shell, shell 2 and so on. A machine without a terminal program shows what it needs (ontic.terminals.setup)."
+- id: ontic.terminals.setup
+  priority: must
+  statement: "Where New terminal finds no backend, a card says that terminals need tmux, or that the machine's tmux is older than 3.2. It names the machine and one command to copy: brew on macOS, and apt, dnf, pacman, zypper or apk by the ID and ID_LIKE of /etc/os-release. On a system it does not know it gives no command. Check again opens the terminal once tmux is there, and else says that it looked. Ontic installs nothing."
 - id: ontic.terminals.page_docked
   priority: must
   statement: "An open terminal stands below the list, which ends with a whole section and has at most 46 percent of the height. Hide the list gives it all of the panel, and on the phone it has that at once. Full screen has the list as its rail, and without the rail the terminals are tabs. Four screens stay in the page on the desk and two on the phone, and each goes on where it was. The colors are the look's, and a change of the look reaches an open screen."
@@ -131,6 +134,7 @@ decisions:
     - ontic.terminals.contract
     - ontic.terminals.page_off
     - ontic.terminals.page_list
+    - ontic.terminals.setup
     - ontic.terminals.page_docked
     - ontic.terminals.page_foot
     - ontic.terminals.page_end
