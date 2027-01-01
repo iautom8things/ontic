@@ -20,7 +20,6 @@ defmodule Ontic.Tools.Terminal do
   alias Ontic.Threads.Thread
   alias Ontic.Tools.Context
 
-  @most 4
   @max_command 8_000
   @max_wait 60_000
   @wait 10_000
@@ -53,7 +52,7 @@ defmodule Ontic.Tools.Terminal do
       ),
       tool(
         "terminal.open",
-        "Open a terminal of your own in this thread, for what has to go on running or needs a real terminal, such as a server or a prompt. For a single command your shell tool is better. The owner sees it and can take its keyboard. A thread has at most #{@most}.",
+        "Open a terminal of your own in this thread, for what has to go on running or needs a real terminal, such as a server or a prompt. For a single command your shell tool is better. The owner sees it and can take its keyboard. A thread has at most #{Terminals.most()}.",
         %{
           "title" => str("What it is for, in a few words."),
           "cwd" =>
@@ -121,7 +120,6 @@ defmodule Ontic.Tools.Terminal do
   defp run("terminal.open", args, ctx, row) do
     with {:ok, title} <- required(args, "title"),
          {:ok, cwd} <- folder(optional(args, "cwd"), ctx.session.cwd, row),
-         :ok <- room(ctx.session.thread_id),
          thread = Repo.get!(Thread, ctx.session.thread_id),
          attrs = %{origin: :agent, cwd: cwd, title: String.slice(title, 0, 80)},
          {:ok, terminal} <- Terminals.create(thread, elem(ctx.scope, 1), attrs) do
@@ -134,7 +132,7 @@ defmodule Ontic.Tools.Terminal do
   defp run("terminal.run", args, ctx, row) do
     with {:ok, command} <- command(args),
          {:ok, terminal} <- find(args, ctx),
-         {:ok, facts} <- facts(terminal) do
+         {:ok, facts} <- Terminals.facts(terminal) do
       case Policy.decide(:run, terminal, facts, Gate.run_free?(row)) do
         {:deny, why} -> {:error, why}
         :propose -> propose(terminal, command, ctx)
@@ -195,13 +193,6 @@ defmodule Ontic.Tools.Terminal do
     do:
       terminal.access != :private and {elem(ctx.scope, 1), terminal.domain} != {:work, :personal}
 
-  defp room(thread_id) do
-    if length(Terminals.list(thread_id)) < @most,
-      do: :ok,
-      else:
-        {:error, "This thread has #{@most} terminals, which is the most. Close one you opened."}
-  end
-
   # The gate's row has its folders in a form for comparing (`Normalize.resolve/3`), which can
   # name one that is not there. The session has the real one.
   defp folder(path, base, row) do
@@ -231,7 +222,7 @@ defmodule Ontic.Tools.Terminal do
         )
     }
 
-    case facts(terminal) do
+    case Terminals.facts(terminal) do
       {:ok, facts} ->
         Map.merge(row, %{
           cwd: told(facts.cwd),
@@ -247,10 +238,6 @@ defmodule Ontic.Tools.Terminal do
 
   defp told(:unknown), do: nil
   defp told(value), do: value
-
-  defp facts(terminal) do
-    with {:ok, backend} <- Terminals.backend(terminal), do: backend.facts(terminal.backend_ref)
-  end
 
   ## Commands
 
@@ -304,7 +291,7 @@ defmodule Ontic.Tools.Terminal do
   defp await(terminal, until, idle?) do
     Process.sleep(@look_every)
 
-    case facts(terminal) do
+    case Terminals.facts(terminal) do
       {:ok, facts} ->
         cond do
           Policy.hidden?(facts) -> :hidden
@@ -370,7 +357,7 @@ defmodule Ontic.Tools.Terminal do
   defp may_read(nil, _row), do: @none
 
   defp may_read(terminal, row) do
-    with {:ok, facts} <- facts(terminal),
+    with {:ok, facts} <- Terminals.facts(terminal),
          :allow <- Policy.decide(:read, terminal, facts, Gate.run_free?(row)),
          do: :ok
   end
@@ -411,7 +398,9 @@ defmodule Ontic.Tools.Terminal do
   defp said({:error, :gone}), do: {:error, "The terminal has ended."}
 
   defp said({:error, :full}),
-    do: {:error, "This thread has as many terminals as it can. Close one you opened."}
+    do:
+      {:error,
+       "This thread has #{Terminals.most()} terminals, which is the most. Close one you opened."}
 
   defp said({:error, :unavailable}),
     do: {:error, "No program for terminals answers on this machine."}

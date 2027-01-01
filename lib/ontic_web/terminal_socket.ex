@@ -15,9 +15,6 @@ defmodule OnticWeb.TerminalSocket do
       `staged` (`staged`: `id`, `command`, `by` and `why`, or null), `keyboard` (`who`: `owner` or `agent`)
     * from the page: `answer` (`id`, `answer`: `run` or `dismiss`) to a staged command,
       `hand_back`, `ack` (`bytes`), `resize` (`cols`, `rows`, `mode`: `request` or `take`),
-      `staged` (`staged`: `id`, `command`, `by` and `why`, or null), `keyboard` (`who`: `owner` or `agent`)
-    * from the page: `answer` (`id`, `answer`: `run` or `dismiss`) to a staged command,
-      `hand_back`, `ack` (`bytes`), `resize` (`cols`, `rows`, `mode`: `request` or `take`),
       `paste` (`text`), and `ping`, since a page that says nothing for 60 seconds is cut off
 
   It closes with 4401 when the token or the sign-in no longer counts, 4404 when the terminal is
