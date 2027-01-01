@@ -1,0 +1,104 @@
+defmodule OnticWeb.LinkedTerminalLive do
+  @moduledoc """
+  /instances/:instance/chat/:slug/terminal/:id, a terminal of a linked machine in a window of its own
+  (ontic.terminals.page_linked). It looks as `OnticWeb.TerminalLive` does, and asks that machine and
+  says why it cannot as the workbench does, so it keeps the same state as a panel
+  (`OnticWeb.LinkedTerminals`).
+  """
+  use OnticWeb, :live_view
+
+  alias Ontic.{Fleet, Terminals}
+  alias OnticWeb.{LinkedTerminals, TerminalComponents, ThreadTerminals}
+
+  @impl Phoenix.LiveView
+  def mount(%{"instance" => instance, "slug" => slug, "id" => id}, _session, socket) do
+    if connected?(socket), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Fleet.Peer.topic())
+
+    socket =
+      socket
+      |> assign(ThreadTerminals.none())
+      |> assign(window?: true, open: true, thread: nil, away: nil, page_title: "Terminal")
+      |> assign(thread_key: {instance, slug}, scope: socket.assigns.current_scope)
+      |> assign(at: id, agent: agent(instance, slug))
+
+    {:ok,
+     if(Terminals.on?(), do: LinkedTerminals.read(socket), else: assign(socket, terminals: []))}
+  end
+
+  defp agent(instance, slug) do
+    Enum.find_value(
+      Fleet.Remote.agents(),
+      &(&1.instance == instance and &1.slug == slug and &1.name)
+    ) || nil
+  end
+
+  # The workbench has the list, and this window the one terminal.
+  @impl Phoenix.LiveView
+  def handle_event("terminal_" <> _ = event, params, socket) do
+    if event in ~w(terminal_token terminal_now terminal_share terminal_try) and
+         params["id"] in [nil, socket.assigns.at],
+       do: LinkedTerminals.event(event, params, socket),
+       else: {:noreply, socket}
+  end
+
+  @impl Phoenix.LiveView
+  def handle_async(:terminals_there, answer, socket), do: answered(answer, socket)
+  def handle_async({:terminal_there, _act, _id}, answer, socket), do: answered(answer, socket)
+
+  defp answered(answer, socket) do
+    socket = LinkedTerminals.there(answer, socket)
+    terminal = ThreadTerminals.one(socket, socket.assigns.at)
+    title = if terminal, do: terminal.title, else: "Terminal"
+    {:noreply, assign(socket, page_title: title)}
+  end
+
+  @impl Phoenix.LiveView
+  def handle_info(:look_again, socket), do: {:noreply, LinkedTerminals.read(socket)}
+
+  # The machine is back, so the page asks at once.
+  def handle_info(
+        {:fleet_changed, name, _kind},
+        %{assigns: %{thread_key: {name, _slug}, term_way: :offline}} = socket
+      ) do
+    back? = Terminals.Linked.way(name) != {:error, :offline}
+    {:noreply, if(back?, do: LinkedTerminals.read(socket), else: socket)}
+  end
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  @impl Phoenix.LiveView
+  def render(assigns) do
+    far = LinkedTerminals.far(assigns)
+    terminal = Enum.find(assigns.terminals || [], &(&1.id == assigns.at))
+    live = LinkedTerminals.live(assigns.term_live, List.wrap(terminal), far)
+    assigns = assign(assigns, far: far, terminal: terminal, live: live)
+
+    ~H"""
+    <TerminalComponents.window
+      :if={@terminal}
+      terminal={@terminal}
+      now={TerminalComponents.now(@live, @terminal)}
+      place={LinkedTerminals.place(@thread_key)}
+      thread={LinkedTerminals.draft(@thread_key)}
+      agent={@agent}
+      far={@far}
+    />
+    <main
+      :if={!@terminal}
+      id="terminal-window"
+      class="flex h-dvh flex-col bg-canvas p-4"
+    >
+      <TerminalComponents.no_room :if={@term_way} why={@term_way} far={@far} />
+      <p
+        :if={!@term_way}
+        role="status"
+        class="grid flex-1 place-content-center text-center text-body text-ink-2"
+      >
+        {if @terminals,
+          do: "This terminal ended, or it was never here.",
+          else: "Opening on #{@far.machine}"}
+      </p>
+    </main>
+    """
+  end
+end

@@ -93,8 +93,9 @@ defmodule OnticWeb.LinkedTerminalsTest do
              "#composer-input[data-thread='#{draft}'], #composer [data-thread='#{draft}'], #composer[data-thread='#{draft}']"
            )
 
-    # Its own window comes later.
-    refute has_element?(view, "#terminal-pop")
+    place = "/instances/annex/chat/#{c.thread.id}"
+    assert has_element?(view, "#terminal-pop")
+    assert has_element?(view, ".o-terminals[data-place='#{place}']")
 
     view |> element(".o-terminals") |> render_hook("terminal_token", %{id: terminal.id})
     assert_reply view, %{at: "/live/linked-terminal/websocket"} = reply
@@ -133,6 +134,14 @@ defmodule OnticWeb.LinkedTerminalsTest do
     allow!(c.there, true)
     view |> element("#terminal-row-#{terminal.id}") |> render_click()
     soon(view, ".o-terminals[data-open='#{terminal.id}']")
+
+    # Its own window came back, and may have got what this page was refused.
+    allow!(c.there, false)
+    now(view, terminal.id, %{out: true, line: false})
+    soon(view, "#terminal-no-way")
+    allow!(c.there, true)
+    now(view, terminal.id, %{out: false})
+    soon(view, ".o-terminals[data-open='#{terminal.id}']")
   end
 
   test "a machine that goes away leaves the last screen, and its line brings it back", c do
@@ -153,6 +162,57 @@ defmodule OnticWeb.LinkedTerminalsTest do
     assert eventually(fn -> Terminals.Linked.way("annex") == :ok end)
     now(view, terminal.id, %{line: true})
     assert eventually(fn -> not has_element?(view, "#terminal-machine-away") end)
+  end
+
+  defp window!(c, id) do
+    {:ok, window, _html} = live(c.conn, "/instances/annex/chat/#{c.thread.id}/terminal/#{id}")
+    window
+  end
+
+  test "a terminal there has a window of its own, which shares and ends with it", c do
+    terminal = open!(page!(c))
+    window = window!(%{c | conn: Plug.Conn.delete_session(c.conn, :unlisted)}, terminal.id)
+    soon(window, "#terminal-window-bar", terminal.title)
+    assert has_element?(window, "#terminal-machine", "annex")
+    assert has_element?(window, ".o-terminals[data-window][data-open='#{terminal.id}']")
+
+    window |> element(".o-terminals") |> render_hook("terminal_token", %{id: terminal.id})
+    assert_reply window, %{at: "/live/linked-terminal/websocket"} = reply
+    assert is_binary(reply.token)
+
+    window |> element("#terminal-access-read") |> render_click()
+    soon(window, "#terminal-says[data-says=read]")
+
+    Terminals.closed(terminal.id, 3)
+    now(window, terminal.id, %{closed: true})
+    soon(window, "#terminal-says[data-says=ended]", "Exit 3")
+    refute has_element?(window, "#terminal-again")
+  end
+
+  test "the window says why it has no way, and is back as soon as the machine is", c do
+    terminal = open!(page!(c))
+    window = window!(c, terminal.id)
+    soon(window, "#terminal-room")
+    LinkInMiddle.down(c.middle)
+    assert eventually(fn -> Terminals.Linked.way("annex") == {:error, :offline} end)
+    now(window, terminal.id, %{line: false})
+    soon(window, "#terminal-machine-away", "annex is away.")
+    LinkInMiddle.up(c.middle)
+    assert eventually(fn -> not has_element?(window, "#terminal-machine-away") end)
+
+    allow!(c.there, false)
+    now(window, terminal.id, %{line: false})
+    soon(window, "#terminal-no-way[data-why=not_allowed]")
+    assert has_element?(window, ".o-terminals[data-listed='[]']:not([data-open])")
+    soon(window!(c, terminal.id), "#terminal-no-way[data-why=not_allowed]")
+  end
+
+  test "a terminal of no thread there has no window, and without the switch none has", c do
+    open!(page!(c))
+    window = window!(c, Ecto.UUID.generate())
+    soon(window, "#terminal-window", "it was never here")
+    Ontic.TestEnv.put(Terminals, backends: [{"fake", Fake}])
+    refute has_element?(window!(c, Ecto.UUID.generate()), ".o-terminals")
   end
 
   test "an older Ontic there asks for its update", c do

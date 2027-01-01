@@ -11360,7 +11360,7 @@ defmodule OnticWeb.ThreadComponents do
             // the page has not opened yet waits in that thread's draft.
             // Cmd+D (the .Keys hook) stashes text and chips, or pops the stash when empty.
             this.input.addEventListener("ontic:toggle-draft", () => this.toggleStash())
-            this.input.addEventListener("ontic:prefill", e => this.prefill(e.detail.text, true))
+            this.input.addEventListener("ontic:prefill", e => this.prefill(e.detail.text, !e.detail.after))
             this.handleEvent("composer:prefill", ({thread, text}) => {
               if (thread === this.thread) return this.prefill(text, false)
               addToDraft({thread, text})

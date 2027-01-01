@@ -679,6 +679,7 @@ defmodule OnticWeb.ThreadPanel do
             open={@terminal && !@term_shut? && @terminal.id}
             listed={if @term_shut?, do: [], else: Enum.map(@terminals, & &1.id)}
             thread={if @far, do: LinkedTerminals.draft(@thread_key), else: @owner}
+            place={LinkedTerminals.place(@thread_key) || "/chat/" <> @owner}
             linked={@far != nil}
             away={@far != nil and @far.way == :offline}
             target={@myself}

@@ -148,6 +148,7 @@ defmodule OnticWeb.Router do
       live "/chat/:slug/preview", PreviewLive, :show
       live "/chat/:slug/terminal/:id", TerminalLive, :show
       live "/instances/:instance/chat/:slug/preview", PreviewLive, :show
+      live "/instances/:instance/chat/:slug/terminal/:id", LinkedTerminalLive, :show
     end
 
     # Uploads and artifact files where they live, read only, under the
