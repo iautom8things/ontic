@@ -38,7 +38,9 @@ defmodule Ontic.Terminals.Supervisor do
       {Registry, keys: :unique, name: @registry},
       # It connects with the first request.
       Ontic.Terminals.Backend.Rex.Link,
-      {DynamicSupervisor, name: @hubs, strategy: :one_for_one}
+      {DynamicSupervisor, name: @hubs, strategy: :one_for_one},
+      # `Ontic.Terminals.Setup.install/0`, which no page may end.
+      {Task.Supervisor, name: Ontic.Terminals.Tasks}
     ]
 
     Supervisor.init(children, strategy: :rest_for_one)

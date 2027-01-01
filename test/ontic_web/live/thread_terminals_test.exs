@@ -83,6 +83,42 @@ defmodule OnticWeb.ThreadTerminalsTest do
     assert [%{title: "shell"}] = Terminals.list(c.thread.id)
   end
 
+  @tag :tmp_dir
+  @tag spec: "ontic.terminals.setup"
+  test "one tap installs tmux and opens the terminal, and a failure leaves the command", c do
+    brew = Path.join(c.tmp_dir, "brew")
+    File.write!(brew, "#!/bin/sh\nsleep 0.5\necho 'Error: No room left'\nexit 1\n")
+    File.chmod!(brew, 0o755)
+    missing = %{tmux: nil, os: {:unix, :darwin}, release: "", brew: brew}
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [])
+    Ontic.TestEnv.put(Ontic.Terminals.Setup, facts: missing)
+    view = page!(c)
+
+    # Nothing is installed before the card offers it.
+    view |> element(".o-terminals") |> render_hook("terminal_install", %{})
+    view |> element("#terminals-first") |> render_click()
+    assert has_element?(view, "#terminals-setup", "Install runs brew install tmux")
+    refute has_element?(view, "#terminals-setup-command")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      view |> element("#terminals-setup-install") |> render_click()
+      view |> element("#terminals-first") |> render_click()
+      assert has_element?(view, "#terminals-setup-install[disabled]", "Installing tmux")
+      render_async(view, 5_000)
+    end)
+
+    assert has_element?(view, "#terminals-setup [role=status]", "No room left")
+    assert has_element?(view, "#terminals-setup-command", "brew install tmux")
+
+    File.write!(brew, "#!/bin/sh\nexit 0\n")
+    view |> element("#terminals-setup-again") |> render_click()
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"fake", Fake}])
+    view |> element("#terminals-setup-install") |> render_click()
+    render_async(view, 5_000)
+    refute has_element?(view, "#terminals-setup")
+    assert [%{title: "shell"}] = Terminals.list(c.thread.id)
+  end
+
   @tag spec: "ontic.terminals.setup"
   test "with a good tmux that cannot be used the page blames nothing it does not know", c do
     Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [])

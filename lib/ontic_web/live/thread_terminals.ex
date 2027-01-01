@@ -154,6 +154,25 @@ defmodule OnticWeb.ThreadTerminals do
 
   def facts({:exit, _reason}, socket), do: socket
 
+  @doc "What became of installing tmux. A page that shows another thread meanwhile opens nothing."
+  def installed(went, %{assigns: %{term_failed: %{busy?: true} = failed}} = socket) do
+    case went do
+      {:ok, :ok} ->
+        create(socket)
+
+      {:ok, {:error, words}} ->
+        # The command stands there now, and Check again beside it.
+        card = %{failed.setup | install?: false}
+        assign(socket, term_failed: %{setup: card, again: words, busy?: false})
+
+      {:exit, _reason} ->
+        words = "Ontic could not see how the install ended."
+        assign(socket, term_failed: %{failed | again: words, busy?: false})
+    end
+  end
+
+  def installed(_went, socket), do: socket
+
   @doc "What became of opening a terminal in the app of its backend."
   def native({:ok, {id, :ok}}, socket), do: went(socket, id, :ok)
   def native({:ok, {id, {:error, :no_app}}}, socket), do: went(socket, id, :no_app)
@@ -181,7 +200,24 @@ defmodule OnticWeb.ThreadTerminals do
   def event("terminal_list", %{"on" => on?}, socket) when is_boolean(on?),
     do: {:noreply, assign(socket, term_list?: on?)}
 
+  # The terminal opens by itself once tmux is there.
+  def event("terminal_new", _params, %{assigns: %{term_failed: %{busy?: true}}} = socket),
+    do: {:noreply, socket}
+
   def event("terminal_new", _params, socket), do: {:noreply, create(socket)}
+
+  def event("terminal_install", _params, socket) do
+    case socket.assigns.term_failed do
+      %{setup: %{install?: true}, busy?: false} = failed ->
+        {:noreply,
+         socket
+         |> assign(term_failed: %{failed | busy?: true, again: nil})
+         |> start_async(:terminal_install, &Setup.install/0)}
+
+      _runs_or_no_card ->
+        {:noreply, socket}
+    end
+  end
 
   # The code of a message goes beside the terminal they are in, or else the last one that is
   # theirs, and a first one opens for it. There it waits until they run it.
@@ -427,7 +463,7 @@ defmodule OnticWeb.ThreadTerminals do
 
       card ->
         again = if match?(%{setup: ^card}, before), do: "Checked again. Nothing changed yet."
-        %{setup: card, again: again}
+        %{setup: card, again: again, busy?: false}
     end
   end
 

@@ -212,6 +212,11 @@ defmodule Ontic.PhoneProbes do
       "terminal-long" => fn -> long_wave73() end,
       "terminal-fails" => fn -> Ontic.FakeTerminals.exit_program(ref_wave73("checks"), 2) end,
       "terminals-no-tmux" => &no_tmux_wave73/0,
+      "terminals-mac" => fn -> mac_wave73("echo 'Error: No room left on the disk'; exit 1") end,
+      "terminals-mac-good" => fn -> mac_wave73("exit 0") end,
+      "terminals-tmux-there" => fn ->
+        TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
+      end,
       "terminals-off" => fn -> TestEnv.put(Ontic.Terminals, on?: false, backends: []) end,
       "seed-move-there" => &seed_wave60/0,
       "seed-move-follows" => &seed_wave65/0,
@@ -2022,6 +2027,16 @@ defmodule Ontic.PhoneProbes do
   defp no_tmux_wave73 do
     TestEnv.put(Ontic.Terminals, on?: true, backends: [])
     facts = %{tmux: nil, os: {:unix, :linux}, release: "ID=ubuntu\nID_LIKE=debian\n"}
+    TestEnv.put(Ontic.Terminals.Setup, facts: facts)
+  end
+
+  # A Mac without tmux. Its Homebrew is a script that installs nothing.
+  defp mac_wave73(ends) do
+    TestEnv.put(Ontic.Terminals, on?: true, backends: [])
+    brew = Path.join(System.tmp_dir!(), "ontic-phone-brew-#{System.pid()}")
+    File.write!(brew, "#!/bin/sh\nsleep 2\n#{ends}\n")
+    File.chmod!(brew, 0o755)
+    facts = %{tmux: nil, os: {:unix, :darwin}, release: "", brew: brew}
     TestEnv.put(Ontic.Terminals.Setup, facts: facts)
   end
 
