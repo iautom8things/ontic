@@ -13,7 +13,19 @@ defmodule Ontic.Terminals.Hub do
     * `{:output, bytes}` - what came after
     * `{:size, cols, rows, owner}`
     * `{:state, map}` - what stands around the screen (`t:state/0`), when it changed
+    * `{:staged, %{id: id, command: text, by: name, why: text | nil} | nil}` - a command an agent
+      proposes, which waits for the owner, or that none waits any more. `why` says why it did not
+      run when the owner said so: the shell has to stand idle at its prompt
+    * `{:keyboard, :owner | :agent}` - who types, in a terminal an agent opened
     * `{:closed, :exited | :gone | :slow}` - the last one
+
+  ## Two at one keyboard
+
+  In a terminal an agent opened, whatever the owner types takes the keyboard. The agent types
+  again once they gave it back (`hand_back/1`), or once this process ended since nobody watched.
+  An Enter of theirs within a second of the agent's typing only takes the keyboard: it was meant
+  for the screen they saw before. What an agent wants is checked here once more, in the process
+  that types it, so no key and no prompt comes between the check and the typing.
 
   ## Output
 
@@ -45,7 +57,13 @@ defmodule Ontic.Terminals.Hub do
   @slow_ms 10_000
   # So long after output or input the program has settled, and its prompt can be looked at.
   @look_ms 250
+  @look_old_ms 500
   @last_word_ms 1_000
+  @late_enter_ms 1_000
+  @not_idle "A program runs in the terminal. Run it once the prompt is back."
+  # What a terminal says by itself when its window gets or loses the focus.
+  @not_typed [{:bytes, "\e[I"}, {:bytes, "\e[O"}]
+  @owner_types "The owner has the keyboard of this terminal. Read it, or wait until they give it back."
 
   ## For viewers
 
@@ -77,6 +95,33 @@ defmodule Ontic.Terminals.Hub do
     :ok
   end
 
+  @doc """
+  Types for an agent: a command, which runs in the folder `cwd`, or keys. Answers why not when a
+  wall stands in between (`Ontic.Terminals.Policy`) or the owner has the keyboard.
+  """
+  @spec agent(Ecto.UUID.t(), {:run, String.t(), String.t()} | {:send, [Backend.key()]}, boolean()) ::
+          :ok | {:error, String.t() | :gone | :unavailable}
+  def agent(id, act, run_free?), do: ask(id, {:agent, act, run_free?})
+
+  @doc "Puts the command an agent proposes beside the terminal, in place of one that waits there."
+  @spec stage(Ecto.UUID.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def stage(id, command, by), do: ask(id, {:stage, command, by})
+
+  @doc "The owner's answer to the proposed command `staged`. One that waits no more does nothing."
+  @spec answer(pid(), String.t(), :run | :dismiss) :: :ok
+  def answer(hub, staged, answer), do: GenServer.cast(hub, {:answer, staged, answer})
+
+  @doc "The owner gives the keyboard back to the agent."
+  @spec hand_back(pid()) :: :ok
+  def hand_back(hub), do: GenServer.cast(hub, :hand_back)
+
+  defp ask(id, message) do
+    with {:ok, hub} <- Terminals.Supervisor.hub(id), do: GenServer.call(hub, message, 15_000)
+  catch
+    :exit, {:timeout, _} -> {:error, :unavailable}
+    :exit, _ended -> {:error, :gone}
+  end
+
   @doc "Asks for a size (`c:Ontic.Terminals.Backend.resize/3`)."
   @spec resize(pid(), Backend.size(), :request | :take) :: :ok
   def resize(hub, size, mode), do: GenServer.cast(hub, {:resize, size, mode})
@@ -102,12 +147,18 @@ defmodule Ontic.Terminals.Hub do
          waiting_bytes: 0,
          flush: nil,
          look: nil,
+         look_again?: false,
+         looked_at: nil,
          state: nil,
          # Whether something was typed since the last look.
          typed: false,
          # Whether a seed is on its way.
          asked: false,
          viewers: %{},
+         # The proposed command, whether the owner has the keyboard, and when an agent typed last.
+         staged: nil,
+         owner?: false,
+         agent_at: nil,
          idle: idle()
        }}
     else
@@ -127,6 +178,28 @@ defmodule Ontic.Terminals.Hub do
     {:reply, :ok, ask_seed(put_in(%{state | idle: nil}.viewers[viewer], joined))}
   end
 
+  def handle_call({:agent, act, run_free?}, _from, state) do
+    with false <- state.owner?,
+         %{} = terminal <- Terminals.get(state.id),
+         {:ok, facts} <- state.backend.facts(state.ref),
+         :allow <- Policy.decide(act_kind(act), terminal, facts, run_free?),
+         :ok <- same_folder(act, facts),
+         :ok <- type(act, state) do
+      {:reply, :ok, look_soon(%{state | agent_at: now()})}
+    else
+      true -> {:reply, {:error, @owner_types}, state}
+      nil -> {:reply, {:error, :gone}, state}
+      :propose -> {:reply, {:error, "You can only propose a command here."}, state}
+      {:deny, why} -> {:reply, {:error, why}, state}
+      {:error, _why} = error -> {:reply, error, state}
+    end
+  end
+
+  def handle_call({:stage, command, by}, _from, state) do
+    id = Ecto.UUID.generate()
+    {:reply, :ok, stage_now(state, %{id: id, command: command, by: by, why: nil})}
+  end
+
   @impl true
   def handle_cast({:ack, viewer, bytes}, state) do
     case state.viewers do
@@ -143,16 +216,34 @@ defmodule Ontic.Terminals.Hub do
     end
   end
 
-  def handle_cast({:input, {:bytes, bytes}}, state) do
-    state = typed(state)
-    for piece <- InputChunker.chunk(bytes), do: state.backend.input(state.conn, {:bytes, piece})
-    {:noreply, look_soon(state)}
+  def handle_cast({:input, input}, state) do
+    late? =
+      (input == {:bytes, "\r"} and state.agent_at) && now() - state.agent_at < @late_enter_ms
+
+    state = if input in @not_typed, do: state, else: take_keyboard(state)
+    {:noreply, if(late?, do: state, else: owner_types(state, input))}
   end
 
-  def handle_cast({:input, input}, state) do
-    state = typed(state)
-    state.backend.input(state.conn, input)
-    {:noreply, look_soon(state)}
+  def handle_cast({:answer, id, :dismiss}, %{staged: %{id: id}} = state),
+    do: {:noreply, stage_now(state, nil)}
+
+  # The screen can have changed since the owner saw it. At a hidden prompt the command would be
+  # the password, and in an editor it would land in the file.
+  def handle_cast({:answer, id, :run}, %{staged: %{id: id} = staged} = state) do
+    with {:ok, %{idle_shell?: true} = facts} <- state.backend.facts(state.ref),
+         false <- Policy.hidden?(facts),
+         :ok <- type({:run, staged.command, nil}, state) do
+      {:noreply, state |> stage_now(nil) |> look_soon()}
+    else
+      _not_at_its_prompt -> {:noreply, stage_now(state, %{staged | why: @not_idle})}
+    end
+  end
+
+  def handle_cast({:answer, _another, _answer}, state), do: {:noreply, state}
+
+  def handle_cast(:hand_back, state) do
+    if state.owner?, do: tell_all(state, {:keyboard, :agent})
+    {:noreply, %{state | owner?: false}}
   end
 
   def handle_cast({:resize, size, mode}, state) do
@@ -196,7 +287,11 @@ defmodule Ontic.Terminals.Hub do
   def handle_info(:flush, %{waiting_bytes: 0} = state), do: {:noreply, %{state | flush: nil}}
   def handle_info(:flush, state), do: {:noreply, state |> flush() |> flush_later()}
 
-  def handle_info(:look, state), do: {:noreply, look(%{state | look: nil})}
+  def handle_info(:look, state) do
+    again? = state.look_again?
+    state = look(%{state | look: nil, look_again?: false})
+    {:noreply, if(again?, do: look_soon(state), else: state)}
+  end
 
   def handle_info({:slow, viewer, since}, state) do
     case state.viewers do
@@ -212,10 +307,64 @@ defmodule Ontic.Terminals.Hub do
   def handle_info({:DOWN, _monitor, :process, viewer, _why}, state),
     do: {:noreply, leave(state, viewer)}
 
+  # A proposed command waits here, so this waits with it.
+  def handle_info(:idle, %{staged: %{}, viewers: viewers} = state) when map_size(viewers) == 0,
+    do: {:noreply, %{state | idle: idle()}}
+
   def handle_info(:idle, %{viewers: viewers} = state) when map_size(viewers) == 0,
     do: {:stop, :normal, state}
 
   def handle_info(:idle, state), do: {:noreply, state}
+
+  ## Typing
+
+  defp owner_types(state, input) do
+    state = typed(state)
+
+    case input do
+      {:bytes, bytes} ->
+        for piece <- InputChunker.chunk(bytes),
+            do: state.backend.input(state.conn, {:bytes, piece})
+
+      input ->
+        state.backend.input(state.conn, input)
+    end
+
+    look_soon(state)
+  end
+
+  # Only where an agent types is there a keyboard to take.
+  defp take_keyboard(%{owner?: true} = state), do: state
+
+  defp take_keyboard(state) do
+    if match?(%{access: :type}, state.state), do: tell_all(state, {:keyboard, :owner})
+    %{state | owner?: true}
+  end
+
+  defp act_kind({:run, _command, _cwd}), do: :run
+  defp act_kind(keys), do: keys
+
+  defp same_folder({:run, _command, cwd}, %{cwd: now}) when cwd != now,
+    do: {:error, "The shell moved to another folder meanwhile. Nothing ran. Try again."}
+
+  defp same_folder(_act, _facts), do: :ok
+
+  # What stood at the prompt already would become part of the command: to the end of the line,
+  # then everything before it goes.
+  defp type({:run, command, _cwd}, %{backend: backend, conn: conn}) do
+    with :ok <- backend.input(conn, {:bytes, "\x05\x15"}),
+         :ok <- backend.input(conn, {:paste, command}),
+         do: backend.input(conn, {:keys, [:enter]})
+  end
+
+  defp type({:send, keys}, state), do: state.backend.input(state.conn, {:keys, keys})
+
+  defp stage_now(state, staged) do
+    tell_all(state, {:staged, staged})
+    %{state | staged: staged}
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
 
   ## Output
 
@@ -278,6 +427,10 @@ defmodule Ontic.Terminals.Hub do
       tell(viewer, {:seed_start, size})
       if vt != "", do: tell(viewer, {:output, vt})
       tell(viewer, :seed_end)
+      if state.staged, do: tell(viewer, {:staged, state.staged})
+
+      if state.owner? and match?(%{access: :type}, state.state),
+        do: tell(viewer, {:keyboard, :owner})
     end
 
     # Who waited hears the state also when it is what the others know.
@@ -303,7 +456,14 @@ defmodule Ontic.Terminals.Hub do
 
   # A terminal where a secret may have been typed is closed to agents for good
   # (ontic.terminals.policy), before the secret reaches the program.
+  # A prompt that prints nothing makes no look, so an old one is not trusted.
   defp typed(%{state: %{hidden_input: true}} = state), do: taint(state)
+
+  defp typed(%{looked_at: at} = state) when at != nil do
+    state = if now() - at > @look_old_ms, do: look(state), else: state
+    if match?(%{hidden_input: true}, state.state), do: taint(state), else: %{state | typed: true}
+  end
+
   defp typed(state), do: %{state | typed: true}
 
   defp taint(state) do
@@ -314,7 +474,8 @@ defmodule Ontic.Terminals.Hub do
   defp look_soon(%{look: nil} = state),
     do: %{state | look: Process.send_after(self(), :look, @look_ms)}
 
-  defp look_soon(state), do: state
+  # One is due already, perhaps too soon to see what comes of this. So another follows it.
+  defp look_soon(state), do: %{state | look_again?: true}
 
   defp look(%{viewers: viewers} = state) when map_size(viewers) == 0, do: state
 
@@ -332,7 +493,7 @@ defmodule Ontic.Terminals.Hub do
       state = if now.hidden_input and state.typed, do: taint(state), else: %{state | typed: false}
 
       if now != state.state, do: tell_all(state, {:state, now})
-      %{state | state: now}
+      %{state | state: now, looked_at: now()}
     else
       # The end may be on its way with its code. Without one the row closes all the same.
       {:error, :gone} ->

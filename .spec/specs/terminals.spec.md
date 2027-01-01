@@ -23,6 +23,7 @@ surface:
   - lib/ontic/terminals/backend/tmux/screen.ex
   - lib/ontic/terminals/terminal.ex
   - lib/ontic/terminals/policy.ex
+  - lib/ontic/tools/terminal.ex
   - lib/ontic/terminals/supervisor.ex
   - lib/ontic/terminals/hub.ex
   - lib/ontic/terminals/query_filter.ex
@@ -85,7 +86,13 @@ decisions:
   statement: "`Gate.terminal/4` checks a command for a terminal with the floor of a shell call, in the folder the shell stands in now. The terminal tool itself has to ask it, since Ontic's own tools pass the gate unasked. Run free runs what it runs in a shell call. Ask first asks for everything but a plain read, and for a command with a control character or a recall of an earlier one. An approval is for one run of that text by that session in that terminal and folder."
 - id: ontic.terminals.taint
   priority: must
-  statement: "The Hub marks a terminal when something is typed while a prompt is hidden, before it reaches the program, and when it finds a hidden prompt after something was typed since its last look. Nothing takes the mark back. Typing in the backend's own app does not pass the Hub and sets no mark."
+  statement: "The Hub marks a terminal when something is typed while a prompt is hidden, before it reaches the program, and when it finds a hidden prompt after something was typed since its last look. It looks 250 ms after the last output or input, and before it passes on input when its last look is older than half a second, so a prompt that prints nothing is found too. Nothing takes the mark back. Typing in the backend's own app does not pass the Hub and sets no mark."
+- id: ontic.terminals.tools
+  priority: must
+  statement: "`Ontic.Tools.Terminal` has six tools: list, open, run, read, send and close. They are no family of `Ontic.Tools` yet, so no agent has one. An agent reaches the terminals of its own thread, in work no personal one, and a private one is answered as one that is not there. It opens a terminal only inside the folders it works in, while the thread has fewer than four, and closes only what an agent opened. `run` clears the line at the prompt, types the command and waits up to 60 seconds for the prompt. In a shared terminal it stages the command, which runs only when the owner says so. `send` takes keys of a fixed list. What is read is at most 200 lines and 16,000 characters. It is screened for secrets before it is cut, not shown when the screen gives no verdict, marked as untrusted, and no line of it can begin like a message of Ontic's."
+- id: ontic.terminals.keyboard
+  priority: must
+  statement: "The Hub types for an agent, and asks the policy and the folder once more in the same step. In a terminal an agent opened, what the owner types takes the keyboard, and the agent types nothing until they give it back or nobody watched for a minute. An Enter of theirs within a second of the agent's typing takes the keyboard and is not passed on. Viewers hear who has the keyboard and which command is staged. When the owner says run, a staged command runs only if the shell stands idle at its prompt at that moment and no prompt is hidden. Otherwise it stays staged and viewers hear why. A staged command keeps its Hub alive and does not outlive a restart of Ontic."
 - id: ontic.terminals.tmux
   priority: must
   statement: "With tmux 3.2 or newer, each terminal is one session, named after its idempotency key, and a control client on pipes follows it. A seed is the scrollback that fits, the screen with its colors, the screen below a full-screen program, the modes tmux knows, the cursor and the start of a cut escape sequence. Typed bytes arrive unchanged. A paste holds no escape character, and tmux brackets it when the program asked for that. Ontic alone decides the size. When the program ends, the sink gets the whole screen once more and then the exit code, or 128 and the number of the signal. The name of a folder is never read as a tmux format."
@@ -139,6 +146,8 @@ decisions:
     - ontic.terminals.native_app
     - ontic.terminals.rex
     - ontic.terminals.socket
+    - ontic.terminals.tools
+    - ontic.terminals.keyboard
     - ontic.terminals.policy
     - ontic.terminals.policy_gate
     - ontic.terminals.taint

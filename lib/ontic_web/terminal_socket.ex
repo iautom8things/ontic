@@ -11,8 +11,10 @@ defmodule OnticWeb.TerminalSocket do
   Binary frames are the terminal's bytes, both ways. Text frames are JSON with a `type`:
 
     * to the page: `seed_start` (`cols`, `rows`), `seed_end`, `size` (`cols`, `rows`, `owner`),
-      `state` (`access`, `foreground`, `hidden_input`, `viewers`)
-    * from the page: `ack` (`bytes`), `resize` (`cols`, `rows`, `mode`: `request` or `take`),
+      `state` (`access`, `foreground`, `hidden_input`, `viewers`),
+      `staged` (`staged`: `id`, `command`, `by` and `why`, or null), `keyboard` (`who`: `owner` or `agent`)
+    * from the page: `answer` (`id`, `answer`: `run` or `dismiss`) to a staged command,
+      `hand_back`, `ack` (`bytes`), `resize` (`cols`, `rows`, `mode`: `request` or `take`),
       `paste` (`text`), and `ping`, since a page that says nothing for 60 seconds is cut off
 
   It closes with 4401 when the token or the sign-in no longer counts, 4404 when the terminal is
@@ -120,6 +122,11 @@ defmodule OnticWeb.TerminalSocket do
        when is_binary(text) and byte_size(text) <= @max_input,
        do: Hub.input(hub, {:paste, text})
 
+  defp take(%{"type" => "answer", "id" => id, "answer" => answer}, hub)
+       when is_binary(id) and answer in ["run", "dismiss"],
+       do: Hub.answer(hub, id, if(answer == "run", do: :run, else: :dismiss))
+
+  defp take(%{"type" => "hand_back"}, hub), do: Hub.hand_back(hub)
   defp take(%{"type" => "ping"}, _hub), do: :ok
   defp take(_message, _hub), do: :error
 
@@ -135,6 +142,12 @@ defmodule OnticWeb.TerminalSocket do
     do: push(%{type: :size, cols: cols, rows: rows, owner: owner}, state)
 
   def handle_info({:terminal, {:state, now}}, state), do: push(Map.put(now, :type, :state), state)
+
+  def handle_info({:terminal, {:staged, staged}}, state),
+    do: push(%{type: :staged, staged: staged}, state)
+
+  def handle_info({:terminal, {:keyboard, who}}, state),
+    do: push(%{type: :keyboard, who: who}, state)
 
   def handle_info({:terminal, {:closed, :exited}}, state), do: close(@ended, state)
   def handle_info({:terminal, {:closed, :gone}}, state), do: close(@gone, state)
