@@ -42,6 +42,7 @@ defmodule OnticWeb.ThreadsLive do
   use OnticWeb, :live_view
 
   alias Ontic.Attention
+  alias Ontic.Fleet.Copies.Retire
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Agents.Presence
   alias Ontic.Ops.HostLoad
@@ -431,7 +432,7 @@ defmodule OnticWeb.ThreadsLive do
   # The peers' agents and states, read from the fleet store; nothing goes
   # over the network.
   defp put_fleet(socket, true) do
-    peers = Store.list()
+    peers = Retire.without(Store.list())
     states = Enum.map(peers, &RailPeers.peer_state/1)
 
     socket

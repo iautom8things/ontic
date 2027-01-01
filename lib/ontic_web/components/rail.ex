@@ -111,6 +111,7 @@ defmodule OnticWeb.Rail do
   import OnticWeb.RailProjects,
     only: [project_named: 1, project_row: 1, project_value: 1, projects_pane: 1]
 
+  alias Ontic.Fleet.Copies.Retire
   alias Ontic.Fleet.{Remote, Store}
   alias Ontic.Ops.HostLoad
   alias Ontic.ThreadGroups
@@ -823,7 +824,8 @@ defmodule OnticWeb.Rail do
   # The peers, their live agents and their projects, read from the fleet
   # store; nothing goes over the network.
   defp put_fleet(socket) do
-    peers = Store.list()
+    # A retired machine is gone for good, so no row says that it is away.
+    peers = Retire.without(Store.list())
     local_build = Remote.local_build()
     socket = RailAway.ask_away(socket)
 

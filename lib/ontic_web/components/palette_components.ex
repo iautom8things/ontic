@@ -7,6 +7,7 @@ defmodule OnticWeb.PaletteComponents do
   alias Ontic.{Attention, HostCatalog, Repos, Search, Workers}
   alias Ontic.Search.{Transcripts, Words}
   alias Ontic.Agents.{Agent, Icon}
+  alias Ontic.Fleet.Copies.Retire
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.{Shown, Store}
   alias Ontic.Projects.Project
@@ -2121,7 +2122,7 @@ defmodule OnticWeb.PaletteComponents do
 
   # The rail's machine strip, picked by name. Only the desk shows the rail.
   defp machines do
-    case Enum.reject(Store.list(), &(&1[:status] == :offline)) do
+    case Enum.reject(Retire.without(Store.list()), &(&1[:status] == :offline)) do
       [] ->
         []
 

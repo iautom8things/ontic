@@ -11,7 +11,7 @@ defmodule OnticWeb.TeardownSectionTest do
   alias OnticWeb.FramedPage
   alias Ontic.{ExternalSessions, FleetStub, HostCatalog, Instances, Paths, TestEnv}
   alias Ontic.Fleet.{Copies, Links, Protocol, Served, Store}
-  alias Ontic.Fleet.Copies.{Check, Preparing, Retire}
+  alias Ontic.Fleet.Copies.{Check, Kept, Preparing, Retire}
   alias Ontic.Harness.Antigravity
   alias OnticWeb.LinkedTeardown
 
@@ -291,6 +291,56 @@ defmodule OnticWeb.TeardownSectionTest do
     assert_receive {:asked, %{"set" => "retire", "accept" => ["m1", "m2"]} = tap}
     refute Map.has_key?(tap, "since")
     assert_receive {:asked, %{"since" => "2027-01-01T18:05:00Z", "accept" => ["m1", "m2"]}}, 3_000
+  end
+
+  @tag spec: "ontic.platform.copy_retire"
+  test "a retired machine stands in a list of its own, and the sidebar does not name it", %{
+    conn: conn
+  } do
+    linked!(@retired)
+    {:ok, view, _html} = live(conn, "/instances")
+    refute has_element?(view, "#retired-machines")
+    assert has_element?(view, "#peer-instance-buildbox")
+
+    for n <- 1..2 do
+      Ontic.Repo.insert!(%Kept{
+        machine: "buildbox",
+        kind: "session",
+        key: "s#{n}",
+        domain: :work,
+        version: "1",
+        sha256: "x",
+        body: "{}",
+        at: DateTime.utc_now()
+      })
+    end
+
+    {:ok, _fleet} = Instances.load_peers()
+    :ok = Retire.keep("buildbox", DateTime.utc_now())
+    Store.update("buildbox", &%{&1 | enabled: false})
+    {:ok, view, _html} = live(conn, "/instances")
+    assert has_element?(view, "#retired-machines summary", "Retired machines (1)")
+    assert has_element?(view, "#retired-buildbox", "2 sessions kept on #{Instances.name()}")
+    refute has_element?(view, "#peer-instance-buildbox")
+    assert has_element?(view, "#peer-instances-empty")
+    assert [] = Retire.without(Store.list())
+
+    # Its sheet says how to undo it.
+    assert has_element?(view, "#retired-buildbox-open")
+    {:ok, view, _html} = live(conn, "/instances?tab=machines&item=buildbox")
+    assert has_element?(view, "#teardown-retired")
+    assert has_element?(view, "#retired-machines[open]")
+    assert has_element?(view, "#peer-sheet-link", "Change this link")
+    refute has_element?(view, "#peer-sheet", "Shared domains")
+    refute has_element?(view, "#peer-sheet", "Before it went")
+    refute "buildbox" in OnticWeb.AgentHosts.names(nil)
+    assert "buildbox" in OnticWeb.AgentHosts.names("buildbox")
+
+    # Without its link the line stays, and opens nothing.
+    :ok = Links.remove("buildbox")
+    {:ok, view, _html} = live(conn, "/instances")
+    assert has_element?(view, "#retired-buildbox", "2 sessions kept")
+    refute has_element?(view, "#retired-buildbox-open")
   end
 
   describe "the switches" do
