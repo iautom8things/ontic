@@ -695,6 +695,9 @@ defmodule Ontic.Fleet.Remote do
   defp put_resting(%{hold: %Hold{}} = detail, true), do: put_in(detail.hold.resting, true)
   defp put_resting(detail, _no), do: detail
 
+  # An older release sends its guesses that a reply waits on the owner. None shows here.
+  defp row_kind(%{"detail" => %{"waits" => true}}), do: nil
+
   defp row_kind(%{"kind" => kind} = item),
     do: atom(kind, @kinds) || if(match?(%{"detail" => %{"hold" => %{}}}, item), do: :other)
 

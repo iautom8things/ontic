@@ -68,13 +68,12 @@ defmodule OnticWeb.HomeLeftWaitingTest do
   end
 
   @tag spec: "ontic.attention.left_waiting"
-  test "a linked machine's stands here with the same words and buttons", c do
+  test "the guess of a linked machine on an older release shows nowhere", c do
     row = Enum.find(Ontic.Attention.state().rows, &(&1.id == "item-" <> c.item.id))
     detail = OperatorController.detail(row)
     {:ok, _item} = Pending.settle(:owner, c.item.id)
 
     FleetStub.use_stub!()
-    test = self()
     id = Ecto.UUID.generate()
 
     waiting = %{
@@ -95,24 +94,11 @@ defmodule OnticWeb.HomeLeftWaitingTest do
       "capabilities" => %{"home_actions" => true}
     }
 
-    FleetStub.online!("annex", snapshot, fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn)
-      send(test, {:asked, Jason.decode!(body)["decision"]})
-      Req.Test.json(conn, %{"outcome" => "decided"})
-    end)
+    FleetStub.online!("annex", snapshot, &Req.Test.json(&1, %{}))
 
     view = home(c.conn)
-    card = "#object-peer-annex--item-1"
-    assert has_element?(view, card <> "-more li", "Sign in on pine")
-    assert has_element?(view, card <> "-open[href='/instances/annex/chat/#{id}']", "Open thread")
-
-    assert %{ack: [], stale: []} =
-             Ontic.Attention.linked_batch(
-               Ontic.Attention.state(),
-               DateTime.add(DateTime.utc_now(), 5, :day)
-             )
-
-    view |> element(card <> "-settle", "Nothing waits") |> render_click()
-    assert_receive {:asked, "settle"}, 2_000
+    refute has_element?(view, "#object-peer-annex--item-1")
+    refute Enum.any?(Ontic.Attention.state().rows, &(&1.source == :peer))
+    assert OnticWeb.InstancesComponents.activity(snapshot).waiting == 0
   end
 end

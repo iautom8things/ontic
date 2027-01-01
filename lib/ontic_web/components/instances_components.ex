@@ -759,8 +759,12 @@ defmodule OnticWeb.InstancesComponents do
         }
   def activity(snapshot) do
     %{
-      # A flagged ticket travels in the same list and asks nothing.
-      waiting: Enum.count(snapshot["waiting"] || [], &(&1["kind"] != "bw")),
+      # A flagged ticket travels in the same list and asks nothing, as does an older release's guess.
+      waiting:
+        Enum.count(
+          snapshot["waiting"] || [],
+          &(&1["kind"] != "bw" and not match?(%{"detail" => %{"waits" => true}}, &1))
+        ),
       working: Enum.count(snapshot["agents"] || [], &(&1["presence"] in ["working", "waiting"])),
       workers:
         Enum.count(
