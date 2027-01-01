@@ -28,10 +28,13 @@ defmodule Ontic.Usage.Breakdown do
   @ontic [:extractor, :eval]
 
   @typedoc """
-  `project` is its repository, or its slug without one, and `:ontic` for Ontic's own work.
+  `day` is the day of UTC. `personal?` is false for what is for work alone. `project` is its
+  repository, or its slug without one, and `:ontic` for Ontic's own work.
   `machine` is the id of a linked install, nil for this one. Each is nil where there is none.
   """
   @type row :: %{
+          day: Date.t(),
+          personal?: boolean(),
           project: String.t() | :ontic | nil,
           ticket: String.t() | nil,
           pull: WorkLinks.pull() | nil,
@@ -83,7 +86,7 @@ defmodule Ontic.Usage.Breakdown do
     used =
       from |> Entries.during(to, only) |> of_thread(opts[:thread], only) |> of_pulls(opts[:pulls])
 
-    sums = Entries.add_up(used)
+    sums = Entries.add_up(used, :day)
     worked = if sums == [], do: [], else: WorkLinks.sessions()
     known = known(Enum.map(sums, &session_id/1) ++ worked)
     spans = spans(known, worked)
@@ -104,7 +107,7 @@ defmodule Ontic.Usage.Breakdown do
     rows =
       (timed ++ whole)
       |> Enum.map(&row(&1, known[session_id(&1)] || %{}, spans, logins))
-      |> Enum.group_by(&Map.take(&1, @fields))
+      |> Enum.group_by(&Map.take(&1, [:day, :personal? | @fields]))
       |> Enum.map(fn {key, rows} ->
         key |> Map.merge(total(rows)) |> Map.put(:sessions, ids(rows))
       end)
@@ -181,6 +184,8 @@ defmodule Ontic.Usage.Breakdown do
       end
 
     %{
+      day: DateTime.to_date(entry.bucket_at),
+      personal?: entry.domain != "work",
       project: session[:project],
       ticket: session[:ticket],
       pull: pull(spans[session[:conversation]], entry.bucket_at),

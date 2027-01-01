@@ -170,15 +170,21 @@ defmodule Ontic.Usage.Entries do
   def during(from, to, only),
     do: Entry |> between(from, to) |> where([e], e.domain == ^Atom.to_string(only))
 
-  @doc "What `sums/2` does, for the entries of a query."
-  @spec add_up(Ecto.Queryable.t()) :: [Entry.t()]
-  def add_up(used) do
+  @doc """
+  What `sums/2` does, for the entries of a query. With `:day` each day (UTC) has its own, and
+  `bucket_at` says which.
+  """
+  @spec add_up(Ecto.Queryable.t(), :day | nil) :: [Entry.t()]
+  def add_up(used, by \\ nil) do
     days = for day <- Prices.changes(), do: DateTime.new!(day, ~T[00:00:00])
 
     for {from, to} <- Enum.zip([nil | days], days ++ [nil]),
-        entry <- used |> between(from, to) |> added_up() |> Repo.all(),
+        entry <- used |> between(from, to) |> added_up() |> each(by) |> Repo.all(),
         do: entry
   end
+
+  defp each(sums, nil), do: sums
+  defp each(sums, :day), do: from(e in sums, group_by: fragment("date(?)", e.bucket_at))
 
   defp between(query, from, to) do
     query = if from, do: where(query, [e], e.bucket_at >= ^from), else: query
@@ -193,6 +199,7 @@ defmodule Ontic.Usage.Entries do
         e.machine,
         e.linked_session_id,
         e.profile,
+        e.domain,
         e.account_key,
         e.harness,
         e.model,
@@ -209,6 +216,7 @@ defmodule Ontic.Usage.Entries do
         machine: e.machine,
         linked_session_id: e.linked_session_id,
         profile: e.profile,
+        domain: e.domain,
         account_key: e.account_key,
         harness: e.harness,
         model: e.model,

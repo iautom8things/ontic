@@ -188,6 +188,22 @@ defmodule Ontic.Usage.BreakdownTest do
     assert %{rows: []} = Breakdown.read(at(48), nil)
   end
 
+  test "a row is of one day of UTC, and says whether it is for work alone", c do
+    s = session!(c, %{})
+    used!(s, 1.0, 1)
+    used!(s, 2.0, 23)
+    used!(s, 4.0, 24)
+    used!(session!(c, %{domain: :personal, project_id: nil}), 8.0, 1)
+
+    %{rows: rows} = Breakdown.read(@day, at(48))
+
+    assert Enum.sort(for row <- rows, do: {row.day, row.personal?, row.usd}) == [
+             {~D[2026-12-01], false, 3.0},
+             {~D[2026-12-01], true, 8.0},
+             {~D[2026-12-02], false, 4.0}
+           ]
+  end
+
   test "an account has one key everywhere, and old rows go with the one their profile has", c do
     base = %{harness: "codex", profile: "team", domain: "work", bucket_at: at(1), session_id: nil}
 
