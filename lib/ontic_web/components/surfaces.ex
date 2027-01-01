@@ -1806,12 +1806,16 @@ defmodule OnticWeb.Components.Surfaces do
             grab.addEventListener("pointercancel", cancel)
           })
         },
-        // Swipe down on a phone context menu bottom sheet's header or list (when
-        // scrolled to top) to close it smoothly.
+        // Swipe down on an open phone context menu bottom sheet or phone .o-sheet's
+        // header / scrolled-to-top body to close it smoothly. Horizontal swipes pass
+        // through for panel tab switching, and gallery lightboxes / zoomed images keep
+        // their own touches.
         swipeDown() {
+          const isCtx = "x" in this.el.dataset
           const panel = this.sheetPanel()
-          if (!panel || !("x" in this.el.dataset)) return
-          const SKIP = "[data-sheet-grab], input, textarea, select, [contenteditable], canvas, iframe, [role=slider], [role=separator], [data-zoomed='true']"
+          if (!panel || (!isCtx && !panel.classList.contains("o-sheet"))) return
+          const activeViewport = () => isCtx ? ctxSheet() : phone()
+          const SKIP = "[data-sheet-grab], [data-gallery], #about-body, [data-zoomed='true'], .o-slide, input, textarea, select, [contenteditable], canvas, iframe, [role=slider], [role=separator]"
           const findScroller = target => {
             for (let el = target; el && el !== panel; el = el.parentElement) {
               if (el.scrollHeight > el.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) return el
@@ -1834,9 +1838,11 @@ defmodule OnticWeb.Components.Surfaces do
             pull = null
             clearStyles()
           }
+          const zoomed = () => (window.visualViewport?.scale ?? 1) > 1.01
           const onStart = e => {
-            if (!this.isOpen || !ctxSheet() || this.inline() || this.sheetDrag) return
+            if (!this.isOpen || !activeViewport() || this.inline() || this.sheetDrag || zoomed()) return
             if (e.touches.length !== 1) { this.pullReset(); return }
+            if (!isCtx && document.querySelector(".o-slide:not([hidden])")) return
             const t = e.target
             if (!(t instanceof Element) || t.closest(SKIP)) return
             const scroller = findScroller(t)
@@ -1855,13 +1861,20 @@ defmodule OnticWeb.Components.Surfaces do
           }
           const onMove = e => {
             if (!pull) return
-            if (e.touches.length !== 1 || !this.isOpen || !ctxSheet()) { this.pullReset(); return }
+            if (e.touches.length !== 1 || !this.isOpen || !activeViewport() || zoomed()) { this.pullReset(); return }
+            if (!isCtx && document.querySelector(".o-slide:not([hidden])")) { this.pullReset(); return }
             const touch = e.touches[0]
             const dx = touch.clientX - pull.x
             const dy = touch.clientY - pull.y
             if (!pull.locked) {
+              // Claim clear downward-from-top drags before Mobile Safari starts native
+              // rubber-banding, while leaving upward scroll and sideways/diagonal tab
+              // swipes (panel_swipe.js) untouched.
+              if (pull.atTop && (!pull.scroller || pull.scroller.scrollTop <= 1) && dy > 4 && dy > Math.abs(dx) * 1.5) {
+                if (e.cancelable) e.preventDefault()
+              }
               if (Math.hypot(dx, dy) < 10) return
-              if (Math.abs(dx) >= Math.abs(dy) || dy < 0) { pull = null; return }
+              if (dy <= Math.abs(dx) * 1.5 || dy < 0) { pull = null; return }
               if (!pull.atTop || (pull.scroller && pull.scroller.scrollTop > 1)) { pull = null; return }
               pull.locked = true
               pull.startDy = dy

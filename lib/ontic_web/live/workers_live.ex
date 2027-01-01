@@ -2376,7 +2376,7 @@ defmodule OnticWeb.WorkersLive do
             No matching workers here. Tap the selected status to clear it.
           </.empty_state>
 
-          <div id="workers-lists" class="contents">
+          <div id="workers-lists" data-swipe-list="workers" class="contents">
             <%!-- Stuck workers stand first, whatever machine they are on: the turns that
              ended early, the other machines', then this machine's. --%>
             <section

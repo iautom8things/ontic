@@ -136,6 +136,10 @@ defmodule OnticWeb.RailContextMenuTest do
     view |> element("#toast-info-undo") |> render_click()
     refute Repo.reload!(thread).archived_at
 
+    # Desktop sidebar rows do not carry phone swipe actions.
+    refute has_element?(view, "#rail-scroll[data-swipe-list]")
+    refute has_element?(view, "#rail-scroll [data-swipe-row]")
+
     # An agent's own chat has no archive, Select mode has its checkbox, and /threads its dots.
     assert has_element?(view, "#quick-thread-row-#{s.pm.slug}[data-offers='pin snooze']")
     view |> element("#rail-select") |> render_click()
@@ -207,6 +211,19 @@ defmodule OnticWeb.RailContextMenuTest do
     refute has_element?(view, "##{row}-menu")
     view |> element("#threads-select") |> render_click()
     assert has_element?(view, "##{row}-menu")
+
+    # Phone thread rows carry swipe actions for row_swipe.js and support immediate archive with Undo.
+    assert has_element?(
+             view,
+             "#threads-list[data-swipe-list=threads] .o-triage-row[data-swipe-row='#{row}'][data-swipe-right*='pin'][data-swipe-left*='archive']"
+           )
+
+    view |> render_hook("ctx_row", %{"row" => row, "do" => "archive", "immediate" => true})
+    assert Ontic.Threads.get(thread.id).archived_at != nil
+    assert has_element?(view, "#toast-info-undo")
+
+    view |> element("#toast-info-undo") |> render_click()
+    assert Ontic.Threads.get(thread.id).archived_at == nil
 
     open = fn ->
       view |> with_target("#threads-menus") |> render_hook("ctx_open", %{"row" => row})

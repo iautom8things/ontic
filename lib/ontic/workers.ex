@@ -3126,6 +3126,100 @@ defmodule Ontic.Workers do
     end
   end
 
+  @doc """
+  Undoes `dismiss/2` on `ticket_ref`: clears `stopped_at` when no live or
+  queued session runs for it, the worker is not cleanly merged (allowing
+  workers that became stuck after merging), and dismissal did not cancel
+  active watches, PR monitoring, or event subscriptions.
+  """
+  @spec undismiss(caller(), String.t()) :: {:ok, Worker.t()} | {:error, term()}
+  def undismiss(caller, ticket_ref) do
+    result =
+      locked(caller.actor, "Brought back the worker on #{ticket_ref}", fn ->
+        with {:ok, %Worker{} = worker} <- reach(caller, ticket_ref, []) do
+          latest = latest_session(ticket_ref)
+
+          cond do
+            worker.stopped_at == nil ->
+              {:error, :not_stopped}
+
+            worker.status in [:queued, :starting] or live_session(ticket_ref) != nil ->
+              {:error, :moved}
+
+            worker.stage == :merged and not (latest != nil and broke_since?(worker, latest)) ->
+              {:error, :moved}
+
+            cancelled_monitoring?(worker) ->
+              {:error, :irreversible}
+
+            true ->
+              set!(worker, %{
+                stopped_at: nil,
+                stopped_by_agent_id: nil,
+                stopped_by_remote: nil
+              })
+          end
+        end
+      end)
+
+    case result do
+      %Worker{} = worker ->
+        Presence.announce(%{kind: :worker, ticket_ref: ticket_ref, parent_session_id: nil})
+        {:ok, worker}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp latest_session(ref) do
+    from(s in Session,
+      where: s.kind == :worker and s.ticket_ref == ^ref,
+      order_by: [desc: s.inserted_at, desc: s.updated_at],
+      limit: 1
+    )
+    |> Repo.one()
+  end
+
+  defp has_monitoring?(%Worker{id: id, ticket_ref: ref}) do
+    Repo.exists?(
+      from w in Ontic.Watches.Watch,
+        where: w.status in [:active, :paused] and w.target_type == :worker and w.target_id == ^ref
+    ) or
+      Repo.exists?(
+        from w in Ontic.PrWatcher.Watch,
+          where: w.status == :active and w.target_kind == :worker and w.target_ref == ^ref
+      ) or
+      Repo.exists?(
+        from s in Ontic.Events.Subscription,
+          where:
+            s.status in [:starting, :active, :paused] and s.target_type == :worker and
+              s.target_id == ^ref
+      ) or
+      Allowances.allowed({:worker, id}) != []
+  end
+
+  defp cancelled_monitoring?(%Worker{ticket_ref: ref, stopped_at: at}) do
+    Repo.exists?(
+      from w in Ontic.Watches.Watch,
+        where:
+          w.target_type == :worker and w.target_id == ^ref and w.status == :cancelled and
+            w.end_reason == :worker_stopped and w.ended_at >= ^at
+    ) or
+      Repo.exists?(
+        from w in Ontic.PrWatcher.Watch,
+          where:
+            w.target_kind == :worker and w.target_ref == ^ref and w.status == :stopped and
+              w.state_changed_at >= ^at
+      ) or
+      Repo.exists?(
+        from s in Ontic.Events.Subscription,
+          where:
+            s.target_type == :worker and s.target_id == ^ref and s.status == :ended and
+              s.end_reason == "worker_stopped" and s.ended_at >= ^at
+      )
+  end
+
   # The worker as it is now, when the caller may act on it.
   defp reach(caller, ref, opts) do
     worker = get(ref)
@@ -3233,6 +3327,7 @@ defmodule Ontic.Workers do
 
     case result do
       %Worker{} = worker ->
+        had_monitoring? = has_monitoring?(worker)
         _ = Ontic.Watches.cancel_for_target({:worker, ref}, :worker_stopped, worker.stopped_at)
         :ok = Allowances.forget({:worker, worker.id})
         Presence.announce(%{kind: :worker, ticket_ref: ref, parent_session_id: nil})
@@ -3242,7 +3337,11 @@ defmodule Ontic.Workers do
             do: "It never started.",
             else: "Its session had already ended. #{what_stays(worker)}"
 
-        {:ok, ref |> dismissed(why) |> Map.put(:never_started, worker.status == :failed)}
+        {:ok,
+         ref
+         |> dismissed(why)
+         |> Map.put(:never_started, worker.status == :failed)
+         |> Map.put(:reversible, not had_monitoring?)}
 
       {:error, :stopped} ->
         {:ok, dismissed(ref, "It was already stopped.")}

@@ -197,8 +197,45 @@ defmodule OnticWeb.RowMenusTest do
       view |> element("#workers-ctx-dismiss") |> render_click()
 
       assert has_element?(view, "#toast-info", "Dismissed #{first}.")
+      assert has_element?(view, "#toast-info-undo")
       assert has_element?(view, "#worker-#{first}-state", "Stopped by you")
       refute has_element?(view, "#worker-#{first}-dismiss")
+
+      # Undo brings the dismissed worker back as stuck.
+      view |> element("#toast-info-undo") |> render_click()
+      refute Ontic.Workers.get(first).stopped_at
+
+      # Remote workers do not expose swipe-to-dismiss because remote_dismiss has no Undo.
+      assert OnticWeb.RailTriage.swipe_actions(%{
+               instance: "annex",
+               ref: "bw-remote-1",
+               slug: "bw-remote-1",
+               presence: :stuck,
+               pins?: true
+             }) == %{right: [:pin], left: []}
+
+      # Dismiss again via the worker row action, leaving it stopped for the rest of the check.
+      open(view, "worker-" <> first)
+      view |> element("#workers-ctx-dismiss") |> render_click()
+      assert Ontic.Workers.get(first).stopped_at
+
+      # A stale Undo (e.g. if the worker already restarted) reports an error toast instead of
+      # failing silently.
+      {:ok, _} =
+        Ontic.Ledger.transact({:system, :test}, "Simulate worker restart", fn _change ->
+          first
+          |> Ontic.Workers.get()
+          |> Ecto.Changeset.change(stopped_at: nil)
+          |> Ontic.Repo.update()
+        end)
+
+      view |> element("#toast-info-undo") |> render_click()
+      assert has_element?(view, "#toast-error", "already back")
+
+      # Re-dismiss cleanly for the rest of the test.
+      open(view, "worker-" <> first)
+      view |> element("#workers-ctx-dismiss") |> render_click()
+      assert Ontic.Workers.get(first).stopped_at
 
       open_rail(view, "thread-row-" <> second)
       view |> element("#rail-ctx-dismiss", "Dismiss") |> render_click()

@@ -133,7 +133,7 @@ defmodule OnticWeb.Live.Shell do
   @new_thread "start_new_thread"
 
   # The events a toast's Undo sends, which this hook handles on every page.
-  @undos ~w(shell_unarchive shell_unsettle shell_wake shell_pin shell_unpin)
+  @undos ~w(shell_unarchive shell_unsettle shell_wake shell_pin shell_unpin shell_undismiss_worker)
 
   # The acts Undo runs on another machine's thread (OnticWeb.ThreadLive.Act).
   @linked_undos ~w(unsettle wake chat_unsettle chat_wake unarchive restore_name pin unpin)
@@ -1246,12 +1246,19 @@ defmodule OnticWeb.Live.Shell do
        when event in @undos and
               (is_map_key(params, "id") or is_map_key(params, "agent") or
                  is_map_key(params, "worker")) do
-    undo_here(event, params)
+    result = undo_here(event, params)
     socket = clear_flash(socket, :info)
 
-    case params do
-      %{"to" => "/chat/" <> _ = to} -> {:halt, push_navigate(socket, to: to)}
-      _params -> {:halt, socket}
+    socket =
+      case result do
+        {:error, reason} -> put_flash(socket, :error, undo_error(event, reason))
+        _ok -> socket
+      end
+
+    case {result, params} do
+      {{:error, _reason}, _params} -> {:halt, socket}
+      {_ok, %{"to" => "/chat/" <> _ = to}} -> {:halt, push_navigate(socket, to: to)}
+      _other -> {:halt, socket}
     end
   end
 
@@ -1514,7 +1521,10 @@ defmodule OnticWeb.Live.Shell do
     do: Remote.thread_act(instance, slug, act, Map.take(params, ["title", "source"]))
 
   defp undo_here(event, %{"worker" => ref} = params) do
-    if worker = Ontic.Workers.get(ref), do: undo(event, worker, params)
+    case Ontic.Workers.get(ref) do
+      nil -> {:error, :not_found}
+      worker -> undo(event, worker, params)
+    end
   end
 
   defp undo_here(event, %{"agent" => id} = params) do
@@ -1535,6 +1545,9 @@ defmodule OnticWeb.Live.Shell do
   defp undo("shell_wake", record, _params), do: OnticWeb.RailTriage.wake(record)
   defp undo("shell_unpin", record, _params), do: OnticWeb.RailTriage.put_unpin(record)
 
+  defp undo("shell_undismiss_worker", worker, _params),
+    do: Ontic.Workers.undismiss(Ontic.Workers.owner(), worker.ticket_ref)
+
   defp undo("shell_pin", record, params) do
     at =
       with at when is_binary(at) <- params["at"],
@@ -1544,6 +1557,21 @@ defmodule OnticWeb.Live.Shell do
 
     OnticWeb.RailTriage.put_pin(record, at)
   end
+
+  defp undo_error("shell_undismiss_worker", :moved),
+    do: "That worker is already running or finished, so nothing changed."
+
+  defp undo_error("shell_undismiss_worker", :not_stopped),
+    do: "That worker is already back."
+
+  defp undo_error("shell_undismiss_worker", :irreversible),
+    do: "That worker's watches were cancelled on dismiss, so Undo cannot restore it."
+
+  defp undo_error("shell_undismiss_worker", :not_found),
+    do: "That worker is no longer here."
+
+  defp undo_error(_event, words) when is_binary(words), do: words
+  defp undo_error(_event, _reason), do: "Ontic could not undo that action. Try again."
 
   @doc """
   Tells every page a thread moved: its open pages read it again and every
