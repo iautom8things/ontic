@@ -100,6 +100,7 @@ defmodule Ontic.Runtime.Gate do
   alias Ontic.OwnServers
   alias Ontic.Runtime.Asks
   alias Ontic.Runtime.Gate.{Call, Normalize, Reads, Rows}
+  alias Ontic.Terminals
 
   @sql_delete ~r/\b(delete|truncate|drop)\b/i
   @outbox "Use outbox.draft so your draft survives and lists its cited facts."
@@ -1268,6 +1269,33 @@ defmodule Ontic.Runtime.Gate do
     Rows.checked!(row.session_id, call.tool_use_id, elem(answer, 0))
     answer
   end
+
+  @doc """
+  The gate for a command an agent runs in a terminal, from the session's gate row. `cwd` is
+  the folder the shell stands in now. Ontic's own tools pass `check/2` unasked, so the
+  tool itself asks here, and no way to call it goes around that.
+
+  The command meets the floor a shell call meets. Run free runs what it runs there, and Ask
+  first asks for all but a plain read. An approval counts for this session, terminal, folder
+  and command, once.
+  """
+  @spec terminal(map(), String.t(), String.t(), String.t()) ::
+          {:allow | :deny | :hold, String.t() | nil}
+  def terminal(row, terminal_id, command, cwd) do
+    call = Normalize.call(%{"tool" => "Bash", "command" => command, "cwd" => cwd}, row)
+
+    literal? = Terminals.Policy.literal?(command)
+    bound = %{call | tool: "terminal.run", words: [row.session_id, terminal_id, command]}
+
+    case classify(call, row) do
+      {:deny, reason} -> {:deny, reason}
+      {:hold, class} -> hold(row, bound, class)
+      :allow when literal? -> if free?(call, row), do: {:allow, nil}, else: hold(row, bound, nil)
+      :allow -> if run_free?(row), do: {:allow, nil}, else: hold(row, bound, :unreadable)
+    end
+  end
+
+  defp free?(call, row), do: run_free?(row) or Reads.plain?(call, row)
 
   # Allow once was for one call. When that call runs without a question instead, it is
   # used up all the same, or the next one like it would run on it unasked. Claude asks

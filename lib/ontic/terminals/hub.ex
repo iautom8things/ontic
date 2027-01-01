@@ -28,7 +28,7 @@ defmodule Ontic.Terminals.Hub do
   use GenServer, restart: :temporary
 
   alias Ontic.Terminals
-  alias Ontic.Terminals.{Backend, InputChunker, QueryFilter}
+  alias Ontic.Terminals.{Backend, InputChunker, Policy, QueryFilter}
 
   @type state :: %{
           access: :private | :read | :type,
@@ -95,6 +95,8 @@ defmodule Ontic.Terminals.Hub do
          flush: nil,
          look: nil,
          state: nil,
+         # Whether something was typed since the last look.
+         typed: false,
          # Whether a seed is on its way.
          asked: false,
          viewers: %{},
@@ -134,11 +136,13 @@ defmodule Ontic.Terminals.Hub do
   end
 
   def handle_cast({:input, {:bytes, bytes}}, state) do
+    state = typed(state)
     for piece <- InputChunker.chunk(bytes), do: state.backend.input(state.conn, {:bytes, piece})
     {:noreply, look_soon(state)}
   end
 
   def handle_cast({:input, input}, state) do
+    state = typed(state)
     state.backend.input(state.conn, input)
     {:noreply, look_soon(state)}
   end
@@ -289,6 +293,16 @@ defmodule Ontic.Terminals.Hub do
 
   ## What stands around the screen
 
+  # A terminal where a secret may have been typed is closed to agents for good
+  # (ontic.terminals.policy), before the secret reaches the program.
+  defp typed(%{state: %{hidden_input: true}} = state), do: taint(state)
+  defp typed(state), do: %{state | typed: true}
+
+  defp taint(state) do
+    Terminals.taint(state.id)
+    %{state | typed: false}
+  end
+
   defp look_soon(%{look: nil} = state),
     do: %{state | look: Process.send_after(self(), :look, @look_ms)}
 
@@ -302,8 +316,11 @@ defmodule Ontic.Terminals.Hub do
       now = %{
         access: access,
         foreground: if(is_binary(facts.foreground), do: facts.foreground),
-        hidden_input: Backend.hidden_input?(facts)
+        hidden_input: Policy.hidden?(facts)
       }
+
+      # The prompt can have come just before what was typed, with no look between the two.
+      state = if now.hidden_input and state.typed, do: taint(state), else: %{state | typed: false}
 
       if now != state.state, do: tell_all(state, {:state, now})
       %{state | state: now}

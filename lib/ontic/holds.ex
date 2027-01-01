@@ -105,6 +105,12 @@ defmodule Ontic.Holds do
   def class_label(nil), do: "a call to one of your MCP servers"
   def class_label(class), do: Map.fetch!(@classes, class)
 
+  @doc "What a hold is about, in words. A command in a terminal that Ask first holds has no class."
+  @spec label(%{:class => atom(), :tool => String.t() | nil, optional(any()) => any()}) ::
+          String.t()
+  def label(%{class: nil, tool: "terminal.run"}), do: "a command in a terminal"
+  def label(%{class: class}), do: class_label(class)
+
   @doc "Whether the gate read the call as a delete, so its card leads with Deny."
   @spec delete?(Hold.t()) :: boolean()
   def delete?(%Hold{class: class}), do: class in @deletes
@@ -153,7 +159,7 @@ defmodule Ontic.Holds do
   def open_tool(row, call, class, digest, thread? \\ false) do
     actor = actor(row)
     command = command(call)
-    label = class_label(class)
+    label = label(%{class: class, tool: call.tool})
 
     open(actor, "Held #{label}", %{
       kind: :tool,
