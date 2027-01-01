@@ -16,9 +16,9 @@ defmodule OnticWeb.ThreadPanel do
   agent asked, waiting and answered. Its older ones are read as the tab opens. Each list keeps
   what was open in it, and a card stands once in the page however it was reached.
 
-  On the desk its place is one card with a tab row, Workbench, Decisions and Logs
-  (ontic.web.threads.req.panel_tabs). Logs is the page's Inspector, which takes the same place, and
-  the workbench waits under it. The row belongs to the place and not to a card, so it stands still
+  On the desk its place is one card with a tab row, Workbench, Artifacts, Decisions and Logs
+  (ontic.web.threads.req.panel_tabs). Artifacts (`OnticWeb.ArtifactsDrawer`) and Logs, the page's
+  Inspector, take the same place, and the workbench waits under them. The row belongs to the place and not to a card, so it stands still
   while they change.
 
   In full screen with room for it the same list stands at the left of the item, as a rail
@@ -72,7 +72,7 @@ defmodule OnticWeb.ThreadPanel do
       phx-click={if @open and !@stands, do: close(), else: open(nil)}
       class={["relative desk:@max-lg:-mx-1", @count == 0 && "max-desk:hidden @max-sm:hidden"]}
     >
-      <.icon name="hero-inbox-arrow-down" class="size-5 shrink-0" />
+      <.icon name="hero-numbered-list" class="size-5 shrink-0" />
       <%!-- Where room is short it stands on the glyph's corner, so the title keeps its own. --%>
       <span
         :if={@count > 0}
@@ -99,7 +99,7 @@ defmodule OnticWeb.ThreadPanel do
       class="w-full justify-start! gap-2"
       phx-click={"thread-more" |> close_sheet() |> JS.concat(open(nil))}
     >
-      <.icon name="hero-inbox-arrow-down-mini" class="size-4" /> Workbench
+      <.icon name="hero-numbered-list-mini" class="size-4" /> Workbench
     </.button>
     """
   end
@@ -128,6 +128,7 @@ defmodule OnticWeb.ThreadPanel do
        under: false,
        covers: false,
        logs: nil,
+       artifacts: nil,
        asks: 0,
        full?: false,
        stands: false,
@@ -166,7 +167,12 @@ defmodule OnticWeb.ThreadPanel do
     do:
       {:ok,
        socket
-       |> assign(Map.take(assigns, ~w(id open under covers logs asks thread owner agent stands)a))
+       |> assign(
+         Map.take(
+           assigns,
+           ~w(id open under covers logs artifacts asks thread owner agent stands)a
+         )
+       )
        |> assign(full?: false)}
 
   def update(%{briefs: briefs} = assigns, socket) do
@@ -886,19 +892,13 @@ defmodule OnticWeb.ThreadPanel do
           value={
             cond do
               !@covers -> to_string(@view)
+              @artifacts == :open -> "artifacts"
               @logs == :open -> "logs"
               true -> nil
             end
           }
           on_pick={hold() |> JS.push("panel_tab")}
-          options={[
-            %{value: "work", label: "Workbench", count: @asks},
-            %{value: "decisions", label: "Decisions", dot: @asked?}
-            | if(@logs && (@covers or @logs == :offer),
-                do: [%{value: "logs", label: "Logs"}],
-                else: []
-              )
-          ]}
+          options={panel_tabs(assigns)}
         />
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Workbench">
@@ -1028,8 +1028,6 @@ defmodule OnticWeb.ThreadPanel do
             const now = "open" in this.el.dataset, under = "under" in this.el.dataset, itself = "itself" in this.el.dataset
             this.beside()
             this.shape(now)
-            // An artifact beside the thread goes back to its place for it.
-            if (now && !this.was && !itself) window.dispatchEvent(new CustomEvent("ontic:side-open"))
             // It is open already where it stands, so the keys go in with what they opened there.
             if (now && this.was && !itself && this.turn !== this.el.dataset.turn && !this.inside) this.sheet.focus({preventScroll: true})
             // Back from under the Inspector the keys are its own again.
@@ -1303,6 +1301,23 @@ defmodule OnticWeb.ThreadPanel do
   defp machine(_here), do: Ontic.Instances.name()
 
   # The next one down the list, else from its top.
+  # What stands beside the workbench as a second card is open already. In a narrow card a tab shows
+  # its icon alone, but for the open one (app.css).
+  defp panel_tabs(a) do
+    [
+      %{value: "work", label: "Workbench", icon: "hero-numbered-list", count: a.asks},
+      offered?(a.artifacts, a.covers) &&
+        %{value: "artifacts", label: "Artifacts", icon: "hero-window"},
+      %{value: "decisions", label: "Decisions", icon: "hero-scale", dot: a.asked?},
+      offered?(a.logs, a.covers) && %{value: "logs", label: "Logs", icon: "hero-view-columns"}
+    ]
+    |> Enum.filter(& &1)
+    |> Enum.map(&Map.put(&1, :title, &1.label))
+  end
+
+  defp offered?(:offer, _covers?), do: true
+  defp offered?(state, covers?), do: state == :open and covers?
+
   defp next_wait([], _rows, _place), do: nil
 
   defp next_wait(waits, rows, place) do

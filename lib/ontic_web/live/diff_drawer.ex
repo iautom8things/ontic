@@ -691,7 +691,7 @@ defmodule OnticWeb.DiffDrawer do
         aria-label="Diff"
         data-diff-sheet
         data-under={@under}
-        class={[if(@wide, do: "o-diff-wide", else: "o-inspector")]}
+        class={[if(@wide, do: "o-panel-wide", else: "o-inspector")]}
       >
         <.drawer {assigns} />
       </.sheet>

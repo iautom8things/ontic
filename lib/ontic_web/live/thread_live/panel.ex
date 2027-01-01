@@ -11,7 +11,7 @@ defmodule OnticWeb.ThreadLive.Panel do
   import Phoenix.LiveView, only: [connected?: 1, send_update: 2, start_async: 3]
 
   alias Ontic.Repo
-  alias OnticWeb.{DiffDrawer, ThreadGuard, ThreadLive}
+  alias OnticWeb.{ArtifactsDrawer, DiffDrawer, ThreadGuard, ThreadLive}
   alias OnticWeb.ThreadLive.Swarm
   alias Phoenix.LiveView.Socket
 
@@ -66,11 +66,11 @@ defmodule OnticWeb.ThreadLive.Panel do
   def inspecting?(a), do: !!(a[:inspector] || a.info_open || evidence_run(a))
 
   @doc """
-  Whether Logs has the one place at the right, with no room for a second
+  Whether Logs or Artifacts has the one place at the right, with no room for a second
   card. The tab row over it leads back to the workbench.
   """
   @spec covers?(map()) :: boolean()
-  def covers?(a), do: not a.both? and logs?(a)
+  def covers?(a), do: not a.both? and (inspecting?(a) or diff?(a))
 
   @doc "Whether the workbench is open and waits under what has its place."
   @spec under?(map()) :: boolean()
@@ -78,17 +78,33 @@ defmodule OnticWeb.ThreadLive.Panel do
 
   @doc "Whether Logs is open: the Inspector or, as one of its tabs, the diff."
   @spec logs?(map()) :: boolean()
-  def logs?(a), do: inspecting?(a) or diff?(a)
+  def logs?(a), do: not artifacts?(a) and (inspecting?(a) or diff?(a))
+
+  @doc "Whether the tab Artifacts is open. It holds the place of an Inspector tab."
+  @spec artifacts?(map()) :: boolean()
+  def artifacts?(%{remote: %{} = remote}), do: match?(%{name: "artifacts"}, remote.tab)
+  def artifacts?(a), do: a[:inspector] == "artifacts"
+
+  @doc "Whether the diff waits under Artifacts, where a tap on Logs brings it back."
+  @spec diff_under?(map()) :: boolean()
+  def diff_under?(a), do: artifacts?(a) and diff?(a)
 
   @doc "All that a render asks of the panel."
   @spec shown(map()) :: %{
           inspecting?: boolean(),
           logs?: boolean(),
+          artifacts_open?: boolean(),
           covers?: boolean(),
           under?: boolean()
         }
   def shown(a),
-    do: %{inspecting?: inspecting?(a), logs?: logs?(a), covers?: covers?(a), under?: under?(a)}
+    do: %{
+      inspecting?: inspecting?(a),
+      logs?: logs?(a),
+      artifacts_open?: artifacts?(a),
+      covers?: covers?(a),
+      under?: under?(a)
+    }
 
   defp workbench(%{remote: %{workbench: workbench}}), do: workbench
   defp workbench(%{workbench: workbench}), do: workbench
@@ -115,6 +131,13 @@ defmodule OnticWeb.ThreadLive.Panel do
   def show_diff(socket) do
     unless diff?(socket.assigns), do: send_update(DiffDrawer, id: "diff-drawer", open: true)
     :ok
+  end
+
+  @doc "Leads the open Artifacts back to their list."
+  @spec list_artifacts(Socket.t()) :: Socket.t()
+  def list_artifacts(socket) do
+    send_update(ArtifactsDrawer, id: "artifacts-drawer", list: true)
+    socket
   end
 
   @doc "Closes the diff that stands beside the thread."

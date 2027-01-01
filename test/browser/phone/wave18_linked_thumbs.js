@@ -14,7 +14,7 @@ async (page, {requests}) => {
     const until = async (n, ms) => {
       for (const end = Date.now() + ms; asks().length < n && Date.now() < end;) await tab.waitForTimeout(100)
     }
-    const image = tab.locator("[id^=library-image-sparebox]")
+    const image = tab.locator("[id^=library-thumb-sparebox]")
     const tries = () => image.evaluate(i => new URL(i.src).searchParams.get("r"))
     // The page draws every tile again, as it does each minute.
     const update = async view => {

@@ -21,11 +21,16 @@ async (page, {act}) => {
       await tab.waitForTimeout(900)
       if (!await el("#thread-workbench[data-state=open]").count()) await el("#workbench-toggle").click()
       await el("#thread-workbench[data-state=open]").waitFor()
-      await tab.waitForTimeout(400)
+      // It glides in, and a browser with no screen can hold that back for a while.
+      await tab.waitForTimeout(100)
+      await tab.waitForFunction(() => !document.getElementById("thread-workbench").getAnimations().length)
+      await tab.waitForTimeout(300)
     }
+    // The row stands still. Which tab has its name decides how long it is.
+    const start = async selector => (await box(selector)).split(",").filter((_, n) => n !== 2).join()
     // No tab is cut, and none lies under the buttons at the right.
     const row = async what => {
-      const cut = await el("#panel-tabs button span.truncate").evaluateAll(all => all.filter(el => el.scrollWidth > el.clientWidth).map(el => el.innerText))
+      const cut = await el("#panel-tabs button span.truncate").evaluateAll(all => all.filter(el => el.clientWidth > 4 && el.scrollWidth > el.clientWidth).map(el => el.innerText))
       want(!cut.length, what + " cuts these tabs: " + cut)
       const covered = await el("#panel-tabs button").evaluateAll(all => all.filter(el => {
         const b = el.getBoundingClientRect()
@@ -42,12 +47,12 @@ async (page, {act}) => {
       for (const [where, path] of [["here", "/chat/invoice-desk"], ["linked", "/instances/sparebox/chat/invoice-far"]]) {
         at = where + "-" + width + "-" + colorScheme
         await open(path)
-        const place = await box("#thread-workbench"), tabs = await box("#panel-tabs"), text = await box("#thread-col")
+        const place = await box("#thread-workbench"), tabs = await start("#panel-tabs"), text = await box("#thread-col")
         want(await el("#panel-tabs-decisions [data-dot]").isVisible(), "no dot while one waits")
         await el("#panel-tabs-decisions").click()
         await el("#decision-rows li").nth(1).waitFor()
         await tab.waitForTimeout(300)
-        const now = [await box("#thread-workbench"), await box("#panel-tabs"), await box("#thread-col")].join(" ")
+        const now = [await box("#thread-workbench"), await start("#panel-tabs"), await box("#thread-col")].join(" ")
         want(now === [place, tabs, text].join(" "), "moved from " + [place, tabs, text].join(" ") + " to " + now)
         want((await el("#decision-asks").innerText()).includes("Send date"), "what waits is not first")
         const done = await el("#decision-rows li").allInnerTexts()

@@ -20,6 +20,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
 
   alias Ontic.{Activity, Artifacts, Repo, Runtime}
   alias Ontic.Agents.Icon
+  alias Ontic.Artifacts.Thumbs
   alias Ontic.Fleet.Contents
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Projects.Project
@@ -277,8 +278,11 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
 
   defp row(thread, key, domains), do: thread |> rows(domains) |> Artifacts.find(key)
 
-  defp thread_row_json(row, thread),
-    do: row_json(row, thread.slug, thread.project && thread.project.id)
+  defp thread_row_json(row, thread) do
+    row
+    |> row_json(thread.slug, thread.project && thread.project.id)
+    |> Map.put(:pictured, Thumbs.stamp(row) != nil)
+  end
 
   @doc "A row as it crosses. `slug` and `project_id` are those of the thread it was made in."
   @spec row_json(Artifacts.row(), String.t() | nil, String.t() | nil) :: map()
@@ -388,6 +392,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
           name: name,
           at: at,
           updated: json["updated"] == true,
+          pictured: json["pictured"] == true,
           domain: Enum.find([:work, :personal], &(to_string(&1) == json["domain"])),
           session_id: nil,
           thread: nil

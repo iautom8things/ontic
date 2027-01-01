@@ -125,6 +125,10 @@ defmodule Ontic.PhoneProbes do
       "seed-ask-there" => &seed_wave50/0,
       "seed-linked-sessions" => &seed_wave47/0,
       "seed-answered-there" => fn -> Agents.get("invoice-desk") || seed_wave52() end,
+      "seed-artifacts-beside" => fn ->
+        Agents.get("invoice-desk") || seed_wave52()
+        File.exists?(Path.join(tmp, "invoice-totals.html")) || seed_wave64(tmp)
+      end,
       "seed-worktrees-there" => &seed_wave51/0,
       "seed-import-there" => &seed_wave53/0,
       "seed-backfill-there" => &seed_wave54/0,
@@ -3120,13 +3124,52 @@ defmodule Ontic.PhoneProbes do
     artifact!("speed.html", made.("speed.html", "Release speed", 1, %{"linked" => true}))
   end
 
-  defp artifact!(name, props) do
+  # What the agent of the invoices made, with pictures drawn by the real browser.
+  defp seed_wave64(tmp) do
+    import Ecto.Query, only: [from: 2]
+    shell = Ontic.Parts.Snap.newest_shell(Ontic.TestTripwire.real_home())
+    if shell, do: TestEnv.put(:snap_browser, shell)
+    TestEnv.put(Ontic.Artifacts.Thumbs, enabled: true)
+    %{id: desk} = Agents.get("invoice-desk")
+
+    [session | _older] =
+      Ontic.Repo.all(from s in Ontic.Sessions.Session, where: s.agent_id == ^desk)
+
+    notes = "# Rounding\n\nThe bank compares the total. A line may be a cent off."
+
+    files = [
+      {"invoice-totals.html", page("Invoice totals", "#0f766e")},
+      {"late-payers.html", page("Late payers", "#b45309")},
+      {"sample-invoice.png", photo(1600, 1000)},
+      {"rounding-rule.md", notes},
+      {"january-plan.html", page("January plan", "#1d4ed8")}
+    ]
+
+    more = for n <- 1..12, do: {"receipt-#{n}.md", "# Receipt #{n}\n\nPaid by transfer."}
+
+    for {{name, content}, minutes} <- Enum.with_index(files ++ more, 2) do
+      path = Path.join(tmp, name)
+      File.write!(path, content)
+      at = DateTime.utc_now() |> DateTime.add(-minutes, :minute) |> DateTime.to_iso8601()
+      # A temporary folder holds it, so it counts as linked.
+      props = %{"path" => path, "session_id" => session.id, "turn_seq" => 1, "linked" => true}
+      {:ok, node} = artifact!(name, Map.put(props, "last_published_at", at), session.domain)
+
+      Ontic.Repo.insert!(%Ontic.Artifacts.Membership{
+        artifact_id: node.id,
+        session_id: session.id,
+        turn: 1
+      })
+    end
+  end
+
+  defp artifact!(name, props, domain \\ :personal) do
     {:ok, _node} =
       Ontic.Ontology.create_node({:system, :fixture}, %{
         kind: "artifact",
         name: name,
         props: props,
-        domain: :personal
+        domain: domain
       })
   end
 
@@ -3204,6 +3247,23 @@ defmodule Ontic.PhoneProbes do
       nil -> Plug.Conn.send_resp(conn, 410, "")
       card -> Req.Test.json(conn, %{"entry" => card})
     end
+  end
+
+  defp far_desk(conn, ["artifacts"]) do
+    json =
+      ThreadLive.RemoteArtifacts.list_json(ThreadLive.Thread.load("invoice-desk"), [
+        :work,
+        :personal
+      ])
+
+    older? = Plug.Conn.fetch_query_params(conn).query_params["older"] != nil
+    Req.Test.json(conn, if(older?, do: %{"rows" => []}, else: json))
+  end
+
+  defp far_desk(conn, ["artifacts", key]) do
+    thread = ThreadLive.Thread.load("invoice-desk")
+    {:ok, json} = ThreadLive.RemoteArtifacts.preview_json(thread, key, [:work, :personal])
+    Req.Test.json(conn, json)
   end
 
   defp far_desk(conn, rest), do: far_station(conn, rest, "invoice-desk")

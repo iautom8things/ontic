@@ -185,7 +185,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
   describe "the list" do
     @tag spec: ["ontic.artifacts.drawer", "ontic.artifacts.scenario.every_session"]
-    test "the scope moves from this thread to all of its agent's and the project's", ctx do
+    test "the scope moves from this thread to the whole project", ctx do
       mine = exoterm!(session!(ctx.pm, ctx.thread), 1, "ex-1", "Retry report")
       theirs = exoterm!(session!(ctx.pm, ctx.other), 4, "ex-2", "Week one")
       chief = session!(Agents.get("chief-of-staff"), nil, %{project_id: ctx.project.id})
@@ -193,20 +193,15 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
       view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
       assert has_element?(view, "#artifacts-scope-thread[aria-checked=true]", "This thread")
-      assert has_element?(view, "#artifacts-scope-agent", "All for #{ctx.pm.name}")
       assert has_row?(view, mine)
       refute has_row?(view, theirs)
 
-      view |> element("#artifacts-scope-agent") |> render_click()
+      view |> element("#artifacts-scope-project", "Whole project") |> render_click()
       render_async(view)
       assert has_row?(view, mine)
       assert has_row?(view, theirs)
-      refute has_row?(view, brief)
-      assert has_element?(view, "#artifact-turn-#{theirs}", "Week two")
-
-      view |> element("#artifacts-scope-project") |> render_click()
-      render_async(view)
       assert has_row?(view, brief)
+      assert has_element?(view, "#artifact-turn-#{theirs}", "Week two")
     end
 
     @tag spec: "ontic.artifacts.drawer"
@@ -236,6 +231,7 @@ defmodule OnticWeb.ArtifactsDrawerTest do
         assert has_element?(view, "#{pick} .text-graphite", Path.dirname(title))
       end
 
+      view |> element("#artifacts-find") |> render_click()
       view |> form("#artifacts-search", %{q: "/demo/notes"}) |> render_change()
       assert has_element?(view, "#artifacts-rows .text-ink", "2026-12-28-architecture-notes.md")
       refute has_element?(view, "#artifacts-rows .text-ink", "AGENT.md")
@@ -281,8 +277,9 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
       view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
       assert has_row?(view, report) and has_row?(view, chart)
+      refute has_element?(view, "#artifacts-search, #artifacts-filter")
+      view |> element("#artifacts-find[aria-expanded=false]") |> render_click()
       assert has_element?(view, "header.grid-cols-1 #artifacts-filter.flex-wrap")
-      assert has_element?(view, "#artifact-pick-#{report}[class*='max-desk:min-h-(--o-hit)']")
 
       view |> form("#artifacts-search", %{q: "chart"}) |> render_change()
       refute has_row?(view, report)
@@ -296,6 +293,10 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       refute has_row?(view, chart)
       assert has_element?(view, "#artifacts-filter-exoterm[aria-pressed=true]")
       assert has_element?(view, "#artifacts-filter-all[aria-pressed=false]")
+
+      # With the field away nothing is narrowed any more.
+      view |> element("#artifacts-find[aria-expanded=true]") |> render_click()
+      assert has_row?(view, report) and has_row?(view, chart)
     end
 
     @tag spec: "ontic.artifacts.drawer"
@@ -307,8 +308,11 @@ defmodule OnticWeb.ArtifactsDrawerTest do
 
       view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
       assert view |> element("#artifact-turn-#{key}") |> render() =~ Plug.HTML.html_escape(turn)
-      assert has_element?(view, "#artifact-open-#{key}[href='#{url}'][target=_blank]")
-      assert has_element?(view, "#artifact-copy-#{key}[data-copy-menu='#{url}']")
+
+      {:ok, page, _html} = live(ctx.conn, "/agents/triage-pm?artifacts=1")
+      render_async(page)
+      assert has_element?(page, "#artifact-open-#{key}[href='#{url}'][target=_blank]")
+      assert has_element?(page, "#artifact-copy-#{key}[data-copy-menu='#{url}']")
 
       refute has_element?(view, "#artifacts-ctx-menu")
 
@@ -338,11 +342,99 @@ defmodule OnticWeb.ArtifactsDrawerTest do
     conn |> get(frame_src(view)) |> html_response(200)
   end
 
+  describe "the tab beside the thread" do
+    @tag spec: ["ontic.web.threads.req.panel_artifacts", "ontic.web.threads.req.panel_tabs"]
+    test "waits under another tab with what is open in it, and Close starts it anew", ctx do
+      session = session!(ctx.pm, ctx.thread)
+      key = exoterm!(session, 1, "ex-1", "Retry report")
+      {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
+      render_async(view)
+      render_hook(view, "workbench_room", %{"room" => "one"})
+
+      tab = fn name -> view |> element("#panel-tabs-#{name}") |> render_click() end
+      tab.("artifacts")
+      render_async(view)
+      render_async(view)
+      assert has_element?(view, "#panel-tabs-artifacts[aria-checked=true]")
+      assert has_element?(view, "#thread-workbench[data-under]")
+      pick!(view, key)
+
+      tab.("work")
+      assert has_element?(view, "#panel-tabs-work[aria-checked=true]")
+      assert has_element?(view, "#artifacts-sheet[data-state=closed] #artifact-name")
+
+      # What is made meanwhile is read when they come back, and what was open still is.
+      later = exoterm!(session, 2, "ex-2", "Queue report")
+
+      Phoenix.LiveView.send_update(view.pid, ArtifactsDrawer,
+        id: "artifacts-drawer",
+        refresh: true
+      )
+
+      render_async(view)
+      refute has_row?(view, later)
+      tab.("logs")
+      assert has_element?(view, "#panel-tabs-logs[aria-checked=true]")
+      tab.("artifacts")
+      render_async(view)
+
+      assert has_element?(
+               view,
+               "#artifacts-sheet[data-state=open] #artifact-name",
+               "Retry report"
+             )
+
+      assert has_row?(view, later)
+      assert has_element?(view, "#artifacts-place", "2 / 2")
+
+      # A tap on the lit tab leads to the list.
+      tab.("artifacts")
+      refute has_element?(view, "#artifact-name")
+
+      view |> element("#artifacts-close") |> render_click()
+      refute has_element?(view, "#artifacts-sheet")
+      assert has_element?(view, "#panel-tabs-work[aria-checked=true]")
+    end
+
+    @tag spec: ["ontic.web.threads.req.panel_artifacts", "ontic.artifacts.thumbs"]
+    test "a tile has its first words until its picture is drawn", ctx do
+      key = exoterm!(session!(ctx.pm, ctx.thread), 1, "ex-1", "Retry report")
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+
+      [stamp] =
+        view
+        |> element("#artifact-row-#{key} [data-thumb]")
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.attribute("data-thumb-stamp")
+
+      render_hook(element(view, "#artifacts-tiles"), "thumbs", %{
+        "theme" => "dark",
+        "keys" => [key]
+      })
+
+      render_async(view)
+      refute has_element?(view, "#artifact-thumb-#{key}")
+
+      picture = %{stamp: stamp, theme: "dark", shown: "v1"}
+
+      Phoenix.PubSub.broadcast(
+        Ontic.PubSub,
+        Ontic.Artifacts.Thumbs.topic(),
+        {:artifact_thumb, picture}
+      )
+
+      assert Ontic.RuntimeCase.eventually(fn ->
+               has_element?(view, "#artifact-thumb-#{key}[src*='/thumb?theme=dark']")
+             end)
+    end
+  end
+
   describe "previews" do
     @tag spec: [
            "ontic.artifacts.drawer",
            "ontic.artifacts.page_frame",
-           "ontic.web.threads.req.side_panel"
+           "ontic.web.threads.req.panel_artifacts"
          ]
     test "an Exoterm page runs in the one sandboxed frame, and Markdown reads as prose", ctx do
       session = session!(ctx.pm, ctx.thread)
@@ -353,11 +445,16 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       pick!(view, html)
       assert has_element?(view, "#artifact-row-#{html}[aria-current=true]")
 
-      # The browser opens it in the panel on the right, and closing goes back to the list.
-      picked = "#artifacts-picked-place > figure#artifacts-picked"
-      assert has_element?(view, picked <> " [data-side-head]", "Retry report")
-      assert has_element?(view, picked <> " #artifacts-back[data-side-back]")
-      assert has_element?(view, picked <> " iframe")
+      # It takes the list's place, with the way back and to the one before it.
+      assert has_element?(
+               view,
+               "#artifacts-item-head #artifacts-back[data-escape]",
+               "All artifacts"
+             )
+
+      assert has_element?(view, "#artifacts-place", "2 / 2")
+      assert has_element?(view, "#artifacts-after[disabled]")
+      assert has_element?(view, "#artifact-name", "Retry report")
       frame = view |> element("#artifacts-preview iframe") |> render()
       assert frame =~ ~s(sandbox="allow-scripts")
       document = frame_document(ctx.conn, view)
@@ -370,12 +467,22 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       refute has_element?(view, "#artifacts-preview iframe")
       assert has_element?(view, "#artifacts-preview .md-prose h1", "Week two")
 
-      view |> element("#artifacts-back", "Artifacts") |> render_click()
+      assert has_element?(view, "#artifacts-place", "1 / 2")
+      view |> element("#artifacts-after") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#artifact-name", "Retry report")
+
+      # In full screen Escape makes it small first.
+      view |> element("#artifacts-full") |> render_click()
+      assert has_element?(view, "#artifacts-sheet.o-panel-wide #artifacts-full[data-escape]")
+      refute has_element?(view, "#artifacts-back[data-escape]")
+      view |> element("#artifacts-full") |> render_click()
+      view |> element("#artifacts-back", "All artifacts") |> render_click()
       refute has_element?(view, "#artifact-name")
 
       # Made again, it says when it last changed.
       exoterm!(session, 3, "ex-1", "Retry report")
-      view |> element("#artifacts-scope-agent") |> render_click()
+      view |> element("#artifacts-scope-project") |> render_click()
       render_async(view)
       pick!(view, html)
       assert has_element?(view, "#artifact-facts dt", "Updated")

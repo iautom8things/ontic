@@ -557,11 +557,11 @@ defmodule OnticWeb.ThreadComponents do
               this.grip.focus({preventScroll: true})
               this.show(false)
             })
-            // What takes the side: a panel and Jump to a turn mark the page, the Inspector marks
+            // What takes the side: Jump to a turn marks the page, the Inspector marks
             // the thread, and the diff is a sheet of the page's overlays.
             this.thread = document.getElementById("thread")
             this.watch = new MutationObserver(() => this.sync())
-            this.watch.observe(root, {attributes: true, attributeFilter: ["data-side", "data-turn-index", "data-track", "data-room"]})
+            this.watch.observe(root, {attributes: true, attributeFilter: ["data-turn-index", "data-track", "data-room"]})
             this.watch.observe(this.thread, {attributes: true, attributeFilter: ["data-inspector-open"]})
             const overlays = document.getElementById("page-overlays")
             if (overlays) this.watch.observe(overlays, {childList: true, subtree: true})
@@ -576,19 +576,18 @@ defmodule OnticWeb.ThreadComponents do
             root.style.removeProperty("--o-side-end")
           },
           taken() {
-            return "side" in root.dataset || "turnIndex" in root.dataset || "inspectorOpen" in this.thread.dataset ||
+            return "turnIndex" in root.dataset || "inspectorOpen" in this.thread.dataset ||
               !!document.getElementById("diff-sheet")?.classList.contains("o-inspector")
           },
-          // The list and a panel stand over the Inspector, which waits under them.
-          cover() { return "turnIndex" in root.dataset ? "turns" : "side" in root.dataset ? "panel" : null },
+          // The list stands over the Inspector, which waits under it.
+          cover() { return "turnIndex" in root.dataset },
           // The command of what is open closes it, and the command of what waits shows it again.
           // A press outside the list has closed it before the click, so what covered at the press counts.
           uncover(e) {
             const button = e.target.closest("button"), over = e.detail ? this.over : this.cover()
-            if (!over || !button || !(button.id === "edge-turns" ? over === "turns" : "open" in button.dataset)) return
+            if (!over || !button || !(button.id === "edge-turns" || "open" in button.dataset)) return
             e.stopPropagation()
-            if (over === "turns") this.js().setAttribute(document.getElementById("turn-index"), "data-state", "closed")
-            if (button.id !== "edge-turns") window.dispatchEvent(new CustomEvent("ontic:side-open"))
+            this.js().setAttribute(document.getElementById("turn-index"), "data-state", "closed")
           },
           sync() {
             // On the workbench's track the Inspector has the whole track.

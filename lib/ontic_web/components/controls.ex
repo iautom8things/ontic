@@ -400,7 +400,7 @@ defmodule OnticWeb.Components.Controls do
   attr :options, :list,
     required: true,
     doc:
-      "%{value, label}, with icon, harness, tone, count (how many wait), dot (something waits), disabled, reason"
+      "%{value, label}, with icon, title (on hover), harness, tone, count (how many wait), dot (something waits), disabled, reason"
 
   attr :name, :string, default: "value"
   attr :on_pick, :any, default: nil
@@ -437,7 +437,7 @@ defmodule OnticWeb.Components.Controls do
         role="radio"
         aria-checked={to_string(opt.lit?)}
         aria-label={opt[:tooltip]}
-        title={opt[:tooltip]}
+        title={opt[:tooltip] || opt[:title]}
         aria-describedby={opt[:disabled] && opt[:reason] && "#{@id}-#{opt.value}-reason"}
         data-value={opt.value}
         data-tone={opt[:tone]}

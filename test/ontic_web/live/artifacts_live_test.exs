@@ -181,13 +181,13 @@ defmodule OnticWeb.ArtifactsLiveTest do
 
       assert has_element?(
                view,
-               "#library-image-#{image}[loading=lazy][src^='/files/artifacts/#{id}?v=']"
+               "#library-thumb-#{image}[loading=lazy][src^='/files/artifacts/#{id}?v=']"
              )
 
       words = view |> element("#library-row-#{page} [data-words]") |> render()
       for text <- ["Page", "What changed this week", "claude.ai"], do: assert(words =~ text)
       refute render(view) =~ "hush"
-      refute has_element?(view, "#library-image-#{page}")
+      refute has_element?(view, "#library-thumb-#{page}")
     end
 
     @tag spec: ["ontic.artifacts.library_page", "ontic.artifacts.thumbs"]
@@ -200,17 +200,17 @@ defmodule OnticWeb.ArtifactsLiveTest do
       "n-" <> id = page
 
       view = open!(ctx.conn)
-      refute has_element?(view, "#library-image-#{page}")
+      refute has_element?(view, "#library-thumb-#{page}")
 
       on_screen(view, [page], "dark")
-      picture = "#library-image-#{page}[src^='/files/artifacts/#{id}/thumb?theme=dark&v=']"
+      picture = "#library-thumb-#{page}[src^='/files/artifacts/#{id}/thumb?theme=dark&v=']"
       assert Ontic.RuntimeCase.eventually(fn -> has_element?(view, picture) end)
       assert has_element?(view, "#library-row-#{page} [data-words]")
 
       # A light page never shows the dark one.
       Ontic.TestEnv.put(:part_snap_result, {:error, :no_browser})
       on_screen(view, [page], "light")
-      refute has_element?(view, "#library-image-#{page}")
+      refute has_element?(view, "#library-thumb-#{page}")
 
       # It is ready for the next visit.
       again = open!(ctx.conn)
@@ -225,7 +225,7 @@ defmodule OnticWeb.ArtifactsLiveTest do
       "n-" <> id = page
       work = Artifacts.get(page)
       view = open!(ctx.conn)
-      picture = "#library-image-#{page}"
+      picture = "#library-thumb-#{page}"
 
       drawn = fn row ->
         notice = %{stamp: Thumbs.stamp(row), theme: "light", shown: "0123456789abcdef"}

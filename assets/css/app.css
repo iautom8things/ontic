@@ -212,7 +212,7 @@
   /* The rail shows wider than 760 px; the tab bar at 760 px and below. */
   --breakpoint-desk: 47.5625rem;
   /* The panel breakpoint (docs/design/STYLE.md, Placement): from 1248 px an
-     inline side panel (Surfaces.side_panel/1) sits beside the rows, which
+     inline side panel (`<.sheet desk={:inline}>`) sits beside the rows, which
      keep about 480 px with the rail, the page's padding and a 360 px panel.
      Narrower, every side panel overlays. */
   --breakpoint-panel: 78rem;
@@ -4328,7 +4328,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
   /* On the track the text gives the turn marks their margin, but beside the Inspector it keeps
      its least width first. */
-  :root:not([data-side]) #thread-body {
+  :root #thread-body {
     padding-inline-start: max(
       var(--o-sp-6),
       min(
@@ -4386,8 +4386,26 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     visibility: hidden;
   }
 
-  /* In full screen it fills the window like the workbench there. */
-  .o-sheet.o-diff-wide {
+  /* Artifacts closes for another tab, which stands in its place at once. */
+  .o-sheet.o-inspector[data-state=closed] {
+    transition: none;
+  }
+
+  /* As many tiles to a row as the card has room for: two at its narrowest. */
+  .o-tiles {
+    grid-template-columns: repeat(auto-fill, minmax(calc(var(--spacing) * 36), 1fr));
+  }
+
+  /* In full screen the diff and the artifacts fill the window like the workbench there. */
+  #page-overlays:has(.o-panel-wide) .o-panel-bar {
+    display: none;
+  }
+
+  .o-panel-wide .o-widget {
+    max-width: none;
+  }
+
+  .o-sheet.o-panel-wide {
     inset: var(--o-sp-3);
     width: auto;
     max-width: none;
@@ -4427,11 +4445,25 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     > * { pointer-events: auto; }
   }
 
-  /* In a narrow card the tabs leave Full screen and Close their room. The count on Workbench says
-     already that something waits. */
+  /* With no room for every name the open tab has its name and the others their icon, so Full screen
+     and Close keep their place. */
+  #panel-tabs [class*="hero-"] {
+    inline-size: var(--o-sp-5);
+    block-size: var(--o-sp-5);
+  }
+
+  #panel-tabs > [aria-checked="true"] > [class*="hero-"] { display: none; }
+
+  @container (width >= theme(--container-md)) {
+    #panel-tabs [class*="hero-"] { display: none; }
+  }
+
+  @container (width < theme(--container-md)) {
+    #panel-tabs > [aria-checked="false"] > .truncate { @apply sr-only; }
+  }
+
   @container (width < theme(--container-sm)) {
-    #panel-tabs > button { padding-inline: var(--o-sp-1); }
-    #panel-tabs [data-dot] { display: none; }
+    #panel-tabs > button { padding-inline: calc(var(--spacing) * 1.5); }
   }
 
   /* Over the Inspector, a sheet itself in a narrow window that comes later in the page. */
@@ -4521,7 +4553,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 }
 
 @media (width >= 47.5625rem) {
-  :root:not([data-side]) {
+  :root {
     &:not([data-room]) {
       #shell[data-bench] #shell-update {
         max-height: clamp(0px, (var(--o-layout-drawer) - 1px - var(--o-wb-left)) * 9999, 100vh);
@@ -4887,43 +4919,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   inset-inline-end: var(--o-wb-grip, calc(var(--o-sp-4) - 2px));
 }
 
-/* A pick of the Artifacts tab, in the panel on the right (Surfaces.side_panel/1). The Inspector
-   waits under it on its tab. */
-.o-side:not([data-side]) [data-side-act="close"] {
-  display: none;
-}
-
-.o-side[data-side] {
-  > figure {
-    @apply layer-header;
-    position: fixed;
-    inset: 0 var(--o-side-end, 0px) 0 auto;
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-    width: var(--o-side-width);
-    max-width: none;
-    border-inline-start: 1px solid var(--o-line);
-    background: var(--o-canvas);
-    /* A pick of the Artifacts tab stands in the Inspector, which is out of sight. */
-    visibility: visible;
-  }
-
-  > figure > [data-side-head] {
-    flex: none;
-    padding: var(--o-sp-2) var(--o-sp-4);
-    padding-inline-end: calc(var(--o-hit) + var(--o-sp-2));
-    border-bottom: 1px solid var(--o-line);
-    cursor: default;
-  }
-
-  [data-side-head] [data-side-act="close"] {
-    position: absolute;
-    inset: var(--o-sp-2) var(--o-sp-2) auto auto;
-  }
-
-}
-
 /* A file in the workbench reads whole, and its lines scroll under its bar. */
 .o-workbench-file > p {
   padding: var(--o-sp-3) var(--o-sp-4);
@@ -4987,57 +4982,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
-/* A finger needs the whole target, also on a phone on its side, which is as wide as a desk. */
-@media (pointer: coarse) {
-  .o-side[data-side] [data-side-act="close"],
-  .o-side [data-widget-act="collapse"] {
-    min-width: var(--o-hit);
-    min-height: var(--o-hit);
-  }
-}
-
-/* The whole screen, in the browser's top layer (.Side's fill). */
-.o-side[data-side="full"] {
-  > figure {
-    inset: 0;
-    width: 100%;
-    max-width: none;
-    height: 100dvh;
-    max-height: none;
-    padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
-    border: 0;
-    color: var(--o-ink);
-  }
-
-  [data-side-open] {
-    display: none;
-  }
-}
-
-:root[data-side] {
-  #thread {
-    margin-inline-end: calc(var(--o-side-width) + var(--o-side-end, 0px));
-  }
-
-  /* In some browsers a container holds what is fixed inside it, so the column is none
-     meanwhile. Its one question, whether the marks hang in the gutter, is answered here. */
-  #thread-col {
-    container-type: normal;
-  }
-
-  #entries .hang\:block {
-    display: none;
-  }
-
-  #entries .hang\:hidden {
-    display: block;
-  }
-
-  :is(.o-inspector, .o-workbench, .o-panel-bar) {
-    visibility: hidden;
-  }
-}
-
 /* While Jump to a turn is open it stands in the Inspector's column and the thread makes room, so
    it covers no message. The hook sets the mark (.ThreadRail). What takes that side already keeps
    its own margin, and the list takes its place meanwhile. Under 1280px the thread would get too narrow. */
@@ -5047,7 +4991,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 
   /* One thing at a time stands there: what was open waits under the list. */
-  :root[data-turn-index] :is(.o-inspector, .o-workbench, .o-panel-bar, .o-side[data-side=""] > figure) {
+  :root[data-turn-index] :is(.o-inspector, .o-workbench, .o-panel-bar) {
     visibility: hidden;
   }
 

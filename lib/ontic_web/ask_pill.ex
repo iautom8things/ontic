@@ -316,7 +316,7 @@ defmodule OnticWeb.AskPill do
               const {width, height} = pill.getBoundingClientRect()
               // What stands at the right side stays free: an open panel, and the thread's commands,
               // which wait a little further right until they come out.
-              for (const r of all("#thread-commands-strip, .o-side[data-side] > figure")) {
+              for (const r of all("#thread-commands-strip")) {
                 if (r.bottom > bottom - height && r.top < bottom) right = Math.max(right, innerWidth - Math.min(r.left, innerWidth - r.width - GAP * 2) + GAP)
               }
               // And it steps up over a toast and what floats above the composer.
