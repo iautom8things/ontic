@@ -11,7 +11,7 @@ defmodule Ontic.Fleet.Copies.Preparing do
   `Ontic.Fleet.Copies.Check` starts again with it. On a machine that is not marked as temporary
   the file counts for nothing.
   """
-  alias Ontic.Fleet.Copies.Check
+  alias Ontic.Fleet.Copies.{AntigravityStores, Check}
   alias Ontic.{Instances, Paths}
 
   @doc "Starts to prepare this machine, or goes on with it."
@@ -38,6 +38,7 @@ defmodule Ontic.Fleet.Copies.Preparing do
          do: raise(File.Error, reason: why, action: "remove", path: path())
 
     Check.stop()
+    AntigravityStores.clear()
   end
 
   @doc "Whether this machine is being prepared now."

@@ -239,6 +239,22 @@ defmodule Ontic.Fleet.Copies.CheckTest do
     assert map_size(lost) == 3
   end
 
+  test "right after a start it waits for the machine that has copies to speak", ctx do
+    conversation!(ctx, "one")
+    Run.run("annex", [])
+    :ok = Check.start()
+    Served.forget("annex")
+
+    unheard = fn ->
+      TestEnv.put(Instances.Config, domains: @both, lifetime: :temporary)
+      Check.status()
+    end
+
+    assert %{state: :copying, lost: [], waits_for: ["annex"], left: %{files: 1}} = unheard.()
+    Served.learn_keeps("annex", ["no"])
+    assert %{state: :would_lose, lost: [%{why: :uncovered}], waits_for: []} = unheard.()
+  end
+
   test "a copy whose file is gone here counts as lost when the other machine lost it", ctx do
     {key, path} = conversation!(ctx, "only there")
     Run.run("annex", [])
