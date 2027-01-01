@@ -60,7 +60,7 @@ defmodule Ontic.Look.Pairs do
   @surfaces ~w(canvas shelf raised tray well)
   @kinds ~w(kind-person kind-decision kind-ticket kind-artifact kind-source kind-note)
   @agents for n <- 1..8, do: "agent-#{n}"
-  @chart_series ~w(chart-series-1 chart-series-2 chart-series-3 chart-series-4)
+  @chart_series ~w(chart-series-1 chart-series-2 chart-series-3 chart-series-4 chart-series-5)
   @skyline ~w(skyline-1 skyline-2 skyline-3 skyline-4)
   @harnesses ~w(harness-claude harness-codex harness-antigravity harness-grok)
   @domains ~w(domain-work domain-personal)
@@ -164,7 +164,8 @@ defmodule Ontic.Look.Pairs do
            for(bg <- @surfaces, do: {:non_text, "focus", bg}),
            for(bg <- @surfaces, do: {:non_text, "icon", bg}),
            for(bg <- ~w(canvas shelf raised), do: {:non_text, "mark", bg}),
-           for(fg <- @chart_series, do: {:non_text, fg, "canvas"}),
+           # Charts in a thread stand on the canvas, those of Spend and of a machine on a card.
+           for(fg <- @chart_series, bg <- ~w(canvas raised), do: {:non_text, fg, bg}),
            # A row's bars in the sidebar, the oldest at 68 percent (OnticWeb.Skyline).
            for(
              fg <- @skyline,
@@ -196,10 +197,6 @@ defmodule Ontic.Look.Pairs do
            # The machine strip's load gauge: its fills on the track. Its tick
            # stands past the track, where edge holds on every surface.
            for(fg <- ~w(graphite ink stuck-ink), do: {:non_text, fg, "line-strong"}),
-           # The columns of a machine: the agent that takes the most, and the bar over those in
-           # which work waited. The other agents are edge, which holds on every surface. The rest
-           # is quieter on purpose, with its figure in the key.
-           for(fg <- ~w(chart-series-1 stuck), do: {:non_text, fg, "raised"}),
            # Floating fills, opaque.
            for(fill <- ~w(canvas shelf raised safe-ink), do: {:opaque, fill}),
            # Hue gaps.

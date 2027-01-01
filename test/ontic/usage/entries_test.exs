@@ -85,6 +85,14 @@ defmodule Ontic.Usage.EntriesTest do
     assert_in_delta summed, usd, 1.0e-9
     assert unpriced == 1_500 + 19 + 11
     assert {_usd, 0} = cost.(Entries.sums([s.id], ~U[2027-01-12 00:00:00Z]))
+
+    # Apart by day they come to the same.
+    days = Entries.add_up(from(e in Entry, where: e.session_id == ^s.id), :day)
+    assert {by_day, ^unpriced} = cost.(days)
+    assert_in_delta by_day, usd, 1.0e-9
+
+    assert days |> Enum.map(&DateTime.to_date(&1.bucket_at)) |> Enum.uniq() |> Enum.sort(Date) ==
+             [~D[2027-01-01], ~D[2027-01-11], ~D[2027-01-12]]
   end
 
   @tag spec: "ontic.usage.entries"

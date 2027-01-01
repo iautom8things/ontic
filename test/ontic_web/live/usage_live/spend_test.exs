@@ -5,14 +5,17 @@ defmodule OnticWeb.UsageLive.SpendTest do
   @moduletag :web_pages
   @moduletag spec: "ontic.web.shell.req.usage_spend"
 
+  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
   alias Ontic.{FleetStub, Ledger, Repo, ToolsHelpers}
   alias Ontic.PrWatcher.Watch
+  alias Ontic.Sessions.Session
   alias Ontic.Threads.Lineage
   alias Ontic.Usage.{Entries, Entry, LinkedMachine, LinkedSession, LinkedWork, WorkLinks}
   alias Ontic.Workers.Worker
   alias OnticWeb.DomainFocus
+  alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.UsageLive.{Export, Spend}
 
   doctest OnticWeb.UsageLive.Export
@@ -210,12 +213,13 @@ defmodule OnticWeb.UsageLive.SpendTest do
     assert has_element?(view, "#spend-copy [data-copy-label]", "Copy monthly summary")
     assert attribute(view, "#spend-csv", "download") == "spend-2026-11.csv"
 
-    assert ["table,name,tokens,tokens_without_price,api_price_usd,share_percent" | rows] =
+    assert ["table,name,tokens,tokens_without_price,api_price_usd,share_percent,date" | rows] =
              csv(view)
 
     # A spreadsheet reads no name as a formula.
-    assert ~s|Tickets,"'=SUM(A1), ""Read"" (quay-1)",400,0,3.00,75.00| in rows
-    assert "Pull requests,No pull request,400,0,1.00,25.00" in rows
+    assert ~s|Tickets,"'=SUM(A1), ""Read"" (quay-1)",400,0,3.00,75.00,| in rows
+    assert "Pull requests,No pull request,400,0,1.00,25.00," in rows
+    assert "Projects by day,No project,400,0,1.00,,2026-11-10" in rows
     assert Enum.any?(rows, &String.starts_with?(&1, "Machines,"))
     assert Export.csv([]) =~ "table,name"
   end
@@ -291,7 +295,7 @@ defmodule OnticWeb.UsageLive.SpendTest do
              "Only projects that keep specs are in this list."
            )
 
-    assert "Specs,The tide (quay.tide),400,0,3.00,100.00" in csv(view)
+    assert "Specs,The tide (quay.tide),400,0,3.00,100.00," in csv(view)
   end
 
   test "a linked machine's use is in it, also when the machine is retired", %{conn: conn, pm: pm} do
@@ -352,6 +356,106 @@ defmodule OnticWeb.UsageLive.SpendTest do
     pick(view, "#spend-period-1h")
     assert has_element?(view, "#spend-empty", "Nothing was used in this time.")
     refute has_element?(view, "#spend-export")
+  end
+
+  defp days(view), do: view |> attribute("#spend-days", "data-days") |> Jason.decode!()
+
+  defp colors(view, selector) do
+    for item <- view |> render() |> LazyHTML.from_fragment() |> LazyHTML.query(selector),
+        [class] = LazyHTML.attribute(item, "class"),
+        do: Enum.find(String.split(class), &(&1 =~ ~r/^bg-(chart-series|edge)/))
+  end
+
+  test "the chart has each day by the chosen table, the five dearest in the color of their row",
+       %{conn: conn, pm: pm} do
+    for n <- 1..7, do: used!(worker!(pm, "quay-#{n}", "Pier #{n}"), 8.0 - n)
+    used!(worker!(pm, "quay-8", "Pier 8"), 20.0, 25)
+
+    view = open!(conn, @month <> "&by=tickets")
+    days = days(view)
+    assert length(days) == 30
+    # Pier 8 was used a day later. Piers 1 to 4 have a name, and 5 to 7 are Other.
+    assert ["Tue, Nov 10", "$28", "–", "$7.00", "$6.00", "$5.00", "$4.00", "$6.00"] =
+             Enum.at(days, 9)
+
+    assert ["Wed, Nov 11", "$20", "$20", "–", "–", "–", "–", "–"] = Enum.at(days, 10)
+    assert ["Mon, Nov 30", "$0.00" | _] = List.last(days)
+    assert has_element?(view, "#spend-days", "In all")
+
+    key = colors(view, "#spend-days ul i")
+    assert [_, _, _, _, _, "bg-edge"] = Enum.uniq(key)
+    rows = view |> colors("#spend-table li i") |> Enum.reject(&is_nil/1)
+    assert rows == Enum.take(key, 5) ++ List.duplicate("bg-edge", 3)
+
+    # A longer time has a column for each month, and hours have no chart.
+    pick(view, "#spend-period-all")
+    assert ["November 2026", "$48" | _] = hd(days(view))
+    assert has_element?(view, "#spend-days", "API price per month")
+    pick(view, "#spend-period-24h")
+    refute has_element?(view, "#spend-days")
+  end
+
+  describe "Make a report" do
+    @describetag spec: "ontic.web.shell.req.usage_report"
+
+    defp report(view) do
+      view |> element("#spend-report") |> render_click()
+      {path, _flash} = assert_redirect(view)
+      %URI{path: "/chat/" <> id, query: query} = URI.parse(path)
+      {:ok, snap} = query |> URI.decode_query() |> Map.fetch!("snap") |> OnticWeb.PageSnap.take()
+      {domain, ^id} = id |> Thread.load() |> Thread.image_scope(nil)
+      {domain, snap}
+    end
+
+    defp text_of(%{chip: %{meta: %{id: id}}}) do
+      {:ok, path, _mime} = Ontic.Attachments.locate(id, false)
+      File.read!(path)
+    end
+
+    test "opens a new thread with the CSV and the message, not sent", %{conn: conn, pm: pm} do
+      used!(session!(pm), 3.0)
+      view = open!(conn, @month)
+      view |> element("#spend-report", "Make a report") |> render_click()
+      {path, _flash} = assert_redirect(view)
+
+      {:ok, thread, _html} = live(conn, path)
+      assert has_element?(thread, "#composer", "spend-2026-11.csv")
+      assert_push_event(thread, "composer:prefill", %{text: text})
+
+      assert text =~
+               "report with charts of what the agents used in November 2026, as an artifact."
+
+      assert text =~ "The numbers are in the attached spend-2026-11.csv."
+      # No agent runs before the owner sends it.
+      %URI{path: "/chat/" <> id} = URI.parse(path)
+      refute Repo.exists?(from s in Session, where: s.thread_id == ^id)
+    end
+
+    test "work numbers open a work thread, personal ones a personal one", %{conn: conn, pm: pm} do
+      used!(session!(pm), 3.0)
+      used!(session!(pm, %{domain: :personal, project_id: nil}), 5.0)
+
+      assert {:personal, snap} = conn |> open!(@month) |> report()
+      assert text_of(snap) =~ "Projects,No project,400,0,5.00,62.50,"
+
+      DomainFocus.set(:work)
+      assert {:work, snap} = conn |> open!(@month) |> report()
+      assert snap.comment =~ "November 2026 for work, as an artifact."
+      assert text_of(snap) =~ "3.00,100.00"
+      refute text_of(snap) =~ "5.00"
+    end
+
+    test "personal numbers open nothing without a personal login", %{conn: conn, pm: pm} do
+      used!(session!(pm, %{domain: :personal, project_id: nil}), 5.0)
+      {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "personal"}, :work)
+      config = Ontic.Env.get(Ontic.Instances.Config, [])
+      Ontic.TestEnv.put(Ontic.Instances.Config, Keyword.put(config, :enabled_harnesses, []))
+      threads = Repo.aggregate(Ontic.Threads.Thread, :count)
+      view = open!(conn, @month)
+      view |> element("#spend-report") |> render_click()
+      assert has_element?(view, "#spend-report-refused", "this machine has no personal login")
+      assert Repo.aggregate(Ontic.Threads.Thread, :count) == threads
+    end
   end
 
   test "a long table shows the first and opens the rest", %{conn: conn, pm: pm} do

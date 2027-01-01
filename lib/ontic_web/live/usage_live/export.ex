@@ -6,7 +6,11 @@ defmodule OnticWeb.UsageLive.Export do
   alias Ontic.Tokens
   alias Ontic.Usage.Spend
 
-  @type table :: %{title: String.t(), rows: [%{name: String.t(), sum: map()}]}
+  @type table :: %{
+          :title => String.t(),
+          :rows => [%{name: String.t(), sum: map()}],
+          optional(:date) => String.t()
+        }
 
   # A cell that starts with one of these is a formula to a spreadsheet.
   @formula ~w(= + - @)
@@ -45,17 +49,17 @@ defmodule OnticWeb.UsageLive.Export do
   def share(share) when share > 0 and share < 0.005, do: "Under 1%"
   def share(share), do: "#{round(share * 100)}%"
 
-  @doc "Every table as CSV, a row for each of theirs."
+  @doc "Every table as CSV, a row for each of theirs. A table of one day or month has its `date`."
   @spec csv([table()]) :: String.t()
   def csv(tables) do
     rows =
-      for %{title: title, rows: rows} <- tables, %{name: name, sum: sum} <- rows do
+      for %{title: title, rows: rows} = table <- tables, %{name: name, sum: sum} <- rows do
         share = if sum.share, do: :erlang.float_to_binary(sum.share * 100, decimals: 2)
         usd = :erlang.float_to_binary(sum.usd / 1, decimals: 2)
-        [title, name, sum.all, sum.unpriced, usd, share]
+        [title, name, sum.all, sum.unpriced, usd, share, table[:date]]
       end
 
-    head = ~w(table name tokens tokens_without_price api_price_usd share_percent)
+    head = ~w(table name tokens tokens_without_price api_price_usd share_percent date)
     Enum.map_join([head | rows], "\r\n", fn row -> Enum.map_join(row, ",", &cell/1) end) <> "\r\n"
   end
 

@@ -17,11 +17,11 @@ defmodule OnticWeb.UsageLive.Spend do
   alias Ontic.{Diagnose, Instances, Logins, Repo, Tokens}
   alias Ontic.PrWatcher.Watch
   alias Ontic.Threads.Thread
-  alias Ontic.Usage.{Breakdown, Report, Specs, Spend}
+  alias Ontic.Usage.{Breakdown, Specs, Spend}
   alias Ontic.Workers.Worker
   alias OnticWeb.Components.Marks
   alias OnticWeb.DomainFocus
-  alias OnticWeb.UsageLive.Export
+  alias OnticWeb.UsageLive.{Days, Export, Report}
 
   @few 20
   @months 6
@@ -87,7 +87,7 @@ defmodule OnticWeb.UsageLive.Spend do
     {midnight(first), first |> Date.end_of_month() |> Date.add(1) |> midnight()}
   end
 
-  def range(period), do: {Report.since(period), nil}
+  def range(period), do: {Ontic.Usage.Report.since(period), nil}
 
   defp midnight(day), do: DateTime.new!(day, ~T[00:00:00.000000])
   defp month(day), do: Calendar.strftime(day, "%Y-%m")
@@ -120,7 +120,16 @@ defmodule OnticWeb.UsageLive.Spend do
 
   @impl Phoenix.LiveComponent
   def mount(socket),
-    do: {:ok, assign(socket, data: nil, asked: nil, failed: nil, all?: false, tokens?: false)}
+    do:
+      {:ok,
+       assign(socket,
+         data: nil,
+         asked: nil,
+         failed: nil,
+         all?: false,
+         tokens?: false,
+         refused: nil
+       )}
 
   @impl Phoenix.LiveComponent
   def update(assigns, %{assigns: before} = socket) do
@@ -214,11 +223,59 @@ defmodule OnticWeb.UsageLive.Spend do
           into: %{},
           do: {key, text(params[Atom.to_string(key)])}
 
-    {:noreply, push_patch(socket, to: path(Map.merge(picks, asked)))}
+    {:noreply, socket |> assign(refused: nil) |> push_patch(to: path(Map.merge(picks, asked)))}
   end
 
   def handle_event("all", _params, socket), do: {:noreply, update(socket, :all?, &(!&1))}
+
+  # Numbers of an older time or focus never go out under the name of the new one.
+  def handle_event(
+        "report",
+        _params,
+        %{assigns: %{data: %{for: asked} = data, asked: asked, picks: picks}} = socket
+      ) do
+    file = "spend-#{picks.period}.csv"
+
+    ask = %{
+      domain:
+        if(Enum.any?(shown_rows(data, picks.login), & &1.personal?), do: :personal, else: :work),
+      file: file,
+      csv: Export.csv(tables(data, picks)),
+      message: Report.message(what(data, socket.assigns), file)
+    }
+
+    case Report.open(ask) do
+      {:ok, path} -> {:noreply, push_navigate(socket, to: path)}
+      {:error, why} -> {:noreply, assign(socket, refused: why)}
+    end
+  end
+
+  def handle_event("report", _params, socket), do: {:noreply, socket}
   def handle_event("again", _params, socket), do: {:noreply, read(socket, socket.assigns.asked)}
+
+  defp shown_rows(data, nil), do: data.rows
+  defp shown_rows(data, login), do: Enum.filter(data.rows, &(&1.login == login))
+
+  # What a report is about, in words.
+  defp what(data, %{picks: picks, focus: focus}) do
+    only = DomainFocus.wall(focus)
+
+    Enum.join([
+      "what the agents used ",
+      time(picks.period),
+      if(only != :all, do: " for #{only}", else: ""),
+      if(picks.login, do: ", with the subscription #{login(data.names.login[picks.login]).name}"),
+      if(data.thread, do: ", in the thread “#{data.thread}” with its workers")
+    ])
+  end
+
+  defp time("ytd"), do: "this year"
+  defp time("all"), do: "since the start"
+
+  defp time(period) when period in ["1h", "24h", "7d"],
+    do: "in the " <> String.downcase(period_name(period))
+
+  defp time(month), do: "in " <> period_name(month)
 
   ## Drawing
 
@@ -243,7 +300,17 @@ defmodule OnticWeb.UsageLive.Spend do
         table: data && table(if(field == :login, do: all, else: rows), field, data),
         logins: data && field == :project && !picks.login && table(all, :login, data),
         login: picks.login && data && login(names.login[picks.login]),
-        old?: data != nil and data.for != assigns.asked
+        old?: data != nil and data.for != assigns.asked,
+        slots: Days.slots(picks.period, range(picks.period), rows)
+      )
+
+    sums = for row <- assigns.table || [], do: row.sum
+
+    assigns =
+      assign(assigns,
+        colors: Days.colors(sums),
+        labels: Map.new(assigns.table || [], &{&1.sum.key, &1.name}),
+        parts: if(data, do: parts(rows, field, data), else: [])
       )
 
     ~H"""
@@ -273,8 +340,20 @@ defmodule OnticWeb.UsageLive.Spend do
           summary={if month?(@picks.period), do: "Monthly summary", else: "Summary"}
           file={"spend-" <> @picks.period}
           total={@total}
-          tables={tables(@data, @picks.login)}
+          tables={tables(@data, @picks)}
         />
+        <.button
+          :if={@data && @total.all > 0}
+          id="spend-report"
+          phx-hook=".Report"
+          type="button"
+          intent={:secondary}
+          phx-click="report"
+          phx-target={@myself}
+          phx-disable-with="Opening"
+        >
+          Make a report
+        </.button>
         <p
           :if={@data == nil or @old?}
           role="status"
@@ -283,6 +362,19 @@ defmodule OnticWeb.UsageLive.Spend do
           <.spinner :if={!@failed} /> {if !@failed, do: "Adding up"}
         </p>
       </div>
+
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".Report">
+        // What they typed in a new thread and did not send goes along to the next new one (bring
+        // in the Composer hook). The message of a report starts alone, so that stays where it is.
+        export default {
+          mounted() {
+            this.el.addEventListener("click", () => {
+              try { sessionStorage.removeItem("ontic:last-composer") } catch (_e) {}
+            })
+          }
+        }
+      </script>
+      <.refusal :if={@refused} id="spend-report-refused">{@refused}</.refusal>
 
       <div :if={@picks.thread || @picks.login} class="flex min-w-0 flex-wrap gap-2">
         <.chip
@@ -400,9 +492,18 @@ defmodule OnticWeb.UsageLive.Spend do
               {name}
             </:item>
           </.menu>
+          <Days.chart
+            :if={@slots && @colors != %{}}
+            rows={@parts}
+            field={@field}
+            slots={@slots}
+            colors={@colors}
+            names={@labels}
+          />
           <.sums
             :if={@table != []}
             id="spend-table"
+            colors={@colors}
             title={@title}
             rows={if @all?, do: @table, else: Enum.take(@table, @few)}
             data={@data}
@@ -529,10 +630,14 @@ defmodule OnticWeb.UsageLive.Spend do
   attr :rows, :list, required: true
   attr :data, :map, required: true
   attr :picked, :string, default: nil
+  attr :colors, :map, default: %{}, doc: "the color of a row in the chart over the table"
   attr :target, :any, required: true
 
   # Four columns under their names, or the name over its tokens beside the price over its share.
   defp sums(assigns) do
+    most = assigns.rows |> Enum.map(& &1.sum.usd) |> Enum.max(fn -> 0 end)
+    assigns = assign(assigns, most: max(most, 0.01))
+
     ~H"""
     <div id={@id} class="min-w-0 rounded-xl border border-line bg-raised">
       <div
@@ -566,8 +671,16 @@ defmodule OnticWeb.UsageLive.Spend do
               <span class="text-meta text-graphite tabular-nums @xl:hidden">
                 {Tokens.short(row.sum.all)} tokens
               </span>
+              <span aria-hidden="true" class="mt-0.5 flex h-1.5 rounded-full bg-well">
+                <i
+                  class={["rounded-full", @colors[row.sum.key] || Days.other()]}
+                  style={"width:#{Float.round(row.sum.usd * 100 / @most, 2)}%"}
+                >
+                </i>
+              </span>
             </span>
-            <span class="grid shrink-0 justify-items-end gap-0.5 tabular-nums @xl:contents">
+            <%!-- As wide in each row, so that the bars can be compared. --%>
+            <span class="grid w-20 shrink-0 justify-items-end gap-0.5 tabular-nums @xl:contents">
               <span class={["hidden text-body-sm text-ink-2 @xl:block", column()]}>
                 <span class="sr-only">Tokens</span> {Tokens.short(row.sum.all)}
               </span>
@@ -710,12 +823,29 @@ defmodule OnticWeb.UsageLive.Spend do
   ## Names and words
 
   # A report is read without the marks and links of the page, so its names say all.
-  defp tables(data, login) do
-    rows = if login, do: Enum.filter(data.rows, &(&1.login == login)), else: data.rows
+  defp tables(data, %{login: login, period: period}) do
+    rows = shown_rows(data, login)
 
-    for {_by, title, field} <- @tables do
-      rows = for row <- table(rows, field, data), do: %{name: full(row), sum: row.sum}
-      %{title: title, rows: rows}
+    whole =
+      for {_by, title, field} <- @tables do
+        rows = for row <- table(rows, field, data), do: %{name: full(row), sum: row.sum}
+        %{title: title, rows: rows}
+      end
+
+    whole ++ by_day(rows, data, Days.slots(period, range(period), rows))
+  end
+
+  # The projects of each day, or month, as a chart in a report needs them.
+  defp by_day(_rows, _data, nil), do: []
+
+  defp by_day(rows, data, {unit, _slots}) do
+    for {slot, rows} <-
+          rows |> Enum.group_by(&Days.start_of(&1.day, unit)) |> Enum.sort_by(&elem(&1, 0), Date) do
+      rows =
+        for row <- table(rows, :project, data),
+            do: %{name: row.name, sum: %{row.sum | share: nil}}
+
+      %{title: "Projects by #{unit}", date: Date.to_iso8601(slot), rows: rows}
     end
   end
 
@@ -733,13 +863,11 @@ defmodule OnticWeb.UsageLive.Spend do
   defp full(row), do: row.name
 
   # What has no name of its own stands last, and Ontic's own work after it.
-  defp table(_rows, :spec, %{specs: none}) when is_atom(none), do: []
-
   defp table(rows, field, data) do
-    rows = if field == :spec, do: Specs.split(rows, data.specs), else: rows
-    names = if field == :spec, do: data.specs.names, else: data.names
+    names = if field == :spec and is_map(data.specs), do: data.specs.names, else: data.names
 
     rows
+    |> parts(field, data)
     |> Breakdown.by(field)
     |> Enum.map(fn sum ->
       base = %{
@@ -755,6 +883,11 @@ defmodule OnticWeb.UsageLive.Spend do
     end)
     |> Enum.sort_by(&{&1.sum.key == :ontic, &1.sum.key == nil and not &1.here?})
   end
+
+  # A pull request can be for several specs.
+  defp parts(_rows, :spec, %{specs: none}) when is_atom(none), do: []
+  defp parts(rows, :spec, %{specs: specs}), do: Specs.split(rows, specs)
+  defp parts(rows, _field, _data), do: rows
 
   defp named(:project, :ontic, _names), do: %{name: "Ontic itself", more: "background work"}
   defp named(:project, nil, _names), do: %{name: "No project"}
