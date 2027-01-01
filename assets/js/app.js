@@ -646,10 +646,10 @@ const Reconnect = {
       this.retry()
     }, 2000)
   },
+  // The server answers a close with code 1000, and for that LiveView loads the page anew after 5 to
+  // 10 seconds, unless it is the one that closes.
   retry() {
-    const socket = this.liveSocket.getSocket()
-    socket.reconnectTimer.reset()
-    socket.reconnectTimer.callback()
+    this.liveSocket.disconnect(() => this.liveSocket.connect())
   },
 }
 

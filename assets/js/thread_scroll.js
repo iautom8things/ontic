@@ -70,6 +70,8 @@ export const ThreadScroll = {
     // The row they saw last is older than the page, so what is stored of it stays
     // until they move.
     this.gapped = false
+    // So is that row while a linked machine has not answered.
+    this.waits = false
     this.wasOlder = false
     // Their own last message on the page, looked up again once rows come or go.
     this.sent = undefined
@@ -809,7 +811,9 @@ export const ThreadScroll = {
       // The same page of the same thread is read anew, such as when an answer wakes its
       // session. That is no visit, so what they read stays where it stood before the first
       // patch of it. A window around an older turn is another page.
-      if (!this.preUpdate?.centered) this.again ||= this.preUpdate?.anchor
+      // The gap a linked thread waits in until its machine answers is no such place.
+      if (this.waits && this.placed) this.unmark()
+      else if (!this.preUpdate?.centered) this.again ||= this.preUpdate?.anchor
       if (!nextLoading) {
         this.open(stay || same)
       } else {
@@ -936,7 +940,7 @@ export const ThreadScroll = {
   },
   restoreOrLand(back = null, stay = false) {
     this.restoring = true
-    this.placed = this.gapped = false
+    this.placed = this.gapped = this.waits = false
     this.wasOlder = this.older()
     const s = this.scroller
     const top = this.el.dataset.top === "true"
@@ -962,6 +966,7 @@ export const ThreadScroll = {
       this.placed = true
       // A linked machine that has not answered yet sends no older page.
       if (document.getElementById("show-earlier").disabled) {
+        this.waits = true
         this.landGap(saved)
       } else {
         const seeking = this.seeking = {...saved, pages: Math.max(saved.pages || 0, SEEK_PAGES)}
@@ -1049,6 +1054,10 @@ export const ThreadScroll = {
   dropMark() {
     const row = document.getElementById(this.marked)
     if (row && row.getBoundingClientRect().bottom >= this.edge()) return
+    this.unmark()
+  },
+  unmark() {
+    const row = document.getElementById(this.marked)
     if (row?.id === "entry-new") this.js().setAttribute(row, "hidden", "")
     else if (row) this.js().removeAttribute(row, "data-new")
     this.marked = null
