@@ -27,6 +27,27 @@ defmodule Ontic.ComposerTest do
     assert {:ok, %{label: "Quote"}} = Chip.new("quote", %{"body" => "x"})
   end
 
+  @tag spec: "ontic.terminals.page_output"
+  test "a terminal's output goes as its last 20 lines in a console block" do
+    body = Enum.map_join(1..25, "\n", &"line #{&1}") <> "\n\n"
+    {:ok, chip} = Chip.new("output", %{"label" => "tide server", "body" => body})
+    assert %{kind: :output, label: "tide server", meta: %{lines: 20}} = chip
+    "line 6\n" <> _ = chip.body
+
+    {:ok, chip} =
+      Chip.new("output", %{"label" => "checks", "body" => "$ cat a.md\n```\e[2J\nb\n"})
+
+    assert Composer.compose([chip], "Why?") ==
+             ~s(Output of the terminal "checks", last 3 lines:\n) <>
+               "````console\n$ cat a.md\n```[2J\nb\n````\n\nWhy?"
+
+    {:ok, %{body: body}} = Chip.new("output", %{"body" => String.duplicate("é", 9_000) <> "end"})
+    assert byte_size(body) <= Chip.max_quote_bytes()
+    assert String.ends_with?(body, "éend")
+    assert :error = Chip.new("output", %{"body" => " \n\e\n"})
+    assert :error = Chip.new("output", %{"body" => <<255>>})
+  end
+
   @on_page %{
     "label" => "Schedules",
     "path" => "/schedules?tab=watches",

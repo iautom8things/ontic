@@ -80,7 +80,7 @@ defmodule OnticWeb.LinkedTerminalsTest do
     assert has_element?(view, "#terminal-machine", "annex")
     assert has_element?(view, ".o-terminals[data-linked]")
 
-    # Add output to message goes to the draft that the message field keeps.
+    # Add output to message goes as a chip over the field that keeps this draft.
     [draft] =
       view
       |> render()
@@ -92,6 +92,10 @@ defmodule OnticWeb.LinkedTerminalsTest do
              view,
              "#composer-input[data-thread='#{draft}'], #composer [data-thread='#{draft}'], #composer[data-thread='#{draft}']"
            )
+
+    assert has_element?(view, "#composer[data-chips=true]")
+    render_hook(view, "chip-add", %{kind: "output", label: "shell", body: "$ make\nok"})
+    assert has_element?(view, "#composer-chips [data-chip=output]", "last 2 lines")
 
     place = "/instances/annex/chat/#{c.thread.id}"
     assert has_element?(view, "#terminal-pop")

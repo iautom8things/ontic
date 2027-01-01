@@ -151,6 +151,9 @@ decisions:
 - id: ontic.terminals.page_waits
   priority: must
   statement: "While a command that an agent proposed waits beside a terminal, its thread ends with a row that has the orange diamond, the terminal's title, the command in one line, where ↵ stands for a line break, and Your call. It opens the terminal with the tray. It goes when the command runs, is dismissed or another takes its place. Code of a message that waits has none, since the owner put it there."
+- id: ontic.terminals.page_output
+  priority: must
+  statement: "Add output to message in More, and Add to message after a failure, put a chip over the thread's message field with the terminal's title, how many lines and a Remove button. It holds the last 20 lines that are not empty at the end, at most 8 KB. They go to the agent before the text, as a console block under the terminal's title, also to a linked machine's thread. The field stays free for what they write and takes the keyboard. On the phone the workbench closes, since it lies over the field. test/browser/phone/wave78_terminal_output.js holds it at 1440, 1280 and 390 px."
 - id: ontic.terminals.page_keyboard
   priority: must
   statement: "A terminal an agent opened says Agent typing until they type there. Then it is paused, says that they have the keyboard and offers Hand back. That waits while something of theirs stands at the prompt, and the foot says so. Keys they type to a program do not count, and a program that starts or ends forgets them. On the phone Take over does it without a key. Once a password was typed there, agents only read it."
@@ -181,6 +184,7 @@ decisions:
     - ontic.terminals.page_tray
     - ontic.terminals.page_opened
     - ontic.terminals.page_waits
+    - ontic.terminals.page_output
     - ontic.terminals.page_keyboard
     - ontic.terminals.page_linked
     - ontic.terminals.hidden_input

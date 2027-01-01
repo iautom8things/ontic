@@ -21,7 +21,8 @@ defmodule Ontic.Composer do
   @doc """
   The Markdown the chips put before the owner's text: each quote as a
   blockquote, under a link to its reference when it carries one, each
-  diff line chip as its place and a diff fence, separated by blank lines
+  diff line chip as its place and a diff fence, a terminal's output as its
+  title and a console fence, separated by blank lines
   and followed by one. A file chip adds nothing here: its
   path reaches the harness through `Ontic.Harness.Command.text/1`.
   """
@@ -135,6 +136,12 @@ defmodule Ontic.Composer do
       "On `#{meta.selector}` at `#{path}` in Ontic (the \"#{link_text(chip.label)}\" page, #{meta.theme}; " <>
         "#{r.w}×#{r.h} at #{r.x},#{r.y} in #{v.w}×#{v.h}#{picture(meta)})#{drawn}#{said}:#{comment}#{html}"
     ]
+  end
+
+  defp block(%Chip{kind: :output, body: body, meta: %{lines: lines}} = chip) do
+    title = chip.label |> String.split() |> Enum.join(" ")
+    # copy: agent
+    [~s(Output of the terminal "#{title}", last #{lines} lines:\n) <> fence(body, "console")]
   end
 
   defp block(%Chip{kind: :page, meta: meta} = chip) do

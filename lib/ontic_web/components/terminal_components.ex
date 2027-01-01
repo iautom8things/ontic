@@ -309,7 +309,7 @@ defmodule OnticWeb.TerminalComponents do
           const view = this.views.get(id)?.view
           if (view) { this.wanted = null; view.focus() }
         },
-        act({act, id, key, text, staged}) {
+        act({act, id, key, text, staged, title}) {
           const view = this.views.get(id)?.view
           if (act === "back") return this.channel.postMessage({back: id})
           if (act === "close") return window.close()
@@ -328,13 +328,18 @@ defmodule OnticWeb.TerminalComponents do
           // What they typed goes the way of every key and not through the page.
           if (act === "password") return view.bytes(new TextEncoder().encode(text + "\r"))
           if (act === "select") return document.getElementById("terminal-select-text").textContent = view.text()
-          if (act === "message") {
-            const text = "```console\n" + view.text() + "\n```"
-            const {thread} = this.el.dataset, form = document.getElementById("composer")
-            if (form?.dataset.thread !== thread) return addToDraft({thread, text})
-            document.getElementById("composer-input").dispatchEvent(new CustomEvent("ontic:prefill", {detail: {text, after: true}}))
-          }
-          if (act !== "message") view.focus()
+          if (act === "message") return this.hand(title, view.text().split("\n").slice(-20).join("\n"))
+          view.focus()
+        },
+        // The last lines go as a chip over the message field, which stays free for what they write.
+        async hand(title, body) {
+          const {thread} = this.el.dataset, form = document.getElementById("composer")
+          if (!body.trim()) return
+          if (form?.dataset.thread !== thread || form.dataset.chips !== "true") return addToDraft({thread, text: "```console\n" + body + "\n```"})
+          await this.pushEvent("chip-add", {kind: "output", label: title, body}).catch(() => {})
+          // The sheet of a phone lies over the field.
+          if (phone()) return document.getElementById("workbench-close")?.click()
+          document.getElementById("composer-input")?.focus()
         },
         drop(id) {
           const kept = this.views.get(id)
@@ -1107,7 +1112,7 @@ defmodule OnticWeb.TerminalComponents do
       <:item
         id="terminal-more-message"
         icon="hero-chat-bubble-left-micro"
-        on_pick={act("message", @terminal)}
+        on_pick={message(@terminal)}
       >
         Add output to message
       </:item>
@@ -1584,7 +1589,7 @@ defmodule OnticWeb.TerminalComponents do
           type="button"
           intent={:tertiary}
           size="sm"
-          phx-click={act("message", @terminal)}
+          phx-click={message(@terminal)}
         >
           Add to message
         </.button>
@@ -1687,6 +1692,11 @@ defmodule OnticWeb.TerminalComponents do
   # A linked machine does not say what runs in one.
   defp meta(_terminal, %{far?: true}), do: nil
   defp meta(_terminal, _now), do: "at the prompt"
+
+  defp message(%{id: id, title: title}) do
+    detail = %{act: "message", id: id, title: title}
+    JS.dispatch("ontic:terminal", to: "#workbench-terminals", detail: detail)
+  end
 
   defp act(act, %{id: id}, to \\ "#workbench-terminals"),
     do: JS.dispatch("ontic:terminal", to: to, detail: %{act: act, id: id})
