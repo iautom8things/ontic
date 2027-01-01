@@ -671,14 +671,23 @@ defmodule OnticWeb.Components.SurfacesTest do
     refute "desk:animate-pop-in" in classes(html, "#watch")
 
     overlay = OnticWeb.HookSource.read!("lib/ontic_web/components/surfaces.ex", ".Overlay")
-    assert overlay =~ ~s|if (h >= 80) return h|
     assert overlay =~ ~s|const live = !!viewport && viewport.height >= 80|
+    assert overlay =~ ~s|const zoomed = !!viewport && viewport.scale > 1.05|
+
+    assert overlay =~
+             ~s|if (unzoomed && unzoomed.innerWidth === window.innerWidth) return unzoomed|
+
+    assert overlay =~
+             ~s|const trackViewport = () => { if ((window.visualViewport?.scale ?? 1) <= 1.05) metrics() }|
+
     assert overlay =~ ~s|addEventListener("ontic:viewport", this.onResize)|
     assert overlay =~ ~s|removeEventListener("ontic:viewport", this.onResize)|
+    assert overlay =~ ~s|this.el.addEventListener("focusin", this.onFocusIn)|
+    assert overlay =~ ~s|this.el.removeEventListener("focusin", this.onFocusIn)|
     assert overlay =~ ~s|const top = kb ? vvTop : Math.max(headerBottom(), vvTop)|
 
     assert overlay =~
-             ~s|if (detents.length) css.height = (kb ? Math.max(0, Math.floor(vh() - GAP)) : Math.round(vh() * this.detent)) + "px"|
+             ~s|if (detents.length) css.height = (kb ? Math.max(0, Math.floor(height - GAP)) : Math.round(height * this.detent)) + "px"|
 
     assert overlay =~ ~s<this.kbdField !== focused || this.kbdKey !== revealKey>
     assert overlay =~ ~s|const scroller = focused.closest(".overflow-y-auto, .overflow-auto")|

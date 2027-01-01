@@ -606,12 +606,29 @@ defmodule OnticWeb.Components.Surfaces do
       const phone = () => window.matchMedia("(width < 47.5625rem)").matches
       const coarse = () => window.matchMedia("(hover: none) and (pointer: coarse)").matches
       const ctxSheet = () => phone() || (coarse() && window.innerHeight < 500)
-      const vh = () => {
-        const h = window.visualViewport?.height
-        if (h >= 80) return h
-        if (window.innerHeight >= 80) return window.innerHeight
-        return document.documentElement.clientHeight || 0
+      // Preserve the last unzoomed viewport metrics while pinch-zoomed so open sheets
+      // neither shrink nor jump during two-finger zoom, and sheets opened while zoomed size cleanly.
+      let unzoomed = null
+      const metrics = () => {
+        const viewport = window.visualViewport
+        const live = !!viewport && viewport.height >= 80
+        const zoomed = !!viewport && viewport.scale > 1.05
+        const fallbackH = window.innerHeight >= 80 ? window.innerHeight : (document.documentElement.clientHeight || 0)
+        if (!zoomed) {
+          const height = live ? viewport.height : fallbackH
+          const offsetTop = live ? viewport.offsetTop : 0
+          unzoomed = {height, offsetTop, innerHeight: window.innerHeight, innerWidth: window.innerWidth, live}
+          return unzoomed
+        }
+        if (unzoomed && unzoomed.innerWidth === window.innerWidth) return unzoomed
+        return {height: fallbackH, offsetTop: 0, innerHeight: window.innerHeight, innerWidth: window.innerWidth, live: false}
       }
+      const vh = () => metrics().height
+      metrics()
+      const trackViewport = () => { if ((window.visualViewport?.scale ?? 1) <= 1.05) metrics() }
+      window.addEventListener("resize", trackViewport)
+      window.visualViewport?.addEventListener("resize", trackViewport)
+      window.visualViewport?.addEventListener("scroll", trackViewport)
       const still = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches
       const shown = el => el.getClientRects().length > 0
       const headerBottom = () => Math.max(0, ...[...document.querySelectorAll("[data-band=top]")]
@@ -860,6 +877,7 @@ defmodule OnticWeb.Components.Surfaces do
           this.el.addEventListener("overlay:sync", () => this.sync())
           this.el.addEventListener("overlay:layout", () => { if (this.isOpen) this.layout() })
           this.onDown = e => this.pointerdown(e)
+          this.onFocusIn = () => this.revealFocused()
           this.onResize = () => {
             this.responsiveTrigger()
             this.layout()
@@ -1088,6 +1106,7 @@ defmodule OnticWeb.Components.Surfaces do
           document.addEventListener("pointerdown", this.onDown, true)
           if (this.menu()) document.addEventListener("scroll", this.onScroll, {capture: true, passive: true})
           if (!this.floating()) {
+            this.el.addEventListener("focusin", this.onFocusIn)
             window.visualViewport?.addEventListener("resize", this.onResize)
             window.visualViewport?.addEventListener("scroll", this.onResize)
             window.addEventListener("ontic:viewport", this.onResize)
@@ -1118,6 +1137,8 @@ defmodule OnticWeb.Components.Surfaces do
           document.removeEventListener("pointerdown", this.onDown, true)
           if (this.menu()) document.removeEventListener("scroll", this.onScroll, true)
           if (!this.floating()) {
+            this.el.removeEventListener("focusin", this.onFocusIn)
+            this.kbdField = this.kbdKey = null
             window.visualViewport?.removeEventListener("resize", this.onResize)
             window.visualViewport?.removeEventListener("scroll", this.onResize)
             window.removeEventListener("ontic:viewport", this.onResize)
@@ -1397,15 +1418,13 @@ defmodule OnticWeb.Components.Surfaces do
           const detents = (this.el.dataset.detents || "").split(" ").filter(Boolean)
           if (this.isOpen && phone() && !this.menu()) {
             const kb = document.documentElement.hasAttribute("data-keyboard-open")
-            const viewport = window.visualViewport
-            const live = !!viewport && viewport.height >= 80
-            const vvTop = live ? viewport.offsetTop : 0
-            if (this.el.id === "palette") css.height = vh() + "px"
-            if (detents.length) css.height = (kb ? Math.max(0, Math.floor(vh() - GAP)) : Math.round(vh() * this.detent)) + "px"
-            if (coarse() && live) css.bottom = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) + "px"
+            const {height, offsetTop: vvTop, innerHeight: viewInnerH, live} = metrics()
+            if (this.el.id === "palette") css.height = height + "px"
+            if (detents.length) css.height = (kb ? Math.max(0, Math.floor(height - GAP)) : Math.round(height * this.detent)) + "px"
+            if (coarse() && live) css.bottom = Math.max(0, viewInnerH - height - vvTop) + "px"
             if (headerClear) {
               const top = kb ? vvTop : Math.max(headerBottom(), vvTop)
-              css["max-height"] = Math.max(0, Math.floor(vh() + vvTop - top - GAP)) + "px"
+              css["max-height"] = Math.max(0, Math.floor(height + vvTop - top - GAP)) + "px"
             }
           }
           const anchor = this.anchor()
@@ -1428,10 +1447,18 @@ defmodule OnticWeb.Components.Surfaces do
           }
           if (!this.floating()) this.paint(this.el, css)
           else if (this.isOpen) this.cap()
+          this.revealFocused(css.height || css["max-height"] || "")
+          if (this.edge && !phone() && this.isOpen) {
+            const percent = px => Math.round(px * 100 / innerWidth)
+            this.edge.setAttribute("aria-valuemin", percent(parseFloat(getComputedStyle(this.el).minWidth)))
+            this.edge.setAttribute("aria-valuenow", percent(this.el.offsetWidth))
+          }
+        },
+        revealFocused(size) {
           const kbSheet = this.isOpen && phone() && !this.menu() && document.documentElement.hasAttribute("data-keyboard-open")
           const active = kbSheet ? document.activeElement : null
-          const focused = active && this.el.contains(active) && active.matches(TEXT) ? active : null
-          const revealKey = focused ? (css.height || css["max-height"] || "") : null
+          const focused = active && this.el.contains(active) && active.closest(".o-sheet") === this.el && active.matches(TEXT) ? active : null
+          const revealKey = focused ? (size ?? (this.el.style.height || this.el.style.maxHeight || "")) : null
           if (focused && (this.kbdField !== focused || this.kbdKey !== revealKey)) {
             this.kbdField = focused
             this.kbdKey = revealKey
@@ -1445,11 +1472,6 @@ defmodule OnticWeb.Components.Surfaces do
             })
           } else if (!focused) {
             this.kbdField = this.kbdKey = null
-          }
-          if (this.edge && !phone() && this.isOpen) {
-            const percent = px => Math.round(px * 100 / innerWidth)
-            this.edge.setAttribute("aria-valuemin", percent(parseFloat(getComputedStyle(this.el).minWidth)))
-            this.edge.setAttribute("aria-valuenow", percent(this.el.offsetWidth))
           }
         },
         // A popover that follows its anchor opens GAP under it aligned to its
