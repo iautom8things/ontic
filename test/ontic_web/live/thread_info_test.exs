@@ -181,6 +181,32 @@ defmodule OnticWeb.ThreadInfoTest do
     refute render(view) =~ "This thread is gone"
   end
 
+  @tag spec: "ontic.usage.spend"
+  test "About ends with what the thread used, and a tap opens its Usage", c do
+    session = busy!(c)
+    view = open!(c.conn, "/chat/" <> c.thread.id)
+    wait_for(view, "#workbench-about", "Began")
+    refute has_element?(view, "#about-usage")
+
+    Ontic.Usage.Entries.add!(session, %{"cost_usd" => 1284.4}, DateTime.utc_now())
+    helper = %{kind: :helper, parent_session_id: session.id, domain: :work}
+    ToolsHelpers.session!(Thread.load(c.thread.id).agent, helper)
+    thread = Thread.load(c.thread.id)
+    assert %{usd: 1284.4, with: :helpers} = told(c, thread, session, :work)["about"].usage
+    assert told(c, thread, session, :personal)["about"].usage == nil
+
+    view = open!(c.conn, "/chat/" <> c.thread.id)
+    wait_for(view, "#about-usage", ~r/\$1,284\s+API price, with helpers/)
+    view |> element("#about-usage") |> render_click()
+    wait_for(view, "#inspector-tabs [data-value=usage][aria-checked=true]")
+
+    long_ago = DateTime.add(DateTime.utc_now(), -40, :day)
+    Repo.update!(Ecto.Changeset.change(Repo.reload!(c.thread), inserted_at: long_ago))
+    Ontic.Usage.Entries.add!(session, %{"cost_usd" => 500.0}, long_ago)
+    view = open!(c.conn, "/chat/" <> c.thread.id)
+    wait_for(view, "#about-usage", ~r/\$1,284\s+API price this month, with helpers/)
+  end
+
   test "a quiet thread has no empty section, and a shut workbench reads nothing",
        %{conn: conn} = c do
     TestEnv.put(Diff, impl: Diff.Stub, notify: self(), answers: %{c.folder => %{}})
@@ -240,7 +266,10 @@ defmodule OnticWeb.ThreadInfoTest do
       ticket = %{"id" => "app-1", "title" => "Copy it", "status" => "open", "board" => "app"}
       bare = %{ticket | "id" => "app-2", "title" => "No state"} |> Map.delete("status")
       odd = %{"id" => 4}
+      usage = %{"usd" => 4.5, "unpriced" => 0, "with" => "workers", "month?" => true}
+      usage = Map.put(usage, "away", %{"workers" => 2, "helpers" => 0})
       about = %{"harness" => "claude", "model" => "Claude Opus", "branch" => "copy", "began" => 7}
+      about = Map.put(about, "usage", usage)
 
       FleetStub.online!("annex", c.snapshot, fn call ->
         if call.request_path =~ ~r{/info\z},
@@ -255,6 +284,8 @@ defmodule OnticWeb.ThreadInfoTest do
       refute has_element?(view, "#workbench-tickets a[href$=app-2] > span + span")
       assert has_element?(view, "#workbench-about", "copy")
       refute has_element?(view, "#workbench-about", "Began")
+      wait_for(view, "#about-usage", ~r/\$4.50\s+API price this month, with workers/)
+      assert has_element?(view, "#about-usage[title='Without 2 workers on other machines.']")
       refute has_element?(view, "#workbench-changes")
       refute has_element?(view, "#workbench-away")
     end

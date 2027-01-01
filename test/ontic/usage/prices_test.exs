@@ -17,6 +17,7 @@ defmodule Ontic.Usage.PricesTest do
 
     # gpt-6.3-astra: 8.00 in, 0.40 cached, 40.00 out. Fast costs twice as much.
     assert price("gpt-6.3-astra", Map.put(counts, :tier, "standard")) == 12.4
+    assert price("gpt-6.3-astra", Map.put(counts, :tier, "default")) == 12.4
     assert price("gpt-6.3-astra", Map.put(counts, :tier, "priority")) == 24.8
 
     assert price("gpt-6.3-astra", %{counts | band: "long"} |> Map.put(:tier, "standard")) ==

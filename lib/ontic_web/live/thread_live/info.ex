@@ -17,6 +17,7 @@ defmodule OnticWeb.ThreadLive.Info do
   alias Ontic.Repo
   alias Ontic.Sessions.Session
   alias Ontic.Threads.{Lineage, Place}
+  alias Ontic.Usage.Spend
   alias Ontic.Worktrees
   alias Ontic.Worktrees.Diff
   alias OnticWeb.Components.ThreadTrustComponents
@@ -39,7 +40,8 @@ defmodule OnticWeb.ThreadLive.Info do
           folder: String.t() | nil,
           branch: String.t() | nil,
           began: DateTime.t() | nil,
-          context: %{used: pos_integer(), window: pos_integer()} | nil
+          context: %{used: pos_integer(), window: pos_integer()} | nil,
+          usage: Spend.t() | nil
         }
   @type t :: %{
           optional(:tickets) => [ticket()],
@@ -83,7 +85,7 @@ defmodule OnticWeb.ThreadLive.Info do
     %{
       tickets: key |> own_tickets(only: wall) |> Enum.map(&Map.delete(&1, :board)),
       pulls: pulls(thread, focus),
-      about: facts(thread, session)
+      about: facts(key, thread, session, only: wall)
     }
   end
 
@@ -142,18 +144,20 @@ defmodule OnticWeb.ThreadLive.Info do
     end
   end
 
-  defp facts(thread, session) do
+  defp facts(key, thread, session, opts) do
     cwd = Thread.cwd(thread, session)
     root = DiffDrawer.root(thread, session)
     runs = thread.runs || %{}
+    began = began(thread, session)
 
     %{
       harness: runs[:harness],
       model: runs[:model] && Models.with_effort(runs[:model], session && session.effort),
       folder: cwd && Place.name(cwd),
       branch: root && Worktrees.branch(root),
-      began: began(thread, session),
-      context: session && ThreadTrustComponents.context_usage(session) |> used()
+      began: began,
+      context: session && ThreadTrustComponents.context_usage(session) |> used(),
+      usage: Spend.conversation(key, began, opts)
     }
   end
 
@@ -179,9 +183,9 @@ defmodule OnticWeb.ThreadLive.Info do
   thread that the owner opened to it (`Scope.reach/1`) it says the facts alone.
   """
   @spec to_json(String.t(), Thread.t(), Session.t() | nil, Scope.reach()) :: map()
-  def to_json(_key, thread, session, {:opened, only}) do
+  def to_json(key, thread, session, {:opened, only} = reach) do
     root = DiffDrawer.root(thread, session)
-    about = facts(thread, session)
+    about = facts(key, thread, session, only: reach, linked: true)
     reads? = root == nil or Scope.thread_folder?(thread, only, root)
 
     %{
@@ -202,7 +206,10 @@ defmodule OnticWeb.ThreadLive.Info do
           %{has_title?: true} = pull <- pulls(thread, only || :all),
           do: %{"repo" => pull.repo_slug, "number" => pull.pr_number, "title" => pull.title}
         ),
-      "about" => thread |> facts(session) |> of_link(DiffDrawer.root(thread, session), only)
+      "about" =>
+        key
+        |> facts(thread, session, only: only || :all, linked: true)
+        |> of_link(DiffDrawer.root(thread, session), only)
     }
   end
 
@@ -246,7 +253,8 @@ defmodule OnticWeb.ThreadLive.Info do
       folder: text(json["folder"]),
       branch: text(json["branch"]),
       began: time(json["began"]),
-      context: context(json["context"])
+      context: context(json["context"]),
+      usage: usage(json["usage"])
     }
   end
 
@@ -257,6 +265,23 @@ defmodule OnticWeb.ThreadLive.Info do
        do: %{used: used, window: window}
 
   defp context(_none), do: nil
+
+  defp usage(%{"usd" => usd, "unpriced" => unpriced} = json)
+       when is_number(usd) and usd > 0 and is_integer(unpriced) and unpriced >= 0 do
+    json = if is_map(json["away"]), do: json, else: Map.put(json, "away", %{})
+
+    %{
+      usd: usd,
+      unpriced: unpriced,
+      with: Enum.find([:workers, :helpers], &(Atom.to_string(&1) == json["with"])),
+      away: Map.new([:workers, :helpers], &{&1, whole(json["away"][Atom.to_string(&1)])}),
+      month?: json["month?"] == true
+    }
+  end
+
+  defp usage(_none), do: nil
+
+  defp whole(n), do: if(is_integer(n) and n > 0, do: n, else: 0)
 
   defp text(value), do: if(is_binary(value) and value != "", do: value)
 

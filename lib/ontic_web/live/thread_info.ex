@@ -9,6 +9,7 @@ defmodule OnticWeb.ThreadInfo do
   """
   use OnticWeb, :live_component
 
+  alias Ontic.Usage.Spend
   alias OnticWeb.Components.{Marks, PrComponents}
   alias OnticWeb.{ShellComponents, TicketComponents}
   alias OnticWeb.ThreadLive.Info
@@ -93,7 +94,8 @@ defmodule OnticWeb.ThreadInfo do
         pulls: assigns.info[:pulls] || [],
         # They can be read before the page knows the folder, and a tap on them did nothing then.
         diff: if(assigns.diff?, do: assigns.changes),
-        about: facts(assigns.info[:about])
+        about: facts(assigns.info[:about]),
+        usage: assigns.info[:about][:usage]
       )
 
     ~H"""
@@ -210,7 +212,7 @@ defmodule OnticWeb.ThreadInfo do
         </.link>
       </.part>
 
-      <.part :if={@about != []} id="workbench-about" label="About" target={@myself}>
+      <.part :if={@about != [] or @usage} id="workbench-about" label="About" target={@myself}>
         <dl class="grid gap-1 pb-1">
           <div :for={{label, value} <- @about} class="flex min-w-0 items-baseline gap-3 text-meta">
             <dt class="w-18 shrink-0 text-graphite">{label}</dt>
@@ -224,6 +226,24 @@ defmodule OnticWeb.ThreadInfo do
             </dd>
           </div>
         </dl>
+        <div :if={@usage} class="-mx-2">
+          <button
+            id="about-usage"
+            type="button"
+            data-control
+            data-item
+            phx-click={JS.push("inspect_tab", value: %{tab: "usage"})}
+            title={Spend.left_out(@usage)}
+            class="flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-3 rounded-md px-2 text-left text-meta hover:bg-hover max-desk:min-h-(--o-hit)"
+          >
+            <span class="w-18 shrink-0 text-graphite">Usage</span>
+            <span class="min-w-0 flex-1 truncate text-ink-2">
+              <span class="font-semibold text-ink tabular-nums">{Spend.dollars(@usage.usd)}</span>
+              {usage_words(@usage)}
+            </span>
+            <.icon name="hero-chevron-right-micro" class="size-4 shrink-0 text-icon" />
+          </button>
+        </div>
       </.part>
     </div>
     """
@@ -288,6 +308,12 @@ defmodule OnticWeb.ThreadInfo do
       {"Context", about.context && context(about.context)}
     ]
     |> Enum.filter(&elem(&1, 1))
+  end
+
+  defp usage_words(usage) do
+    month = if usage.month?, do: " this month"
+    started = if usage.with, do: ", with #{usage.with}"
+    "API price#{month}#{started}"
   end
 
   defp context(%{used: used, window: window}) do

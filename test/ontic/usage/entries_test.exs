@@ -46,6 +46,47 @@ defmodule Ontic.Usage.EntriesTest do
   defp entries(session),
     do: Repo.all(from e in Entry, where: e.session_id == ^session.id, order_by: e.bucket_at)
 
+  @tag spec: "ontic.usage.spend"
+  test "the sums of the database cost what the single entries do", %{session: s} do
+    gemini = fn write ->
+      %{"model" => "gemini-4-neon", "input" => 1_000, "cache_write" => write}
+    end
+
+    claude = %{"model" => "claude-opus-5-5", "service_tier" => "standard", "input" => 10}
+    five = Map.merge(claude, %{"cache_write" => 7, "cache_write_5m" => 7})
+
+    uses = [
+      # Its cache writes have a price from January 12 on.
+      {gemini.(0), ~U[2027-01-11 23:20:00Z]},
+      {gemini.(500), ~U[2027-01-11 23:50:00Z]},
+      {gemini.(500), ~U[2027-01-12 00:00:00Z]},
+      {claude, @at},
+      {five, @at},
+      {Map.put(claude, "cache_write", 9), DateTime.add(@at, 1, :hour)},
+      {%{"cost_usd" => 0.25, "output" => 3}, @at},
+      {%{"cost_usd" => 0.5, "output" => 3}, DateTime.add(@at, 1, :hour)},
+      {%{"output" => 11}, @at}
+    ]
+
+    for {usage, at} <- uses, do: Entries.add!(s, usage, at)
+
+    cost = fn entries ->
+      for entry <- entries, reduce: {0.0, 0} do
+        {usd, unpriced} ->
+          case Entries.price(entry) do
+            {:ok, price} -> {usd + price, unpriced}
+            :unknown -> {usd, unpriced + entry.input + entry.cache_write + entry.output}
+          end
+      end
+    end
+
+    {usd, unpriced} = cost.(entries(s))
+    assert {summed, ^unpriced} = cost.(Entries.sums([s.id]))
+    assert_in_delta summed, usd, 1.0e-9
+    assert unpriced == 1_500 + 19 + 11
+    assert {_usd, 0} = cost.(Entries.sums([s.id], ~U[2027-01-12 00:00:00Z]))
+  end
+
   @tag spec: "ontic.usage.entries"
   test "turns add up by quarter, model, tier and length, and each counts once", %{session: s} do
     part = fn model, tier, n ->

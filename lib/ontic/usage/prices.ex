@@ -13,10 +13,21 @@ defmodule Ontic.Usage.Prices do
   @external_resource @path
   @models @path |> File.read!() |> Jason.decode!() |> Map.fetch!("models")
 
+  @changes for {_name, model} <- @models,
+               {day, _rates} <- model["from"] || %{},
+               uniq: true,
+               do: Date.from_iso8601!(day)
+
   @suffix ~r/-(?:minimal|low|medium|high|xhigh|max|\d{8})\z/
 
-  # What each program calls a tier. Codex's `priority` is OpenAI's Fast.
-  @tiers %{"priority" => "fast", "fast" => "fast", "standard" => "standard"}
+  # What each program calls a tier. Codex's `priority` is OpenAI's Fast, and its `default` is
+  # standard speed.
+  @tiers %{
+    "priority" => "fast",
+    "fast" => "fast",
+    "standard" => "standard",
+    "default" => "standard"
+  }
 
   @type tokens :: %{
           optional(:tier) => String.t() | nil,
@@ -42,6 +53,10 @@ defmodule Ontic.Usage.Prices do
       _none -> :unknown
     end
   end
+
+  @doc "The days on which a price changes, so that use on both sides of one is never added up first."
+  @spec changes() :: [Date.t()]
+  def changes, do: Enum.sort(@changes, Date)
 
   @doc """
   `"long"` or `"short"` for one request with `prompt` tokens, cached ones included,
