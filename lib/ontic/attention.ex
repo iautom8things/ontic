@@ -1317,7 +1317,7 @@ defmodule Ontic.Attention do
     do: Map.new(Repo.all(from r in schema, where: r.id in ^ids, select: {r.id, r.slug}))
 
   defp place(%{"about" => about}, _agents, _projects)
-       when about in ["restart_storm", "database_started", "low_disk"],
+       when about in ["restart_storm", "database_started", "low_disk", "copies_paused"],
        do: %{label: "Open Instances", path: "/instances"}
 
   defp place(%{"about" => "loop", "node_id" => id}, _agents, _projects),

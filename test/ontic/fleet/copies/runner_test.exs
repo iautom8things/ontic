@@ -1,9 +1,10 @@
 defmodule Ontic.Fleet.Copies.RunnerTest do
   # When the machine that keeps the copies takes what is new.
-  # There is one process with one name, so no two tests of it run at once.
+  # It has a name of its own here, since links that other tests open tell the one of the application.
   use Ontic.DataCase, async: true, group: :copies_runner
 
   @moduletag :web_platform
+  @runner __MODULE__.Runner
   @moduletag spec: "ontic.platform.copy_runs"
 
   import ExUnit.CaptureLog
@@ -21,8 +22,9 @@ defmodule Ontic.Fleet.Copies.RunnerTest do
   defp start!(opts \\ []) do
     test = self()
 
-    run = fn name ->
+    run = fn name, held ->
       send(test, {:run, name, self()})
+      if held != [], do: send(test, {:held, held})
 
       receive do
         {:result, result} -> result
@@ -31,7 +33,7 @@ defmodule Ontic.Fleet.Copies.RunnerTest do
 
     TestEnv.put(Runner, Keyword.merge([run: run, settle_ms: 0, again_ms: 1], opts))
     start_supervised!({Task.Supervisor, name: Runner.Tasks})
-    start_supervised!({Runner, callers: [self()]})
+    start_supervised!({Runner, name: @runner, callers: [self()]})
   end
 
   defp online!(name, number \\ Protocol.version()) do
@@ -50,12 +52,12 @@ defmodule Ontic.Fleet.Copies.RunnerTest do
 
   test "one run goes at a time, and what came meanwhile makes one more" do
     start!()
-    Runner.told("annex")
+    Runner.told("annex", @runner)
     assert_receive {:run, "annex", first}
-    Runner.told("annex")
-    Runner.told("annex")
-    Runner.told("desk")
-    :sys.get_state(Runner)
+    Runner.told("annex", @runner)
+    Runner.told("annex", @runner)
+    Runner.told("desk", @runner)
+    :sys.get_state(@runner)
     refute_received {:run, _name, _run}
 
     send(first, {:result, {:ok, 1}})
@@ -65,7 +67,7 @@ defmodule Ontic.Fleet.Copies.RunnerTest do
     assert_receive {:run, other, run}
     assert Enum.sort([one, other]) == ["annex", "desk"]
     send(run, {:result, {:ok, 0}})
-    :sys.get_state(Runner)
+    :sys.get_state(@runner)
     refute_received {:run, _name, _run}
   end
 
@@ -74,18 +76,64 @@ defmodule Ontic.Fleet.Copies.RunnerTest do
 
     log =
       capture_log(fn ->
-        Runner.told("annex")
+        Runner.told("annex", @runner)
         assert_receive {:run, "annex", run}
         send(run, {:result, {:error, "annex went offline."}})
         assert_receive {:run, "annex", run}
         Process.exit(run, :kill)
         assert_receive {:run, "annex", run}
         send(run, {:result, {:ok, 2}})
-        :sys.get_state(Runner)
+        :sys.get_state(@runner)
       end)
 
     assert log =~ "Could not take the copies of annex: annex went offline."
     assert log =~ "it stopped: killed"
+  end
+
+  test "a run with more to take starts again, without what could not be copied" do
+    start!()
+
+    log =
+      capture_log(fn ->
+        Runner.told("annex", @runner)
+        assert_receive {:run, "annex", run}
+        send(run, {:result, {:ok, :more}})
+        assert_receive {:run, "annex", run}
+        refute_received {:held, _keys}
+        send(run, {:result, {:held, "claude:a", "It is gone."}})
+        assert_receive {:run, "annex", run}
+        assert_receive {:held, ["claude:a"]}
+        send(run, {:result, {:ok, :done}})
+        :sys.get_state(@runner)
+        refute_received {:run, _name, _run}
+
+        # The link opens again.
+        Runner.opened("annex", @runner)
+        assert_receive {:run, "annex", run}
+        refute_received {:held, _keys}
+        send(run, {:result, {:ok, :done}})
+        :sys.get_state(@runner)
+      end)
+
+    assert log =~ "Could not copy the transcript claude:a of annex: It is gone."
+  end
+
+  test "twenty that could not be copied end it until the hour" do
+    start!()
+
+    capture_log(fn ->
+      Runner.told("annex", @runner)
+
+      for n <- 1..20 do
+        assert_receive {:run, "annex", run}
+        send(run, {:result, {:held, "claude:#{n}", "No."}})
+      end
+
+      :sys.get_state(@runner)
+      refute_received {:run, _name, _run}
+      send(@runner, :hourly)
+      :sys.get_state(@runner)
+    end)
   end
 
   test "only a temporary machine says that something is new" do

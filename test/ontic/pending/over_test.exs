@@ -25,13 +25,15 @@ defmodule Ontic.Pending.OverTest do
     reset = DateTime.add(now, 600)
     low = note!(%{"about" => "low_disk", "disk" => "/data"})
     well = note!(%{"about" => "low_disk", "disk" => "/other", "over" => true})
+    paused = note!(%{"about" => "copies_paused"})
+    goes_on = note!(%{"about" => "copies_paused", "over" => true})
     quota = note!(%{"about" => "quota", "reset_at" => DateTime.to_iso8601(reset)})
     storm = note!(%{"about" => "restart_storm"})
     database = note!(%{"about" => "database_started"})
     made = note!(%{"agent_id" => Ecto.UUID.generate()})
 
-    assert Over.settle(now) == 1
-    refute open?(well)
+    assert Over.settle(now) == 2
+    refute open?(well) or open?(goes_on)
 
     assert Over.settle(DateTime.add(now, 700)) == 1
     refute open?(quota)
@@ -39,7 +41,7 @@ defmodule Ontic.Pending.OverTest do
     assert Over.settle(DateTime.add(now, 25, :hour)) == 2
     refute open?(storm) or open?(database)
 
-    assert open?(low) and open?(made)
+    assert open?(low) and open?(paused) and open?(made)
     assert Over.settle(DateTime.add(now, 25, :hour)) == 0
   end
 

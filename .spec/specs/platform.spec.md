@@ -103,6 +103,8 @@ surface:
   - lib/ontic/fleet/copies/receipts.ex
   - lib/ontic/fleet/copies/pull.ex
   - lib/ontic/fleet/copies/runner.ex
+  - lib/ontic/fleet/copies/run.ex
+  - lib/ontic/fleet/copies/room.ex
   - lib/ontic/fleet/copies/turn_use.ex
   - lib/ontic/fleet/copies/pieces.ex
   - lib/ontic/fleet/copies/transcripts.ex
@@ -861,7 +863,8 @@ decisions:
   stability: evolving
 - id: ontic.platform.copy_runs
   statement: >-
-    Ontic.Fleet.Copies.Runner starts a run of ontic.platform.copy_receipts when
+    Ontic.Fleet.Copies.Runner starts a run (Ontic.Fleet.Copies.Run) of
+    ontic.platform.copy_receipts, and then of ontic.platform.copy_files_run, when
     a link that this machine opens comes up, when the other machine says over
     its event stream that it has something new, and once an hour. One run goes
     at a time. One that fails is a line in the log and starts again after a
@@ -880,8 +883,8 @@ decisions:
 - id: ontic.platform.copy_transcripts
   statement: >-
     Ontic.Fleet.Copies.TranscriptPull.run/2 takes one Claude or Codex transcript
-    of a temporary machine to the one that keeps its copies. Nothing starts it
-    yet. A transcript goes by the program and the program's own id
+    of a temporary machine to the one that keeps its copies.
+    ontic.platform.copy_files_run says when. A transcript goes by the program and the program's own id
     (claude:ID, codex:ID), never by a path, and only a file that a session there
     names is found. When one of its sessions is of a domain the link does not
     have, it is not found. A file is a row of pieces of 4 MiB, each with its
@@ -895,10 +898,31 @@ decisions:
     only then sends the receipt with the size and the sha256 of the list. A run
     that breaks off goes on with the missing pieces. A file that grows meanwhile
     is copied at the size it had at the start. When a file is shorter, or the
-    last whole piece or the beginning of the last one is not as it was, the run
-    ends with changed and the copy stays as it is.
+    last whole piece or the beginning of the last one is not as it was, the
+    copy stays as it is and the file gets another one beside it, five at most.
+    The receipt is of the newest, and later runs go on with that one. After
+    five the run ends with an error.
     Ontic.Fleet.Copies.KeptFile.stream!/3 gives the file back and checks each
     piece. Nothing deletes a piece by itself.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_files_run
+  statement: >-
+    After the records a run takes transcripts
+    (ontic.platform.copy_transcripts), one at a time. POST
+    /peer/v1/operator/copies/transcripts/next names the one that waits: of the
+    Claude and Codex conversations in the link's domains, the one whose session
+    changed last, when its file is not as long as its receipt says. So a
+    conversation goes after each of its turns, and the older ones follow,
+    newest first. One whose turn runs goes at most once an hour. One whose file
+    is gone gets the receipt gone, and is looked at again when its session
+    changes. A run ends after about 10 seconds and starts again at once, so the
+    records of new turns come first. A transcript that cannot be copied is a
+    line in the log and is left out until the next hour or until the link opens
+    again. After 20 of them the rest of that machine waits as long.
+    Under 15 GB free on the disk of the copies a run takes only records, and it
+    takes transcripts again from 18 GB on (Ontic.Fleet.Copies.Room). The owner
+    gets one report of it, which settles by itself when copying goes on.
   priority: must
   stability: evolving
 - id: ontic.platform.peer_registry
@@ -2347,6 +2371,7 @@ decisions:
     - ontic.platform.copy_receipts
     - ontic.platform.copy_runs
     - ontic.platform.copy_transcripts
+    - ontic.platform.copy_files_run
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

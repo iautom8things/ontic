@@ -6,12 +6,13 @@ defmodule OnticWeb.Peer.CopiesController do
     * `waiting` answers the next records, of the `kinds` it knows, that it has not confirmed.
     * `receipts` takes its receipts, each with `kind`, `key`, `version` and `sha256`.
 
-  And of one transcript, by its `key` (`Ontic.Fleet.Copies.Transcripts`):
+  And of its transcripts (`Ontic.Fleet.Copies.Transcripts`), each by its `key`:
 
+    * `next` answers the key of the one that waits, without those in `skip`.
     * `look` answers its size and the sha256 of its pieces `from` one on. With `size` it counts
       only that many bytes, as the rest came later.
     * `piece` answers piece `n` of the first `size` bytes, packed with zstd.
-    * `receipt` takes the receipt for the first `size` bytes.
+    * `receipt` takes the receipt for the first `size` bytes, with the `at` of the look.
 
   A transcript that is gone, or of a domain the link does not have, answers 404. One that is
   shorter than `size` answers 410. All answer 409 unless this machine is temporary and that one said that it keeps its copies.
@@ -46,6 +47,11 @@ defmodule OnticWeb.Peer.CopiesController do
 
   def receipts(conn, _params), do: refuse(conn, 422, "Send at most #{@most} receipts.")
 
+  def next(conn, %{"skip" => skip}) when is_list(skip),
+    do: json(conn, Transcripts.next(conn.assigns.peer_name, conn.assigns.copied, skip))
+
+  def next(conn, _params), do: refuse(conn, 422, "Send skip.")
+
   def look(conn, %{"from" => from} = params) when is_integer(from) and from >= 0 do
     with_transcript(conn, params, fn found ->
       with {:ok, look} <- Transcripts.look(found, from, params["size"]), do: json(conn, look)
@@ -66,15 +72,21 @@ defmodule OnticWeb.Peer.CopiesController do
 
   def piece(conn, _params), do: refuse(conn, 422, "Send a key, n and size.")
 
-  def receipt(conn, %{"key" => key, "size" => size, "sha256" => sha} = params)
-      when is_binary(sha) and is_integer(size) do
+  def receipt(conn, %{"key" => key, "size" => size, "sha256" => sha, "at" => at} = params)
+      when is_binary(sha) and is_integer(size) and is_binary(at) do
     with_transcript(conn, params, fn _found ->
-      :ok = Transcripts.confirm(conn.assigns.peer_name, key, size, sha)
-      json(conn, %{kept: 1})
+      case DateTime.from_iso8601(at) do
+        {:ok, at, _offset} ->
+          :ok = Transcripts.confirm(conn.assigns.peer_name, key, size, sha, at)
+          json(conn, %{kept: 1})
+
+        {:error, _why} ->
+          refuse(conn, 422, "Send at as a time.")
+      end
     end)
   end
 
-  def receipt(conn, _params), do: refuse(conn, 422, "Send a key, size and sha256.")
+  def receipt(conn, _params), do: refuse(conn, 422, "Send a key, size, sha256 and at.")
 
   defp with_transcript(conn, %{"size" => size}, _fun)
        when not (is_nil(size) or (is_integer(size) and size >= 0)),

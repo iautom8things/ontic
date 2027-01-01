@@ -1,0 +1,71 @@
+defmodule Ontic.Fleet.Copies.Run do
+  @moduledoc """
+  One run with a temporary machine, for `Ontic.Fleet.Copies.Runner`. First all records that
+  wait (`Ontic.Fleet.Copies.Pull`), then its transcripts one at a time, the one used last first
+  (ontic.platform.copy_files_run).
+
+  A run ends after about 10 seconds with `:more`, so that the records of new turns come before
+  the older transcripts. One transcript that cannot be copied ends it with `:held`, and the
+  runner leaves that one out for a while.
+  """
+  alias Ontic.Fleet.{Protocol, Store}
+  alias Ontic.Fleet.Copies.{Pull, Room, TranscriptPull}
+
+  @long_ms to_timeout(second: 10)
+
+  @type result ::
+          {:ok, :done | :more} | {:held, String.t(), String.t()} | {:error, :skipped | String.t()}
+
+  @doc "One run with `machine`, without the transcripts in `held`."
+  @spec run(String.t(), [String.t()]) :: result()
+  def run(machine, held) do
+    with {:ok, _count} <- Pull.run(machine) do
+      if Protocol.knows?(Store.get(machine), :copy_next),
+        do: files(machine, held, now() + @long_ms),
+        else: {:ok, :done}
+    end
+  end
+
+  defp files(machine, skip, until) do
+    with true <- Room.left?(),
+         {:ok, next} <- TranscriptPull.next(machine, skip),
+         {:taken, skip} <- take(machine, next, skip) do
+      if now() < until, do: files(machine, skip, until), else: {:ok, :more}
+    else
+      false -> {:ok, :done}
+      ended -> ended
+    end
+  end
+
+  defp take(_machine, %{key: nil, more: false}, _skip), do: {:ok, :done}
+  defp take(_machine, %{key: nil}, skip), do: {:taken, skip}
+
+  # Once a run, so that one that is written to all the time does not keep the others waiting.
+  defp take(machine, %{key: key}, skip) do
+    case pull(machine, key) do
+      {:ok, _bytes} ->
+        {:taken, [key | skip]}
+
+      {:error, :skipped} ->
+        {:error, :skipped}
+
+      {:error, why} ->
+        if online?(machine), do: {:held, key, words(why)}, else: {:error, words(why)}
+    end
+  end
+
+  # What breaks with one transcript does not stop the others.
+  defp pull(machine, key) do
+    TranscriptPull.run(machine, key)
+  rescue
+    error -> {:error, Exception.message(error)}
+  end
+
+  defp words(:gone), do: "It is gone."
+  defp words(:changed), do: "It was changed meanwhile."
+  defp words(why), do: why
+
+  defp online?(machine), do: match?(%{status: :online}, Store.get(machine))
+
+  defp now, do: System.monotonic_time(:millisecond)
+end

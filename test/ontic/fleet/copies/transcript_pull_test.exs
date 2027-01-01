@@ -1,5 +1,6 @@
 defmodule Ontic.Fleet.Copies.TranscriptPullTest do
-  # One transcript of a temporary machine, from its file to the copy on the machine that stays.
+  # The transcripts of a temporary machine, from their files to the copies on the machine that
+  # stays.
   # Both ends run here and answer through the real routes.
   use OnticWeb.ConnCase, async: true
 
@@ -10,11 +11,14 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
   import Ontic.ToolsHelpers, only: [session!: 2]
 
   alias Ontic.{Agents, FleetStub, Instances, Paths, Repo, TestEnv}
-  alias Ontic.Fleet.Copies.{KeptFile, Pieces, Receipt, TranscriptPull}
+  alias Ontic.Pending.Item
+  alias Ontic.Sessions.Session
+  alias Ontic.Fleet.Copies.{KeptFile, Pieces, Receipt, Room, Run, TranscriptPull}
   alias Ontic.Fleet.{Protocol, Served}
 
   @both [:work, :personal]
   @piece Pieces.bytes()
+  @gb 1_000_000_000
 
   setup do
     Ontic.ToolsHelpers.clean_secrets(%{})
@@ -22,9 +26,12 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
     FleetStub.use_stub!()
     root = Ontic.TestTmp.dir!("copies")
     TestEnv.put(Paths, Keyword.put(Ontic.Env.fetch!(Paths), :state, Path.join(root, "state")))
+    free!(100)
     link!()
     {:ok, home: Path.join(root, "claude")}
   end
+
+  defp free!(gb), do: TestEnv.put(Room, free: fn -> gb * @gb end)
 
   defp link!(entry \\ %{}) do
     path = Instances.peers_path()
@@ -71,7 +78,8 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
     test = self()
 
     FleetStub.online!("annex", %{"protocol_version" => Protocol.version()}, fn conn ->
-      "/peer/v1/operator/copies/transcripts/" <> act = conn.request_path
+      "/peer/v1/operator/copies/" <> act = conn.request_path
+      act = Path.basename(act)
       {:ok, body, conn} = Plug.Conn.read_body(conn)
       asked = Jason.decode!(body)
       send(test, {:asked, act, asked["n"]})
@@ -188,23 +196,36 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
     refute KeptFile.piece?("annex", "transcript", key, 0)
   end
 
-  test "the copy stays when what was copied before has changed", ctx do
+  test "a file that was changed gets a copy beside the first, which stays", ctx do
     text = lines(@piece + 1_000)
     {key, path} = transcript!(ctx.home, text)
     online!()
     {:ok, _bytes} = TranscriptPull.run("annex", key)
 
-    for changed <- [
-          # shorter, a new end, and a new beginning of the last whole piece
-          binary_part(text, 0, 500),
-          binary_part(text, 0, @piece) <> lines(2_000, 5),
-          lines(@piece, 7) <> binary_part(text, @piece, 1_000)
-        ] do
+    # A new end, a new beginning of the last whole piece, and two that are shorter.
+    changed = [
+      binary_part(text, 0, @piece) <> lines(2_000, 5),
+      lines(@piece, 7) <> lines(2_100, 5),
+      lines(900, 8),
+      lines(500, 9)
+    ]
+
+    for {changed, n} <- Enum.with_index(changed, 2) do
       File.write!(path, changed)
-      assert TranscriptPull.run("annex", key) == {:error, :changed}
-      assert copy(key) == text
-      assert receipt(key).version == to_string(byte_size(text))
+      assert {:ok, _bytes} = TranscriptPull.run("annex", key)
+      assert copy("#{key}##{n}") == changed
+      assert receipt(key).version == to_string(byte_size(changed))
     end
+
+    # It goes on with the newest, and five are the most.
+    File.write!(path, "more", [:append])
+    assert {:ok, _bytes} = TranscriptPull.run("annex", key)
+    assert copy("#{key}#5") == lines(500, 9) <> "more"
+    File.write!(path, "x")
+    assert {:error, why} = TranscriptPull.run("annex", key)
+    assert why =~ "changed too often"
+    assert copy(key) == text
+    assert receipt(key).version == "504"
   end
 
   test "a conversation that is also personal does not go over a link for work", ctx do
@@ -229,11 +250,168 @@ defmodule Ontic.Fleet.Copies.TranscriptPullTest do
     link!(%{accepts_offload: false})
     assert TranscriptPull.run("annex", key) == {:error, :skipped}
     link!()
-    Ontic.Fleet.Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 12))
+    Ontic.Fleet.Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 14))
     assert TranscriptPull.run("annex", key) == {:error, :skipped}
     refute_received {:asked, _act, _n}
 
-    Ontic.Fleet.Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 13))
+    Ontic.Fleet.Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 15))
     assert TranscriptPull.run("annex", "claude:" <> Ecto.UUID.generate()) == {:error, :gone}
+  end
+
+  describe "a run" do
+    @describetag spec: "ontic.platform.copy_files_run"
+
+    # A finished conversation that was used last some hours ago.
+    defp old!(ctx, hours, attrs \\ %{}) do
+      at = DateTime.add(DateTime.utc_now(), -hours, :hour)
+      attrs = Map.merge(%{status: :idle, updated_at: at}, attrs)
+      {key, _path} = transcript!(ctx.home, lines(1_000 + hours), attrs)
+      key
+    end
+
+    defp used!("claude:" <> id, attrs \\ []) do
+      attrs = Keyword.put_new(attrs, :updated_at, DateTime.utc_now())
+      Repo.update_all(from(s in Session, where: s.harness_session_id == ^id), set: attrs)
+    end
+
+    defp looks(seen \\ []) do
+      receive do
+        {:look, key} -> looks([key | seen])
+      after
+        0 -> Enum.reverse(seen)
+      end
+    end
+
+    defp watched!(change \\ fn _act, _asked, answer -> answer end) do
+      test = self()
+
+      online!(fn act, asked, answer ->
+        if act == "look", do: send(test, {:look, asked["key"]})
+        change.(act, asked, answer)
+      end)
+    end
+
+    test "takes each conversation once, the one used last first, and again once it goes on",
+         ctx do
+      [second, third, first] = for hours <- [5, 9, 2], do: old!(ctx, hours)
+      watched!()
+
+      assert Run.run("annex", []) == {:ok, :done}
+      assert looks() == [first, second, third]
+      assert Run.run("annex", []) == {:ok, :done}
+      assert looks() == []
+
+      # A change of the session alone fetches nothing, a longer file does.
+      used!(second)
+      assert Run.run("annex", []) == {:ok, :done}
+      assert looks() == []
+      "claude:" <> id = third
+      File.write!(Path.join([ctx.home, "projects/-srv-birch", id <> ".jsonl"]), "x", [:append])
+      used!(third)
+      assert Run.run("annex", []) == {:ok, :done}
+      assert looks() == [third]
+      assert copy(third) == lines(1_009) <> "x"
+    end
+
+    test "waits an hour with a conversation whose turn runs", ctx do
+      key = old!(ctx, 1)
+      watched!()
+      Run.run("annex", [])
+      looks()
+
+      "claude:" <> id = key
+      File.write!(Path.join([ctx.home, "projects/-srv-birch", id <> ".jsonl"]), "x", [:append])
+      used!(key, status: :running)
+      Run.run("annex", [])
+      assert looks() == []
+
+      at = DateTime.add(DateTime.utc_now(), -2, :hour)
+      Repo.update_all(from(r in Receipt, where: r.key == ^key), set: [at: at])
+      Run.run("annex", [])
+      assert looks() == [key]
+    end
+
+    test "passes over a file that is gone, until its session changes", ctx do
+      key = old!(ctx, 3)
+      "claude:" <> id = key
+      path = Path.join([ctx.home, "projects/-srv-birch", id <> ".jsonl"])
+      text = File.read!(path)
+      File.rm!(path)
+      watched!()
+
+      assert Run.run("annex", []) == {:ok, :done}
+      assert receipt(key).version == "gone"
+      File.write!(path, text)
+      Run.run("annex", [])
+      assert looks() == []
+      used!(key)
+      Run.run("annex", [])
+      assert looks() == [key]
+
+      # The receipt of a copy stays when the file goes later.
+      File.rm!(path)
+      used!(key)
+      Run.run("annex", [])
+      assert receipt(key).version == to_string(byte_size(text))
+    end
+
+    test "never names a conversation of a domain the link does not have", ctx do
+      link!(%{allowed_domains: [:work]})
+      old!(ctx, 1, %{domain: :personal})
+      mixed = old!(ctx, 2)
+      "claude:" <> id = mixed
+      session!(ctx.home, id, %{domain: :personal})
+      watched!()
+      assert Run.run("annex", []) == {:ok, :done}
+      assert looks() == []
+      assert receipt(mixed) == nil
+    end
+
+    test "ends at one that cannot be copied, and the next takes the others", ctx do
+      [broken, fine] = for hours <- [1, 2], do: old!(ctx, hours)
+
+      watched!(fn act, asked, answer ->
+        if act == "piece" and asked["key"] == broken, do: %{answer | status: 500}, else: answer
+      end)
+
+      assert {:held, ^broken, why} = Run.run("annex", [])
+      assert is_binary(why)
+      assert receipt(fine) == nil
+      assert Run.run("annex", [broken]) == {:ok, :done}
+      assert receipt(fine)
+    end
+
+    test "takes only records under 15 GB free, says so once, and goes on at 18 GB", ctx do
+      key = old!(ctx, 1)
+      test = self()
+
+      online!(fn act, _asked, answer ->
+        send(test, {:act, act})
+        answer
+      end)
+
+      notices = fn ->
+        from(i in Item, where: i.refs["about"] == "copies_paused", select: i.refs)
+        |> Repo.all()
+        |> Enum.map(& &1["over"])
+      end
+
+      for gb <- [14, 13, 17] do
+        free!(gb)
+        assert Run.run("annex", []) == {:ok, :done}
+        assert_received {:act, "waiting"}
+        refute_received {:act, "next"}
+        assert notices.() == [nil]
+      end
+
+      free!(18)
+      assert Run.run("annex", []) == {:ok, :done}
+      assert receipt(key)
+      assert notices.() == [true]
+
+      free!(16)
+      Run.run("annex", [])
+      assert notices.() == [true]
+    end
   end
 end
