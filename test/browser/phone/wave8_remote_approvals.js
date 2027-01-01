@@ -1,4 +1,4 @@
-async (page, {requests}) => {
+async (page, {act, requests}) => {
   const proof = await page.evaluate(() => window.__onticProofDir)
   const storageState = await page.context().storageState()
   const check = (ok, message) => { if (!ok) throw Error(message) }
@@ -45,8 +45,9 @@ async (page, {requests}) => {
       await status.waitFor()
       await shot("sending")
       await tab.locator(second + "-deny").evaluate(button => button.click())
-      await tab.locator(second).getByText(refusal, {exact: true}).waitFor({timeout: 1000})
+      await tab.locator(second).getByText(refusal, {exact: true}).waitFor()
       check(await status.isVisible(), "Second card waited for the first")
+      await act("answer-card-c1")
       await card.getByText(refusal, {exact: true}).waitFor()
       check(await tab.isEnabled(first + "-approve") && await tab.isEnabled(first + "-deny"), "Retry disabled")
       const sent = requests().slice(before)

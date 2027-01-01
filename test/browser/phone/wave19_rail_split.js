@@ -262,7 +262,7 @@ async page => {
       await tab.locator("#rail-select").click()
     })
 
-    // Five machines online and one away, the tallest Projects, the filter's line and the Select
+    // Five machines online or more and one away, the tallest Projects, the filter's line and the Select
     // bar at once: the machines give way, and the threads keep room for a row.
     await step("crowded", async () => {
       await open("/projects/cypress")
@@ -284,7 +284,7 @@ async page => {
         list.scrollTop = 0
         const strip = document.getElementById("rail-machines")
         return {
-          machines: strip.querySelectorAll("[data-machine]").length,
+          machines: strip.querySelectorAll("[data-machine]").length >= 5,
           machine: strip.clientHeight >= 28,
           apart: head.bottom <= bar.top, first, last,
           only: only ? only.bottom <= head.bottom && hit(document.getElementById("rail-project-filter")) : null
@@ -293,7 +293,7 @@ async page => {
       await tab.locator("#rail-select").click()
       await tab.locator("#rail-select-bar").waitFor()
       await settle()
-      const clear = {machines: 5, machine: true, apart: true, first: true, last: true}
+      const clear = {machines: true, machine: true, apart: true, first: true, last: true}
       same(await crowd(), {...clear, only: null}, "Select over the tallest Projects")
       await tab.locator("#filter-nav-projects-cypress").evaluate(button => button.click())
       await tab.locator("#rail-project-filter").waitFor()

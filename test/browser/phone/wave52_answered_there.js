@@ -34,7 +34,8 @@ async (page, {act}) => {
       const wide = await tab.evaluate(() => document.documentElement.scrollWidth - innerWidth)
       want(wide <= 0, "the page scrolls sideways")
       await card.locator("button").click()
-      await tab.locator("#workbench-linked").getByText("Only the total").first().waitFor()
+      // On the phone the list of Decisions stands by in there too, hidden.
+      await tab.locator("#workbench-linked").getByText("Only the total").locator("visible=true").first().waitFor()
       // What was asked stands under the receipt, with nothing left to answer.
       const asked = async (where, name) => {
         const card = tab.locator("#thread-workbench section[id*=decision-ask-]:visible").first()
