@@ -684,6 +684,7 @@ defmodule Ontic.Runtime.Launch do
       [
         Path.join(home, ".asdf/shims"),
         Path.join(home, ".mise/shims"),
+        Path.join(home, ".local/share/mise/shims"),
         Path.join(home, ".local/bin"),
         Path.join(home, ".orbstack/bin"),
         "/Applications/Docker.app/Contents/Resources/bin",

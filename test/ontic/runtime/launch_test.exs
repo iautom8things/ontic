@@ -714,10 +714,11 @@ defmodule Ontic.Runtime.LaunchTest do
     home = Path.join(root, "home")
     asdf = Path.join(home, ".asdf/shims")
     mise = Path.join(home, ".mise/shims")
+    mise_data = Path.join(home, ".local/share/mise/shims")
     local = Path.join(home, ".local/bin")
     orb = Path.join(home, ".orbstack/bin")
 
-    for dir <- [asdf, mise, local, orb], do: File.mkdir_p!(dir)
+    for dir <- [asdf, mise, mise_data, local, orb], do: File.mkdir_p!(dir)
 
     result =
       Launch.augmented_path("/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", home)
@@ -727,7 +728,8 @@ defmodule Ontic.Runtime.LaunchTest do
     idx = fn dir -> Enum.find_index(result, &(&1 == dir)) end
 
     assert idx.(asdf) < idx.(mise)
-    assert idx.(mise) < idx.(local)
+    assert idx.(mise) < idx.(mise_data)
+    assert idx.(mise_data) < idx.(local)
     assert idx.(local) < idx.(orb)
     assert idx.(orb) < idx.("/usr/bin")
 

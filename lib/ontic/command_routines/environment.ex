@@ -128,6 +128,7 @@ defmodule Ontic.CommandRoutines.Environment do
       "/usr/local/bin",
       Path.join(home, ".asdf/shims"),
       Path.join(home, ".mise/shims"),
+      Path.join(home, ".local/share/mise/shims"),
       Path.join(home, ".orbstack/bin")
     ]
     |> Enum.concat(String.split(service, ":", trim: true))
