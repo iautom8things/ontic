@@ -259,3 +259,4 @@
 16 GET /peer/v1/operator/threads/:slug/usage
 16 GET /peer/v1/operator/thread_usage
 17 GET /peer/v1/operator/usage/entries
+18 GET /peer/v1/operator/pull_usage

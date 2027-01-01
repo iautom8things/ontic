@@ -20,6 +20,8 @@ surface:
   - lib/ontic/usage/linked_work.ex
   - lib/ontic/usage/prices.ex
   - lib/ontic/usage/work_links.ex
+  - lib/ontic/usage/pulls.ex
+  - lib/ontic_web/pull_prices.ex
   - lib/ontic/usage/spend.ex
   - lib/ontic/usage/report.ex
   - priv/pricing.json
@@ -42,10 +44,13 @@ decisions:
   statement: "priv/pricing.json holds dollars for a million tokens from each maker's own page, with the page and the day it was read. A price goes by model, tier, prompt length, kind of token and, where a maker announced a change, the day. The effort or release day behind a model's name changes nothing. A model, tier, length or kind of token the file does not have makes the whole price unknown. No price is taken from a model like it. What a program itself reports comes first."
 - id: ontic.usage.work_links
   priority: must
-  statement: "`usage_work_links` keeps when a session opened or touched a pull request and when that one merged or closed, so that use counts for the pull request it was for. A touch is a `gh pr` command that changes or checks out the one it names, or a push of its branch, and is kept only when the session worked on another one before. `Ontic.Usage.WorkLinks.spans/1` is the rule for time: what is used counts for the pull request that is open at that moment, the one touched last when there are several, and with none open for the next one the session opens. What fits none has none, and no use counts twice. The session's turn never waits for it. What the watches know of ends, titles and the workers' pull requests is kept after the start and before old watches go."
+  statement: "`usage_work_links` keeps when a session opened or touched a pull request and when that one merged or closed, so that use counts for the pull request it was for. A touch is a `gh pr` command that changes or checks out the one it names, or a push of its branch, and is kept only when the session worked on another one before. `Ontic.Usage.WorkLinks.spans/1` is the rule for time: what is used counts for the pull request that is open at that moment, the one touched last when there are several, and with none open for the next one the session opens. What fits none has none, and no use counts twice. One that was closed twice ended the second time. The session's turn never waits for it. What the watches know of ends, titles and the workers' pull requests is kept after the start and before old watches go."
 - id: ontic.usage.linked
   priority: must
   statement: "What linked machines used stands beside the own use, so that a sum reads one place and still has a machine that is away or gone. `Ontic.Usage.Linked.run/1` takes it over GET /peer/v1/operator/usage/entries whenever `Ontic.Fleet.Copies.Runner` runs: as a link opens, each hour, and after turns on a temporary machine, also from a machine that only connects to this one. A machine gives only what it counted itself (`Ontic.Usage.ForLink`): its entries changed since a mark, 500 to a page, with the project, ticket, kind and parent of their sessions (`usage_sessions`) and the pull request events of those (`usage_linked_work`). No title of a thread, no path and no text is in it. Each run reads again the ten minutes before the mark. A row keeps its id and gets the other install's own id as `machine`, never its name, so a row that comes twice, or from a machine that was renamed or linked anew, is one. It never takes the place of an own row or of a third machine's. A thread that moves starts a new session, so each machine counts what ran there. A link for one domain gives a session only when its project and its login are both of it, and the machine that asks keeps nothing else. When either entry of a link loses a domain, the rows of that domain from that machine go, with those of no one domain. A link that ends, a machine that is away and one that is gone delete nothing. `usage_machines` keeps each machine's name, its domains and the marks, and a new domain reads from the start."
+- id: ontic.usage.pulls
+  priority: must
+  statement: "`Ontic.Usage.Pulls.prices/2` says what the work on a pull request used at API prices, in all and up to its opening. Of each session that `usage_work_links` has for it the whole conversation counts, with its helpers, in the time that `ontic.usage.work_links` gives the pull request. A conversation that leads a project counts for that project alone, also while it reviews or merges one. An entry counts where its quarter of an hour begins. Tokens with no known price and helpers on other machines are not in it, and are said beside it. `OnticWeb.PullPrices` adds what the machines that watch the pull request know, each asked once for all of them, 50 to a request, with `GET /peer/v1/operator/pull_usage`. A link that serves one domain hears of the work in that domain alone. One that is away or on an older Ontic adds nothing."
 - id: ontic.usage.spend
   priority: must
   statement: "`Ontic.Usage.Spend.conversation/3` says what a conversation used at API prices, with every helper it asked and every worker it started, also through one of them (`Ontic.Threads.Lineage.family/2`), on this machine. How many helpers and workers they started on other machines are not in the sum is said beside it, never left out silently. Tokens with no known price are counted apart and never stand behind a price. Before the first turn with a price it says nothing. A conversation that began more than 30 days ago shows this month alone, and says so. What the domain focus hides and what a link may not know is not in the sum. About in the workbench ends with it: whole dollars from $10, cents below. It changes only as a turn ends, and a tap opens Usage in Logs. A linked machine sends its own sum, and an older Ontic sends none."
@@ -63,6 +68,7 @@ decisions:
     - ontic.usage.prices
     - ontic.usage.work_links
     - ontic.usage.linked
+    - ontic.usage.pulls
     - ontic.usage.spend
     - ontic.usage.report
 ```

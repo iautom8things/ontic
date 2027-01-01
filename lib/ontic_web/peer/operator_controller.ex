@@ -146,7 +146,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.ThreadLive.{RemoteDiff, RemoteHealth, RemoteSwarm, RemoteTabs, RemoteUsage}
   alias OnticWeb.ThreadLive.Thread
   alias OnticWeb.ThreadLive.Usage, as: ThreadUsage
-  alias OnticWeb.{UpdateComponents, WorkerCards}
+  alias OnticWeb.{PullPrices, UpdateComponents, WorkerCards}
 
   # agent-usage keeps its own answer for 15 minutes.
   @usage_ms to_timeout(minute: 5)
@@ -1895,6 +1895,12 @@ defmodule OnticWeb.Peer.OperatorController do
     keys = String.split(text(params["keys"]) || "", ",", trim: true)
     period = ThreadUsage.period(params["period"], nil)
     json(conn, ThreadUsage.each_json(keys, period, Scope.wide_reach(conn)))
+  end
+
+  # What the work on each of some pull requests used, by the sessions the link may know.
+  def pull_usage(conn, params) do
+    pulls = String.split(text(params["pulls"]) || "", ",", trim: true)
+    json(conn, PullPrices.to_json(pulls, Scope.wide_reach(conn)))
   end
 
   # The tool each of some running conversations is in, only of those the link may know.

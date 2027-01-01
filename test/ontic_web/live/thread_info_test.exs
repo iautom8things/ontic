@@ -182,6 +182,26 @@ defmodule OnticWeb.ThreadInfoTest do
   end
 
   @tag spec: "ontic.usage.spend"
+  @tag spec: "ontic.web.shell.req.pull_cost"
+  test "a pull request has its price, and its details say it at the opening and now", c do
+    watch!(c.thread, 41, :failure, "Slots follow the tide")
+    worker = %{kind: :worker, ticket_ref: "quay-2b", domain: :work}
+    worker = ToolsHelpers.session!(Thread.load(c.thread.id).agent, worker)
+    now = DateTime.utc_now()
+    ago = &DateTime.add(now, -&1, :hour)
+    Ontic.Usage.Entries.add!(worker, %{"cost_usd" => 9.1}, ago.(3))
+    :ok = Ontic.Usage.WorkLinks.opened!(worker.id, "harbor/quay", 41, ago.(2))
+    Ontic.Usage.Entries.add!(worker, %{"cost_usd" => 5.2}, ago.(1))
+
+    view = open!(c.conn, "/chat/" <> c.thread.id)
+    wait_for(view, "#workbench-pulls button", ~r/#41\s+·\s+~\$14\s+API price/)
+    refute has_element?(view, "#workbench-pulls button", "harbor/quay")
+    view |> element("#workbench-pulls button", "#41") |> render_click()
+    wait_for(view, "#inspector-ledger section", ~r/At open \$9.10 ·\s+Now \$14 API price/)
+    line = "[data-copy='API price: $9.10 at open, $14 now']"
+    assert has_element?(view, "#inspector-ledger button" <> line, "Copy cost line")
+  end
+
   test "About ends with what the thread used, and a tap opens its Usage", c do
     session = busy!(c)
     view = open!(c.conn, "/chat/" <> c.thread.id)
@@ -311,6 +331,44 @@ defmodule OnticWeb.ThreadInfoTest do
       view = open!(conn, "/instances/annex/chat/" <> id)
       wait_for(view, "#workbench-about", "copy")
       refute has_element?(view, "#workbench-pulls")
+    end
+
+    @tag spec: "ontic.usage.pulls"
+    test "has the price that its machine says, also in the details", %{conn: conn, id: id} = c do
+      pull = %{
+        "id" => "pw-1",
+        "repo_slug" => "harbor/quay",
+        "pr_number" => 7,
+        "domain" => "work",
+        "status" => "active",
+        "target_kind" => "thread",
+        "target_ref" => id
+      }
+
+      price = %{"repo" => "harbor/quay", "number" => 7, "usd" => 31.2, "away" => 1}
+
+      FleetStub.online!("annex", Map.put(c.snapshot, "pr_watches", [pull]), fn call ->
+        if call.request_path =~ ~r{/pull_usage\z} do
+          assert Plug.Conn.fetch_query_params(call).params == %{"pulls" => "harbor/quay#7"}
+          Req.Test.json(call, %{"usage" => [price, %{"repo" => 4}]})
+        else
+          Plug.Conn.send_resp(call, 503, "")
+        end
+      end)
+
+      assert [group] = OnticWeb.PrWatchView.linked("annex", :all)
+      assert %{usd: 31.2, opened: nil, away: 1} = OnticWeb.PullPrices.read([group])[group.id]
+      {:ok, view, _html} = live(conn, "/prs")
+      wait_for(view, "[data-check-strip]")
+      view |> element("[data-check-strip]") |> render_click()
+      wait_for(view, "[id^=pr-details-] section", ~r/Now\s+\$31\s+API price/)
+      refute has_element?(view, "[id^=pr-details-] section", "At open")
+
+      assert has_element?(
+               view,
+               "[id^=pr-details-] section",
+               "Without 1 helper on another machine."
+             )
     end
 
     test "that goes out of reach keeps what stood there, and alarms nobody",

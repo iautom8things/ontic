@@ -50,12 +50,10 @@ defmodule Ontic.Usage.Spend do
       sum ->
         case Entries.price(entry) do
           {:ok, usd} -> %{sum | usd: sum.usd + usd}
-          :unknown -> %{sum | unpriced: sum.unpriced + tokens(entry)}
+          :unknown -> %{sum | unpriced: sum.unpriced + Entries.tokens(entry)}
         end
     end
   end
-
-  defp tokens(entry), do: entry.input + entry.cache_read + entry.cache_write + entry.output
 
   @doc """
   Dollars as a page shows them: cents below $10 and whole dollars from there.
@@ -67,8 +65,20 @@ defmodule Ontic.Usage.Spend do
   def dollars(usd) when usd > 0 and usd < 0.005, do: "Under $0.01"
   def dollars(usd) when usd < 9.995, do: "$" <> :erlang.float_to_binary(usd / 1, decimals: 2)
 
-  def dollars(usd),
-    do: "$" <> (usd |> round() |> Integer.to_string() |> String.replace(~r/\B(?=(\d{3})+$)/, ","))
+  def dollars(usd), do: "$" <> grouped(usd)
+
+  defp grouped(usd),
+    do: usd |> round() |> Integer.to_string() |> String.replace(~r/\B(?=(\d{3})+$)/, ",")
+
+  @doc """
+  The same as a row has it, in whole dollars.
+
+      iex> Enum.map([0.2, 14.4, 1284.4], &Ontic.Usage.Spend.about/1)
+      ["Under $1", "~$14", "~$1,284"]
+  """
+  @spec about(number()) :: String.t()
+  def about(usd) when usd < 1, do: "Under $1"
+  def about(usd), do: "~$" <> grouped(usd)
 
   @doc "What a sum leaves out, in small words, or nil when it has all of it."
   @spec left_out(t()) :: String.t() | nil

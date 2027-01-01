@@ -206,6 +206,18 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert call("personal-key", :get, path, params).status == 403
   end
 
+  @tag spec: "ontic.usage.pulls"
+  test "a link reads what the work on a pull request used", %{s: s} do
+    worker = session!(s.pm, %{kind: :worker, ticket_ref: "app-1", domain: :work})
+    Entries.add!(worker, %{"cost_usd" => 1.5}, DateTime.utc_now())
+    :ok = Ontic.Usage.WorkLinks.opened!(worker.id, "harbor/quay", 7, DateTime.utc_now())
+    path = "/peer/v1/operator/pull_usage"
+    params = %{"pulls" => "harbor/quay#7,harbor/quay#8,odd#x,#"}
+    answer = "operator-key" |> call(:get, path, params) |> json_response(200)
+    assert %{"usage" => [%{"repo" => "harbor/quay", "number" => 7, "usd" => 1.5}]} = answer
+    assert call("personal-key", :get, path, params).status == 403
+  end
+
   @tag spec: "ontic.web.threads.req.remote_activity"
   test "activity names a turn's calls without what they were asked, and a call answers both", %{
     s: s

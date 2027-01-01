@@ -147,8 +147,17 @@ defmodule Ontic.Usage.WorkLinks do
   end
 
   defp insert!(row) do
+    # One that was closed, opened again and closed once more ended the second time. A linked
+    # machine reads on by id (`Ontic.Usage.ForLink`), so a new one brings it there.
+    later =
+      from l in __MODULE__,
+        where: l.event == :closed and l.at < fragment("EXCLUDED.at"),
+        update: [set: [id: fragment("EXCLUDED.id"), at: fragment("EXCLUDED.at")]]
+
     Repo.insert_all(__MODULE__, [Map.put(row, :id, Ecto.UUID.generate(version: 7))],
-      on_conflict: :nothing
+      on_conflict: later,
+      conflict_target:
+        {:unsafe_fragment, "(repo_slug, pr_number, event) WHERE event <> 'touched'"}
     )
 
     :ok
@@ -185,6 +194,14 @@ defmodule Ontic.Usage.WorkLinks do
   end
 
   ## The rule for time
+
+  @doc "All that this machine saw of `pulls`. What linked ones tell is not in it."
+  @spec of([pull()]) :: [t()]
+  def of(pulls) do
+    numbers = pulls |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+    links = Repo.all(from l in __MODULE__, where: l.pr_number in ^numbers)
+    Enum.filter(links, &(pull(&1) in pulls))
+  end
 
   @doc """
   What `sessions`, here or of a linked machine, did and the ends of those pull requests, the
@@ -238,5 +255,7 @@ defmodule Ontic.Usage.WorkLinks do
     List.first(open) || Enum.find_value(next, &if(&1.event == :opened, do: pull(&1)))
   end
 
-  defp pull(link), do: {link.repo_slug, link.pr_number}
+  @doc "The pull request of a row."
+  @spec pull(t()) :: pull()
+  def pull(link), do: {link.repo_slug, link.pr_number}
 end

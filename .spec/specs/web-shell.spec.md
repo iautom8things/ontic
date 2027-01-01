@@ -148,6 +148,7 @@ surface:
   - "lib/ontic_web/live/prs_live.ex"
   - "lib/ontic_web/pr_watch_view.ex"
   - "lib/ontic_web/components/pr_components.ex"
+  - "lib/ontic_web/live/pull_cost.ex"
   - "lib/ontic_web/live/domains_live.ex"
   - "lib/ontic_web/components/alerts_components.ex"
   - "lib/ontic/search/transcripts.ex"
@@ -745,6 +746,9 @@ decisions:
 - id: ontic.web.shell.req.pr_state_age
   priority: must
   statement: "A row of a pull request says how long ago it reached the state that it names, in the workbench at the right end of the second line and on /prs, a project's page and the Inspector beside the state (`OnticWeb.PrAge`, `PrComponents.state_age/1`). It is short: minutes under an hour, hours under a day, days under a week, then the date. Its title and a screen reader have the full words and the exact time, such as \"Merged 6 minutes ago, 1:36 PM\", or \"Blocked for 6 minutes, since 1:36 PM\" for a state that still holds. The browser counts on while the page is open and asks nothing for it. The title of a link to a pull request in prose has the word and the exact time. The time belongs to the state in the row (`Ontic.PrWatcher.Shown`) and comes from the request that the watcher sends anyway (`Ontic.PrWatcher.Times`, `details[\"times\"]`). Merged, Closed, Draft and Changes requested have GitHub's time. Checks running has the start of the first check of the commit, Checks failing the end of the first required check that failed, Checks passing the end of the last. Without all checks or all their times they have none. A merged or closed one from before Ontic read these has the time that the first watch saw it. For Merge conflict, unresolved threads, Ready to merge, Behind base, Blocked and Review required GitHub has no time, so the watcher keeps when it first saw the row say so. A repeated look, other news and the moments in which GitHub works out anew whether it can merge do not change it. A state whose time Ontic does not know shows none, as one that an older Ontic saw begin, and so does a row of a linked machine that sends none. Lists have the open ones first, those with a problem on top, then merged and closed ones, the newest first by that time."
+- id: ontic.web.shell.req.pull_cost
+  priority: must
+  statement: "The details of a pull request have Cost between its buttons and Pipeline (`OnticWeb.PullCost`), on every page that opens them: what the work on it used at API prices when it was opened, and at its merge, at its close or now (ontic.usage.pulls). What is not in the price stands under it in small words. Copy cost line copies that in one line, and Ontic posts it nowhere by itself. It reads beside the render, as the details open and while they are open, at most every 15 seconds. Without a price there is no Cost, and no zero. An opening that Ontic did not see is left out."
 - id: ontic.web.shell.req.prs_federation
   priority: must
   statement: "Peer snapshots (`GET /peer/v1/snapshot`) include domain-filtered `pr_watches` containing only safe enums, counts, timestamps, and Ontic watcher metadata (never untrusted GitHub PR titles, branch names, check names, or raw error strings). `Ontic.Fleet.Remote.pr_watches/1` normalizes and groups peer PR watches with `instance`, `down`, and `domain`, and `Ontic.Fleet.Remote.operate_pr_watch/3` calls operator-only, domain-checked `POST /peer/v1/operator/pr_watches/{check_now,stop,watch}` endpoints. `/prs` (`OnticWeb.PrsLive` and `OnticWeb.PrWatchView`) federates peer PR watches with `<.instance_tag>`, an `Offline` lamp with disabled remote actions when a peer is down, the owner's name, mark and link to its live thread there (`target_slug`; from an older peer the owner's own row in the snapshot, else its machine's page), plain words such as `This agent is gone` for an owner that no longer exists (`target_gone`; over a link for one domain such a watch goes by the domain of its repository), never an unknown mark, a Machine `<.segmented>` filter (`All`, `Local`, and enabled peers), and live refresh on `:fleet_refreshed` from `OnticWeb.Live.Shell`. Check now in the page head asks this machine and every linked one with an active watch under the focus, once for each domain, and says where a check is queued and which machine did not answer. `OnticWeb.Components.WatchPrSheet` provides one reusable in-place Watch PR sheet shared across `/prs`, Thread Inspector Ledger, and Project Work without navigating away."
@@ -1432,6 +1436,7 @@ decisions:
     - ontic.web.shell.req.memory_merge
     - ontic.web.shell.req.prs_page
     - ontic.web.shell.req.pr_state_age
+    - ontic.web.shell.req.pull_cost
     - ontic.web.shell.req.prs_federation
     - ontic.web.shell.req.linked_pull_requests
     - ontic.web.shell.req.ask_about

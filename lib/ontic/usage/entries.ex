@@ -142,6 +142,14 @@ defmodule Ontic.Usage.Entries do
   def price(%Entry{} = entry),
     do: Prices.price(entry.model, Map.from_struct(entry), DateTime.to_date(entry.bucket_at))
 
+  @doc "Every entry of `sessions`, for a sum by time."
+  @spec of([Ecto.UUID.t()]) :: [Entry.t()]
+  def of(sessions), do: Repo.all(from e in Entry, where: one_of(e.session_id, ^sessions))
+
+  @doc "The tokens of an entry."
+  @spec tokens(Entry.t()) :: non_neg_integer()
+  def tokens(entry), do: entry.input + entry.cache_read + entry.cache_write + entry.output
+
   @doc """
   What `sessions` used since `since`, or ever with nil, added up by the database: an entry for
   each session with all that changes its price. `price/1` of these is what the single ones cost
