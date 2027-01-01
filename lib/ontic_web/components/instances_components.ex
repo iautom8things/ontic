@@ -1426,11 +1426,6 @@ defmodule OnticWeb.InstancesComponents do
   attr :add_harnesses, :list, default: []
   attr :house, :map, default: nil, doc: "Ontic's model, as OnticWeb.InstancesLive reads it"
   attr :house_edit, :map, default: nil, doc: "the pick being changed while its sheet is open"
-  attr :image_gen, :map, default: nil, doc: "image generation, as OnticWeb.InstancesLive reads it"
-
-  attr :image_gen_edit, :any,
-    default: nil,
-    doc: "the choice being browsed while its sheet is open"
 
   def profiles(assigns) do
     cards =
@@ -1508,12 +1503,6 @@ defmodule OnticWeb.InstancesComponents do
         peers={@one_domain}
       />
       <.small_jobs :if={@house} house={@house} editing={@house_edit} />
-      <.image_gen_card
-        :if={@image_gen}
-        domains={@domains}
-        image_gen={@image_gen}
-        editing={@image_gen_edit}
-      />
       <.failure
         :if={@limits_error}
         id="profiles-limits-failure"
@@ -1574,7 +1563,7 @@ defmodule OnticWeb.InstancesComponents do
               row={row}
               editing={@editing_note == {row.harness, row.name}}
               work_only={@work_only}
-              pins={profile_pins(row, @profile_pins, @house, @image_gen)}
+              pins={profile_pins(row, @profile_pins, @house)}
               window={@windows[{card.harness, row.name}]}
             />
             <.missing_profiles
@@ -1751,12 +1740,16 @@ defmodule OnticWeb.InstancesComponents do
 
   defp small_jobs(assigns) do
     %{house: house} = assigns
-    captions = %{start: job_caption(:start), ask: job_caption(:ask), small: house_caption(house)}
+    captions = %{small: house_caption(house)}
 
     assigns =
       assign(assigns,
         failed: failed_run(house.last_run),
-        jobs: for(row <- house.jobs, do: Map.put(row, :caption, captions[row.job]))
+        jobs:
+          for(
+            row <- house.jobs,
+            do: Map.put(row, :caption, captions[row.job] || job_caption(row.job))
+          )
       )
 
     ~H"""
@@ -1771,9 +1764,10 @@ defmodule OnticWeb.InstancesComponents do
   end
 
   @doc "What a job of `OnticWeb.JobModels` is for, without what ran."
-  @spec job_caption(:start | :small | :ask) :: String.t()
+  @spec job_caption(:start | :small | :ask | :pictures) :: String.t()
   def job_caption(:start), do: "What a new thread or worker starts on when nothing else is named."
   def job_caption(:small), do: "Names new threads and describes projects."
+  def job_caption(:pictures), do: "Makes the pictures agents need, on your own subscription."
   def job_caption(:ask), do: "Answers what you ask with Ask about this."
 
   defp house_caption(%{runs_today: 0, last_run: nil}),
@@ -1802,217 +1796,6 @@ defmodule OnticWeb.InstancesComponents do
     {first, rest} = String.split_at(String.trim(text), 1)
     text = String.upcase(first) <> rest
     if String.ends_with?(text, [".", "!", "?"]), do: text, else: text <> "."
-  end
-
-  attr :image_gen, :map, required: true
-  attr :domains, :map, required: true
-  attr :editing, :any, default: nil
-
-  @doc """
-  Image generation, the card after Which model does what on Profiles
-  (ontic.tools.image_gen_setting): where agents make images, Auto with the
-  profile it runs on now, one profile the owner picked, or Off. Auto reads as
-  the harness's mark and name, the profile's tag and an Auto lamp, the
-  profile a thread of the host's own domain would use. Change opens the
-  picker.
-  """
-  def image_gen_card(assigns) do
-    %{setting: setting, resolved: resolved} = assigns.image_gen
-    shown = if setting.mode == :custom, do: setting, else: resolved
-
-    assigns =
-      assign(assigns,
-        setting: setting,
-        shown: shown,
-        domain:
-          shown &&
-            (Domains.mapped_domain(assigns.domains, {shown.harness, shown.profile}) || :work)
-      )
-
-    ~H"""
-    <article id="image-gen-card" class={section_class()}>
-      <header class="flex flex-wrap items-center gap-x-3 gap-y-2 desk:px-4 py-3">
-        <h2 class="min-w-0 flex-1 text-body font-semibold text-ink">Image generation</h2>
-        <.button
-          id="image-gen-change"
-          type="button"
-          intent={:secondary}
-          size="sm"
-          phx-click="image-gen-change"
-          aria-haspopup="dialog"
-          aria-expanded={to_string(@editing != nil)}
-        >
-          Change
-        </.button>
-      </header>
-      <div class="grid grid-cols-1 gap-2 border-t border-line py-3 desk:px-4">
-        <p
-          id="image-gen-pick"
-          class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm"
-        >
-          <%= cond do %>
-            <% @setting.mode == :off -> %>
-              <.icon name="hero-no-symbol-mini" class="size-4 text-icon" />
-              <span class="font-semibold text-ink">Off</span>
-            <% @shown == nil -> %>
-              <span class="font-semibold text-ink">Auto</span>
-              <span class="text-graphite">No profile on this machine can make images yet</span>
-            <% true -> %>
-              <.harness_name harness={@shown.harness} mark="size-4" />
-              <.profile_tag
-                profile={@shown.profile}
-                account={Ontic.Logins.name({@shown.harness, @shown.profile})}
-                domain={@domain}
-              />
-              <.lamp :if={@setting.mode == :auto} id="image-gen-auto" kind="quiet" variant={:text}>
-                Auto
-              </.lamp>
-          <% end %>
-        </p>
-        <p id="image-gen-caption" class="text-meta text-pretty text-graphite">
-          <%= if @setting.mode == :custom and Domains.disabled?(@domains, {@shown.harness, @shown.profile}) do %>
-            This profile is disabled. Enable it or choose another profile to make images.
-          <% else %>
-            {image_gen_caption(@setting, @shown)}
-          <% end %>
-        </p>
-      </div>
-      <.image_gen_sheet :if={@editing} domains={@domains} image_gen={@image_gen} editing={@editing} />
-    </article>
-    """
-  end
-
-  defp image_gen_caption(%{mode: :off}, _shown),
-    do: "Agents cannot make images. Turn it on to let them make one when you ask."
-
-  defp image_gen_caption(%{mode: :auto}, _shown),
-    do:
-      "Agents make images on your own subscription. Auto picks Codex first, then Grok, on a login of the thread's own domain when there is one."
-
-  defp image_gen_caption(_setting, _shown),
-    do: "Agents make images on this profile's subscription."
-
-  attr :image_gen, :map, required: true
-  attr :domains, :map, required: true
-  attr :editing, :any, required: true
-
-  # The picker: Auto with the profile it runs on now, each profile that can
-  # make images as its harness's mark and name and its tag, a refused one
-  # greyed with its reason, then Off; then Save. A list in the sheet, never
-  # a menu over it, so nothing runs past the sheet's box.
-  defp image_gen_sheet(assigns) do
-    auto = assigns.image_gen.auto
-
-    assigns =
-      assign(
-        assigns,
-        :auto,
-        auto &&
-          Map.put(
-            auto,
-            :domain,
-            Domains.mapped_domain(assigns.domains, {auto.harness, auto.profile}) || :work
-          )
-      )
-
-    ~H"""
-    <.sheet
-      id="image-gen-sheet"
-      width={:panel}
-      desk={:popover}
-      anchor="#image-gen-change"
-      trigger="#image-gen-change"
-      follow
-      close="image-gen-close"
-      pad={false}
-      class="max-desk:max-h-11/12"
-      role="dialog"
-      aria-labelledby="image-gen-sheet-title"
-    >
-      <h2
-        id="image-gen-sheet-title"
-        class="shrink-0 px-4 pt-1 pb-3 text-body font-semibold text-ink desk:px-3.5 desk:pt-3.5"
-      >
-        Image generation
-      </h2>
-      <div
-        id="image-gen-sheet-body"
-        class="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain px-4 desk:max-h-house-picker desk:px-3.5"
-      >
-        <.radio_list id="image-gen-runs-on" legend="Makes images with">
-          <.radio_card
-            id="image-gen-auto-choice"
-            name="image-gen-runs-on"
-            value="auto"
-            description={if(@auto == nil, do: "No profile on this machine can make images yet.")}
-            checked={@editing == :auto}
-            in_list
-            phx-click={JS.push("image-gen-pick", value: %{mode: "auto"})}
-          >
-            <span class="block font-semibold text-ink">Auto</span>
-            <span
-              :if={@auto}
-              id="image-gen-auto-uses"
-              class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-meta text-graphite"
-            >
-              Using
-              <OnticWeb.ThreadComponents.pair
-                harness={@auto.harness}
-                profile={@auto.profile}
-                account={Ontic.Logins.name({@auto.harness, @auto.profile})}
-                domain={@auto.domain}
-              />
-            </span>
-          </.radio_card>
-          <.radio_card
-            :for={choice <- @image_gen.choices}
-            id={"image-gen-runs-on-#{choice.harness}-#{choice.profile}"}
-            name="image-gen-runs-on"
-            value={"#{choice.harness}:#{choice.profile}"}
-            checked={@editing == {choice.harness, choice.profile}}
-            in_list
-            phx-click={
-              JS.push("image-gen-pick",
-                value: %{mode: "custom", harness: choice.harness, profile: choice.profile}
-              )
-            }
-          >
-            <OnticWeb.ThreadComponents.pair
-              harness={choice.harness}
-              profile={choice.profile}
-              account={choice.account}
-              domain={choice.domain}
-            />
-          </.radio_card>
-          <.radio_card
-            id="image-gen-off-choice"
-            name="image-gen-runs-on"
-            value="off"
-            description="Agents cannot make images."
-            checked={@editing == :off}
-            in_list
-            phx-click={JS.push("image-gen-pick", value: %{mode: "off"})}
-          >
-            Off
-          </.radio_card>
-        </.radio_list>
-      </div>
-      <div class="mt-3 flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line px-4 pt-3 pb-safe-sheet desk:p-3.5">
-        <.button id="image-gen-cancel" type="button" intent={:tertiary} phx-click="image-gen-close">
-          Cancel
-        </.button>
-        <.button
-          id="image-gen-save"
-          type="button"
-          intent={:primary}
-          phx-click="image-gen-save"
-          phx-disable-with="Saving"
-        >
-          Save setting
-        </.button>
-      </div>
-    </.sheet>
-    """
   end
 
   @doc """
@@ -2095,7 +1878,7 @@ defmodule OnticWeb.InstancesComponents do
 
   defp profile_id(harness, name), do: "profile-" <> profile_key(harness, name)
 
-  defp profile_pins(%{harness: h, names: names}, pins, house, image) do
+  defp profile_pins(%{harness: h, names: names}, pins, house) do
     agents = Enum.flat_map(names, &Map.get(pins, {h, &1}, []))
 
     jobs =
@@ -2104,11 +1887,6 @@ defmodule OnticWeb.InstancesComponents do
           do: OnticWeb.JobModels.title(job)
 
     [
-      if(
-        image && image.setting.mode == :custom && image.setting.harness == h &&
-          image.setting.profile in names,
-        do: "Image generation"
-      ),
       case length(agents) do
         0 -> nil
         1 -> "1 agent"

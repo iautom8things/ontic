@@ -1,16 +1,15 @@
 defmodule Ontic.ImageGen do
   @moduledoc """
-  Where `media.generate_image` makes its images (ontic.tools.image_gen_setting):
-  one setting per host, Auto, Off or one Codex or Grok profile, saved as
-  one ledger change by the owner. Until they save one it reads Auto.
+  Where `media.generate_image` makes its images (ontic.tools.image_gen_setting): for each domain
+  Automatic, Off or one Codex or Grok login, a row of `Ontic.JobModel` like the owner's other
+  picks. Until they save one it is on Automatic.
 
-    * Auto runs on the first installed profile that can make images:
-      Codex's, then Grok's, a profile of the thread's own domain first
-      within each harness. It sends a personal thread to a work profile only
-      on a machine with no other login (`Ontic.Domains.serves?/2`).
-    * A profile the owner picked makes the images of every thread.
-    * Off, or no profile that may run, means no backend: the tool is not
-      listed and a call is refused.
+    * Automatic runs on the first installed profile that can make images: Codex's, then Grok's, a
+      profile of the thread's own domain first within each harness. It sends a personal thread to
+      a work profile only on a machine with no other login (`Ontic.Domains.serves?/2`).
+    * A login the owner picked makes the images of its domain. While it cannot run, Automatic does.
+    * Off, or no profile that may run, means no backend: the tool is not listed and a call is
+      refused.
 
   Each harness makes images on the owner's own subscription with its built-in
   tool, through `Ontic.ImageGen.Runner`, with no API key of Ontic's.
@@ -18,46 +17,48 @@ defmodule Ontic.ImageGen do
   `image-generator` without auto-approving every tool, which Ontic never
   does (`Ontic.Harness.Antigravity`).
   """
-  alias Ontic.{Domains, Instances, Ledger, Repo}
-  alias Ontic.ImageGen.Pick
+  alias Ontic.{Domains, Instances, JobModels}
   alias Ontic.Runtime.Profiles
 
   @harnesses [:codex, :grok]
+  # No program lets anybody choose its picture model, so a pick names its own one.
+  @model "default"
 
-  @type mode :: :auto | :custom | :off
-  @type setting :: %{
-          mode: mode(),
-          harness: atom() | nil,
-          profile: String.t() | nil,
-          model: String.t() | nil,
-          saved?: boolean()
-        }
   @type backend :: %{harness: atom(), profile: String.t(), model: String.t() | nil}
 
-  @doc "The harnesses that make images, in Auto's order."
+  @doc "The harnesses that make images, in Automatic's order."
   @spec harnesses() :: [atom()]
   def harnesses, do: @harnesses
 
-  @doc "The setting now: the owner's saved one, else Auto."
-  @spec setting() :: setting()
-  def setting do
-    case Repo.get(Pick, true) do
-      %Pick{} = row ->
-        %{
-          mode: row.mode,
-          harness: row.harness,
-          profile: row.profile,
-          model: row.model,
-          saved?: true
-        }
+  @doc "The model that a pick of `harness` and a profile names: the program's own picture model."
+  @spec model() :: String.t()
+  def model, do: @model
 
-      nil ->
-        %{mode: :auto, harness: nil, profile: nil, model: nil, saved?: false}
-    end
+  @doc "What the owner picked for each domain of this machine, Work first, as `Ontic.House.settings/0`."
+  @spec settings() :: [map()]
+  def settings,
+    do:
+      for(domain <- [:work, :personal], domain in Instances.local_domains(), do: setting(domain))
+
+  @doc "What the owner picked for `domain`, what Automatic is, and which of them runs."
+  @spec setting(Domains.domain()) :: map()
+  def setting(domain) do
+    marks = Domains.snapshot(domain)
+    setting = JobModels.saved(:pictures, domain, marks)
+    automatic = automatic(domain, choices(marks))
+
+    now =
+      cond do
+        setting.turned_off? -> nil
+        setting.saved && !setting.why -> setting.saved
+        true -> automatic
+      end
+
+    Map.merge(setting, %{automatic: automatic, now: now})
   end
 
   @doc """
-  The profiles images may run on, in Auto's order, as `%{harness:,
+  The profiles images may run on, in Automatic's order, as `%{harness:,
   profile:, domain:}`: each installed Codex and Grok profile of a harness
   this host runs that the owner left on.
   """
@@ -80,35 +81,44 @@ defmodule Ontic.ImageGen do
     end
   end
 
-  @doc """
-  The backend a thread of `domain` makes images on, or nil: nil when the
-  setting is Off, when a custom pick is gone, and when Auto finds no
-  profile. `domain` nil reads as the host's own: work on a host that serves
-  work only, else personal, as the settings card shows it.
-  """
-  @spec resolve(Domains.domain() | nil, setting()) :: backend() | nil
-  def resolve(domain, setting \\ setting()), do: resolve(domain, setting, choices())
+  @doc "The profiles the owner may pick for `domain`: of `choices/1`, those not marked with the other one."
+  @spec choices_for(Domains.domain()) :: [map()]
+  def choices_for(domain) do
+    marks = Domains.snapshot(domain)
 
-  @doc false
-  @spec resolve(Domains.domain() | nil, setting(), [map()]) :: backend() | nil
-  def resolve(_domain, %{mode: :off}, _choices), do: nil
-
-  def resolve(_domain, %{mode: :custom} = setting, choices) do
-    if Enum.any?(choices, &same?(&1, setting)),
-      do: %{harness: setting.harness, profile: setting.profile, model: setting.model}
+    for choice <- choices(marks),
+        JobModels.offered?(marks, domain, {choice.harness, choice.profile}),
+        do: Map.take(choice, [:harness, :profile, :domain])
   end
 
-  def resolve(domain, %{mode: :auto}, choices) do
-    domain = domain || host_domain()
+  @doc """
+  The backend a thread of `domain` makes images on, or nil when it is Off or nothing may run.
+  `domain` nil reads as the host's own: work on a host that serves work only, else personal.
+  """
+  @spec resolve(Domains.domain() | nil) :: backend() | nil
+  def resolve(domain) do
+    with %{} = now <- setting(domain || host_domain()).now,
+         do: %{
+           harness: now.harness,
+           profile: now.profile,
+           model: if(now.model != @model, do: now.model)
+         }
+  end
 
+  @doc false
+  @spec automatic(Domains.domain(), [map()]) :: map() | nil
+  def automatic(domain, choices) do
     choices
     |> Enum.filter(&(&1.automatic? and Domains.serves?(domain, {&1.harness, &1.profile})))
     |> Enum.sort_by(
       &{&1.found?, Enum.find_index(@harnesses, fn h -> h == &1.harness end), &1.domain != domain}
     )
     |> case do
-      [choice | _] -> %{harness: choice.harness, profile: choice.profile, model: nil}
-      [] -> nil
+      [choice | _] ->
+        %{harness: choice.harness, profile: choice.profile, model: @model, saved?: false}
+
+      [] ->
+        nil
     end
   end
 
@@ -118,69 +128,7 @@ defmodule Ontic.ImageGen do
 
   defp host_domain, do: if(Instances.work_default?(), do: :work, else: :personal)
 
-  defp same?(choice, setting),
-    do:
-      choice.harness == setting.harness and
-        Ontic.Runtime.Profiles.same_login?(choice.harness, choice.profile, setting.profile)
-
-  @doc """
-  The setting's words on the card: "Auto (Codex · personal)", "Off", or
-  the profile it names. Auto with nothing to run on says so.
-  """
-  @spec label(setting(), [map()]) :: String.t()
-  def label(setting, choices \\ choices())
-
-  def label(%{mode: :off}, _choices), do: "Off"
-
-  def label(%{mode: :auto} = setting, choices) do
-    case resolve(nil, setting, choices) do
-      nil -> "Auto (no profile can make images yet)"
-      backend -> "Auto (#{pair(backend)})"
-    end
-  end
-
-  def label(%{mode: :custom} = setting, _choices), do: pair(setting)
-
-  defp pair(%{harness: harness, profile: profile}),
-    do: "#{Ontic.Harness.label(harness)} · #{profile}"
-
-  @doc """
-  Saves the owner's setting as one ledger change: `:auto`, `:off`, or
-  `{harness, profile}` naming one of `choices/0`.
-  """
-  @spec save(:auto | :off | {atom() | String.t(), String.t()}) ::
-          {:ok, setting()} | {:error, String.t()}
-  def save(mode) when mode in [:auto, :off],
-    do: write(mode, nil, nil, "Set image generation to #{mode}")
-
-  def save({harness, profile}) do
-    harness = to_harness(harness)
-    choice = Enum.find(choices(), &(&1.harness == harness and &1.profile == profile))
-
-    if choice,
-      do: write(:custom, harness, profile, "Set image generation to #{pair(choice)}"),
-      else: {:error, "That profile cannot make images here."}
-  end
-
-  defp write(mode, harness, profile, reason) do
-    :owner
-    |> Ledger.transact(reason, fn _change ->
-      (Repo.get(Pick, true) || %Pick{id: true})
-      |> Pick.change(mode, harness, profile)
-      |> Repo.insert_or_update()
-    end)
-    |> case do
-      {:ok, {_change, _row}} ->
-        {:ok, setting()}
-
-      {:error, reason} ->
-        {:error,
-         "The setting did not save. " <> Ontic.Reason.words(reason, "Saving the image setting")}
-    end
-  end
-
-  defp to_harness(harness) when is_atom(harness), do: harness
-
-  defp to_harness(harness) when is_binary(harness),
-    do: Enum.find(@harnesses, &(Atom.to_string(&1) == harness))
+  @doc "Saves what the owner picked for each domain (`Ontic.JobModels.save/4`)."
+  @spec save_picks([{Domains.domain(), JobModels.wanted()}]) :: :ok | {:error, String.t()}
+  def save_picks(picks), do: JobModels.save(:pictures, "pictures", picks, &choices_for/1)
 end

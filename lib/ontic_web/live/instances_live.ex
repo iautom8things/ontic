@@ -91,7 +91,6 @@ defmodule OnticWeb.InstancesLive do
         adding: nil,
         drift: false,
         house_edit: nil,
-        image_gen_edit: nil,
         instance: Instances.local!(),
         local_build: Remote.local_build(),
         machine_update: if(loaded?, do: Ontic.Updates.Machine.watch()),
@@ -105,7 +104,6 @@ defmodule OnticWeb.InstancesLive do
         domains: nil,
         pins: %{skills: %{}, mounts: %{}, profiles: %{}},
         house: nil,
-        image_gen: nil,
         host: HostCatalog.snapshot(),
         programs: Harnesses.states(),
         mcpd: Poller.status(),
@@ -206,20 +204,14 @@ defmodule OnticWeb.InstancesLive do
   defp fetch_tab_data("profiles") do
     domains = Domains.snapshot(nil)
 
-    {instance, agent_pins, house, image_gen} =
-      Ontic.Repo.read_many([
-        &Instances.local!/0,
-        &pins/0,
-        &house_data/0,
-        fn -> image_gen_data(domains) end
-      ])
+    {instance, agent_pins, house} =
+      Ontic.Repo.read_many([&Instances.local!/0, &pins/0, &house_data/0])
 
     %{
       instance: instance,
       domains: domains,
       pins: agent_pins,
       house: house,
-      image_gen: image_gen,
       peers: peers(),
       host: HostCatalog.snapshot()
     }
@@ -580,7 +572,8 @@ defmodule OnticWeb.InstancesLive do
           do:
             {domain, with(%{} <- pick, do: {pick.harness, pick.profile, pick.model, pick.effort})}
 
-    module = %{start: StartModels, small: House, ask: Model}[edit.job]
+    module = %{start: StartModels, small: House, ask: Model, pictures: ImageGen}[edit.job]
+    what = if edit.job == :pictures, do: "The login", else: "The model"
     name = edit.job |> JobModels.title() |> String.downcase()
 
     case module.save_picks(picks) do
@@ -589,7 +582,7 @@ defmodule OnticWeb.InstancesLive do
          socket
          |> assign(:house_edit, nil)
          |> read_house()
-         |> put_flash(:info, "The model for #{name} is saved.")}
+         |> put_flash(:info, "#{what} for #{name} is saved.")}
 
       {:error, text} ->
         {:noreply, put_flash(socket, :error, text)}
@@ -597,70 +590,13 @@ defmodule OnticWeb.InstancesLive do
   end
 
   def handle_event(event, params, %{assigns: %{house_edit: %{} = edit}} = socket)
-      when event in ~w(house-automatic house-profile house-model house-effort) do
+      when event in ~w(house-automatic house-off house-profile house-model house-effort) do
     job = JobModels.job(socket.assigns.house.jobs, edit)
     {:noreply, assign(socket, :house_edit, JobModels.change(edit, job, params))}
   end
 
   # A tap on a sheet that closed since.
   def handle_event("house-" <> _event, _params, socket), do: {:noreply, socket}
-
-  # Image generation (ontic.tools.image_gen_setting): the sheet browses a
-  # choice, and Save writes it.
-  def handle_event("image-gen-change", _params, socket) do
-    setting = socket.assigns.image_gen.setting
-
-    editing =
-      if setting.mode == :custom, do: {setting.harness, setting.profile}, else: setting.mode
-
-    {:noreply, assign(socket, :image_gen_edit, editing)}
-  end
-
-  def handle_event("image-gen-close", _params, socket),
-    do: {:noreply, assign(socket, :image_gen_edit, nil)}
-
-  def handle_event("image-gen-pick", %{"mode" => mode} = params, socket) do
-    editing =
-      case mode do
-        "auto" ->
-          :auto
-
-        "off" ->
-          :off
-
-        "custom" ->
-          Enum.find_value(socket.assigns.image_gen.choices, fn
-            %{} = choice ->
-              if pick?(choice, params["harness"], params["profile"]),
-                do: {choice.harness, choice.profile}
-
-            _refused ->
-              nil
-          end)
-
-        _other ->
-          nil
-      end
-
-    {:noreply, if(editing, do: assign(socket, :image_gen_edit, editing), else: socket)}
-  end
-
-  def handle_event("image-gen-save", _params, %{assigns: %{image_gen_edit: edit}} = socket)
-      when edit != nil do
-    case ImageGen.save(edit) do
-      {:ok, _setting} ->
-        {:noreply,
-         socket
-         |> assign(:image_gen_edit, nil)
-         |> read_image_gen()
-         |> put_flash(:info, "Image generation is saved.")}
-
-      {:error, text} ->
-        {:noreply, put_flash(socket, :error, text)}
-    end
-  end
-
-  def handle_event("image-gen-save", _params, socket), do: {:noreply, socket}
 
   def handle_event("check-profiles", _params, socket) do
     socket =
@@ -693,7 +629,6 @@ defmodule OnticWeb.InstancesLive do
     socket
     |> assign(domains: Domains.snapshot(nil))
     |> read_house()
-    |> read_image_gen()
     |> load_limits()
   end
 
@@ -718,7 +653,6 @@ defmodule OnticWeb.InstancesLive do
         |> assign(domains: Domains.snapshot(nil))
         |> OnticWeb.Live.Shell.remap_usage(profile, domain)
         |> read_house()
-        |> read_image_gen()
         |> assign(:toast, if(undo, do: %{harness: harness, profile: name}))
         |> then(fn socket ->
           if domain == :personal,
@@ -853,12 +787,13 @@ defmodule OnticWeb.InstancesLive do
   defp read_house(socket), do: assign(socket, :house, house_data())
 
   defp house_data do
-    {start, agents, small, ask, runs_today, last_run} =
+    {start, agents, small, ask, pictures, runs_today, last_run} =
       Ontic.Repo.read_many([
         &StartModels.settings/0,
         &StartModels.counts/0,
         &House.settings/0,
         &Model.settings/0,
+        &ImageGen.settings/0,
         &House.runs_today/0,
         &House.last_run/0
       ])
@@ -867,38 +802,13 @@ defmodule OnticWeb.InstancesLive do
       jobs: [
         JobModels.row(:start, start, &StartModels.choices_for/1, agents),
         JobModels.row(:small, small, &House.choices_for/1),
-        JobModels.row(:ask, ask, &Model.choices_for/1)
+        JobModels.row(:ask, ask, &Model.choices_for/1),
+        JobModels.row(:pictures, pictures, &ImageGen.choices_for/1)
       ],
       runs_today: runs_today,
       last_run: last_run
     }
   end
-
-  defp read_image_gen(socket),
-    do: assign(socket, :image_gen, image_gen_data(socket.assigns.domains))
-
-  defp image_gen_data(domains) do
-    {setting, choices} =
-      Ontic.Repo.read_many([&ImageGen.setting/0, fn -> ImageGen.choices(domains) end])
-
-    auto = ImageGen.resolve(nil, %{setting | mode: :auto}, choices)
-
-    %{
-      setting: setting,
-      choices: one_each(choices, setting),
-      auto: auto,
-      resolved: if(setting.mode == :auto, do: auto)
-    }
-  end
-
-  # Each account once, on the profile already picked where it has several.
-  defp one_each(choices, %{harness: harness, profile: profile}) do
-    for choice <- Logins.one_each(choices, {harness, profile}),
-        do: Map.put(choice, :account, Logins.name({choice.harness, choice.profile}))
-  end
-
-  defp pick?(choice, harness, profile),
-    do: Atom.to_string(choice.harness) == harness and choice.profile == profile
 
   defp read_host(socket) do
     canaries =
@@ -1051,8 +961,6 @@ defmodule OnticWeb.InstancesLive do
           add_harnesses={add_harnesses(@instance)}
           house={@house}
           house_edit={@house_edit}
-          image_gen={@image_gen}
-          image_gen_edit={@image_gen_edit}
         />
         <.skills
           :if={@ready_tab == "skills"}

@@ -8,7 +8,6 @@ defmodule OnticWeb.LinkedSettingsLive do
 
   import OnticWeb.LimitComponents, only: [limit_fields: 1]
   import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, settings_section: 1]
-  import OnticWeb.ThreadComponents, only: [pair: 1]
 
   alias Ontic.Instances
   alias Ontic.Ops.Capacity.Weight
@@ -47,7 +46,6 @@ defmodule OnticWeb.LinkedSettingsLive do
          server: nil,
          github_open?: false,
          model: nil,
-         images: nil,
          typed: %{},
          limit_error: nil
        )}
@@ -84,7 +82,6 @@ defmodule OnticWeb.LinkedSettingsLive do
   defp saved(socket, "limits"), do: assign(socket, typed: %{}, limit_error: nil)
   defp saved(socket, "note"), do: assign(socket, note: nil)
   defp saved(socket, "models"), do: assign(socket, model: nil)
-  defp saved(socket, "images"), do: assign(socket, images: nil)
   defp saved(socket, _switch), do: socket
 
   # Each limit they typed over, with what it was when they did.
@@ -296,7 +293,7 @@ defmodule OnticWeb.LinkedSettingsLive do
         set = %{set: "models", job: edit.job, picks: picks}
         {:noreply, change(socket, hd(job.parts), set)}
 
-      {event, %{} = edit} when event in ~w(automatic profile model effort) ->
+      {event, %{} = edit} when event in ~w(automatic off profile model effort) ->
         job = JobModels.job(jobs, edit)
         {:noreply, assign(socket, model: JobModels.change(edit, job, params))}
 
@@ -304,35 +301,6 @@ defmodule OnticWeb.LinkedSettingsLive do
         {:noreply, socket}
     end
   end
-
-  def handle_event("change-images", _params, socket) do
-    part = socket.assigns.settings.images
-    pick = part |> Map.take([:mode, :harness, :profile]) |> Map.put(:was, part.seen)
-    {:noreply, assign(socket, images: pick)}
-  end
-
-  def handle_event("pick-images", %{"mode" => mode}, %{assigns: %{images: %{} = pick}} = socket)
-      when mode in ["auto", "off"],
-      do: {:noreply, assign(socket, images: %{pick | mode: mode, harness: nil, profile: nil})}
-
-  def handle_event("pick-images", params, %{assigns: %{images: %{} = pick}} = socket) do
-    case choice(socket.assigns.settings.images.choices, params) do
-      nil ->
-        {:noreply, socket}
-
-      choice ->
-        pick = %{pick | mode: "custom", harness: choice.harness, profile: choice.profile}
-        {:noreply, assign(socket, images: pick)}
-    end
-  end
-
-  def handle_event("save-images", _params, %{assigns: %{images: %{} = images}} = socket) do
-    part = socket.assigns.settings.images
-    {:noreply, change(socket, part, picked(images, "images"))}
-  end
-
-  def handle_event("cancel-pick", _params, socket),
-    do: {:noreply, assign(socket, images: nil)}
 
   def handle_event("weight", %{"weight" => weight}, socket),
     do:
@@ -383,11 +351,11 @@ defmodule OnticWeb.LinkedSettingsLive do
   defp seen(picks, small) do
     for {domain, pick} <- picks do
       part = Enum.find(small.parts, &(&1.domain == domain))
-      with(:automatic <- pick, do: %{}) |> Map.merge(%{domain: domain, seen: part.seen})
+      pick = with(none when is_atom(none) <- pick, do: %{off: none == :off})
+      Map.merge(pick, %{domain: domain, seen: part.seen})
     end
   end
 
-  defp picked(pick, part), do: pick |> Map.delete(:was) |> Map.put(:set, part)
   defp named(login, params), do: Map.merge(params, Map.take(login, [:harness, :profile]))
   defp key(nil), do: nil
   defp key(%{harness: harness, profile: profile}), do: {harness, profile}
@@ -482,10 +450,6 @@ defmodule OnticWeb.LinkedSettingsLive do
               <p :if={@settings.models == []} id="linked-models-older" class="text-meta text-graphite">
                 Update Ontic on {@machine} to change from here which model names threads.
               </p>
-              <.settings_section id="images-h" title="Image generation">
-                <:help>The login that makes images for agents.</:help>
-                <.images_part part={@settings.images} pick={@images} />
-              </.settings_section>
               <.settings_section id="weight-h" title="Weight">
                 <:help>How strong {@machine} is, for where new work starts.</:help>
                 <.segmented
@@ -914,59 +878,6 @@ defmodule OnticWeb.LinkedSettingsLive do
     "#{sessions} #{reads} The mark belongs to the account #{name}, so it changes on every linked machine that is signed in to it."
   end
 
-  attr :part, :map, required: true
-  attr :pick, :map, required: true
-
-  defp images_part(assigns) do
-    ~H"""
-    <div :if={!@pick} class="flex min-w-0 flex-wrap items-center gap-3">
-      <p id="linked-images" class="min-w-0 flex-1 text-body-sm font-semibold wrap-anywhere text-ink">
-        {images_words(@part)}
-      </p>
-      <.button id="linked-images-change" intent={:secondary} size="sm" phx-click="change-images">
-        Change
-      </.button>
-    </div>
-    <div :if={@pick} class="grid gap-4">
-      <.changed_since
-        :if={@pick.was != @part.seen}
-        id="linked-images-now"
-        now={images_words(@part)}
-      />
-      <.radio_list id="linked-images-login" legend="Makes images with">
-        <.radio_card
-          id="linked-images-auto"
-          name="linked-images-login"
-          value="auto"
-          label="Auto"
-          description={auto_words(@part.auto)}
-          checked={@pick.mode == "auto"}
-          in_list
-          phx-click={JS.push("pick-images", value: %{mode: "auto"})}
-        />
-        <.login_choice
-          :for={choice <- @part.choices}
-          id="linked-images-login"
-          choice={choice}
-          checked={@pick.mode == "custom" and key(choice) == {@pick.harness, @pick.profile}}
-          pick="pick-images"
-        />
-        <.radio_card
-          id="linked-images-off"
-          name="linked-images-login"
-          value="off"
-          label="Off"
-          description="Agents cannot make images."
-          checked={@pick.mode == "off"}
-          in_list
-          phx-click={JS.push("pick-images", value: %{mode: "off"})}
-        />
-      </.radio_list>
-      <.pick_buttons id="linked-images-save" event="save-images" ready>Save setting</.pick_buttons>
-    </div>
-    """
-  end
-
   attr :id, :string, required: true
   attr :now, :string, required: true
 
@@ -976,67 +887,6 @@ defmodule OnticWeb.LinkedSettingsLive do
     <p id={@id} class="basis-full text-meta font-semibold text-ink-2 wrap-anywhere">
       Changed there since, to {@now}
     </p>
-    """
-  end
-
-  defp images_words(%{mode: "off"}), do: "Off"
-  defp images_words(%{mode: "auto", auto: auto}), do: "Auto. #{auto_words(auto)}"
-
-  defp images_words(%{harness: harness} = part),
-    do: "#{harness && harness_text(harness)} #{part.account || part.profile}"
-
-  defp auto_words(nil), do: "No login there can make images yet."
-  defp auto_words(auto), do: "Uses #{harness_text(auto.harness)} #{auto.name} now."
-
-  attr :id, :string, required: true
-  attr :choice, :map, required: true
-  attr :checked, :boolean, required: true
-  attr :pick, :string, required: true
-
-  defp login_choice(assigns) do
-    ~H"""
-    <.radio_card
-      id={"#{@id}-#{InstancesComponents.profile_key(@choice.harness, @choice.profile)}"}
-      name={@id}
-      value={"#{@choice.harness}:#{@choice.profile}"}
-      checked={@checked}
-      in_list
-      phx-click={
-        JS.push(@pick,
-          value: %{mode: "custom", harness: @choice.harness, profile: @choice.profile}
-        )
-      }
-    >
-      <.pair
-        harness={@choice.harness}
-        profile={@choice.profile}
-        account={@choice.account}
-        domain={@choice.domain}
-      />
-    </.radio_card>
-    """
-  end
-
-  attr :id, :string, required: true
-  attr :event, :string, required: true
-  attr :ready, :boolean, required: true
-  slot :inner_block, required: true
-
-  defp pick_buttons(assigns) do
-    ~H"""
-    <div class="flex flex-wrap items-center justify-end gap-2">
-      <.button intent={:tertiary} size="sm" phx-click="cancel-pick">Cancel</.button>
-      <.button
-        id={@id}
-        intent={:primary}
-        size="sm"
-        phx-click={@event}
-        disabled={!@ready}
-        phx-disable-with="Saving"
-      >
-        {render_slot(@inner_block)}
-      </.button>
-    </div>
     """
   end
 end
