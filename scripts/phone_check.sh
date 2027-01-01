@@ -1158,10 +1158,14 @@ placement_check() {
   edges_check "$scheme" "$route"
   # The Inspector keeps its own Escape and toast checks. Session info sits
   # in More on every width, so the probes open it there.
-  info_trigger="#inspector-toggle"
-  escape_check "$scheme" "$route" "Inspector" "$info_trigger" "#thread-inspector" required
+  # On the phone the one button in the header opens the workbench's sheet.
   if [ "$width" -lt 761 ]; then
-    toast_first_check "$scheme" "$route" "Inspector" "$info_trigger" "#thread-inspector"
+    info_trigger="#workbench-toggle"
+    escape_check "$scheme" "$route" "Workbench" "$info_trigger" "#thread-workbench" required
+    toast_first_check "$scheme" "$route" "Workbench" "$info_trigger" "#thread-workbench"
+  else
+    info_trigger="#inspector-toggle"
+    escape_check "$scheme" "$route" "Inspector" "$info_trigger" "#thread-inspector" required
   fi
   open_info="async page => { await page.locator('#thread-more-toggle').click(); await page.locator('#thread-more #thread-info').click(); await page.locator('#session-info').waitFor() }"
   pw run-code "$open_info" >/dev/null 2>&1

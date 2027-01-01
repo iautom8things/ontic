@@ -21,9 +21,8 @@ async (page, {act}) => {
     // A thread with a question opens on that question, and All items leads to its list.
     const open = async asks => {
       if (phone && !asks) {
-        want(!await tab.locator("#workbench-toggle").isVisible(), "a button in the header with nothing waiting")
-        await tab.locator("#thread-more-toggle").tap()
-        await tab.locator("#thread-more-workbench").tap()
+        // The header's one way to the panel is there also with nothing waiting.
+        await tab.locator("#workbench-toggle").tap()
       } else if (phone || !asks) await tab.locator("#workbench-toggle").click()
       if (asks) await tab.locator("#thread-workbench[data-state=open] #workbench-back").click()
       await tab.locator(list).waitFor()

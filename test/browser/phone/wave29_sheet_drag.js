@@ -25,7 +25,8 @@ async page => {
     return height
   }
   const open = async () => {
-    await el("#inspector-toggle").click()
+    await el("#workbench-toggle").click()
+    await el("#workbench-panel-tabs-logs").click()
     await page.waitForFunction(s => document.querySelector(s)?.dataset.state === "open", sheet)
     await settled(0.64, "It opens")
   }

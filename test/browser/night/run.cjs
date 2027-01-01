@@ -1529,9 +1529,9 @@ const checks = [
     const place = new URL(page.url()).pathname, seen = id => page.locator(id).isVisible()
     await page.setViewportSize({width: 390, height: 844})
     await wait(300)
-    // What waits in its project has a count in Activity's place.
-    must(!await seen("#workbench-toggle"), "With nothing waiting the header has the workbench's button")
-    must(await seen("#inspector-toggle") !== await seen("#ledger-attention"), "The header has not one of Activity and the Ledger's count")
+    // One button leads to all that stands beside a thread, also with nothing waiting.
+    must(await seen("#workbench-toggle"), "With nothing waiting the header has no way to the workbench")
+    must(!await seen("#inspector-toggle"), "The header has a second button for Activity")
     await other({ask: title, topic: "The crane", question: "Who looks after it from May?"})
     await page.locator("#workbench-toggle[aria-label='Workbench, 1 waiting']").waitFor({state: "attached"})
     const wrong = []
@@ -1623,9 +1623,10 @@ const checks = [
       for (const width of [1512, 1366, 1280]) {
         await page.setViewportSize({width, height: 900})
         await wait(600)
-        const edge = (await panel.boundingBox()).x, more = await page.locator("#thread-more-toggle").boundingBox()
+        const card = await panel.boundingBox(), more = await page.locator("#thread-more-toggle").boundingBox()
         const words = (await page.locator("#thread-title").boundingBox())?.width || 0
-        must(more.x + more.width <= edge, "More ends under the Inspector: " + title + " at " + width + " px")
+        // With no room beside the text the card floats below the header.
+        must(more.x + more.width <= card.x || more.y + more.height <= card.y, "More ends under the Inspector: " + title + " at " + width + " px")
         must(words >= 90, "The title has " + words + " px beside the Inspector: " + title + " at " + width + " px")
       }
     }
@@ -4044,16 +4045,10 @@ const checks = [
     await page.getByRole("button", {name: "All", exact: true}).or(page.locator("#threads-filter").getByText("All", {exact: true})).first().tap()
     await threads.filter({hasText: "Disk space"}).first().tap()
     await page.waitForURL(/\/instances\/buildbox\/chat\//)
-    // While something waits in its project the count stands in Activity's place, and More has it.
-    await page.locator("#inspector-toggle:visible, #ledger-attention:visible").first().waitFor()
+    await page.locator("#workbench-toggle:visible").waitFor()
     await wait(800)
-    if (await page.locator("#inspector-toggle").isVisible()) {
-      await page.locator("#inspector-toggle").tap()
-      await page.getByText("Open turn evidence").tap()
-    } else {
-      await page.locator("#thread-more-toggle").tap()
-      await page.locator("#thread-more-activity").tap()
-    }
+    await page.locator("#thread-more-toggle").tap()
+    await page.locator("#thread-more-activity").tap()
     const drawer = page.locator("#evidence-drawer")
     await drawer.locator("[data-activity-row]").first().waitFor()
     await page.screenshot({path: path.join(proof, "linked-activity.png")})

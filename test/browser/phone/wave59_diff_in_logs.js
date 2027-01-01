@@ -25,7 +25,8 @@ async (page) => {
         want(!await el("#diff-tabs").isVisible() && await box("#diff-sheet") === "0,0,390,844", "it is not the phone's sheet " + await box("#diff-sheet"))
         await el("#diff-close").tap()
         await el("#diff-sheet").waitFor({state: "detached"})
-        await el("#inspector-toggle").tap()
+        await el("#workbench-toggle").tap()
+        await el("#workbench-panel-tabs-logs").tap()
         await el("#inspector-tabs").waitFor()
         want(!await el("#inspector-tabs-diff").isVisible(), "the phone's sheet offers Diff")
         continue

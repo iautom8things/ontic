@@ -2458,6 +2458,11 @@ a:has(> .md-url-icon):focus-visible::before {
     transition: none;
   }
 
+  /* The workbench is in the page while it is closed, so its way in is a transition. */
+  .o-sheet.o-workbench[data-handoff]:not([data-settled]) {
+    transition: none;
+  }
+
   /* A sheet pushed over another (stacked) opens at that sheet's detent
      without growing into it from its own. */
   .o-sheet[data-stacked]:not([data-settled]) {
@@ -4445,27 +4450,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     > * { pointer-events: auto; }
   }
 
-  /* With no room for every name the open tab has its name and the others their icon, so Full screen
-     and Close keep their place. */
-  #panel-tabs [class*="hero-"] {
-    inline-size: var(--o-sp-5);
-    block-size: var(--o-sp-5);
-  }
-
-  #panel-tabs > [aria-checked="true"] > [class*="hero-"] { display: none; }
-
-  @container (width >= theme(--container-md)) {
-    #panel-tabs [class*="hero-"] { display: none; }
-  }
-
-  @container (width < theme(--container-md)) {
-    #panel-tabs > [aria-checked="false"] > .truncate { @apply sr-only; }
-  }
-
-  @container (width < theme(--container-sm)) {
-    #panel-tabs > button { padding-inline: calc(var(--spacing) * 1.5); }
-  }
-
   /* Over the Inspector, a sheet itself in a narrow window that comes later in the page. */
   .o-panel-bar[data-covers] {
     z-index: 45;
@@ -4518,6 +4502,76 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
       overflow: hidden;
       clip-path: inset(50%);
     }
+  }
+}
+
+/* With no room for every name the open tab has its name and the others their icon, so Full screen
+   and Close keep their place. */
+.o-panel-tabs {
+  [class*="hero-"] {
+    inline-size: var(--o-sp-5);
+    block-size: var(--o-sp-5);
+  }
+
+  > [aria-checked="true"] > [class*="hero-"] { display: none; }
+
+  @container (width >= theme(--container-md)) {
+    [class*="hero-"] { display: none; }
+  }
+
+  @container (width < theme(--container-md)) {
+    > [aria-checked="false"] > .truncate { @apply sr-only; }
+  }
+
+  @container (width < theme(--container-sm)) {
+    > button { padding-inline: calc(var(--spacing) * 1.5); }
+  }
+}
+
+/* On the phone the panel is one sheet and each of its tabs brings the row along
+   (ontic.web.threads.req.panel_tabs). Close and Full screen stand at the row's end. */
+.o-phone-tabs {
+  display: none;
+}
+
+@media (width < 47.5625rem) {
+  :root:not([data-keyboard-open]) .o-phone-tabs:not([hidden]) {
+    display: flex;
+    flex-shrink: 0;
+    align-items: start;
+    block-size: calc(var(--o-hit) + var(--o-sp-3));
+    padding-inline: var(--o-sp-3);
+    border-block-end: 1px solid var(--o-line);
+    container-type: inline-size;
+
+    + [data-panel-head]:not(:has(#evidence-jump > *)) {
+      align-self: end;
+      inline-size: fit-content;
+      block-size: calc(var(--o-hit) + var(--o-sp-3));
+      margin-block-start: calc(-1 * (var(--o-hit) + var(--o-sp-3)));
+      padding-block-end: var(--o-sp-2);
+      padding-inline: 0 var(--o-sp-1);
+
+      > h2 { @apply sr-only; }
+    }
+  }
+
+  :root:not([data-keyboard-open]) .o-panel-acts {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: var(--o-sp-3);
+    block-size: calc(var(--o-hit) + var(--o-sp-1));
+  }
+
+  /* On the narrowest phones the four tabs need its place. */
+  @media (width < 23rem) {
+    .o-panel-acts > #workbench-full {
+      display: none;
+    }
+  }
+
+  .o-scrim:has(+ .o-workbench[data-under]) {
+    display: none;
   }
 }
 

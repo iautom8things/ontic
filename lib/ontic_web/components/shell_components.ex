@@ -1677,7 +1677,7 @@ defmodule OnticWeb.ShellComponents do
       const editable = node => node?.isContentEditable || node?.matches?.("input, textarea, select")
       // The workbench stands open beside every thread, so there it is part of the page. Over the
       // text and in full screen it is a sheet like any other.
-      const beside = el => el.id === "thread-workbench" && el.dataset.fullscreen !== "true" && workbenchRoom() !== "over"
+      const beside = el => el.id === "thread-workbench" && el.dataset.fullscreen !== "true" && ["one", "both"].includes(workbenchRoom())
       const historyBlocked = () => "picking" in document.documentElement.dataset ||
         [...document.querySelectorAll(overlay + ', dialog[open], [role=dialog]:not([data-state=closed], [hidden], [aria-hidden=true])')].some(el => !beside(el))
       // Cmd+[ and Cmd+] mean nothing in a plain text field and under a sheet, so they do there

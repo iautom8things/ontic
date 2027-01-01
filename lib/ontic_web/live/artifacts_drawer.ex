@@ -99,7 +99,11 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   @impl Phoenix.LiveComponent
   def mount(socket),
-    do: {:ok, socket |> assign(of: nil, only: nil, load_seq: 0, thumb_theme: "light") |> reset()}
+    do:
+      {:ok,
+       socket
+       |> assign(of: nil, phone_tabs: nil, load_seq: 0, thumb_theme: "light")
+       |> reset()}
 
   @impl Phoenix.LiveComponent
   def update(%{open: true}, socket), do: {:ok, show(socket)}
@@ -145,7 +149,7 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   def update(%{id: id, of: of} = attrs, socket) do
     previous = socket.assigns.of
-    socket = assign(socket, id: id, of: of, only: attrs[:only])
+    socket = assign(socket, id: id, of: of, phone_tabs: attrs[:phone_tabs])
 
     if key(of) != key(previous) do
       if previous, do: send_update(DrawerToggle, id: "artifacts-trigger", open: false, count: 0)
@@ -649,10 +653,11 @@ defmodule OnticWeb.ArtifactsDrawer do
       <.sheet
         :if={@open}
         id="artifacts-sheet"
+        stand_in={if thread?(@of), do: "panel-opening"}
         open={!@under}
         close={JS.push("close", target: @myself)}
         desk={:drawer}
-        detents={[:large]}
+        detents={if thread?(@of), do: [:medium, :large], else: [:large]}
         pad={false}
         role="dialog"
         aria-labelledby="artifacts-title"
@@ -706,12 +711,16 @@ defmodule OnticWeb.ArtifactsDrawer do
       )
 
     ~H"""
+    <OnticWeb.ThreadPanel.phone_tabs
+      id="artifacts-panel-tabs"
+      tab="artifacts"
+      {@phone_tabs || %{}}
+    />
     <div
       data-panel-head
       class={[
         "flex shrink-0 items-center gap-1 px-3",
-        @wide && "desk:pt-3 desk:pl-4",
-        @row && "max-desk:hidden"
+        @wide && "desk:pt-3 desk:pl-4"
       ]}
     >
       <h2 id="artifacts-title" class="min-w-0 flex-1 text-body font-semibold text-ink">Artifacts</h2>
@@ -734,11 +743,6 @@ defmodule OnticWeb.ArtifactsDrawer do
         phx-target={@myself}
       />
     </div>
-    <OnticWeb.Inspector.row
-      id="artifacts-tabs"
-      only={@only}
-      class={["desk:hidden", @row && "max-desk:hidden"]}
-    />
     <%!-- Nothing before it comes or goes and it has an id, so no change moves the list, which would
          lose its place, or the frame, which would load again. --%>
     <div id="artifacts-column" class="relative flex min-h-0 min-w-0 flex-1 flex-col">
@@ -806,8 +810,7 @@ defmodule OnticWeb.ArtifactsDrawer do
           type="button"
           size="sm"
           intent={:tertiary}
-          phx-click="back"
-          phx-target={@myself}
+          phx-click={height("medium") |> JS.push("back", target: @myself)}
           class="-ml-2"
         >
           <.icon name="hero-chevron-left-mini" class="size-4" /> All artifacts
@@ -820,14 +823,6 @@ defmodule OnticWeb.ArtifactsDrawer do
           </span>
           <.step id="artifacts-after" to={@next} myself={@myself} />
         </span>
-        <.icon_button
-          id="artifacts-close-phone"
-          icon="hero-x-mark"
-          label="Close"
-          phx-click="close"
-          phx-target={@myself}
-          class="-mr-2 desk:hidden"
-        />
       </header>
       <section
         :if={@row}
@@ -867,6 +862,10 @@ defmodule OnticWeb.ArtifactsDrawer do
     """
   end
 
+  # On the phone the list is a sheet of 64 percent and an artifact one of 92, as in the workbench.
+  defp height(detent),
+    do: JS.dispatch("overlay:detent", to: "#artifacts-sheet", detail: %{at: detent})
+
   attr :row, :map, required: true
   attr :pictures, :map, required: true
   attr :open?, :boolean, required: true
@@ -876,7 +875,10 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   defp pane_tile(assigns) do
     {name, folder} = row_title(assigns.row.name)
-    show = JS.push("pick", value: %{key: assigns.row.key}, target: assigns.myself)
+
+    show =
+      height("large") |> JS.push("pick", value: %{key: assigns.row.key}, target: assigns.myself)
+
     assigns = assign(assigns, name: name, folder: folder, show: show)
 
     ~H"""

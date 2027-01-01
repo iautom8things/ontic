@@ -417,8 +417,8 @@ defmodule OnticWeb.ThreadComponents do
         size="sm"
         aria-label={"Activity, #{@activity_count} active"}
         aria-expanded={to_string(@inspecting)}
-        phx-click={JS.push("toggle_inspector", loading: "#thread-inspector-opening")}
-        class="desk:@max-lg:-mx-1"
+        phx-click="toggle_inspector"
+        class="max-desk:hidden desk:@max-lg:-mx-1"
       >
         <.icon name="hero-view-columns" class="size-5" />
         <span class="max-desk:sr-only @max-2xl:sr-only">Activity</span>
@@ -3034,6 +3034,7 @@ defmodule OnticWeb.ThreadComponents do
 
   attr :running_version, :integer, default: nil
   attr :tabs, :list, default: nil, doc: "the tabs of Logs (`Inspector.all/1`)"
+  attr :phone_tabs, :map, default: nil, doc: "the phone's tab row (`ThreadPanel.phone_tabs/1`)"
 
   def session_info(assigns) do
     thread = assigns.thread
@@ -3063,6 +3064,12 @@ defmodule OnticWeb.ThreadComponents do
       role="dialog"
       aria-label="Session info"
     >
+      <OnticWeb.ThreadPanel.phone_tabs
+        :if={@phone_tabs}
+        id="logs-panel-tabs"
+        tab="logs"
+        {@phone_tabs}
+      />
       <OnticWeb.Inspector.tabs tab="context" close="close_info" only={@tabs} />
       <div class="grid min-h-0 min-w-0 content-start gap-3 overflow-y-auto px-4 pb-safe-sheet">
         <div class="-ml-2 flex items-center">
@@ -6567,6 +6574,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :back, :string, required: true
   attr :close, :string, required: true
   attr :tabs, :list, default: nil, doc: "the tabs of Logs (`Inspector.all/1`)"
+  attr :phone_tabs, :map, default: nil, doc: "the phone's tab row (`ThreadPanel.phone_tabs/1`)"
 
   def evidence_drawer(assigns) do
     run = assigns.run
@@ -6591,6 +6599,7 @@ defmodule OnticWeb.ThreadComponents do
       id="evidence-drawer"
       class="o-inspector"
       keep="#inspector-toggle, #usage-rings, #toolbar-rings"
+      stand_in="panel-opening"
       close={if @detail || @subagent || @preview, do: JS.patch(@back), else: leave_logs(@close)}
       back={!!(@detail || @subagent || @preview)}
       desk={:drawer}
@@ -6607,6 +6616,12 @@ defmodule OnticWeb.ThreadComponents do
         end
       }
     >
+      <OnticWeb.ThreadPanel.phone_tabs
+        :if={@phone_tabs}
+        id="logs-panel-tabs"
+        tab="logs"
+        {@phone_tabs}
+      />
       <OnticWeb.Inspector.tabs
         tab="evidence"
         only={@tabs}
@@ -8065,9 +8080,7 @@ defmodule OnticWeb.ThreadComponents do
       size="sm"
       aria-label={"Ledger, #{@waiting} waiting, #{@failed} failed"}
       title={"Ledger, #{@waiting} waiting, #{@failed} failed"}
-      phx-click={
-        JS.push("inspect_tab", value: %{tab: "ledger"}, loading: "#thread-inspector-opening")
-      }
+      phx-click={JS.push("inspect_tab", value: %{tab: "ledger"}, loading: "#panel-opening")}
       class={["relative desk:@max-lg:-mx-1", @class]}
     >
       <.icon

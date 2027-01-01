@@ -260,6 +260,35 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#decisions-empty")
   end
 
+  @tag spec: "ontic.web.threads.req.panel_tabs"
+  test "on the phone it is one sheet: each tab brings the row along, and Close closes all of it",
+       %{conn: conn, at: at} do
+    decision!(at, "The bridge")
+    view = thread!(conn)
+    render_hook(view, "workbench_room", %{"room" => "phone"})
+    refute has_element?(view, @open)
+    press(view, "#workbench-toggle")
+    assert has_element?(view, "#{@open} #workbench-panel-tabs-work[aria-checked=true]", "1")
+
+    press(view, "#workbench-panel-tabs-logs")
+    render_async(view)
+    assert has_element?(view, "#thread-inspector #logs-panel-tabs-logs[aria-checked=true]")
+    assert has_element?(view, "#logs-panel-tabs-work", "1")
+    assert has_element?(view, "#logs-panel-tabs-decisions [data-dot]")
+    assert has_element?(view, @under)
+
+    # Another tab leads back to what waits under it.
+    press(view, "#logs-panel-tabs-decisions")
+    refute has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#{@open} #workbench-panel-tabs-decisions[aria-checked=true]")
+
+    press(view, "#workbench-panel-tabs-logs")
+    render_async(view)
+    press(view, "#inspector-close")
+    refute has_element?(view, "#thread-inspector")
+    refute has_element?(view, @open)
+  end
+
   @tag spec: "ontic.web.threads.req.workbench_place"
   test "with room for both they stand beside each other", %{conn: conn, at: at} do
     decision!(at, "The bridge")
