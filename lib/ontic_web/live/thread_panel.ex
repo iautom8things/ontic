@@ -1180,6 +1180,7 @@ defmodule OnticWeb.ThreadPanel do
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Workbench">
         import {swipeTabs} from "@/js/panel_swipe.js"
+        import {setWords} from "@/js/set_words.js"
         import {canPair, fitPair, keepCards, workbenchRoom} from "@/js/workbench_room.js"
 
         // The thread keeps its place while the width beside it changes. on: true goes out with
@@ -1474,7 +1475,7 @@ defmodule OnticWeb.ThreadPanel do
             const n = this.turns().filter(id => !this.known.has(id)).length
             const words = [document.querySelector("#composer[data-running=true]") && "Live", n && n + (n === 1 ? " new turn" : " new turns")]
             const text = words.filter(Boolean).slice(matchMedia("(width < 47.5625rem)").matches ? -1 : 0).join(" · "), at = document.getElementById("workbench-live-words")
-            if (at && at.textContent !== text) at.textContent = text
+            if (at) setWords(at, text)
           },
           card() { return this.el.querySelector(".o-workbench-item:not([hidden])") },
           press(id) {

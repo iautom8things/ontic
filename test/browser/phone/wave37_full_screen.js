@@ -143,7 +143,15 @@ async (page, {act}) => {
         await full.waitFor()
       }
       await act("live-reply")
-      await tab.locator("#workbench-live").click()
+      // Its words change while the button is down, as they can with every turn.
+      await tab.locator("#workbench-live").waitFor()
+      const live = await tab.locator("#workbench-live").boundingBox()
+      await tab.mouse.move(live.x + live.width / 2, live.y + live.height / 2)
+      await tab.mouse.down()
+      const words = await tab.locator("#workbench-live-words").innerText()
+      await act("live-reply")
+      await tab.waitForFunction(words => document.getElementById("workbench-live-words").innerText !== words, words)
+      await tab.mouse.up()
       await beside.waitFor()
       await tab.locator("#workbench-full").click()
       await full.waitFor()
