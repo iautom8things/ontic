@@ -207,6 +207,45 @@ defmodule Ontic.Workers.Track do
 
   defp all_steps(command), do: Enum.flat_map([command | scripts(command)], &steps/1)
 
+  @works_on ~r/^(?:\w+=\S*\s+)*gh\s+pr\s+(?:edit|merge|ready|close|reopen|comment|review|checkout|update-branch)\b(.*)$/s
+  @push ~r/^(?:\w+=\S*\s+)*git\s+(?:-C\s+\S+\s+)?push\b(.*)$/s
+
+  @doc """
+  The pull requests that `command` works on, each by its number, with its repo when it says one,
+  and what it pushes, by the names it could be. One that only reads, as `gh pr view`, is none.
+  """
+  @spec touched(String.t()) :: [{String.t() | nil, pos_integer()} | {:branch, [String.t()]}]
+  def touched(command) do
+    command
+    |> all_steps()
+    |> Enum.flat_map(fn step ->
+      case {Regex.run(@works_on, step), Regex.run(@push, step)} do
+        {[_, args], _} ->
+          for {:merged_pr, repo, n} <- merged_pr("gh pr merge" <> args), do: {repo, n}
+
+        {_, [_, args]} ->
+          branches(args)
+
+        _neither ->
+          []
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  # `git push origin work`, `HEAD:work` or `+work`. A push that names nothing is no sign.
+  defp branches(args) do
+    names =
+      for word <- words(args),
+          not String.starts_with?(word, "-"),
+          do: word |> String.split(":") |> List.last() |> String.trim_leading("+")
+
+    case names do
+      [_remote, _one | _] -> [{:branch, tl(names)}]
+      _none -> []
+    end
+  end
+
   # These ask gh for something else than a new pull request.
   defp create?(step) do
     step =~ @created and

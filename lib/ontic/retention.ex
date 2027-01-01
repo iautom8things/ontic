@@ -18,6 +18,7 @@ defmodule Ontic.Retention do
   alias Ontic.Repo
   alias Ontic.Tools.ServedRef
   alias Ontic.Turns.Evidence
+  alias Ontic.Usage.WorkLinks
 
   # A few at a time, since a SQLite build has one writer.
   @batch 500
@@ -25,6 +26,8 @@ defmodule Ontic.Retention do
   @doc "Deletes what is over by `now`."
   @spec clean(DateTime.t()) :: :ok
   def clean(now \\ DateTime.utc_now()) do
+    # When a pull request ended stays, for what was used on it.
+    WorkLinks.fill()
     delete(Watch, Watch.ended_before(DateTime.add(now, -60, :day)))
     delete(RemoteNotify, RemoteNotify.over_before(DateTime.add(now, -30, :day)))
     delete(Outbox, Outbox.own_wakes_before(DateTime.add(now, -30, :day)))

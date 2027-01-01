@@ -1009,6 +1009,7 @@ defmodule Ontic.Runtime.Session do
   defp opened(s, {:tool_updated, %{call_id: id, status: :completed}}) do
     Ontic.Bw.Opened.note(s.session, s.core.calls[id])
     Ontic.PrWatcher.Opened.note(s.session, s.core.calls[id])
+    Ontic.Usage.WorkLinks.note(s.session, s.core.calls[id])
   end
 
   defp opened(_s, _event), do: :ok

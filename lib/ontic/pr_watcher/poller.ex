@@ -49,6 +49,7 @@ defmodule Ontic.PrWatcher.Poller do
   alias Ontic.PrWatcher.{GitHub, News, RateLimit, Times, Token, Watch}
   alias Ontic.Runtime.Inbox.Row, as: InboxRow
   alias Ontic.Sessions.Session
+  alias Ontic.Usage.WorkLinks
   alias Ontic.Watches.Deliver
   alias Ontic.Workers.Worker
 
@@ -932,7 +933,7 @@ defmodule Ontic.PrWatcher.Poller do
           base
       end
 
-    current |> Ecto.Changeset.change(changes) |> Repo.update!()
+    current |> Ecto.Changeset.change(changes) |> Repo.update!() |> WorkLinks.ended!()
   end
 
   defp preserve_newer_details(current, details, d_hash, now) do
@@ -983,7 +984,7 @@ defmodule Ontic.PrWatcher.Poller do
           base
       end
 
-    current |> Ecto.Changeset.change(changes) |> Repo.update!()
+    current |> Ecto.Changeset.change(changes) |> Repo.update!() |> WorkLinks.ended!()
   end
 
   # Inbox deduplicates per {session_id, message_id}, so check acceptance across
