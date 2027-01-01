@@ -148,12 +148,21 @@ if (viewport) {
     }
     const keyboard = Math.max(innerHeight - height, restingHeight - innerHeight)
     const open = touch.matches && !!editing && scale <= 1.05 && keyboard > 120 && height >= 80
+    // On iOS Safari with a fixed #shell, focusing an input pans window.scrollY and shrinks
+    // visualViewport.height by the same offset, leaving a dead void above Safari's floating bar.
+    // Resetting document scroll reclaims that height without affecting document-scrolling pages.
+    if (open && document.getElementById("shell") && (scrollY > 0 || offsetTop > 0)) {
+      window.scrollTo(0, 0)
+    }
+    const curH = viewport.height >= 80 ? viewport.height : height
+    const curTop = viewport.offsetTop
+    const curKb = Math.max(innerHeight - curH, restingHeight - innerHeight)
     root.toggleAttribute("data-composer-focus", open && active.id === "composer-input")
-    if (open && (applied?.height !== height || applied.offsetTop !== offsetTop || applied.keyboard !== keyboard)) {
-      applied = {height, offsetTop, keyboard}
-      root.style.setProperty("--o-vv-h", height + "px")
-      root.style.setProperty("--o-vv-top", offsetTop + "px")
-      root.style.setProperty("--o-kb-h", keyboard + "px")
+    if (open && (applied?.height !== curH || applied.offsetTop !== curTop || applied.keyboard !== curKb)) {
+      applied = {height: curH, offsetTop: curTop, keyboard: curKb}
+      root.style.setProperty("--o-vv-h", curH + "px")
+      root.style.setProperty("--o-vv-top", curTop + "px")
+      root.style.setProperty("--o-kb-h", curKb + "px")
       root.toggleAttribute("data-keyboard-open", true)
       window.dispatchEvent(new Event("ontic:viewport"))
     } else if (!open && applied) {
@@ -163,7 +172,7 @@ if (viewport) {
       if (!root.style.length) root.removeAttribute("style")
       window.dispatchEvent(new Event("ontic:viewport"))
     }
-    debug?.(keyboard, open)
+    debug?.(curKb, open)
   }
   const schedule = () => { frame ??= requestAnimationFrame(measure) }
   // Safari can finish moving its chrome after the last resize event.
@@ -178,8 +187,8 @@ if (viewport) {
     cancelAnimationFrame(frame)
     frame = null
   })
+  window.addEventListener("scroll", schedule, {passive: true})
   if (debug) {
-    window.addEventListener("scroll", schedule)
     window.addEventListener("phx:navigate", schedule)
   }
   window.addEventListener("orientationchange", settle)
