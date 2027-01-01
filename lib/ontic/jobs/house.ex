@@ -26,7 +26,10 @@ defmodule Ontic.Jobs.House do
   def timeout(_job), do: to_timeout(minute: 2)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"task" => "sweep"}}), do: House.sweep()
+  def perform(%Oban.Job{args: %{"task" => "sweep"}}) do
+    Ontic.Attention.LeftWaiting.log_counts()
+    House.sweep()
+  end
 
   def perform(%Oban.Job{args: %{"task" => task, "id" => id} = args}) do
     if House.runs_today() >= House.cap() do

@@ -150,6 +150,10 @@ defmodule OnticWeb.ThreadRenderBudgetTest do
        ]
   test "a paced reply inserts one agent entry per release and thread:follow fires once per turn",
        %{conn: conn, s: s} do
+    # The reply ends with "Tell me if", and no question to the agent may add a turn here.
+    nothing = fn _pick, _system, _input -> {:ok, %{text: ~s({"answer": "no"}), usage: %{}}} end
+    Ontic.TestEnv.put(Ontic.House, enabled: true, runner: nothing)
+
     {:ok, id} =
       Runtime.start_session(s.pm, kind: :chat, limits: %{pace: true, pace_idle_ms: 1_500})
 

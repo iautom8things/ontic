@@ -24,6 +24,8 @@ defmodule Ontic.Ops.Quiet do
       (`Ontic.Helpers.only_waits?/1`). It waits again after the restart.
     * an in-flight `Ontic.Workers.Tasks` child (worker notifications or
       promotions).
+    * a reply that is read for what it leaves to the owner (`Ontic.Attention.LeftWaiting`),
+      for about 30 seconds at most. A restart would lose it.
     * an executing critical Oban job (`WatchTick`, `WorktreeCreate`,
       `ScheduleTick`, `PrWatchPoll`, `WorkerNotify`, `HelperDeliver`,
       `CommandTick`, `CommandTell`, `Holds.Notify`). The command of a routine
@@ -142,7 +144,11 @@ defmodule Ontic.Ops.Quiet do
       |> then(fn set -> if except, do: MapSet.put(set, except), else: set end)
 
     starting_workers_count = starting_workers_count(excluded_worker_sessions)
-    worker_tasks_count = worker_tasks_count(Keyword.get(opts, :worker_tasks, Ontic.Workers.Tasks))
+
+    worker_tasks_count =
+      tasks_count(Keyword.get(opts, :worker_tasks, Ontic.Workers.Tasks)) +
+        tasks_count(Ontic.Env.get(:reply_tasks, Ontic.Attention.Tasks))
+
     executing_jobs_count = executing_critical_jobs_count()
 
     busy_sessions = busy_sessions + if(admitting, do: 1, else: 0)
@@ -236,7 +242,7 @@ defmodule Ontic.Ops.Quiet do
     |> Enum.count(fn sid -> is_nil(sid) or not MapSet.member?(excluded_session_ids, sid) end)
   end
 
-  defp worker_tasks_count(supervisor) do
+  defp tasks_count(supervisor) do
     pid =
       cond do
         is_pid(supervisor) -> if Process.alive?(supervisor), do: supervisor

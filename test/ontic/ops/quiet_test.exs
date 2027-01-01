@@ -266,6 +266,15 @@ defmodule Ontic.Ops.QuietTest do
     assert_receive {:DOWN, ^ref, :process, ^task_pid, :normal}
     assert Quiet.report(worker_tasks: sup).quiet
 
+    # A reply that is still read for what it leaves to the owner counts as such a task.
+    {:ok, reading} = Task.Supervisor.start_child(sup, fn -> receive(do: (:release -> :ok)) end)
+    Ontic.TestEnv.put(:reply_tasks, sup)
+    assert %{waiting_on: ["1 background task running"]} = Quiet.report()
+    ref = Process.monitor(reading)
+    send(reading, :release)
+    assert_receive {:DOWN, ^ref, :process, ^reading, :normal}
+    assert Quiet.report().quiet
+
     # 5. Executing critical Oban jobs hold quiet; non-executing and non-critical jobs do not
     for worker_name <- [
           "Ontic.Jobs.WatchTick",
