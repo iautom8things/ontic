@@ -81,7 +81,7 @@ defmodule Ontic.Fleet.Copies.RecordsTest do
     assert is_map_key(waiting("thread", :personal), thread.id)
   end
 
-  test "a thread that nothing gives a domain is personal where the machine has both", ctx do
+  test "a thread that nothing gives a domain is personal where the machine has both" do
     attrs = %{title: "Order the paint", harness: "claude"}
     {:ok, thread} = Threads.create_standalone(attrs, by: :owner)
     unsaid = [domain: nil, profile: "nobody-marked-this", project_id: nil]
