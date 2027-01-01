@@ -8,6 +8,10 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   a key makes one in the browser, so it can be copied to the other machine
   before it is saved.
 
+  In the frame of a linked machine (`OnticWeb.PageRouter`) it is the sheet of the link to that
+  machine. What would cut the way that the owner came on is not there, and a save keeps it
+  (ontic.decision.peer_ui_embed).
+
   While no page shows terminals, the sheet has no Allow terminals here, and a save leaves what the
   link says of it as it is.
   """
@@ -15,12 +19,15 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
 
   alias Ontic.Fleet.{Links, Store}
   alias Ontic.Terminals
+  alias OnticWeb.Paths
 
   require Logger
 
   @text ~w(name ssh_target remote_port ssh_key_path)
   @flags ~w(enabled may_call_here spillover_here whole_machine may_terminal_here)
   @acts ~w(write ask start)
+  # What a frame comes over: the name and the key of its link, and what lets it in.
+  @way ~w(name may_call_here domains whole_machine)
   @shares [
     {"messages", "Threads and messages", nil},
     {"files", "Also changed files and council rooms",
@@ -69,7 +76,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
       remote_port: form["remote_port"],
       ssh_key_path: form["ssh_key_path"],
       domains: form["domains"],
-      key: text(params["key_token"])
+      key: if(Paths.framed?(), do: "", else: text(params["key_token"]))
     }
 
     link =
@@ -88,13 +95,12 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   end
 
   def handle_event("remove", _params, %{assigns: %{name: name}} = socket) when is_binary(name) do
-    case Links.remove(name) do
-      :ok ->
-        send(self(), {:machine_link, {:removed, name}})
-        {:noreply, socket}
-
-      {:error, text} ->
-        {:noreply, assign(socket, errors: %{base: text})}
+    with false <- Paths.framed?(), :ok <- Links.remove(name) do
+      send(self(), {:machine_link, {:removed, name}})
+      {:noreply, socket}
+    else
+      true -> {:noreply, socket}
+      {:error, text} -> {:noreply, assign(socket, errors: %{base: text})}
     end
   end
 
@@ -142,6 +148,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     |> Map.merge(typed)
     |> Map.merge(%{"domains" => domains, "agents" => agents})
     |> Map.merge(Map.new(shares, &{"shared_projects", &1}))
+    |> Map.merge(if(Paths.framed?(), do: Map.take(form, @way), else: %{}))
   end
 
   # Which keys Save makes or takes away here, and what is left to do on the other machine.
@@ -197,6 +204,12 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
         enabled?: assigns.form["enabled"] == "true",
         terminals?: Terminals.on?() and assigns.form["may_call_here"] == "true",
         shares: @shares,
+        framed?: Paths.framed?(),
+        this: Paths.this_machine(),
+        # "Here" is the other machine for who looks at a frame.
+        at: if(Paths.framed?(), do: "on #{assigns.local_name}", else: "here"),
+        to: if(Paths.framed?(), do: "to #{assigns.local_name}", else: "here"),
+        account: if(Paths.framed?(), do: "your account there", else: "your account"),
         other: if(assigns.form["name"] == "", do: "the other machine", else: assigns.form["name"])
       )
 
@@ -224,7 +237,11 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
         >
           <header class="flex items-center justify-between gap-2">
             <h2 id="link-sheet-title" class="text-title font-semibold text-ink">
-              {if @name, do: "Link to #{@name}", else: "Link a machine"}
+              {cond do
+                @framed? -> "#{@local_name}'s link to #{@name}"
+                @name -> "Link to #{@name}"
+                true -> "Link a machine"
+              end}
             </h2>
             <.icon_button
               id="link-close"
@@ -234,7 +251,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               phx-click={JS.push("close", target: @myself)}
             />
           </header>
-          <p id="link-other-side" class="text-body-sm text-ink-2">
+          <p :if={!@framed?} id="link-other-side" class="text-body-sm text-ink-2">
             Do this in both Ontics. In the other one, name this machine
             <strong class="font-semibold text-ink">{@local_name}</strong>
             and use the same key.
@@ -244,7 +261,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
           </div>
 
           <section
-            :if={@command}
+            :if={@command && !@framed?}
             id="link-allow"
             class="grid grid-cols-1 gap-2 rounded-lg border border-line bg-well p-3"
           >
@@ -269,6 +286,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
           </section>
 
           <.input
+            :if={!@framed?}
             id="link-name"
             name="link[name]"
             value={@form["name"]}
@@ -279,7 +297,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
             errors={List.wrap(@errors[:name])}
           />
 
-          <div class="grid grid-cols-1 gap-1">
+          <div :if={!@framed?} class="grid grid-cols-1 gap-1">
             <div id={"link-key-field-" <> (@name || "new")} phx-update="ignore" phx-hook=".LinkKey">
               <.input
                 id="link-key"
@@ -320,6 +338,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
 
           <div class="grid grid-cols-1">
             <.input
+              :if={!@framed?}
               id="link-may-call-here"
               type="checkbox"
               name="link[may_call_here]"
@@ -331,7 +350,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               type="checkbox"
               name="link[enabled]"
               value={@form["enabled"]}
-              label={"Connect this machine to #{@other}"}
+              label={"Connect #{@this} to #{@other}"}
             />
           </div>
 
@@ -366,7 +385,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
             />
           </div>
 
-          <.radio_list id="link-agents" legend={"What agents on #{@other} may do here"}>
+          <.radio_list id="link-agents" legend={"What agents on #{@other} may do #{@at}"}>
             <.radio_card
               :for={
                 {value, label} <- [
@@ -393,11 +412,11 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               label={"Take work from #{@other} by itself"}
             />
             <p class="text-meta text-pretty text-graphite">
-              Off, a worker comes here only when someone names this machine. On, {@other} also sends one when it is full or when Auto is picked there, and this machine says no when it is busy.
+              Off, a worker comes {@to} only when someone names {@this}. On, {@other} also sends one when it is full or when Auto is picked there, and {@this} says no when it is busy.
             </p>
           </div>
 
-          <div class="grid grid-cols-1">
+          <div :if={!@framed?} class="grid grid-cols-1">
             <.radio_list id="link-domains" legend={"What #{@other} may see here"}>
               <.radio_card
                 :for={{value, label} <- [{"work", "Work"}, {"personal", "Personal"}]}
@@ -420,7 +439,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
             </p>
           </div>
 
-          <div class="grid grid-cols-1">
+          <div :if={!@framed?} class="grid grid-cols-1">
             <.input
               id="link-whole-machine"
               type="checkbox"
@@ -439,10 +458,10 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               type="checkbox"
               name="link[may_terminal_here]"
               value={@form["may_terminal_here"]}
-              label="Allow terminals here"
+              label={"Allow terminals #{@at}"}
             />
             <p class="text-meta text-pretty text-graphite">
-              The owner on {@other} can open and use terminals here. A terminal reaches everything your account can, also personal files.
+              The owner on {@other} can open and use terminals {@at}. A terminal reaches everything {@account} can, also personal files.
             </p>
           </div>
 
@@ -467,7 +486,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
 
           <div class="flex flex-wrap items-center justify-between gap-2">
             <.button
-              :if={@name}
+              :if={@name && !@framed?}
               id="link-remove"
               type="button"
               intent={:tertiary}

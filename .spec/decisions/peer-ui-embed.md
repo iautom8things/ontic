@@ -82,7 +82,7 @@ The command that starts a saved MCP server can hold a key, and none crosses a li
 
 One function in `app.js` decides this, for a tap and for a move the server asks for. Inside a frame this Ontic never answers with one of its own pages, so a missed link cannot show this machine's thread as one of annex.
 
-A framed page shows no third machine. The parts that list linked machines are left out. That holds for the links of annex too and for its messages to others that did not arrive. They stay on the page here that has them, and a link above the frame leads to it. Two stay, since annex makes the choice for itself: on which machine the runs of an experiment go, and which old sessions a backfill reads, also those on machines linked to annex.
+A framed page shows no third machine. The parts that list linked machines are left out. That holds for the links of annex too and for its messages to others that did not arrive. They stay on the page here that has them, and a link above the frame leads to it. One link is there, the one to the machine that shows the frame, since that names no third machine: the card of annex has a row for it, and `/instances?link=open` opens its sheet. The sheet leaves out what would cut the way that the owner came on: the name, the key, the domains, the right to connect, the right to manage annex, and Unlink. A save from there keeps those as they are. Two more stay, since annex makes the choice for itself: on which machine the runs of an experiment go, and which old sessions a backfill reads, also those on machines linked to annex.
 
 The address of the page around the frame has the query of the page in it, so a view or an open sheet is there after a reload.
 

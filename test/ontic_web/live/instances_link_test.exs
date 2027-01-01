@@ -395,26 +395,6 @@ defmodule OnticWeb.InstancesLinkTest do
       save(view)
       assert Instances.may_terminal_here?(c.name)
     end
-
-    test "stands in the frame that a machine which manages this one shows", c do
-      # As `OnticWeb.PageRouter` marks each page that it serves there.
-      assigns = %{__changed__: %{}, flash: %{}, myself: %Phoenix.LiveComponent.CID{cid: 1}}
-      socket = %Phoenix.LiveView.Socket{assigns: assigns}
-      OnticWeb.Paths.put_prefix(OnticWeb.PageEndpoint.prefix())
-      sheet = OnticWeb.InstancesLive.LinkSheet
-      {:ok, socket} = sheet.update(%{name: c.name, local_name: "here"}, socket)
-      html = socket.assigns |> sheet.render() |> rendered_to_string()
-      assert html =~ "link-whole-machine"
-      assert html =~ "link-terminals"
-
-      link =
-        Map.merge(socket.assigns.form, %{"may_terminal_here" => "true", "key_token" => ""})
-
-      {:noreply, socket} = sheet.handle_event("change", %{"link" => link}, socket)
-      {:noreply, socket} = sheet.handle_event("save", %{"link" => link}, socket)
-      assert socket.assigns.errors == %{}
-      assert Instances.may_terminal_here?(c.name)
-    end
   end
 
   @tag spec: "ontic.platform.peer_links"

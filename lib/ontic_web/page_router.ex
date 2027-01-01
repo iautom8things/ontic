@@ -88,6 +88,8 @@ defmodule OnticWeb.PageRouter do
 
     {:cont,
      socket
+     # The machine that shows the page, by its name here.
+     |> Phoenix.Component.assign(:page_link, session["page_link"])
      |> Phoenix.Component.assign(:current_scope, Accounts.Scope.for_user(Accounts.owner()))
      |> LiveView.attach_hook(:page_link, :handle_info, &still(&1, &2, session))}
   end

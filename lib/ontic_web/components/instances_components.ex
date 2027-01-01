@@ -36,6 +36,10 @@ defmodule OnticWeb.InstancesComponents do
 
   ## Machines
 
+  @doc "Where the sheet of the link to the machine that shows a frame is open in it."
+  @spec own_link_path() :: String.t()
+  def own_link_path, do: @base <> "?link=open"
+
   @doc """
   The local instance's card: its profile setup, a line that counts its
   profiles and opens the Profiles tab, and mcpd, with Check now. Under it, the other
@@ -46,6 +50,10 @@ defmodule OnticWeb.InstancesComponents do
   attr :framed?, :boolean,
     default: false,
     doc: "it stands in a frame on a linked machine, so it is the card alone and says its name"
+
+  attr :asker, :string,
+    default: nil,
+    doc: "the machine that shows the frame, whose link is the one that stands there"
 
   attr :instance, :map, required: true
   attr :local_build, :map, default: nil
@@ -189,6 +197,24 @@ defmodule OnticWeb.InstancesComponents do
               aria-label="Change the GitHub accounts"
             >
               Change
+            </.button>
+          </div>
+        </.fact_row>
+        <.fact_row
+          :if={@framed? and Enum.any?(@peers, &(&1.name == @asker))}
+          id="instance-own-link"
+          label="Linked to"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="min-w-0 break-words">{@asker}</span>
+            <.button
+              id="instance-own-link-change"
+              intent={:tertiary}
+              size="sm"
+              patch={own_link_path()}
+              aria-label={"Change this link to " <> @asker}
+            >
+              Change this link
             </.button>
           </div>
         </.fact_row>
