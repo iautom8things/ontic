@@ -76,6 +76,31 @@ defmodule Ontic.Turns.WaitsTest do
   end
 
   @tag spec: "ontic.attention.left_waiting"
+  test "softer words and a denial are worth a look, and a plain report is not" do
+    for reply <- [
+          "Let me know which one you want.",
+          "Should I go on with the harbor?",
+          "Nothing to do on my side, waiting on Robin or a reviewer.",
+          "The page is ready for Robin to merge."
+        ] do
+      assert Waits.hint(reply, "Robin Oak"), reply
+      refute says(reply), reply
+    end
+
+    refute Waits.hint("All checks are green. The pier is open.", "Robin Oak")
+    refute Waits.hint("All is done. Nothing waits on you.", "Robin Oak")
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  test "a sentence counts only when it stands in the reply, whatever its Markdown" do
+    reply = "Done.\n\n**Your decision:** may I open the `pier`?\n- yes\n- no"
+    assert %{says: says} = Waits.quoted(reply, "Your decision: may I open the pier?")
+    assert says == "Your decision: may I open the pier?"
+    refute Waits.quoted(reply, "Your decision: may I close the pier?")
+    refute Waits.quoted(reply, "")
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
   test "a worker's you is whoever started it, so only the name counts" do
     refute says("The pull request waits for your review.", true)
     assert says("The pull request waits for Robin.", true)

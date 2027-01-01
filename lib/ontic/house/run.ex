@@ -17,6 +17,8 @@ defmodule Ontic.House.Run do
     field :model, :string
     field :profile, :string
     field :error, :string
+    # What a run that reads a reply said (`Ontic.House.Waits`).
+    field :answer, :string
     timestamps(updated_at: false)
   end
 end

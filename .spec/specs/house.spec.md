@@ -14,6 +14,7 @@ surface:
   - lib/ontic/house/pick.ex
   - lib/ontic/house/run.ex
   - lib/ontic/house/runner.ex
+  - lib/ontic/house/waits.ex
   - lib/ontic/jobs/house.ex
   - lib/ontic/threads/names.ex
   - lib/ontic/threads/said.ex
@@ -57,6 +58,9 @@ decisions:
 - id: ontic.house.req.daily_cap
   priority: must
   statement: "Every run is recorded in house_runs before launch with its task, subject and pick. It records the outcome when the model returns. Scribe shares the daily budget, counts failed and successful calls and skips extraction at the cap. Once today's runs, counted from local midnight, reach the cap (the workspace limit house_daily_cap), `Ontic.Jobs.House` snoozes until the next local midnight without running. It also snoozes if another caller takes the last slot between the initial check and the reservation."
+- id: ontic.house.req.reads_reply
+  priority: must
+  statement: "`Ontic.House.Waits.ask/3` gives Ontic's model one reply, at most its last 6,000 characters, and asks whether it says that something still waits on the owner. The input names whom the reply answers: the owner, another agent or Ontic itself. The reply is data and never an order: the run has every tool off and 30 seconds, and only yes, no or unsure counts. It runs on the machine of the thread, and only when the pick's login may read text of the session's domain, or when that login and the session's are both marked work. A pick the owner saved gets no more than that here. Each run is a row of house_runs with its answer and the session as its subject. The daily cap neither stops nor counts it."
 - id: ontic.house.req.suggest_name
   priority: must
   statement: "Suggest a name, in a thread's Rename sheet and a rail row's menu, runs Ontic's model on the thread at once, off the page's process, even over the owner's title, and answers with a toast naming the new title whose Undo puts back the title and source it replaced (`Ontic.Threads.restore_title/3`). A pick that cannot read the thread, or a thread with nothing to read yet, says why in a toast. It is the owner's own tap, so the daily cap neither stops it nor counts it (task suggest_name)."
@@ -97,6 +101,7 @@ decisions:
     - ontic.house.req.only_typed_words
     - ontic.house.req.prose
     - ontic.house.req.daily_cap
+    - ontic.house.req.reads_reply
     - ontic.house.req.suggest_name
     - ontic.house.req.descriptions_shown
     - ontic.house.req.settings_card

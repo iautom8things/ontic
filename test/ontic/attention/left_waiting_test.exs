@@ -5,6 +5,7 @@ defmodule Ontic.Attention.LeftWaitingTest do
 
   @moduletag :runtime
 
+  import Ecto.Query, only: [from: 2]
   import Ontic.ToolsHelpers
 
   alias Ontic.{Attention, Holds, Identity, Pending, Repo, Threads}
@@ -37,6 +38,36 @@ defmodule Ontic.Attention.LeftWaitingTest do
     end
 
     :ok
+  end
+
+  # Ontic's own model, which answers `said` and tells the test what it read.
+  defp model(said) do
+    test = self()
+
+    Ontic.TestEnv.put(Ontic.House,
+      enabled: true,
+      runner: fn pick, _system, input ->
+        send(test, {:read, pick, Jason.decode!(input)})
+
+        if is_binary(said),
+          do: {:error, said},
+          else: {:ok, %{text: Jason.encode!(said), usage: %{}}}
+      end
+    )
+  end
+
+  defp told!(agent, attrs \\ %{}) do
+    session = session!(agent, Map.put(Map.new(attrs), :turn, 0))
+
+    Repo.insert!(%Turn{
+      session_id: session.id,
+      seq: 1,
+      by: :peer,
+      via: "messages.send",
+      started_at: DateTime.utc_now()
+    })
+
+    session
   end
 
   defp open(session), do: open_key(Threads.Starter.key(session.id))
@@ -208,6 +239,95 @@ defmodule Ontic.Attention.LeftWaitingTest do
     :ok = Ontic.Runtime.stop_turn(other)
     await_event(other, {:turn_done, _})
     refute eventually(fn -> open_key(key) != [] end, 500)
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  @tag spec: "ontic.house.req.reads_reply"
+  test "the model reads soft words, and its yes, no and unsure decide", c do
+    soft = "The page is done.\nLet me know which color you want, and I go on."
+
+    model(%{answer: "yes", sentence: "Let me know which color you want, and I go on."})
+    ends(c.session, soft)
+    assert_received {:read, %{restricted: true, timeout: 30_000}, %{"answers" => asker}}
+    assert asker == "a message of the owner"
+
+    assert [%{summary: "Let me know which color you want, and I go on."} = item] = open(c.session)
+    assert %{"read" => "yes", "harness" => _} = item.refs
+    writes(c.session, :owner)
+
+    for {said, rows} <- [
+          {%{answer: "no"}, 0},
+          {%{answer: "unsure"}, 1},
+          {%{answer: "yes", sentence: "Words that the reply does not hold."}, 1},
+          {"it gave no answer within 30 seconds", 1},
+          {%{answer: "perhaps"}, 1}
+        ] do
+      model(said)
+      session = session!(c.pm, %{thread_id: thread!(c.project).id})
+      ends(session, soft)
+      items = open(session)
+      assert {said, length(items)} == {said, rows}
+      for item <- items, do: assert(item.summary =~ "Let me know which color")
+    end
+
+    assert ["no", "unsure", "yes", "yes", nil, nil] =
+             from(r in Ontic.House.Run, where: r.task == "reads_reply", select: r.answer)
+             |> Repo.all()
+             |> Enum.sort_by(&{&1 == nil, &1})
+
+    assert Ontic.House.runs_today() == 0
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  test "without a model the words alone count, and its no takes them back", c do
+    model("it did not start")
+    ends(c.session, @reply)
+    assert [%{refs: %{"read" => "none"}}] = open(c.session)
+    writes(c.session, :owner)
+
+    ends(c.session, "All is done. Nothing waits on you.")
+    ends(c.session, "Not waiting for you: the checks run by themselves.")
+    assert [] = open(c.session)
+
+    other = session!(c.pm, %{thread_id: thread!(c.project).id})
+    model(%{answer: "no"})
+    ends(other, @reply)
+    assert [] = open(other)
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  test "after an agent's message only the owner's name counts when the model is unsure", c do
+    model("it did not start")
+    other = told!(c.pm, %{thread_id: thread!(c.project).id})
+    ends(other, @reply)
+    assert [] = open(other)
+
+    model(%{answer: "unsure"})
+    lead = told!(c.pm, %{thread_id: thread!(c.project).id})
+    ends(lead, @reply)
+    assert_received {:read, _pick, %{"answers" => "a message of another agent"}}
+    assert [] = open(lead)
+
+    ends(lead, "The harbor page waits for #{Identity.display_name()}.")
+    assert [%{refs: %{"read" => "unsure"}}] = open(lead)
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  test "a reply with no such words and a thread with a card cost no run", c do
+    model(%{answer: "yes", sentence: "It is done."})
+    ends(c.session, "It is done. All checks are green.")
+    card!(c.session)
+    ends(c.session, @reply)
+    refute_received {:read, _pick, _input}
+  end
+
+  @tag spec: "ontic.house.req.reads_reply"
+  test "a login of the other domain reads nothing, also when the owner picked it", c do
+    model(%{answer: "yes", sentence: "It waits for your review."})
+    {:ok, _pick} = Ontic.House.save_pick(:claude, "work", "haiku")
+    personal = %{c.session | domain: :personal, profile: "personal"}
+    assert Ontic.House.Waits.ask(personal, @reply, :owner) == nil
+    assert {:yes, _sentence} = Ontic.House.Waits.ask(c.session, @reply, :owner)
   end
 
   defp thread!(project) do

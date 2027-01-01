@@ -5,7 +5,9 @@ defmodule Ontic.Attention.LeftWaiting do
   A chat or a worker can end its turn with "waiting on you" and open no card, and then nobody
   sees it. This puts the thread on Home with the sentence, as a pending `:report` item whose
   `refs` say `"about" => "waits"`, the `"thread"` it is about (`Ontic.Threads.Starter.key/1`) and
-  the list under the sentence as `"more"`. A thread has one such item at most, for its newest words.
+  the list under the sentence as `"more"`. Plain words pick the few replies worth a look
+  (`Ontic.Turns.Waits`), and Ontic's own model says whether one means it (`Ontic.House.Waits`).
+  A thread has one such item at most, for its newest words.
 
   The item leaves when the owner writes in the thread, puts it away or says that nothing waits, and
   when the thread opens a card. All of it runs beside the turn and the message: what breaks here
@@ -13,7 +15,7 @@ defmodule Ontic.Attention.LeftWaiting do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Attention, Identity, Ledger, Pending, Repo}
+  alias Ontic.{Attention, House, Identity, Ledger, Pending, Repo}
   alias Ontic.Attention.Row
   alias Ontic.Holds.Hold
   alias Ontic.Pending.Item
@@ -29,16 +31,11 @@ defmodule Ontic.Attention.LeftWaiting do
   # A sentence that holds a secret is not stored.
   @unsaid "It says that something waits on you."
 
-  @typedoc "What a reply says: its words that something waits, and the whole of it."
-  @type said :: %{says: String.t(), more: String.t() | nil, reply: String.t()}
-
-  @doc "What the last message of a turn's `events` leaves to the owner, or nil."
-  @spec said(Session.t(), [map()]) :: said() | nil
+  @doc "The last message of a turn's `events`, when its words can mean that something waits, or nil."
+  @spec said(Session.t(), [map()]) :: String.t() | nil
   def said(%Session{kind: kind}, events) when kind in [:chat, :worker] do
     reply = last_message(events)
-
-    with %{} = found <- Waits.find(reply, Identity.display_name(), kind == :worker),
-         do: Map.put(found, :reply, reply)
+    if Waits.hint(reply, Identity.display_name()), do: reply
   end
 
   def said(_session, _events), do: nil
@@ -55,14 +52,18 @@ defmodule Ontic.Attention.LeftWaiting do
   end
 
   @doc "Puts the thread of `session` on Home after turn `seq`, when nothing else shows it there."
-  @spec turn_ended(Session.t(), pos_integer(), said() | nil) :: :ok
+  @spec turn_ended(Session.t(), pos_integer(), String.t() | nil) :: :ok
   def turn_ended(_session, _seq, nil), do: :ok
-  def turn_ended(session, seq, said), do: aside(fn -> put(session, seq, said) end)
+  def turn_ended(session, seq, reply), do: aside(fn -> put(session, seq, reply) end)
 
-  defp put(session, seq, said) do
+  defp put(session, seq, reply) do
     key = Starter.key(session.id)
 
-    if key && left?(session, seq, said) do
+    with true <- key != nil and left?(session, seq, key, reply),
+         %{} = said <- judge(session, seq, reply),
+         # The model took its time, and the owner or a card can have come meanwhile.
+         true <- left?(session, seq, key, reply),
+         false <- project_card?(session.project_id, said) do
       with {:error, reason} <- write(session, seq, key, said) do
         Logger.warning("A waiting thread's words were not kept: #{kind(reason)}")
         {:ok, _} = write(session, seq, key, nil)
@@ -72,22 +73,51 @@ defmodule Ontic.Attention.LeftWaiting do
     end
   end
 
+  # Ontic's own model reads the reply. When it is unsure, or gives no answer, the thread goes on
+  # Home all the same: to miss one that waits is worse than one row too many.
+  defp judge(session, seq, reply) do
+    name = Identity.display_name()
+    asker = asker(session, seq)
+    hint = Waits.find(reply, name, asker == :agent) || Waits.hint(reply, name)
+
+    case House.Waits.ask(session, reply, asker) do
+      {:yes, sentence} -> reply |> Waits.quoted(sentence) |> Kernel.||(hint) |> read("yes")
+      :no -> nil
+      unsure -> if asker != :agent or Waits.names?(hint.says, name), do: read(hint, how(unsure))
+    end
+  end
+
+  # How the row came, for the count.
+  defp read(said, how), do: Map.put(said, :read, how)
+
+  defp how(:unsure), do: "unsure"
+  defp how(nil), do: "none"
+
+  # Whom the reply answers, which is whom its "you" means. A worker's brief has the words of
+  # whoever started it, so only a later message of the owner makes them its "you".
+  defp asker(session, seq) do
+    turn = Repo.get_by!(Turn, session_id: session.id, seq: seq)
+
+    cond do
+      Turn.agent?(turn.by, turn.via) -> :agent
+      session.kind == :worker and (turn.by != :owner or seq == 1) -> :agent
+      turn.by == :owner -> :owner
+      true -> :ontic
+    end
+  end
+
   # The reason of a screen can hold the words it refused.
   defp kind(reason) when is_tuple(reason), do: reason |> elem(0) |> kind()
   defp kind(reason) when is_atom(reason), do: reason
   defp kind(_reason), do: :unknown
 
-  # A turn that an agent's message started answers that agent. One the owner wrote after, sent or
-  # not, has their eyes on the thread.
-  defp left?(session, seq, said) do
-    turns = Repo.all(from t in Turn, where: t.session_id == ^session.id and t.seq >= ^seq)
+  # One the owner wrote after, sent or not, has their eyes on the thread.
+  defp left?(session, seq, key, reply) do
+    later = from t in Turn, where: t.session_id == ^session.id and t.seq > ^seq and t.by == :owner
 
-    match?(%Turn{}, turn = Enum.find(turns, &(&1.seq == seq))) and
-      not Turn.agent?(turn.by, turn.via) and
-      not Enum.any?(turns, &(&1.seq > seq and &1.by == :owner)) and
+    not Repo.exists?(later) and
       not Enum.any?(Inbox.waiting(session.id), &(&1.by == :owner)) and
-      not names_card?(said.reply) and
-      not project_card?(session.project_id, said)
+      not card?(key) and not names_card?(reply)
   end
 
   # A card of a linked machine is not known here, so its name alone counts.
@@ -116,8 +146,9 @@ defmodule Ontic.Attention.LeftWaiting do
       refs: {Item, :refs, if(said.more, do: %{"more" => said.more}, else: %{})}
     }
 
+    read = %{"read" => said.read, "harness" => to_string(session.harness)}
     actor = {:agent, session.agent_id, session.id, seq}
-    write(session, key, actor, texts, &{&1.texts.summary, &1.texts.refs})
+    write(session, key, actor, texts, &{&1.texts.summary, Map.merge(&1.texts.refs, read)})
   end
 
   defp write(session, key, actor, texts, words) do

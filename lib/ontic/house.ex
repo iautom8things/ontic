@@ -23,7 +23,8 @@ defmodule Ontic.House do
       filler, at least 4 words and 20 characters, or an attached file.
     * Runs are capped per day (ontic.house.req.daily_cap): `Ontic.Jobs.House`
       snoozes until midnight once today's runs reach the cap. Suggest a name
-      is the owner's own tap: the cap neither stops nor counts it.
+      is the owner's own tap: the cap neither stops nor counts it, nor a run that
+      reads a reply (`Ontic.House.Waits`).
   """
   import Ecto.Query, only: [from: 2]
   import Ontic.Repo.Dialect, only: [greatest: 2]
@@ -279,7 +280,7 @@ defmodule Ontic.House do
 
     Repo.one(
       from r in Run,
-        where: r.inserted_at >= ^midnight and r.task != ^@suggest,
+        where: r.inserted_at >= ^midnight and r.task not in ^[@suggest, Ontic.House.Waits.task()],
         where: coalesce(r.error, "") != ^@reconciled_error,
         select: count()
     )
