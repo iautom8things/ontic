@@ -120,6 +120,7 @@ defmodule Ontic.PhoneProbes do
       # Two checks look at this crew, and the second one finds it.
       "seed-lineage" => fn -> Agents.get("harbor-crew") || seed_wave39() end,
       "seed-thread-info" => fn -> seed_wave42(tmp) end,
+      "watch-fails" => &watch_fails/0,
       "seed-linked-projects" => &seed_wave44/0,
       "seed-linked-menu" => &seed_wave45/0,
       "seed-project-there" => &seed_wave48/0,
@@ -2286,6 +2287,16 @@ defmodule Ontic.PhoneProbes do
     changed("sparebox")
   end
 
+  # GitHub refuses a watch of that thread, and the linked desk of invoices says the same.
+  defp watch_fails do
+    Ontic.PrWatcher.Watch
+    |> Ontic.Repo.get_by!(repo_slug: "harbor/quay", pr_number: 41)
+    |> Ecto.Changeset.change(status: :errored, error: "GitHub asks for a new sign-in")
+    |> Ontic.Repo.update!()
+
+    :persistent_term.put(:watch_failed, true)
+  end
+
   # A flow at its second of three stages. Two of its steps have run or run now.
   defp flow_wave39(asker, own, ago) do
     run =
@@ -3512,6 +3523,12 @@ defmodule Ontic.PhoneProbes do
 
     data = "event: page\ndata: #{Jason.encode!(page)}\n\n"
     send(owner, {:remote_thread, ref, {:data, data}})
+
+    if :persistent_term.get(:watch_failed, false) do
+      counts = Jason.encode!(%{"active" => 1, "waiting" => 2, "failed" => 1})
+      send(owner, {:remote_thread, ref, {:data, "event: counts\ndata: #{counts}\n\n"}})
+    end
+
     monitor = Process.monitor(owner)
 
     receive do

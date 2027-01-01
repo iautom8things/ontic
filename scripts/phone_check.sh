@@ -1164,10 +1164,9 @@ placement_check() {
     escape_check "$scheme" "$route" "Workbench" "$info_trigger" "#thread-workbench" required
     toast_first_check "$scheme" "$route" "Workbench" "$info_trigger" "#thread-workbench"
   else
-    info_trigger="#inspector-toggle"
-    escape_check "$scheme" "$route" "Inspector" "$info_trigger" "#thread-inspector" required
+    escape_check "$scheme" "$route" "Session info" "#thread-info" "#session-info" required
   fi
-  open_info="async page => { await page.locator('#thread-more-toggle').click(); await page.locator('#thread-more #thread-info').click(); await page.locator('#session-info').waitFor() }"
+  open_info="async page => { await page.locator('#thread-more-toggle').click(); await page.locator('#thread-more #more-thread-info').click(); await page.locator('#session-info').waitFor() }"
   pw run-code "$open_info" >/dev/null 2>&1
   escape_check "$scheme" "$route" "the harness picker" "#harness-select-phone-button" "#harness-select-phone-menu" required
   sleep 0.6

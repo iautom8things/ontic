@@ -166,7 +166,7 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, "#{@open}:not([inert]) #{@shown} #wb-decision-ask-#{hold.ref}")
 
     # Another way in brings it back too.
-    press(view, "#inspector-toggle")
+    render_click(view, "toggle_inspector")
     press(view, "#inspector-close")
     assert has_element?(view, "#{@open}:not([inert])")
   end
@@ -178,7 +178,7 @@ defmodule OnticWeb.ThreadPanelTest do
     render_hook(view, "workbench_room", %{"room" => "over"})
     refute has_element?(view, ".o-panel-bar")
 
-    press(view, "#inspector-toggle")
+    render_click(view, "toggle_inspector")
     assert has_element?(view, ".o-panel-bar[data-covers] #panel-tabs-logs[aria-checked=true]")
     refute has_element?(view, @open)
 
@@ -294,7 +294,7 @@ defmodule OnticWeb.ThreadPanelTest do
     decision!(at, "The bridge")
     view = thread!(conn)
     render_hook(view, "workbench_room", %{"room" => "both"})
-    press(view, "#inspector-toggle")
+    render_click(view, "toggle_inspector")
     press(view, "#workbench-toggle")
     assert has_element?(view, "#thread-inspector")
     assert has_element?(view, "#{@open}:not([inert])")
@@ -401,7 +401,7 @@ defmodule OnticWeb.ThreadPanelTest do
   @tag spec: "ontic.web.threads.req.workbench_place"
   test "it opens under an Inspector that is there, which stays", %{conn: conn} do
     view = thread!(conn)
-    press(view, "#inspector-toggle")
+    render_click(view, "toggle_inspector")
     render_hook(view, "workbench_room", %{"room" => "one"})
     assert has_element?(view, "#thread-inspector")
     assert has_element?(view, @under)
@@ -417,7 +417,7 @@ defmodule OnticWeb.ThreadPanelTest do
 
     # The address no longer opens it once they closed it.
     render_hook(view, "close_workbench", %{})
-    press(view, "#inspector-toggle")
+    render_click(view, "toggle_inspector")
     press(view, "#inspector-close")
     refute has_element?(view, @open)
   end

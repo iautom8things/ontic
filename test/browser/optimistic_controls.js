@@ -7,7 +7,7 @@ async page => {
   const expect = (ok, message) => { if (!ok) throw new Error(message) }
   await visit("/chat/operator")
   await page.locator("#thread-more-toggle").click()
-  const permission = page.locator("#permission-switch")
+  const permission = page.locator("#more-permission-switch")
   await permission.waitFor()
   await page.evaluate(() => window.liveSocket.enableLatencySim(250))
   try {

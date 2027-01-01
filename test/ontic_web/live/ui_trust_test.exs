@@ -122,6 +122,14 @@ defmodule OnticWeb.UITrustTest do
     render_async(page)
     assert has_element?(page, "#ledger-pr-watches", "org/app")
 
+    # Beside the text the tab Logs says it and leads there.
+    page |> element("#inspector-close") |> render_click()
+    render_hook(page, "workbench_room", %{"room" => "one"})
+    assert has_element?(page, "#panel-tabs-logs[title*='1 failed'] [data-failed]", "1 failed")
+    page |> element("#panel-tabs-logs") |> render_click()
+    render_async(page)
+    assert has_element?(page, "#ledger-pr-watches", "org/app")
+
     {:ok, view, _html} = live(conn, "/schedules")
     render_async(view)
 
@@ -395,7 +403,7 @@ defmodule OnticWeb.UITrustTest do
     # Close and reopen via Activity as well -> opens cleanly without crashing.
     render_click(view, "close_inspector", %{})
     refute has_element?(view, "#inspector-ledger")
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-ledger") |> render_click()
     render_async(view)
     assert has_element?(view, "#inspector-ledger")

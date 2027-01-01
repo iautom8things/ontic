@@ -106,7 +106,7 @@ async (page, {act}) => {
           await settle()
           await pair("from Logs")
           await open(path)
-          await el("#inspector-toggle").click()
+          await tab.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
           await el("#thread-inspector, #evidence-drawer").first().waitFor()
           await settle()
           await pair("by itself")

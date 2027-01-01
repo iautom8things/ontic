@@ -52,7 +52,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     {:ok, view, _} = live(conn, "/chat/triage-pm")
     render_async(view)
     refute :sys.get_state(view.pid).socket.private[:usage_timer]
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-usage") |> render_click()
     view |> element("#usage-domain-all") |> render_click()
 
@@ -107,7 +107,7 @@ defmodule OnticWeb.ThreadQuotaTest do
 
     {:ok, view, _} = live(conn, "/chat/triage-pm")
     render_async(view)
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-usage") |> render_click()
     view |> element("#usage-domain-all") |> render_click()
 
@@ -150,7 +150,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     usage!([row(h, work, "7d", 84, 60, nil), row(h, "personal", "7d", 100, 95, nil)])
     {:ok, view, _} = live(conn, "/chat/#{personal.id}")
     render_async(view)
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-usage") |> render_click()
     view |> element("#usage-domain-work") |> render_click()
     assert has_element?(view, "#usage-rings [data-level=near]")
@@ -189,7 +189,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     usage!([row(:claude, "", "7d", 84, 60, nil), row(:claude, "personal", "7d", 100, 95, nil)])
     {:ok, view, _} = live(conn, "/chat/#{thread.id}")
     render_async(view)
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-usage") |> render_click()
 
     for {focus, unmarked?, personal?} <- [
@@ -282,7 +282,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     render_async(view)
     assert has_element?(view, "#composer-quota[data-level=used_up]", "100%")
     assert has_element?(view, "#composer-quota-sheet [data-profile]", "personal")
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-usage") |> render_click()
     view |> element("#usage-domain-auto") |> render_click()
     assert has_element?(view, "#composer-quota[data-level=near]")
@@ -297,7 +297,7 @@ defmodule OnticWeb.ThreadQuotaTest do
 
     {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
     render_async(view)
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#inspector-tabs-usage") |> render_click()
 
     assert has_element?(view, "#toolbar-rings [data-level=near]")
@@ -554,7 +554,7 @@ defmodule OnticWeb.ThreadQuotaTest do
       ])
     )
 
-    stale_view |> element("#inspector-toggle") |> render_click()
+    render_click(stale_view, "toggle_inspector")
     stale_view |> element("#inspector-tabs-usage") |> render_click()
     render_async(stale_view, @read_ms)
     assert has_element?(stale_view, "#usage-rings [data-window='7d'][data-level=room]")

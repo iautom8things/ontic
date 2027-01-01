@@ -111,9 +111,12 @@ async page => {
   // What the thread started stands in the workbench, and Activity leads there in one tap.
   await el("#workbench-panel-tabs-logs").click()
   await opened("#thread-inspector")
-  await el("#inspector-work #activity-started").click()
+  // Something waits in the Ledger, so Logs leads there.
+  await el("#inspector-tabs-evidence").click()
+  await el("#activity-started").click()
   await opened("#thread-workbench")
   await gone("#thread-inspector")
+  await gone("#evidence-drawer")
   await el("#lineage-running a[data-lineage*='worker:']").first().waitFor()
   await page.evaluate(() => history.back())
   await page.waitForFunction(() => document.querySelector("#thread-workbench").dataset.state === "closed")

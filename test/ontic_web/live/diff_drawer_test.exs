@@ -213,7 +213,7 @@ defmodule OnticWeb.DiffDrawerTest do
     refute has_element?(view, "#diff-sheet")
 
     # The shortcut leads from another tab to the diff.
-    press.("#inspector-toggle")
+    render_click(view, "toggle_inspector")
     render_hook(view, "toggle_diff", %{})
     assert has_element?(view, "#diff-sheet:not([data-under])")
     refute has_element?(view, "#thread-inspector")
@@ -349,12 +349,11 @@ defmodule OnticWeb.DiffDrawerTest do
     )
 
     {:ok, view, _html} = live(ctx.conn, "/chat/#{ctx.thread.id}")
-    assert has_element?(view, "#header-diff-toggle")
-
-    # Toggle open from desktop header icon button. An open Inspector makes room.
-    view |> element("#inspector-toggle") |> render_click()
+    # The header has no button for it. An open Inspector makes room.
+    refute has_element?(view, "#thread-header [phx-click=toggle_diff]")
+    render_click(view, "toggle_inspector")
     assert has_element?(view, "#thread-inspector")
-    view |> element("#header-diff-toggle") |> render_click()
+    render_click(view, "toggle_diff")
     render_async(view)
     assert has_element?(view, "#diff-sheet")
     refute has_element?(view, "#thread-inspector")
@@ -362,7 +361,7 @@ defmodule OnticWeb.DiffDrawerTest do
     # So it does for the Diff in More, which stood behind it.
     view |> element("#diff-drawer-toggle") |> render_click()
     refute has_element?(view, "#diff-sheet")
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     view |> element("#thread-more #diff-drawer-toggle") |> render_click()
     render_async(view)
     assert has_element?(view, "#diff-sheet")

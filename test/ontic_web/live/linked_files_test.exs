@@ -600,7 +600,7 @@ defmodule OnticWeb.LinkedFilesTest do
   test "Diff lists annex's changed files, opens one, and a line goes into the message", c do
     annex!(c.thread)
     view = open!(c)
-    view |> element("#header-diff-toggle") |> render_click()
+    render_click(view, "toggle_diff")
     render_async(view)
 
     assert has_element?(view, "#diff-total", "3 files")
@@ -700,7 +700,7 @@ defmodule OnticWeb.LinkedFilesTest do
 
     # The Diff of the header offers the newest turn too, which holds here from its own row.
     render_hook(view, "toggle_diff", %{})
-    view |> element("#header-diff-toggle") |> render_click()
+    render_click(view, "toggle_diff")
     render_async(view)
     assert has_element?(view, "#diff-total", "3 files")
     view |> element("#diff-scope-turn") |> render_click()
@@ -818,7 +818,7 @@ defmodule OnticWeb.LinkedFilesTest do
   test "an older Ontic, or a thread with no git folder, gets no control it cannot answer", c do
     annex!(c.thread, takes: ["files", "activity"])
     view = open!(c)
-    refute has_element?(view, "#artifacts-toggle, #header-diff-toggle, #diff-drawer-toggle")
+    refute has_element?(view, "#artifacts-toggle, #diff-drawer-toggle")
     render_hook(view, "toggle_diff", %{})
     refute has_element?(view, "#diff-sheet")
     refute_received {:read, _path}

@@ -28,6 +28,8 @@ defmodule OnticWeb.DrawerToggle do
     <div id={@id} class="contents">
       <.button
         id="diff-drawer-toggle"
+        data-key-hint="diff"
+        data-key-label="Diff"
         intent={:tertiary}
         class="w-full justify-start gap-2"
         phx-click={close_sheet("thread-more") |> JS.push("toggle_diff")}

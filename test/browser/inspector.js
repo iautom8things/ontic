@@ -31,7 +31,8 @@ async page => {
   if (!headroom.length || Math.min(...headroom) < 1) throw Error("Missing or clipped outer ring")
   // On the phone the workbench's button leads to it, and the back gesture closes the sheet
   // (docs/design/STYLE.md, Phone sheets).
-  const toggle = page.locator(phone ? "#workbench-toggle" : "#inspector-toggle")
+  // On the desk the tab Logs or, where the panel floats, the header's button does.
+  const toggle = page.locator(phone ? "#workbench-toggle" : "#workbench-toggle:visible, #panel-tabs-logs").first()
   if (phone) {
     await rings.locator("button").first().click()
     await drawer.waitFor()
@@ -41,7 +42,7 @@ async page => {
   }
 
   const results = []
-  for (const close of split ? ["Close", "Escape", "toggle"] : [phone ? "Back" : "Close", "Escape"]) {
+  for (const close of split ? ["Close", "Escape", "key"] : [phone ? "Back" : "Close", "Escape"]) {
     await toggle.click()
     if (phone) await page.locator("#workbench-panel-tabs-logs").click()
     await drawer.waitFor()
@@ -52,7 +53,7 @@ async page => {
     if (open.margin !== expected || open.width !== before.width - expected)
       throw Error("Incorrect Inspector split")
     if (close === "Escape") await page.keyboard.press("Escape")
-    else if (close === "toggle") await toggle.click()
+    else if (close === "key") await page.evaluate(() => window.dispatchEvent(new Event("ontic:toggle-inspector")))
     else if (close === "Back") await page.evaluate(() => history.back())
     else await page.locator("#inspector-close").click()
     await drawer.waitFor({state: "hidden"})

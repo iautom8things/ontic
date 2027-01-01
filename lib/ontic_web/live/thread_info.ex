@@ -100,7 +100,7 @@ defmodule OnticWeb.ThreadInfo do
     <div
       id={@id}
       class={["peer", @alone && first()]}
-      data-any={@tickets != [] or @pulls != [] or @diff != nil}
+      data-any={@tickets != [] or @pulls != [] or @diff != nil or @preview}
     >
       <.part
         :if={@tickets != []}
@@ -166,13 +166,14 @@ defmodule OnticWeb.ThreadInfo do
       </.part>
 
       <.part
-        :if={@diff && @diff.count > 0}
+        :if={(@diff && @diff.count > 0) || @preview}
         id="workbench-changes"
         label="Changes"
-        count={@diff.count}
+        count={@diff && @diff.count > 0 && @diff.count}
         target={@myself}
       >
         <button
+          :if={@diff && @diff.count > 0}
           type="button"
           data-control
           data-item
@@ -195,6 +196,18 @@ defmodule OnticWeb.ThreadInfo do
             <span class="text-diff-del-ink">−{@diff.deleted}</span>
           </span>
         </button>
+        <.link
+          :if={@preview}
+          id="workbench-preview"
+          data-control
+          data-item
+          href={@preview}
+          target="_blank"
+          class={[row(), "text-body-sm font-semibold text-ink"]}
+        >
+          <.icon name="hero-arrow-top-right-on-square-mini" class="size-4 shrink-0 text-icon" />
+          Open preview
+        </.link>
       </.part>
 
       <.part :if={@about != []} id="workbench-about" label="About" target={@myself}>

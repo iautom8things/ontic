@@ -82,7 +82,7 @@ async (page, {act}) => {
       await shot("4-narrow-waits")
       await open(review)
       await row("the narrow workbench")
-      await el("#panel-tabs-logs, #inspector-toggle").filter({visible: true}).first().click()
+      await el("#panel-tabs-logs").click()
       await el("#inspector-tabs-diff").click()
       await el("#diff-file-0").waitFor()
       await tab.waitForTimeout(300)

@@ -136,7 +136,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
 
     # Every sheet of the panel takes the stand-in's place, the tabs heading it.
     assert has_element?(view, "#thread-workbench[data-stand-in=panel-opening]")
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     render_async(view)
 
     assert has_element?(
@@ -178,11 +178,11 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
         ]
       })
 
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     row = "#inspector-work #activity-started"
     assert eventually(fn -> has_element?(view, row, "1") end, 5_000)
-    # The number beside Activity counts what it lists.
-    assert has_element?(view, "#inspector-toggle[aria-label='Activity, 0 active']")
+    # The number beside Activity in More counts what it lists.
+    refute has_element?(view, "#thread-more-activity span.tabular-nums")
     refute has_element?(view, "#inspector-work", "Verify deploy matrix")
 
     view |> element(row) |> render_click()
@@ -276,7 +276,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
     render_async(view)
 
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     render_async(view)
     # On the phone Inspector is a sheet at 64 percent that drags to 92.
     assert has_element?(view, "#thread-inspector[data-state=open][data-detents='medium large']")
@@ -528,7 +528,7 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
 
     {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
     render_async(view)
-    view |> element("#inspector-toggle") |> render_click()
+    render_click(view, "toggle_inspector")
     render_async(view)
     render_click(view, "peek_worker", %{"ticket" => ref})
     refute has_element?(view, "#worker-peek-stop")
@@ -640,8 +640,8 @@ defmodule OnticWeb.Live.ThreadCockpitTest do
     {:ok, view, _html} = live(conn, "/chat/" <> agent.slug)
     render_async(view)
 
-    assert has_element?(view, "#inspector-toggle[aria-label='Activity, 0 active']")
-    view |> element("#inspector-toggle") |> render_click()
+    refute has_element?(view, "#thread-more-activity span.tabular-nums")
+    render_click(view, "toggle_inspector")
     render_async(view)
     # The idle one does not count.
     assert has_element?(view, "#activity-started", "1")

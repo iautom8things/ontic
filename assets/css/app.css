@@ -4578,7 +4578,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 /* With no room for every name the open tab has its name and the others their icon, so Full screen
    and Close keep their place. */
 .o-panel-tabs {
-  [class*="hero-"] {
+  > * > [class*="hero-"] {
     inline-size: var(--o-sp-5);
     block-size: var(--o-sp-5);
   }
@@ -4586,7 +4586,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   > [aria-checked="true"] > [class*="hero-"] { display: none; }
 
   @container (width >= theme(--container-md)) {
-    [class*="hero-"] { display: none; }
+    > * > [class*="hero-"] { display: none; }
   }
 
   @container (width < theme(--container-md)) {
@@ -4595,6 +4595,15 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
   @container (width < theme(--container-sm)) {
     > button { padding-inline: calc(var(--spacing) * 1.5); }
+  }
+}
+
+/* Beside the text the panel is open and its tabs lead everywhere, so the header has a way in only
+   where it floats over the thread. The server's mark holds until the hook knows the room. */
+@media (width >= 47.5625rem) {
+  :root:is([data-room="one"], [data-room="both"]) #thread-header > :is(#workbench-toggle, #ledger-attention),
+  :root:not([data-room]) #thread[data-workbench] #thread-header > :is(#workbench-toggle, #ledger-attention) {
+    display: none;
   }
 }
 
@@ -5222,11 +5231,11 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
 /* Search arrives through a portal, sometimes after the usage reading. */
 @media (width < 47.5625rem) {
-  #thread-header > :is(#usage-rings, #inspector-toggle, #ledger-attention, #thread-more-toggle, #page-search) {
+  #thread-header > :is(#usage-rings, #ledger-attention, #thread-more-toggle, #page-search) {
     order: 1;
   }
 
-  #thread-header > :is(#inspector-toggle, #ledger-attention) {
+  #thread-header > #ledger-attention {
     min-width: var(--o-hit);
     padding-inline: var(--o-sp-0_5);
   }

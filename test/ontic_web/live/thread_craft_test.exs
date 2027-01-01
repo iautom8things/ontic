@@ -166,7 +166,7 @@ defmodule OnticWeb.ThreadCraftTest do
     refute has_element?(view, "#turn-index-dock")
     refute has_element?(view, "#composer-context")
     assert has_element?(view, "#thread-more #turn-index-toggle")
-    assert has_element?(view, "#thread-more #thread-info")
+    assert has_element?(view, "#thread-more #more-thread-info")
 
     # The workers lead the dock on the phone, so chips sit on the card.
     assert classes(d, "#composer > #composer-above") =~ "max-desk:-order-1"

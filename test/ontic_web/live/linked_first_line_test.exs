@@ -144,23 +144,20 @@ defmodule OnticWeb.LinkedFirstLineTest do
     refute render(view) =~ "Then shut the gate."
   end
 
-  test "the header's button closes whatever stands in the Inspector's place", c do
+  test "the key for Activity closes whatever stands in the Inspector's place", c do
     {view, _send} = annex!(c, %{})
-    toggle = "#inspector-toggle"
-    assert has_element?(view, toggle <> "[aria-expanded=false]")
+    refute has_element?(view, "#thread[data-inspector-open]")
 
     for {event, params} <- [{"info", %{}}, {"inspect_tab", %{"tab" => "usage"}}] do
       render_click(view, event, params)
-      assert has_element?(view, toggle <> "[aria-expanded=true]")
       assert has_element?(view, "#thread[data-inspector-open]")
-      view |> element(toggle) |> render_click()
-      assert has_element?(view, toggle <> "[aria-expanded=false]")
+      render_click(view, "toggle_inspector")
       refute has_element?(view, "#thread[data-inspector-open]")
     end
 
-    view |> element(toggle) |> render_click()
+    render_click(view, "toggle_inspector")
     assert_patch(view, @path <> "?evidence=overview")
-    view |> element(toggle) |> render_click()
+    render_click(view, "toggle_inspector")
     assert_patch(view, @path)
   end
 
