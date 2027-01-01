@@ -76,6 +76,8 @@ async (page, {act}) => {
         want(await lit() === "Workbench", "a short swipe leads to " + await lit())
         await swipe(-60, {dy: -220})
         want(await lit() === "Workbench", "a scroll leads to " + await lit())
+        if (phone) await swipe(-150, {dy: -130})
+        want(await lit() === "Workbench", "a slanted scroll leads to " + await lit())
         for (const name of order.slice(1)) {
           // However far it goes, and however long a trackpad runs on, it is one tab.
           await swipe(phone ? -190 : -far, {times: 18})

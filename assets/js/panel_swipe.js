@@ -14,8 +14,9 @@ const BAR = ".o-panel-bar"
 // The browser goes back with a swipe from the edge of the screen.
 const EDGE = 32
 const FINGER = 56, POINTER = 72, TRACKPAD = 90
-// From here on a finger or pointer goes sideways, and this far in its last moments it flicks.
-const SLOP = 10, FLICK = 20, FLICK_MS = 100
+// After this much way a finger or pointer has shown where it goes. It goes sideways when that is
+// clearly more than up or down, and else it scrolls. This far in its last moments it flicks.
+const SLOP = 10, SIDEWAYS = 1.5, FLICK = 20, FLICK_MS = 100
 // The wheel runs on after the fingers left. Its next turn starts once it was still.
 const STILL_MS = 300
 
@@ -98,9 +99,11 @@ export const swipeTabs = () => {
     if (!touch) return
     const now = e.touches[0].clientX, x = now - touch.x, y = e.touches[0].clientY - touch.y
     if (!touch.by) {
-      // It scrolls, zooms, or moves the end of a selection.
-      if (e.touches.length > 1 || Math.abs(y) > Math.max(16, Math.abs(x) / 2) || !getSelection().isCollapsed) return touch = null
-      if (Math.abs(x) < (still() ? FINGER : SLOP)) return
+      // It zooms, or moves the end of a selection.
+      if (e.touches.length > 1 || !getSelection().isCollapsed) return touch = null
+      if (Math.hypot(x, y) < SLOP) return
+      if (Math.abs(x) < SIDEWAYS * Math.abs(y)) return touch = null
+      if (still() && Math.abs(x) < FINGER) return
       touch.by = x < 0 ? 1 : -1
       touch.next = beside(tabsAt(slide.open()), touch.by)
       if (still()) {

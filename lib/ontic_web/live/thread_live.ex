@@ -12221,6 +12221,7 @@ defmodule OnticWeb.ThreadLive do
           owner={@thread.slug}
           open={@workbench != nil}
           under={@under?}
+          phone={@phone?}
           covers={@covers?}
           logs={if @logs?, do: :open, else: :offer}
           ledger={@ledger}
@@ -12278,6 +12279,7 @@ defmodule OnticWeb.ThreadLive do
           :if={@thread && @thread.agent}
           module={OnticWeb.ArtifactsDrawer}
           id="artifacts-drawer"
+          ahead={@phone? and not @room? and (@workbench != nil or @inspecting?)}
           active={@inspector == "artifacts" and not @room?}
           phone_tabs={@phone_tabs}
           of={{:thread, @thread}}

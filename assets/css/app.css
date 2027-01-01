@@ -4718,7 +4718,12 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     box-shadow: 0 0 0 1px var(--o-line);
     will-change: translate;
 
-    > p { @apply px-4 py-3 text-body font-semibold text-ink; }
+    > .o-slide-lines {
+      @apply grid gap-6 px-4 py-5;
+
+      > i { @apply block h-4 rounded-md bg-hover; }
+      > i:nth-child(even) { width: 60%; }
+    }
     > * { animation: none; transition: none; }
     > * * { animation: none; transition: none; }
   }

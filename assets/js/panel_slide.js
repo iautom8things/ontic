@@ -1,6 +1,6 @@
 // The phone's panel under a finger (ontic.web.threads.req.panel_swipe). The server draws one tab at a
 // time, so what moves is a picture of it: a copy of the open sheet, and beside it one of the tab that
-// comes, as it was when they left it, or its name alone. The tab itself changes under the two, and
+// comes, as it was when they left it or as it waits in the page. The tab itself changes under the two, and
 // they fade once it is there.
 //
 // A picture never outlives its panel. A clock of its own takes it away when no sheet is open, and a
@@ -21,21 +21,41 @@ const copyOf = sheet => {
   const copy = sheet.cloneNode(true)
   const fields = [...sheet.querySelectorAll("textarea, input, select")].map(el => el.value)
   copy.querySelectorAll("textarea, input, select").forEach((el, n) => { el.value = fields[n] })
+  // A picture that is not loaded leaves the sign of its kind in its tile, and not a broken one.
+  const pictures = [...sheet.querySelectorAll("img")].map(el => el.complete && el.naturalWidth > 0)
+  copy.querySelectorAll("img").forEach((el, n) => { if (!pictures[n]) el.remove() })
   for (const el of copy.querySelectorAll("[hidden], script, audio")) el.remove()
   for (const el of copy.querySelectorAll("iframe, video")) el.replaceWith(Object.assign(document.createElement("div"), {className: el.className}))
   for (const el of [copy, ...copy.querySelectorAll("[id], [name]")]) {
     if (el.id) el.id = "was-" + el.id
     el.removeAttribute("name")
   }
+  // LiveView finds what it draws by these in the whole document, and would draw a copy too.
+  for (const name of ["data-phx-view", "data-phx-component", "data-phx-id", "data-phx-ref-src", "phx-hook"]) {
+    copy.removeAttribute(name)
+    for (const el of copy.querySelectorAll(`[${name}]`)) el.removeAttribute(name)
+  }
   // A new element starts at its top.
   const scrolls = [...sheet.querySelectorAll("[id]")].filter(el => el.scrollTop > 0).map(el => [el.id, el.scrollTop])
   return {copy, scrolls}
 }
 
-const nameOf = tab => {
-  const copy = document.createElement("p")
-  copy.textContent = tab.title.split(".")[0]
-  return {copy, scrolls: [], name: true}
+// A tab they did not see yet. Artifacts wait in the page closed, and the workbench has the list of
+// Decisions in it, hidden. Logs are read as they open, so lines stand for them.
+const aheadOf = tab => {
+  const value = tab.dataset.value, sheet = value === "artifacts" && document.getElementById("artifacts-sheet")
+  if (sheet) {
+    const page = copyOf(sheet)
+    page.copy.dataset.state = "open"
+    return page
+  }
+  const list = value === "decisions" && document.querySelector("#decisions-ahead > div")
+  const copy = list ? copyOf(list).copy : document.createElement("div")
+  if (!list) {
+    copy.className = "o-slide-lines"
+    copy.append(...Array.from({length: 8}, () => document.createElement("i")))
+  }
+  return {copy, scrolls: [], flat: true}
 }
 
 export const panelSlide = () => {
@@ -45,7 +65,7 @@ export const panelSlide = () => {
   const place = (page, sheet, top) => {
     const el = document.createElement("div")
     const {left: x, top: y, width, height} = sheet.getBoundingClientRect()
-    if (!page.name) Object.assign(page.copy.style, {
+    if (!page.flat) Object.assign(page.copy.style, {
       position: "absolute", inset: "auto", left: x + "px", top: y - top + "px", width: width + "px", height: height + "px", maxHeight: "none", translate: "none"
     })
     el.inert = true
@@ -98,6 +118,8 @@ export const panelSlide = () => {
     const mine = live, turn = mine.turn = {}, over = () => live !== mine || mine.turn !== turn
     await settled()
     mine.rests = mine.turn === turn
+    // The movement is over. Left on, WebKit shows its first frame once more as the tab comes.
+    if (mine.rests) delete mine.stage.dataset.settles
     while (!over() && !there()) await new Promise(requestAnimationFrame)
     if (over()) return
     for (const [id, at] of left.get(keyOf(mine.tab))?.scrolls || []) {
@@ -126,7 +148,7 @@ export const panelSlide = () => {
       delete live.stage.dataset.leaves
       delete live.stage.dataset.settles
       live.by = by
-      live.next = next && place(left.get(keyOf(next.dataset.value)) || nameOf(next), sheet, live.top)
+      live.next = next && place(left.get(keyOf(next.dataset.value)) || aheadOf(next), sheet, live.top)
       if (live.next) live.next.style.translate = by * 100 + "%"
     },
     // With no tab that way it gives way a little.
@@ -149,6 +171,11 @@ export const panelSlide = () => {
       live.page = stays
       live.next = goes
       if (on) {
+        // The answer to the swipe before this one can have drawn the row anew.
+        const row = rowOf(openSheet() || document)
+        next = row?.querySelector(`[data-value="${next.dataset.value}"]`) || next
+        // Drawing the tab takes longer than a frame, so the answer waits until the movement is over.
+        liveSocket.asyncTransition(settled())
         live.tab = next.dataset.value
         live.pressed = next
         next.click()

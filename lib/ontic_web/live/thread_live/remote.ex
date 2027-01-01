@@ -7680,6 +7680,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           owner={@remote.instance <> "/" <> @remote.slug}
           open={@remote.workbench != nil}
           under={@under?}
+          phone={@phone?}
           covers={@covers?}
           logs={
             cond do
@@ -7851,6 +7852,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           :if={@artifacts?}
           module={ArtifactsDrawer}
           id="artifacts-drawer"
+          ahead={@phone? and (@remote.workbench != nil or @inspecting?)}
           active={match?(%{name: "artifacts"}, @remote.tab)}
           phone_tabs={@phone_tabs}
           of={

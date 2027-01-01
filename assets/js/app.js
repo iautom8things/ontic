@@ -821,6 +821,10 @@ const liveSocket = new LiveSocket(prefix + "/live", Socket, {
       // older reply shows and fades out again. The hook itself moves both to another row.
       for (const kept of ["data-last-row", "data-newest-copy"])
         if (from.hasAttribute(kept)) to.setAttribute(kept, from.getAttribute(kept))
+      // An update that comes before the answer to their tap leaves the preview of it, or the choice
+      // before it lights up again beside the new one. With the answer the tapped one loads no more.
+      if (from.hasAttribute("data-optimistic-checked") && from.parentElement.querySelector(":scope > .phx-click-loading"))
+        for (const kept of ["data-optimistic-checked", "aria-checked"]) to.setAttribute(kept, from.getAttribute(kept))
       const animState = from.style?.getPropertyValue("--o-anim-state")
       if (animState) to.style.setProperty("--o-anim-state", animState)
       // A picture that was asked for again (.ArtifactThumb) keeps that address until the

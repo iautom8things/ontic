@@ -121,6 +121,19 @@ async (page, {act}) => {
       open: [...document.querySelectorAll("#thread-workbench, .o-inspector")].filter(el => el.dataset.state === "open" && !el.inert && !el.closest(".o-slide")).map(el => el.querySelector(".o-phone-tabs [aria-checked=true]")?.title).join(),
       pictures: document.querySelectorAll(".o-slide:not([hidden])").length, on: !!document.elementFromPoint(195, 420)?.closest(".o-slide"), entries: history.length
     }))
+    // A tab they never saw comes with what is in it, and one tab alone is lit until the answer is there.
+    const shows = async (words, name) => {
+      const seen = await tab.evaluate(async () => {
+        const words = document.querySelector(".o-slide:not([hidden]) > :nth-child(2)")?.innerText ?? ""
+        let lit = 0
+        for (const until = performance.now() + 500; performance.now() < until; await new Promise(requestAnimationFrame))
+          lit = Math.max(lit, [...document.querySelectorAll(".o-phone-tabs [aria-checked=true]")].filter(el => !el.closest("[inert]") && el.checkVisibility({visibilityProperty: true})).length)
+        return {words, lit, marks: document.querySelectorAll(".o-slide [data-phx-component], .o-slide [data-phx-id]").length}
+      })
+      want(words.test(seen.words), name + " comes without its content: " + JSON.stringify(seen.words.slice(0, 80)))
+      want(!seen.marks, "LiveView would draw in " + seen.marks + " places of a picture")
+      want(seen.lit === 1, seen.lit + " tabs are lit on the way to " + name)
+    }
     try {
       await tab.goto(new URL("/instances/sparebox/chat/invoice-far", page.url()).href)
       await tab.locator(".phx-connected #thread-top").waitFor()
@@ -132,9 +145,11 @@ async (page, {act}) => {
       const entries = (await now()).entries
       if (delay) await tab.evaluate(delay => liveSocket.enableLatencySim(delay), delay)
       await swipe()
+      if (delay === 300) await shows(/This thread[^]*\.html/, "Artifacts")
       // The very moment the first one begins to fade, or as soon as it may.
       await tab.waitForFunction(() => { const s = document.querySelector(".o-slide:not([hidden])"); return !s || "leaves" in s.dataset }, null, {polling: "raf"})
       await swipe()
+      if (delay === 300) await shows(/Needs you/, "Decisions")
       await tab.waitForTimeout(1500 + 2 * delay)
       const two = await now()
       want(two.open === "Decisions" && !two.pictures && two.entries === entries, "two swipes end on " + JSON.stringify(two))
