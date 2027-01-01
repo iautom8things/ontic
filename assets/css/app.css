@@ -4762,7 +4762,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 }
 
 @media (width < 47.5625rem) {
-  :root:not([data-keyboard-open]) .o-workbench[data-state="open"]:not([data-under]) > #bench-shell-update {
+  :root:not([data-keyboard-open]) .o-workbench[data-state="open"]:not([data-under]) > #bench-shell-update:has(> #bench-update-button) {
     display: block;
     padding-bottom: env(safe-area-inset-bottom);
   }

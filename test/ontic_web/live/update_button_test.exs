@@ -107,7 +107,7 @@ defmodule OnticWeb.UpdateButtonTest do
     css = File.read!("assets/css/app.css")
 
     assert css =~
-             ~r/@media \(width < 47\.5625rem\) \{\s*:root:not\(\[data-keyboard-open\]\) \.o-workbench\[data-state="open"\]:not\(\[data-under\]\) > #bench-shell-update \{\s*display: block;/
+             ~r/@media \(width < 47\.5625rem\) \{\s*:root:not\(\[data-keyboard-open\]\) \.o-workbench\[data-state="open"\]:not\(\[data-under\]\) > #bench-shell-update:has\(> #bench-update-button\) \{\s*display: block;/
 
     assert css =~
              ~r/@media \(width >= 47\.5625rem\) \{\s*#bench-update-sheet \{\s*max-width: calc\(100% - var\(--spacing\) \* 5\);/
