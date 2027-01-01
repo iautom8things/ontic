@@ -18,6 +18,8 @@ The owner wants threads and projects to name and describe themselves. A full age
 
 Keep the pick in a singleton `house_model` table, audited, so each pick is one ledger change by the owner; each host's database makes it per host. Run it through `Ontic.House.Runner` as Ontic's own process: Claude with `--tools ""`, no MCP servers, no setting files, hooks off and its own system prompt; Codex with `exec --ephemeral` read-only and no MCP servers. Offer only Claude and Codex, since Antigravity and Grok cannot turn their tools off. The owner's saved pick reads both domains. A default on a work profile leaves personal text alone while the machine has another login. Record who wrote each title and description in a source column, and let Ontic rewrite only its own and a first message's. Count runs in an unaudited `house_runs` table, so the cap and the settings card read it without a ledger change per run.
 
+Amended 2027-01-01 (ontic.house.req.reads_reply): the same model also reads the few replies whose words can mean that something waits on the owner, and says yes, no or unsure. For these runs a pick the owner saved reads only the domain of its login, and they stay out of the daily cap, since they serve the owner's list and not a name.
+
 ## Consequences
 
 A title costs under 2,000 input tokens. Existing titles count as the owner's. Codex still fires its own hooks on `exec`: the flag that skips them also skips the user's config, which the owner's shell rules refuse.

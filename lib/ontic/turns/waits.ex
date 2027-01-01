@@ -15,7 +15,55 @@ defmodule Ontic.Turns.Waits do
   # "Under Waiting on you" is the list on Home.
   @list ~r/\b(?:under|in|on|the|to|from|called|named|list|row|section|heading|home(?:'s|’s)?)\s+(?:the\s+)?$/iu
 
+  # Softer words, which a small model reads before they count.
+  @soft ~r/\b(?:let me know|tell me|say the word|your (?:call|turn|move|choice)|up to you|over to you|should i|shall i|do you want|would you like|(?:can|could|would|will) you|want me to|once you|when you(?:'re|’re| are) ready|for you to|you(?:'ll|’ll| will)? (?:need|have) to|needs? you|please (?:confirm|decide|pick|choose|review|approve|sign|check|answer|reply|merge|look))\b/iu
+
+  # What says by itself that nothing does.
+  @denied ~r/\b(?:nothing(?: else)?|no longer|not) (?:is |still |now )*wait(?:s|ing)\b/iu
+
   @type t :: %{says: String.t(), more: String.t() | nil}
+
+  @doc """
+  The first sentence of `reply` that can mean that something waits on the owner, or nil. It takes
+  softer words than `find/3` and most denials too, so it only tells which replies are worth a look.
+  """
+  @spec hint(String.t(), String.t()) :: t() | nil
+  def hint(reply, name) when is_binary(reply) do
+    waits = waits(name, false)
+    names = name |> names() |> Enum.join("|")
+
+    asks =
+      ~r/\b(?:for (?:#{names}) to|(?:#{names}) (?:can|could|must|should|has to|needs? to))\b/iu
+
+    first(reply, fn sentence ->
+      Enum.any?([waits, asks, @soft], &(sentence =~ &1)) and not (sentence =~ @denied)
+    end)
+  end
+
+  @doc "What `reply` says in `sentence`, which a model copied from it, or nil when it does not."
+  @spec quoted(String.t(), String.t()) :: t() | nil
+  def quoted(reply, sentence) do
+    wanted = bare(sentence)
+
+    if String.length(wanted) >= 8 do
+      reply
+      |> lines()
+      |> Enum.with_index()
+      |> Enum.find_value(fn {{line, _masked}, at} ->
+        if String.contains?(bare(line), wanted),
+          do: %{
+            says: sentence |> plain() |> cut(280),
+            more: more(sentence, Enum.drop(lines(reply), at + 1))
+          }
+      end)
+    end
+  end
+
+  defp bare(text), do: text |> plain() |> String.replace(~r/[\s*_`]+/u, " ") |> String.trim()
+
+  @doc "Whether `text` speaks of the owner by their `name`."
+  @spec names?(String.t(), String.t()) :: boolean()
+  def names?(text, name), do: text =~ ~r/\b(?:#{name |> names() |> Enum.join("|")})\b/iu
 
   @doc """
   The first sentence of `reply` that says it, with the list right under it, or nil. `name` is what
@@ -25,14 +73,19 @@ defmodule Ontic.Turns.Waits do
   @spec find(String.t(), String.t(), boolean()) :: t() | nil
   def find(reply, name, named? \\ false) when is_binary(reply) do
     waits = waits(name, named?)
-    lines = Enum.zip(String.split(reply, "\n"), reply |> masked() |> String.split("\n"))
+    first(reply, &says?(&1, waits))
+  end
+
+  # The first sentence that passes, as the reply has it, with the list right under it.
+  defp first(reply, passes?) do
+    lines = lines(reply)
 
     lines
     |> Enum.with_index()
     |> Enum.find_value(fn {{line, masked}, at} ->
       with {from, size} <-
              Enum.find(sentences(masked), fn {from, size} ->
-               says?(binary_part(masked, from, size), waits)
+               passes?.(binary_part(masked, from, size))
              end) do
         says = binary_part(line, from, size)
         %{says: says |> plain() |> cut(280), more: more(says, Enum.drop(lines, at + 1))}
@@ -40,9 +93,14 @@ defmodule Ontic.Turns.Waits do
     end)
   end
 
+  defp lines(reply),
+    do: Enum.zip(String.split(reply, "\n"), reply |> masked() |> String.split("\n"))
+
+  # The whole name and each word of it.
+  defp names(name), do: [name | String.split(name)] |> Enum.uniq() |> Enum.map(&Regex.escape/1)
+
   defp waits(name, named?) do
-    names =
-      name |> String.split() |> Enum.uniq() |> then(&[name | &1]) |> Enum.map(&Regex.escape/1)
+    names = names(name)
 
     who = Enum.join(if(named?, do: names, else: ["you" | names]), "|")
 
