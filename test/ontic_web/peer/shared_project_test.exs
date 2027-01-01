@@ -29,6 +29,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
   alias OnticWeb.AgentRouter
 
   alias OnticWeb.Peer.{
+    ChildController,
     OperatorController,
     RowController,
     Scope,
@@ -224,8 +225,10 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       for action <- ~w(thread_permission thread_switch thread_end)a,
           do: {OperatorController, action}
 
+    children = for action <- [:create, :show], do: {ChildController, action}
+
     assert passed([thread.id, c.pm.slug], [other.id, c.clerk.slug], :full) ==
-             Enum.sort(messages ++ files ++ steps ++ [{RowController, :act} | acts])
+             Enum.sort(messages ++ files ++ steps ++ children ++ [{RowController, :act} | acts])
   end
 
   defp passed(open, closed, shares) do
@@ -747,6 +750,33 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       allow!(["work"], %{shared_projects: "files"})
       assert start.("larkspur").status == 403
       refute told.(& &1["capabilities"]["shared_starts"])
+    end
+
+    @tag spec: "ontic.web.threads.req.linked_new_thread"
+    test "sends in a new thread, which runs on a login of the link and is seen there", c do
+      {:ok, _} = Ontic.Domains.set_profile_domain(:owner, {:claude, "garden"}, :personal)
+      own = c.thread |> Ecto.Changeset.change(profile: "garden") |> Repo.update!()
+      offer = &json_response(call(:get, thread_path(&1.id)), 200)["thread"]["new_thread"]
+      assert offer.(own) == "folder"
+
+      send = fn thread, mid ->
+        body = %{"text" => "Count the beds.", "message_id" => mid}
+        call(:post, thread_path(thread.id, "/children"), body)
+      end
+
+      assert %{"slug" => id} = json_response(send.(own, "m-1"), 200)
+      assert %{"slug" => ^id} = json_response(send.(own, "m-1"), 200)
+      assert %{parent_thread_id: parent, harness: :claude, profile: "work"} = Threads.get(id)
+      assert {parent, Threads.get(id).project_id} == {own.id, c.opened.id}
+      assert call(:get, thread_path(own.id, "/children/m-1")).status == 200
+      assert offer.(Threads.get(id)) == "folder"
+
+      assert send.(thread!(c.closed, c.clerk, "Beds of others"), "m-2").status == 403
+
+      allow!(["work"], %{shared_projects: "files"})
+      assert offer.(own) == nil
+      assert send.(own, "m-3").status in [403, 404]
+      assert Ontic.Threads.Child.of("m-3") == nil
     end
 
     test "names, shelves, pins and ends a thread, and moves it nowhere", c do

@@ -9,7 +9,8 @@ defmodule OnticWeb.Peer.ChildController do
       message opened.
 
   Both answer its `slug` and `title`. A thread outside the domains the calling machine may see
-  gets 403.
+  gets 403. For a thread of a project that is only shared it takes a link that gets all of the
+  project, and the new one runs on a login of the link's domain (ontic.access.req.shared_project).
   """
   use OnticWeb, :controller
 
@@ -40,7 +41,9 @@ defmodule OnticWeb.Peer.ChildController do
       true ->
         title = if is_binary(params["title"]), do: params["title"], else: text
 
-        case NewChild.open(thread, mid, title, text, files) do
+        link = if conn.assigns[:opened], do: Scope.one(conn)
+
+        case NewChild.open(thread, mid, title, text, files, link) do
           {:ok, child} -> answer(conn, child)
           {:error, words} -> refuse(conn, 422, Remote.told(words, thread, Scope.one(conn)))
         end
