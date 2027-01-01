@@ -838,6 +838,7 @@ defmodule OnticWeb.Components.Surfaces do
       }, true)
       export default {
         mounted() {
+          this.fills(this.el.matches(".o-panel-wide"))
           this.isOpen = false
           this.closing = false
           this.closeTimer = null
@@ -900,7 +901,14 @@ defmodule OnticWeb.Components.Surfaces do
           this.responsiveTrigger()
           this.sync()
         },
+        // A panel that fills the window takes the Update button along (app.css).
+        fills(on) {
+          if (on === !!this.filled) return
+          this.filled = on
+          document.documentElement.toggleAttribute("data-panel-wide", on)
+        },
         updated() {
+          this.fills(this.el.matches(".o-panel-wide"))
           this.step()
           this.responsiveTrigger()
           if (!this.combo()) this.layout()
@@ -916,6 +924,7 @@ defmodule OnticWeb.Components.Surfaces do
           }
         },
         destroyed() {
+          this.fills(false)
           if (this.closeTimer) {
             clearTimeout(this.closeTimer)
             this.closeTimer = null
@@ -1350,6 +1359,8 @@ defmodule OnticWeb.Components.Surfaces do
           if (at >= 0 && open.slice(at + 1).some(above =>
             above.el.contains(t) || (!above.floating() && !above.inline() && shown(above.el))
           )) return
+          // The Update button is the last row of what stands at a thread's right (app.css).
+          if (t.closest("#shell-update") && this.el.matches(".o-workbench, .o-inspector, .o-panel-wide")) return
           // A tap in or around the palette is never outside what lies under it.
           const host = t.closest("dialog[data-top-layer]")
           if (host && host !== this.host) return

@@ -13,14 +13,12 @@ defmodule OnticWeb.RailProjects do
   attr :projects, :map, required: true, doc: "the dock's Projects place"
   attr :empty?, :boolean, required: true
   slot :inner_block, required: true
-  slot :foot, doc: "a row under the list, also while the pane is folded"
 
   @doc """
   The rail's lower pane: a head that never moves, with the fold, the search and New project,
   over a list that scrolls by itself. The browser owns the split, the fold and the search
   (ontic.web.shell.req.rail_split, ontic.web.shell.req.rail_project_search). app.css sizes it.
-  The `foot` is part of the pane's height, so the head and the list stay where they are when it
-  comes. The list keeps 64 px, close to two rows, and a pane too low for that grows.
+  The list keeps 64 px, close to two rows, and a pane too low for that grows.
   """
   def projects_pane(assigns) do
     ~H"""
@@ -128,7 +126,6 @@ defmodule OnticWeb.RailProjects do
           <.button id="rail-projects-clear" type="button" size="xs" class="shrink-0">Clear</.button>
         </div>
       </div>
-      {render_slot(@foot)}
     </section>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Projects">
       import {holder} from "@/js/search_words.js"

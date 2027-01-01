@@ -1368,13 +1368,6 @@ defmodule OnticWeb.Rail do
             <.domain_tag :if={row.domain} domain={row.domain} class={rail_tag()} />
             <.instance_tag :if={row.instance} name={row.instance} variant={:pill} />
           </.project_row>
-          <:foot>
-            <.live_component
-              module={OnticWeb.UpdateButton}
-              id={OnticWeb.UpdateButton.id(:rail)}
-              place={:rail}
-            />
-          </:foot>
         </.projects_pane>
       </.row_menus>
 

@@ -55,7 +55,7 @@ defmodule OnticWeb.Layouts do
   attr :bench, :boolean,
     default: false,
     doc:
-      "whether a workbench is open and under nothing, for the first paint (OnticWeb.UpdateButton)"
+      "whether something stands at the thread's right, for the first paint (OnticWeb.UpdateButton)"
 
   attr :threads, :any,
     default: nil,
@@ -115,6 +115,11 @@ defmodule OnticWeb.Layouts do
           {render_slot(@inner_block)}
           <div id="ink" class="ink" phx-update="ignore" data-snap-ui></div>
         </main>
+        <.live_component
+          module={OnticWeb.UpdateButton}
+          id={OnticWeb.UpdateButton.id(:desk)}
+          place={:desk}
+        />
       </div>
     </div>
     <div id="page-overlays" class="contents">{render_slot(@overlays)}</div>

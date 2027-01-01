@@ -81,11 +81,15 @@ defmodule OnticWeb.UpdateButtonTest do
     refute has_element?(view, "#update-now")
   end
 
-  test "it stands in the sidebar under Projects, and on the phone's tab bar", %{conn: conn} do
+  test "it stands at the foot of the page, never in the sidebar, and on the phone's tab bar", %{
+    conn: conn
+  } do
     view = page(conn, state(:offer, [machine("homebox", :behind)]))
-    assert has_element?(view, "#rail-projects-list + ##{UpdateButton.id(:rail)}")
+    desk = "##{UpdateButton.id(:desk)}"
+    assert has_element?(view, "#page-column > #main + #{desk}:last-child #update-button")
+    assert has_element?(view, "#update-all[data-early-tap]", "Update to 0.2.517")
+    refute has_element?(view, "#rail [id$=update-button]")
     refute has_element?(view, "#bench-update-button")
-    assert has_element?(view, "#rail #update-button", "Update to 0.2.517")
     assert has_element?(view, "##{UpdateButton.id(:phone)} + #tabbar")
     assert has_element?(view, "#phone-update-button", "Update to 0.2.517")
 
@@ -95,26 +99,26 @@ defmodule OnticWeb.UpdateButtonTest do
     assert has_element?(view, "#update-row:not([data-shown]) + #page-column")
   end
 
-  # app.css shows one of the two (wave21_update_button.js).
-  test "a thread has it at the foot of its workbench too, with ids of its own", %{conn: conn} do
+  # app.css moves the desk's one under what stands at the right (wave21_update_button.js).
+  test "a thread says from the first paint that a panel stands there, and its sheet has one on the phone",
+       %{conn: conn} do
     Ontic.ToolsHelpers.seed!()
     view = page(conn, state(:offer, [machine("homebox", :behind)]), "/chat/triage-pm")
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    assert has_element?(view, "#shell[data-bench] #main + #shell-update #update-all")
     bench = "##{UpdateButton.id(:bench)}"
     assert has_element?(view, "#thread-workbench > #workbench-body + #{bench}:last-child")
     assert has_element?(view, "#{bench} #bench-update-all[data-early-tap]", "Update to 0.2.517")
-    assert has_element?(view, "#rail #update-all[data-early-tap]")
 
     css = File.read!("assets/css/app.css")
 
     assert css =~
              ~r/@media \(width < 47\.5625rem\) \{\s*:root:not\(\[data-keyboard-open\]\) \.o-workbench\[data-state="open"\]:not\(\[data-under\]\) > #bench-shell-update:has\(> #bench-update-button\) \{\s*display: block;/
 
-    assert css =~
-             ~r/@media \(width >= 47\.5625rem\) \{\s*#bench-update-sheet \{\s*max-width: calc\(100% - var\(--spacing\) \* 5\);/
-
     failed = state(:stopped, [machine("homebox", :done), machine("annex", :failed)])
     say(view, failed)
     assert has_element?(view, "#bench-update-says", "annex failed")
+    assert has_element?(view, "#update-says [title='annex failed']")
     view |> element("#bench-update-dismiss") |> render_click()
     refute has_element?(view, "#bench-update-button")
   end
