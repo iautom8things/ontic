@@ -1534,7 +1534,7 @@ defmodule OnticWeb.ThreadLiveTest do
       wait(fn -> Repo.get_by(Turn, session_id: id) != nil end)
       assert 1 = Ontic.Sessions.mark_unread(s.pm)
 
-      send(view.pid, {:shell_threads, make_ref()})
+      send(view.pid, {:thread_changed, {:chat, "triage-pm"}})
       wait(fn -> Repo.get!(Session, id).unread_mark_at == nil end)
       assert has_element?(view, "#entries", "Look into it")
     end
