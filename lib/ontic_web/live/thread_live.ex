@@ -129,7 +129,8 @@ defmodule OnticWeb.ThreadLive do
     Panel,
     Quota,
     Remote,
-    Thread
+    Thread,
+    WentOn
   }
 
   alias OnticWeb.LiveReply
@@ -6850,6 +6851,9 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  def handle_event("go_on_here", _params, socket),
+    do: {:noreply, assign(socket, go_on_here: socket.assigns.thread.record.away["move"])}
+
   def handle_event("place_stay", _params, socket) do
     case Act.run(Thread.load(socket.assigns.slug), "place_stay", %{}) do
       {:ok, _record} -> {:noreply, reload_thread(socket)}
@@ -8032,6 +8036,20 @@ defmodule OnticWeb.ThreadLive do
     |> refresh_proposals()
   end
 
+  # The page goes along when its thread goes on on another machine.
+  defp follow_move(%{assigns: %{thread: %{record: %{} = record}}} = socket, before) do
+    stays? = draft_images(socket) != [] or draft_chips(socket) != []
+
+    WentOn.follow(socket, before.assigns.thread.record.away, record.away, stays?, fn socket,
+                                                                                     mid,
+                                                                                     text ->
+      {:noreply, socket} = send_draft(socket, text, mid, [])
+      socket
+    end)
+  end
+
+  defp follow_move(socket, _before), do: socket
+
   ## A message's menu
 
   # Send to another agent and Ask Operator, from a thread here or on a linked machine.
@@ -8247,6 +8265,16 @@ defmodule OnticWeb.ThreadLive do
       uploading?(socket) ->
         {:noreply,
          assign(socket, image_error: "Wait for your attachments to finish uploading, then send.")}
+
+      # On its way to another machine: what they send now goes to the thread there.
+      WentOn.between?(socket.assigns.thread.record && socket.assigns.thread.record.away) ->
+        if refs == [],
+          do: {:noreply, WentOn.hold(socket, mid, text)},
+          else:
+            {:noreply,
+             socket
+             |> assign(composer_error: "The thread is moving. Send this again in a moment.")
+             |> push_event("composer:refused", %{message_id: mid})}
 
       result = refs == [] && chips == [] && pm_owner_instruction(socket, typed, mid) ->
         case result do
@@ -8812,6 +8840,9 @@ defmodule OnticWeb.ThreadLive do
   def handle_info({:diff_beside, beside?}, socket),
     do: {:noreply, assign(socket, :diff_beside?, beside?)}
 
+  # Its thread went on elsewhere (`WentOn`).
+  def handle_info({:open_thread, path}, socket), do: {:noreply, push_navigate(socket, to: path)}
+
   def handle_info({:artifact_thumb, picture}, socket) do
     send_update(OnticWeb.ArtifactsDrawer, id: "artifacts-drawer", picture: picture)
     {:noreply, socket}
@@ -8962,7 +8993,7 @@ defmodule OnticWeb.ThreadLive do
     do: {:noreply, socket |> assign(composer_picker: nil) |> reload_thread() |> put_move()}
 
   def handle_info({:thread_tucked, id}, %{assigns: %{thread: %{record: %{id: id}}}} = socket),
-    do: {:noreply, socket |> reload_thread() |> put_move()}
+    do: {:noreply, socket |> reload_thread() |> put_move() |> follow_move(socket)}
 
   def handle_info({:thread_tucked, _id}, socket), do: {:noreply, socket}
 
@@ -12731,8 +12762,18 @@ defmodule OnticWeb.ThreadLive do
               machine={Rest.machine(@thread.agent)}
               href={"/agents/" <> @thread.agent.slug}
             />
+            <WentOn.line
+              :if={
+                @thread && !Rest.machine(@thread.agent) &&
+                  WentOn.line?(@thread.record, @status in [:running, :waiting], assigns[:go_on_here])
+              }
+              record={@thread.record}
+            />
             <.composer
-              :if={@thread && !Rest.machine(@thread.agent)}
+              :if={
+                @thread && !Rest.machine(@thread.agent) &&
+                  !WentOn.line?(@thread.record, @status in [:running, :waiting], assigns[:go_on_here])
+              }
               slug={@slug}
               running={@status in [:running, :waiting]}
               placeholder={placeholder(@thread)}

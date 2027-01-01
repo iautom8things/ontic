@@ -90,6 +90,8 @@ defmodule Ontic.Threads.AwayTest do
     assert {new.parent_session_id, new.cwd} == {was.id, thread.folder}
     assert %{"resume" => ^id} = List.last(FakeHarness.starts(log))
     assert %{"text" => text} = List.last(FakeHarness.prompts(log))
+    assert text =~ "You now run on the machine #{Ontic.Instances.name()}, no longer on studio."
+    assert text =~ "You work in #{thread.folder}."
     assert text =~ "are on studio and did not come along"
     assert [%{came: :all, from: "studio"}] = Threads.moves([was, new])
   end
@@ -159,7 +161,7 @@ defmodule Ontic.Threads.AwayTest do
   end
 
   @tag spec: "ontic.runtime.session.req.thread_away"
-  test "a program with no file of its own gives a summary for the next session" do
+  test "a program with no file of its own gives a summary for the next session", %{log: log} do
     session = %{
       "harness" => "grok",
       "id" => "g-1",
@@ -172,6 +174,12 @@ defmodule Ontic.Threads.AwayTest do
     was = Place.last(thread)
     assert was.harness_session_id == nil
     assert Enum.join(Ontic.Context.Handoff.carry(was, was.domain, false), "\n") =~ "zebra"
+
+    # The summary speaks of the old machine, so the first turn names the new one.
+    thread |> talk!() |> await_status(:idle)
+    assert %{"text" => text} = List.last(FakeHarness.prompts(log))
+    assert text =~ "The word is zebra"
+    assert text =~ "You now run on the machine #{Ontic.Instances.name()}, no longer on studio."
   end
 
   @tag spec: "ontic.runtime.session.req.thread_away"

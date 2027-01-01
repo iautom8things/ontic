@@ -222,8 +222,8 @@ defmodule Ontic.Threads.Place do
   def moved?(%Thread{carry_from_id: id} = thread, %Session{id: id} = session)
       when is_binary(id) do
     thread.worktree_state in [nil, :ready] and
-      (path(thread) != session.cwd or thread.project_id != session.project_id or
-         thread.agent_id != session.agent_id)
+      (Ontic.Threads.Away.from(session) != nil or path(thread) != session.cwd or
+         thread.project_id != session.project_id or thread.agent_id != session.agent_id)
   end
 
   def moved?(_thread, _session), do: false

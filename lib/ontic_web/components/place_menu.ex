@@ -155,7 +155,9 @@ defmodule OnticWeb.PlaceMenu do
 
   def line(_record, _session, _project, _running), do: nil
 
-  defp there(%{"project" => project, "instance" => instance}),
+  @doc "The project and the machine that `away` names, in words."
+  @spec there(map()) :: String.t()
+  def there(%{"project" => project, "instance" => instance}),
     do: "#{project || "no project"} on #{instance}"
 
   @doc "The page of the thread that `record`, as this machine or the link has it, went on as, or nil."
@@ -366,7 +368,9 @@ defmodule OnticWeb.PlaceMenu do
   defp answered("place", {:ok, place}, socket) do
     # An older Ontic does not say the domain, and refuses what the link is not for.
     machines =
-      There.machines(socket.assigns.machine, socket.assigns.project, place["domain"] || "")
+      socket.assigns.machine
+      |> There.machines(socket.assigns.project, place["domain"] || "")
+      |> Enum.map(&went_on(&1, socket.assigns[:away]))
 
     asked = Map.take(socket.assigns, [:machine, :instance, :slug, :project])
 
@@ -453,6 +457,18 @@ defmodule OnticWeb.PlaceMenu do
 
     assign(socket, page: page, busy: false, error: words)
   end
+
+  # A second move there would make a second copy.
+  defp went_on(%{name: name} = machine, %{"state" => "gone", "instance" => name} = away) do
+    Map.merge(machine, %{
+      why: "It runs on #{name} now.",
+      takes?: false,
+      asks?: false,
+      open: gone_path(%{away: away})
+    })
+  end
+
+  defp went_on(machine, _away), do: machine
 
   defp moving(%{"record" => %{"away" => %{"move" => move}}}), do: move
   defp moving(%{away: %{"move" => move}}), do: move
@@ -606,6 +622,14 @@ defmodule OnticWeb.PlaceMenu do
         class="pr-2.5 pb-1 pl-8.5 text-meta text-pretty text-graphite max-desk:-mt-2"
       >
         {machine.why}<span :for={note <- machine.notes} class="block">{note}</span>
+        <.link
+          :if={machine[:open]}
+          id={"place-open-" <> machine.name}
+          navigate={machine.open}
+          class="font-semibold text-ink underline-offset-4 hover:underline"
+        >
+          Open
+        </.link>
       </p>
     </div>
     <%!-- What comes along can be less than on this machine. --%>
