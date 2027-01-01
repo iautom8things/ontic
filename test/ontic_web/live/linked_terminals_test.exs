@@ -58,6 +58,12 @@ defmodule OnticWeb.LinkedTerminalsTest do
   defp page!(c) do
     {:ok, view, _html} = live(c.conn, "/instances/annex/chat/#{c.thread.id}")
     render_hook(view, "workbench_room", %{"room" => "one"})
+    loaded(view)
+  end
+
+  # The stream from there is open, so what it tells from now on arrives.
+  defp loaded(view) do
+    assert eventually(fn -> :sys.get_state(view.pid).socket.assigns.remote.loaded end)
     view
   end
 
