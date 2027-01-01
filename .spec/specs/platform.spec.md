@@ -98,6 +98,7 @@ surface:
   - test/lint/postgres_sql.txt
   - lib/ontic/instances.ex
   - lib/ontic/fleet/store.ex
+  - lib/ontic/fleet/copies.ex
   - lib/ontic/fleet/transport.ex
   - lib/ontic/fleet/reach.ex
   - lib/ontic/fleet/restarting.ex
@@ -771,7 +772,8 @@ decisions:
     starter), enabled_harnesses (default all four, ontic.platform.enabled_harnesses
     says what it still decides), tailnet_opt_in,
     pg_port (default 5432), browser_port (4848), agent_port (4849) and
-    default_domain_focus (all; only older releases read it). In :prod
+    default_domain_focus (all; only older releases read it) and lifetime
+    (lasting, or temporary, ontic.platform.temporary_machine). In :prod
     config/runtime.exs reads both at boot and stops with a message naming
     the instance file when it is missing or wrong; :dev and :test read
     config :ontic, Ontic.Instances.Config over a home host's defaults.
@@ -812,6 +814,20 @@ decisions:
     wins for the folders.
   priority: must
   stability: evolving
+- id: ontic.platform.temporary_machine
+  statement: >-
+    The owner marks a machine they will delete with lifetime temporary in its
+    instance file, and lets a machine that stays keep its copies with
+    accepts_offload true in that machine's peers.json entry for it. Both are
+    off until the owner sets them, and nothing is copied yet. A machine that is
+    temporary itself keeps no copies. Each machine tells the other one in the
+    header x-ontic-keeps-copies, yes or no, wherever x-ontic-serves goes
+    (ontic.domains.req.uneven_link), whether it keeps copies for it, and one
+    that has not said it, as an older Ontic, keeps none.
+    Ontic.Fleet.Copies.keepers/0 names, on a temporary machine, the linked
+    machines that keep each domain it serves, by the domains that both entries
+    of the link have, and uncovered/0 the domains that none keeps. A machine
+    that is away still counts, one whose link is off does not.
 - id: ontic.platform.peer_registry
   statement: >-
     Ontic.Instances shall read the other machines the owner runs Ontic on
@@ -2245,6 +2261,7 @@ decisions:
     - ontic.platform.sign_ins
     - ontic.platform.local_mcp_servers
     - ontic.platform.peer_registry
+    - ontic.platform.temporary_machine
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

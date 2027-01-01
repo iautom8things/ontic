@@ -57,6 +57,7 @@ defmodule OnticWeb.Peer.PeerAuth do
          {:ok, own, shares} <- domains(name, scope) do
       # From here on that machine is who it says it is.
       :ok = Served.learn(name, get_req_header(conn, "x-ontic-serves"))
+      :ok = Served.learn_keeps(name, get_req_header(conn, "x-ontic-keeps-copies"))
       # Read as the answer leaves, since the owner can change the entry while it is made.
       conn = register_before_send(conn, &merge_resp_headers(&1, Served.headers(name)))
       domains = reached(scope, name, own)

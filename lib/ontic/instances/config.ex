@@ -12,9 +12,11 @@ defmodule Ontic.Instances.Config do
     * `instance` in the release's config directory, a JSON object: `id` (this host's instances
       row UUID), `domains` (`work`, `personal` or both), `seed_set` (`home`,
       `work` or `starter`), `enabled_harnesses`, `tailnet_opt_in`, `pg_port`
-      (5432), `browser_port` (4848), `agent_port` (4849) and
+      (5432), `browser_port` (4848), `agent_port` (4849),
       `default_domain_focus` (`all`, `work` or `personal`), which only older
-      releases read: every page starts at All.
+      releases read: every page starts at All, and `lifetime`, which is
+      `temporary` on a machine the owner will delete
+      (ontic.decision.temporary_machine_copies) and `lasting` when missing.
 
   In `:prod`, config/runtime.exs reads both with `read!/1` and refuses to
   boot when the instance file is missing or wrong; bin/ontic-ship writes it
@@ -33,6 +35,8 @@ defmodule Ontic.Instances.Config do
   @all_harnesses [:claude, :codex, :antigravity, :grok]
   @focuses %{"all" => :all, "work" => :work, "personal" => :personal}
 
+  @lifetimes %{"lasting" => :lasting, "temporary" => :temporary}
+
   @type harness :: :claude | :codex | :antigravity | :grok
   @type seed_set :: :home | :work | :starter
   @type t :: %{
@@ -45,7 +49,8 @@ defmodule Ontic.Instances.Config do
           pg_port: pos_integer(),
           browser_port: pos_integer(),
           agent_port: pos_integer(),
-          default_domain_focus: :all | :work | :personal
+          default_domain_focus: :all | :work | :personal,
+          lifetime: :lasting | :temporary
         }
 
   @doc """
@@ -94,7 +99,8 @@ defmodule Ontic.Instances.Config do
       pg_port: 5432,
       browser_port: 4848,
       agent_port: 4849,
-      default_domain_focus: :all
+      default_domain_focus: :all,
+      lifetime: :lasting
     }
   end
 
@@ -151,7 +157,8 @@ defmodule Ontic.Instances.Config do
          {:ok, pg_port} <- port(json, "pg_port", 5432),
          {:ok, browser_port} <- port(json, "browser_port", 4848),
          {:ok, agent_port} <- port(json, "agent_port", 4849),
-         {:ok, tailnet} <- boolean(json, "tailnet_opt_in") do
+         {:ok, tailnet} <- boolean(json, "tailnet_opt_in"),
+         {:ok, lifetime} <- one_of(json, "lifetime", @lifetimes, :lasting) do
       {:ok,
        %{
          id: id,
@@ -163,7 +170,8 @@ defmodule Ontic.Instances.Config do
          pg_port: pg_port,
          browser_port: browser_port,
          agent_port: agent_port,
-         default_domain_focus: focus
+         default_domain_focus: focus,
+         lifetime: lifetime
        }}
     end
   end

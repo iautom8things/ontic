@@ -23,7 +23,8 @@ defmodule Ontic.Fleet.LineRequest do
   alias OnticWeb.AgentEndpoint
   alias OnticWeb.Peer.LineRoutes
 
-  @headers ~w(accept if-none-match x-ontic-serves) ++ Ontic.Stamp.header_names()
+  @headers ~w(accept if-none-match x-ontic-serves x-ontic-keeps-copies) ++
+             Ontic.Stamp.header_names()
   @piece 256 * 1024
   # A piece shorter than this gains nothing from being packed.
   @pack_from 1024
