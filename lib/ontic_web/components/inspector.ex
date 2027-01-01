@@ -98,10 +98,15 @@ defmodule OnticWeb.Inspector do
 
   attr :now, :any, required: true
 
+  attr :thread, :map,
+    default: nil,
+    doc: "what `OnticWeb.ThreadUsage` takes, or nil with no thread"
+
   @scopes [{"auto", "Follow thread"}, {"personal", "Personal"}, {"work", "Work"}, {"all", "All"}]
 
   @doc """
-  The Usage tab: the thread's own login first and large, then the others in short rows. The
+  The Usage tab: what the thread used, then the limits of the logins: the thread's own first and
+  large, then the others in short rows. The
   scope stands in the others' heading, so no second row of tabs lies under Inspector's. Who
   is signed in, and where, opens from a login's More.
   """
@@ -112,8 +117,12 @@ defmodule OnticWeb.Inspector do
 
     ~H"""
     <div data-reveal-scope class="grid min-w-0 content-start gap-5 overflow-y-auto px-3 pb-safe-sheet">
+      <.live_component :if={@thread} module={OnticWeb.ThreadUsage} id="thread-usage" {@thread} />
+      <.button navigate="/usage" id="inspector-usage-link">Open in Usage</.button>
       <section :if={@own != []} aria-labelledby="usage-own-title" class="grid min-w-0 gap-1">
-        <h3 id="usage-own-title" class="px-2 text-meta font-semibold text-graphite">This thread</h3>
+        <h3 id="usage-own-title" class="px-2 text-meta font-semibold text-graphite">
+          Login limits
+        </h3>
         <.login
           :for={profile <- @own}
           profile={profile}
@@ -129,7 +138,7 @@ defmodule OnticWeb.Inspector do
           class="flex min-h-(--o-control-sm) items-center justify-between gap-2 px-2"
         >
           <h3 id="usage-others-title" class="text-meta font-semibold text-graphite">
-            {if @own == [], do: "Logins", else: "Other logins"}
+            {if @own == [], do: "Login limits", else: "Other logins (#{length(@others)})"}
           </h3>
           <.menu :if={@pin} id="usage-domain" label="Usage domain" class="shrink-0">
             <:trigger
@@ -165,7 +174,6 @@ defmodule OnticWeb.Inspector do
           />
         </div>
       </section>
-      <.button navigate="/usage" id="inspector-usage-link">Open Usage</.button>
     </div>
     """
   end

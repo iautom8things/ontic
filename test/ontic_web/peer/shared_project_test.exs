@@ -212,7 +212,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
 
     steps =
       for action <-
-            ~w(thread_activity thread_call thread_work thread_lineage thread_info thread_turn)a,
+            ~w(thread_activity thread_call thread_work thread_lineage thread_info thread_usage thread_turn)a,
           do: {OperatorController, action}
 
     tabs =

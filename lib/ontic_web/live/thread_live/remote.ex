@@ -7773,6 +7773,15 @@ defmodule OnticWeb.ThreadLive.Remote do
           </div>
           <OnticWeb.Inspector.usage
             now={@usage_now}
+            thread={
+              %{
+                place: {@remote.instance, @remote.slug},
+                thread: @remote.thread,
+                session: nil,
+                threads: @threads,
+                focus: @domain_focus
+              }
+            }
             profiles={@remote.picked}
             pin={assigns[:usage_pin] || "auto"}
             active={{@remote.thread.runs[:harness], @remote.thread.runs[:profile]}}

@@ -69,12 +69,16 @@ defmodule OnticWeb.RemoteUsageTest do
     }
 
     FleetStub.online!("annex", FleetStub.snapshot(), fn conn ->
-      {owner, ref} = conn.private.req_private.ontic_thread
-      send(test, {:stream, owner, ref})
-      send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
+      if conn.request_path =~ ~r{/stream\z} do
+        {owner, ref} = conn.private.req_private.ontic_thread
+        send(test, {:stream, owner, ref})
+        send(owner, {:remote_thread, ref, {:data, sse("page", page)}})
 
-      receive do
-        :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+        receive do
+          :close_stream -> Plug.Conn.send_resp(conn, 200, "")
+        end
+      else
+        Plug.Conn.send_resp(conn, 404, "")
       end
     end)
 

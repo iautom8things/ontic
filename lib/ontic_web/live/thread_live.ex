@@ -12366,6 +12366,16 @@ defmodule OnticWeb.ThreadLive do
           <OnticWeb.Inspector.usage
             :if={@inspector == "usage"}
             now={@usage_now}
+            thread={
+              @thread &&
+                %{
+                  place: lineage_key(@thread),
+                  thread: @thread,
+                  session: @session,
+                  threads: @threads,
+                  focus: @domain_focus
+                }
+            }
             profiles={@visible_profiles}
             active={@thread && @thread.runs && {@thread.runs[:harness], @thread.runs[:profile]}}
             pin={@usage_pin}

@@ -27,6 +27,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
   alias Ontic.Ledger.Change
   alias Ontic.Threads.Move
+  alias Ontic.Usage.Entries
   alias Ontic.Workers.{Commitment, Worker}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
 
@@ -179,6 +180,30 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
 
     assert Runtime.lookup({:chat, Agents.get("triage-pm").id}) == nil
     assert call("operator-key", :get, "/peer/v1/operator/threads/no-such-agent").status == 404
+  end
+
+  @tag spec: "ontic.web.threads.req.thread_usage"
+  test "a link reads what a thread and a worker used, only of a domain it serves", %{s: s} do
+    top = session!(s.pm, %{domain: :work})
+    worker = session!(s.pm, %{kind: :worker, ticket_ref: "app-1", domain: :work})
+    for s <- [top, worker], do: Entries.add!(s, %{"cost_usd" => 1.5}, DateTime.utc_now())
+
+    answer = fn path, params ->
+      "operator-key" |> call(:get, path, params) |> json_response(200)
+    end
+
+    path = @threads <> s.pm.slug <> "/usage"
+
+    assert %{"usage" => %{"period" => "24h", "lines" => [line]}} =
+             answer.(path, %{"period" => "24h"})
+
+    assert %{"usd" => 1.5, "member" => "own"} = line
+
+    path = "/peer/v1/operator/thread_usage"
+    params = %{"keys" => "worker:app-1,worker:app-2", "period" => "all"}
+    assert %{"usage" => %{"worker:app-1" => _} = usage} = answer.(path, params)
+    assert map_size(usage) == 1
+    assert call("personal-key", :get, path, params).status == 403
   end
 
   @tag spec: "ontic.web.threads.req.remote_activity"

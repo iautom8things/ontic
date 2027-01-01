@@ -4461,6 +4461,28 @@ defmodule Ontic.Fleet.Remote do
     do: get(instance, thread_url(slug) <> "/info", receive_timeout: @update_ms)
 
   @doc """
+  Reads what a peer's thread used in `period` (`Ontic.Usage.Report`), or in the one it opens on
+  with nil. An older Ontic has no such page.
+  """
+  @spec get_thread_usage(String.t(), String.t(), String.t() | nil) ::
+          {:ok, map()} | {:error, term()}
+  def get_thread_usage(instance, slug, period) do
+    get(instance, thread_url(slug) <> "/usage",
+      params: if(period, do: [period: period], else: []),
+      receive_timeout: @update_ms
+    )
+  end
+
+  @doc "Asks a peer what each of its workers and helpers `keys` used in `period`."
+  @spec get_usage(String.t(), [String.t()], String.t()) :: {:ok, map()} | {:error, term()}
+  def get_usage(instance, keys, period) do
+    get(instance, "/peer/v1/operator/thread_usage",
+      params: [keys: Enum.join(keys, ","), period: period],
+      receive_timeout: @update_ms
+    )
+  end
+
+  @doc """
   Reads what the card of a peer's worker says beyond its row:
   `GET /peer/v1/operator/workers/:ref`. An older Ontic has no such page.
   """
