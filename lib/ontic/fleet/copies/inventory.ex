@@ -6,8 +6,8 @@ defmodule Ontic.Fleet.Copies.Inventory do
   An item has a `path`, a `domain` and a `stamp` that changes with the file. One that is not
   copied has `why` instead: `gone`, `large`, `closed` or `unknown`, a domain that nothing tells.
   """
-  alias Ontic.Fleet.Copies.{ArtifactFiles, AttachmentFiles, KeptFile, Pieces, SessionFiles}
-  alias Ontic.Fleet.Copies.Transcripts
+  alias Ontic.Fleet.Copies.{ArtifactFiles, AttachmentFiles, KeptFile, PartFiles, Pieces}
+  alias Ontic.Fleet.Copies.{SessionFiles, Transcripts}
 
   @type item :: %{
           required(:key) => String.t(),
@@ -23,7 +23,10 @@ defmodule Ontic.Fleet.Copies.Inventory do
   @spec all() :: [item()]
   def all do
     transcripts = Transcripts.all()
-    transcripts ++ SessionFiles.all(transcripts) ++ ArtifactFiles.all() ++ AttachmentFiles.all()
+
+    transcripts ++
+      SessionFiles.all(transcripts) ++
+      ArtifactFiles.all() ++ PartFiles.all() ++ AttachmentFiles.all()
   end
 
   @doc "The item for the file `key` at `path`."
