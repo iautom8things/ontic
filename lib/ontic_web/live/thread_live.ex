@@ -197,6 +197,7 @@ defmodule OnticWeb.ThreadLive do
      socket
      |> Home.attach()
      |> OnticWeb.Live.Preview.attach()
+     |> OnticWeb.ThreadTerminals.attach()
      |> attach_hook(:usage_clock, :after_render, &usage_clock/1)
      |> attach_hook(:palette_there, :after_render, &Remote.tell_palette/1)
      |> allow_upload(:images,
@@ -12290,6 +12291,7 @@ defmodule OnticWeb.ThreadLive do
           view={@workbench[:view]}
           stands={@stands?}
           agent={@thread.name}
+          scope={@current_scope}
           briefs={
             if @workbench,
               do:

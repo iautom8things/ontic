@@ -1,0 +1,145 @@
+defmodule OnticWeb.ThreadTerminalsTest do
+  use OnticWeb.ConnCase, async: true
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.FakeTerminals, as: Fake
+  alias Ontic.{Repo, Terminals, Threads}
+  alias Ontic.Terminals.Terminal
+
+  @moduletag :web_threads
+
+  setup :register_and_log_in_owner
+
+  setup do
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"fake", Fake}])
+    project = Ontic.Projects.get_by_slug("triage")
+    {:ok, thread} = Threads.create(project, %{title: "Tide tables"}, by: :owner)
+    %{thread: thread, project: project}
+  end
+
+  defp open!(c, attrs \\ %{}) do
+    attrs = Map.merge(%{origin: :human, cwd: "/work/app", title: "shell"}, attrs)
+    {:ok, terminal} = Terminals.create(c.thread, Threads.domain(c.thread), attrs)
+    terminal
+  end
+
+  defp page!(c) do
+    {:ok, view, _html} = live(c.conn, "/chat/#{c.thread.id}")
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    render_async(view)
+    view
+  end
+
+  defp now(view, id, now),
+    do:
+      view |> element("#workbench-terminals") |> render_hook("terminal_now", %{id: id, now: now})
+
+  @tag spec: "ontic.terminals.page_off"
+  test "without the switch a thread shows no terminal and its window shows none", c do
+    terminal = open!(c)
+    Ontic.TestEnv.put(Ontic.Terminals, backends: [{"fake", Fake}])
+    view = page!(c)
+    refute has_element?(view, "#workbench-terminals")
+    refute has_element?(view, "#terminals-first")
+    {:ok, window, _html} = live(c.conn, "/chat/#{c.thread.id}/terminal/#{terminal.id}")
+    refute has_element?(window, "#terminal-screens")
+  end
+
+  @tag spec: "ontic.terminals.page_list"
+  test "the first terminal comes from one row, and the fifth is refused", c do
+    view = page!(c)
+    refute has_element?(view, "#workbench-terminal-list")
+    view |> element("#terminals-first") |> render_click()
+    assert has_element?(view, "#workbench-terminal-list [aria-current=true]", "shell")
+    for _ <- 1..3, do: view |> element("#terminals-new") |> render_click()
+    titles = c.thread.id |> Terminals.list() |> Enum.map(& &1.title)
+    assert titles == ["shell", "shell 2", "shell 3", "shell 4"]
+    assert has_element?(view, "#terminals-new[disabled]")
+    assert {:error, :full} = Terminals.create(c.thread, :work, %{origin: :human, cwd: "/"})
+  end
+
+  @tag spec: "ontic.terminals.page_list"
+  test "one without a backend says so and opens nothing", c do
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [])
+    view = page!(c)
+    view |> element("#terminals-first") |> render_click()
+    assert has_element?(view, "#terminals-refused", "no terminal program")
+    assert Terminals.list(c.thread.id) == []
+  end
+
+  @tag spec: "ontic.terminals.page_docked"
+  test "an open terminal stands below the list, alone, and away", c do
+    terminal = open!(c)
+    view = page!(c)
+    view |> element("#terminal-row-#{terminal.id}") |> render_click()
+    assert has_element?(view, "#workbench-body[data-split] #workbench-terminal[data-place=split]")
+    assert has_element?(view, "#workbench-terminals[data-open='#{terminal.id}']")
+    view |> element("#terminal-more-hide") |> render_click()
+    assert has_element?(view, "#workbench-terminal[data-place=alone]")
+    view |> element("#workbench-back") |> render_click()
+    assert has_element?(view, "#workbench-terminal[data-place=split]")
+    view |> element("#workbench-full") |> render_click()
+    assert has_element?(view, "#workbench-terminal[data-place=full]")
+    view |> element("#workbench-full") |> render_click()
+    view |> element("#terminal-away") |> render_click()
+    refute has_element?(view, "#workbench-terminal")
+    assert has_element?(view, "#terminal-row-#{terminal.id}")
+  end
+
+  @tag spec: "ontic.terminals.page_foot"
+  test "the foot says the one state that matters most, and sharing is theirs", c do
+    terminal = open!(c)
+    view = page!(c)
+    view |> element("#terminal-row-#{terminal.id}") |> render_click()
+    assert has_element?(view, "#terminal-says[data-says=private]")
+    view |> element("#terminal-access-read") |> render_click()
+    assert %{access: :read} = Repo.get!(Terminal, terminal.id)
+    assert has_element?(view, "#terminal-says[data-says=read]")
+    now(view, terminal.id, %{hidden_input: true})
+    assert has_element?(view, "#terminal-says[data-says=password]", "Needs your password")
+    now(view, terminal.id, %{line: false})
+    assert has_element?(view, "#terminal-says[data-says=away]")
+  end
+
+  @tag spec: "ontic.terminals.page_end"
+  test "a program that failed keeps its row until Close, one that ended well until they return",
+       c do
+    [bad, good] = [open!(c), open!(c, %{title: "shell 2"})]
+    view = page!(c)
+    Terminals.closed(bad.id, 2)
+    Terminals.closed(good.id, 0)
+    assert has_element?(view, "#terminal-row-#{bad.id}", "Exit 2")
+    assert has_element?(view, "#terminal-row-#{good.id}", "Exit 0")
+
+    again = page!(c)
+    refute has_element?(again, "#terminal-row-#{good.id}")
+    again |> element("#terminal-row-#{bad.id}") |> render_click()
+    assert has_element?(again, "#terminal-again", "Run again")
+    again |> element("#terminal-close") |> render_click()
+    refute Repo.get(Terminal, bad.id)
+    assert has_element?(again, "#terminals-first")
+  end
+
+  @tag spec: "ontic.terminals.page_window"
+  test "the window of a terminal shows it, and the panel leaves the screen to it", c do
+    terminal = open!(c)
+    {:ok, window, _html} = live(c.conn, "/chat/#{c.thread.id}/terminal/#{terminal.id}")
+    assert has_element?(window, "#terminal-window-bar", "shell")
+    assert has_element?(window, "#terminal-screens[data-open='#{terminal.id}']")
+
+    view = page!(c)
+    view |> element("#terminal-row-#{terminal.id}") |> render_click()
+    now(view, terminal.id, %{out: true})
+    assert has_element?(view, "#terminal-out", "open in its own window")
+    refute has_element?(view, "#terminal-room")
+  end
+
+  @tag spec: "ontic.terminals.page_window"
+  test "a terminal of another thread has no window here", c do
+    terminal = open!(c)
+    {:ok, other} = Threads.create(c.project, %{title: "Other"}, by: :owner)
+    {:ok, window, _html} = live(c.conn, "/chat/#{other.id}/terminal/#{terminal.id}")
+    refute has_element?(window, "#terminal-screens")
+  end
+end

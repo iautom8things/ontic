@@ -1,0 +1,802 @@
+defmodule OnticWeb.TerminalComponents do
+  @moduledoc """
+  How a terminal looks in the workbench and in a window of its own (ontic.terminals.page).
+
+  The screen itself is drawn by `assets/js/terminal.js` in `screens/1`, which holds the last few
+  that were open and lays the open one over the room that `terminal/1` leaves for it. So a
+  terminal goes on where it was while the list, a card or the thread behind it changes.
+
+  `live` is what the browser says of a terminal that is open: who owns its size, whether a
+  password is asked and whether its line is there.
+  """
+  use Phoenix.Component
+
+  import OnticWeb.Components.Controls,
+    only: [icon_button: 1, segmented: 1, current_bar: 1, failure: 1]
+
+  import OnticWeb.Components.Surfaces, only: [menu: 1]
+  import OnticWeb.CoreComponents, only: [button: 1, icon: 1]
+
+  alias Ontic.Terminals
+  alias Ontic.Terminals.Terminal
+  alias Phoenix.LiveView.JS
+
+  @doc "What the page knows of a terminal before the browser says more."
+  def quiet,
+    do: %{
+      hidden_input: false,
+      foreground: nil,
+      idle?: nil,
+      owner: nil,
+      cols: nil,
+      wider: false,
+      line: true,
+      out: false
+    }
+
+  @doc "The place of the screens. First in the panel, so nothing that comes or goes moves it."
+  attr :id, :string, default: "workbench-terminals"
+  attr :open, :string, default: nil, doc: "the id of the terminal to show"
+  attr :listed, :list, required: true, doc: "the ids of all that may stay"
+  attr :room, :string, default: "terminal-room", doc: "the id of the room it is laid over"
+
+  attr :thread, :string,
+    required: true,
+    doc: "the slug, for the words that go to its message field"
+
+  attr :window, :boolean, default: false, doc: "whether this is the terminal's own window"
+  attr :target, :any, default: nil
+
+  def screens(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      phx-hook=".Terminals"
+      phx-update="ignore"
+      phx-target={@target}
+      data-open={@open}
+      data-listed={Jason.encode!(@listed)}
+      data-room={@room}
+      data-thread={@thread}
+      data-window={@window}
+      data-script={OnticWeb.Endpoint.static_path("/assets/js/terminal.js")}
+      data-style={OnticWeb.Endpoint.static_path("/assets/js/terminal.css")}
+      class="o-terminals"
+    >
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Terminals">
+      import {addToDraft} from "@/js/stored_drafts.js"
+
+      // The script and the styles of a terminal come with the first one that opens.
+      let bundle = null
+      const load = ({script, style}) => bundle ||= new Promise((done, failed) => {
+        const css = Object.assign(document.createElement("link"), {rel: "stylesheet", href: style})
+        const js = Object.assign(document.createElement("script"), {src: script})
+        Promise.all([css, js].map(el => new Promise((here, not) => { el.onload = here; el.onerror = not })))
+          .then(() => done(window.OnticTerminal), e => { bundle = null; failed(e) })
+        document.head.append(css, js)
+      })
+      const phone = () => matchMedia("(width < 47.5625rem)").matches
+      const path = document.querySelector("meta[name='prefix']")?.content || ""
+
+      export default {
+        mounted() {
+          this.views = new Map()
+          this.used = []
+          this.out = new Set()
+          this.body = this.el.parentElement
+          this.room = new ResizeObserver(() => this.lay())
+          this.looks = new MutationObserver(() => this.views.forEach(({view}) => view?.paint()))
+          this.looks.observe(document.documentElement, {attributes: true, attributeFilter: ["class", "data-theme", "style"]})
+          const style = document.getElementById("ontic-look")
+          if (style) this.looks.observe(style, {childList: true, characterData: true, subtree: true})
+          this.dark = matchMedia("(prefers-color-scheme: dark)")
+          this.repaint = () => this.views.forEach(({view}) => view?.paint())
+          this.dark.addEventListener("change", this.repaint)
+          this.acts = e => this.act(e.detail)
+          this.el.addEventListener("ontic:terminal", this.acts)
+          this.windows()
+          this.sync()
+        },
+        updated() { this.sync() },
+        reconnected() { this.out.forEach(id => this.say(id, {out: true})) },
+        destroyed() {
+          if (this.el.dataset.window !== undefined) this.channel.postMessage({out: false, id: this.el.dataset.open})
+          this.views.forEach((_, id) => this.drop(id))
+          this.room.disconnect()
+          this.looks.disconnect()
+          this.channel.close()
+          this.dark.removeEventListener("change", this.repaint)
+        },
+        say(id, now) { this.pushEventTo(this.el, "terminal_now", {id, now}) },
+
+        // A terminal stands in one window at a time. Its own window says that it is there, and
+        // the panel then leaves the screen to it.
+        windows() {
+          this.channel = new BroadcastChannel("ontic:terminals")
+          const own = this.el.dataset.window !== undefined
+          this.channel.onmessage = ({data}) => {
+            if (own) {
+              if (data.who || data.back === this.el.dataset.open) this.channel.postMessage({out: true, id: this.el.dataset.open})
+              if (data.back === this.el.dataset.open) window.close()
+            } else if (data.id) {
+              if (this.out.has(data.id) === data.out) return
+              data.out ? this.out.add(data.id) : this.out.delete(data.id)
+              if (data.out) this.drop(data.id)
+              this.say(data.id, {out: data.out})
+              this.sync()
+            }
+          }
+          if (!own) return this.channel.postMessage({who: true})
+          this.channel.postMessage({out: true, id: this.el.dataset.open})
+          this.leaves = () => this.channel.postMessage({out: false, id: this.el.dataset.open})
+          window.addEventListener("pagehide", this.leaves)
+        },
+
+        sync() {
+          const {open} = this.el.dataset, listed = JSON.parse(this.el.dataset.listed)
+          for (const id of [...this.views.keys()]) if (!listed.includes(id)) this.drop(id)
+          if (open && !this.out.has(open) && !this.views.has(open)) this.open(open)
+          if (open) this.used = [open, ...this.used.filter(id => id !== open && this.views.has(id))]
+          for (const id of this.used.splice(phone() ? 2 : 4)) this.drop(id)
+          this.lay()
+          for (const [id, {host, view}] of this.views) {
+            const on = id === open && !!this.place
+            host.toggleAttribute("data-parked", !on)
+            host.inert = !on
+            view?.show(on)
+          }
+          if (open !== this.at) {
+            this.at = open
+            if (open && !phone()) this.focus(open)
+          }
+        },
+        async open(id) {
+          const host = document.createElement("div")
+          host.className = "o-terminal"
+          host.dataset.terminal = id
+          this.el.append(host)
+          const kept = {host, view: null}
+          this.views.set(id, kept)
+          const Terminal = await load(this.el.dataset).catch(() => null)
+          if (this.views.get(id) !== kept) return
+          if (!Terminal) { this.drop(id); return this.say(id, {line: false}) }
+          kept.view = Terminal.open(host, {
+            url: location.origin.replace(/^http/, "ws") + path + "/live/terminal/websocket",
+            phone: phone(),
+            token: () => new Promise(done => this.pushEventTo(this.el, "terminal_token", {id}, ({token}) => done(token))),
+            tell: (kind, now) => this.hear(id, kind, now),
+          })
+          this.sync()
+          if (this.wanted === id) this.focus(id)
+        },
+        hear(id, kind, now) {
+          const kept = this.views.get(id)
+          if (!kept) return
+          const said = kind === "state" ? {foreground: now.foreground, hidden_input: now.hidden_input}
+            : kind === "size" ? {owner: now.owner, cols: now.cols, wider: now.wider}
+            : kind === "line" ? {line: now.on} : {closed: now.code}
+          if (kind === "size") kept.host.toggleAttribute("data-wider", now.wider)
+          // The size is told at every row that a window grows by. The page hears what it draws.
+          const words = JSON.stringify(said)
+          if (kept[kind] === words) return
+          kept[kind] = words
+          this.say(id, said)
+        },
+        focus(id) {
+          this.wanted = id
+          const view = this.views.get(id)?.view
+          if (view) { this.wanted = null; view.focus() }
+        },
+        act({act, id}) {
+          const view = this.views.get(id)?.view
+          if (act === "back") return this.channel.postMessage({back: id})
+          if (act === "close") return window.close()
+          if (act === "window") return window.open(path + "/chat/" + this.el.dataset.thread + "/terminal/" + id, "ontic-terminal-" + id, "popup,width=960,height=640")
+          if (!view) return
+          if (act === "fit") view.ask("take")
+          if (act === "clear") view.clear()
+          if (act === "message") {
+            const text = "```console\n" + view.text() + "\n```"
+            addToDraft({thread: this.el.dataset.thread, text})
+          }
+          if (act !== "message") view.focus()
+        },
+        drop(id) {
+          const kept = this.views.get(id)
+          if (!kept) return
+          this.views.delete(id)
+          kept.view?.close()
+          kept.host.remove()
+        },
+        // The list above a terminal ends where one of its sections does, at most at 46 percent.
+        cut() {
+          const list = document.getElementById("workbench-list")
+          if (!list || this.el.dataset.window !== undefined) return
+          if (!this.cutting) { this.cutting = true; this.js().ignoreAttributes(list, ["style"]) }
+          const split = "split" in this.body.dataset, most = Math.round(this.body.clientHeight * .46)
+          const top = list.getBoundingClientRect().top - list.scrollTop
+          const ends = [...list.querySelectorAll("h3")].map(h => h.parentElement.getBoundingClientRect().top - top).filter(y => y > 0 && y <= most)
+          const height = !split ? "" : (list.scrollHeight <= most || !ends.length ? most : Math.round(Math.max(...ends))) + "px"
+          if (list.style.maxHeight !== height) list.style.maxHeight = height
+        },
+        // Over the room that the page leaves. Offsets, since the panel may still slide in.
+        lay() {
+          const place = document.getElementById(this.el.dataset.room)
+          if (place !== this.place) {
+            this.room.disconnect()
+            if (place) this.room.observe(place)
+            this.place = place
+          }
+          this.cut()
+          if (!place?.offsetWidth || !place.offsetHeight) return
+          Object.assign(this.el.style, {
+            left: place.offsetLeft + "px", top: place.offsetTop + "px",
+            width: place.offsetWidth + "px", height: place.offsetHeight + "px",
+          })
+        },
+      }
+    </script>
+    """
+  end
+
+  ## The list
+
+  attr :terminals, :list, required: true
+  attr :live, :map, required: true
+  attr :at, :string, default: nil
+  attr :full, :boolean, default: false, doc: "in the rail of full screen"
+  attr :failed, :any, default: nil
+  attr :target, :any, required: true
+
+  def section(assigns) do
+    ~H"""
+    <section id="workbench-terminal-list" aria-labelledby="workbench-terminal-list-title">
+      <div class="flex min-h-(--o-hit) items-center justify-between gap-2 desk:min-h-(--o-row)">
+        <h3 id="workbench-terminal-list-title" class="text-meta font-semibold text-ink-2">
+          Terminals
+        </h3>
+        <.icon_button
+          id="terminals-new"
+          icon="hero-plus-mini"
+          label="New terminal"
+          size="sm"
+          disabled={full?(@terminals)}
+          phx-click="terminal_new"
+          phx-target={@target}
+          class="-mr-1"
+        />
+      </div>
+      <ul class="grid divide-y divide-line">
+        <li :for={terminal <- @terminals}>
+          <button
+            id={"terminal-row-" <> terminal.id}
+            type="button"
+            data-control
+            data-item
+            phx-click="terminal"
+            phx-value-id={terminal.id}
+            phx-target={@target}
+            aria-current={terminal.id == @at && "true"}
+            class={[
+              "flex h-13 w-full min-w-0 cursor-pointer items-center gap-3 text-left hover:bg-hover max-desk:h-(--o-row-lg)",
+              current_bar(:row)
+            ]}
+          >
+            <span class="grid size-7.5 shrink-0 place-items-center rounded-md bg-well">
+              <.icon name="hero-command-line-micro" class="size-4 text-graphite" />
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-body-sm leading-body-sm font-semibold text-ink">
+                {terminal.title}
+              </span>
+              <span class="flex gap-1.5 text-meta text-graphite">
+                {meta(terminal, now(@live, terminal))}
+              </span>
+            </span>
+            <.standing terminal={terminal} live={now(@live, terminal)} />
+            <.icon
+              :if={!@full}
+              name="hero-chevron-right-micro"
+              class="size-4 shrink-0 text-icon max-desk:hidden"
+            />
+          </button>
+        </li>
+      </ul>
+      <.refusal failed={@failed} />
+    </section>
+    """
+  end
+
+  attr :failed, :any, default: nil
+  attr :target, :any, required: true
+
+  @doc "The one row of a thread without terminals."
+  def new_row(assigns) do
+    ~H"""
+    <div id="workbench-terminal-new">
+      <button
+        id="terminals-first"
+        type="button"
+        data-control
+        phx-click="terminal_new"
+        phx-target={@target}
+        class="flex min-h-(--o-hit) w-full cursor-pointer items-center gap-2 text-left text-meta font-semibold text-ink-2 hover:bg-hover desk:min-h-(--o-row)"
+      >
+        <.icon name="hero-plus-micro" class="size-4 shrink-0 text-icon" /> New terminal
+      </button>
+      <.refusal failed={@failed} />
+    </div>
+    """
+  end
+
+  attr :failed, :any, required: true
+
+  defp refusal(assigns) do
+    ~H"""
+    <p
+      :if={@failed && !@failed.failure}
+      id="terminals-refused"
+      role="status"
+      class="pb-2 text-meta text-pretty text-graphite"
+    >
+      {@failed.words}
+    </p>
+    <.failure
+      :if={@failed && @failed.failure}
+      id="terminals-failed"
+      failure={@failed.failure}
+      class="pb-2"
+    >
+      {@failed.words}
+    </.failure>
+    """
+  end
+
+  ## One terminal
+
+  attr :terminal, Terminal, required: true
+  attr :terminals, :list, required: true
+  attr :live, :map, required: true
+  attr :place, :atom, required: true, values: [:split, :alone, :full], doc: "how it stands"
+  attr :agent, :string, default: nil
+  attr :phone, :boolean, default: false
+  attr :taint, :boolean, default: false, doc: "whether the word about a given password shows"
+  attr :target, :any, required: true
+
+  def terminal(assigns) do
+    assigns = assign(assigns, :now, now(assigns.live, assigns.terminal))
+
+    ~H"""
+    <section
+      id="workbench-terminal"
+      data-place={@place}
+      aria-label={"Terminal " <> @terminal.title}
+      class="flex min-h-0 flex-1 flex-col"
+    >
+      <.docked_bar :if={@place != :full} {assigns} />
+      <div
+        :if={@taint}
+        id="terminal-taint"
+        role="status"
+        class="flex shrink-0 items-center gap-2 border-b border-line bg-well px-4 py-1.5 text-meta text-ink-2"
+      >
+        <p class="min-w-0 flex-1 text-pretty">
+          You gave a password here. From now on {@agent || "the agent"} only reads and stages in this terminal.
+        </p>
+        <.button
+          id="terminal-taint-dismiss"
+          type="button"
+          intent={:tertiary}
+          size="xs"
+          phx-click="terminal_taint_seen"
+          phx-value-id={@terminal.id}
+          phx-target={@target}
+        >
+          Dismiss
+        </.button>
+      </div>
+      <div
+        :if={@now.out}
+        id="terminal-out"
+        class="grid flex-1 place-content-center gap-3 p-4 text-center"
+      >
+        <p class="text-body-sm text-ink-2">{@terminal.title} is open in its own window.</p>
+        <.button
+          id="terminal-back"
+          type="button"
+          size="sm"
+          phx-click={act("back", @terminal)}
+          class="mx-auto"
+        >
+          Bring back here
+        </.button>
+      </div>
+      <div :if={!@now.out} id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
+      <.width_bar :if={!@now.out} terminal={@terminal} now={@now} phone={@phone} />
+      <.foot :if={!@now.out} {Map.take(assigns, [:terminal, :now, :agent, :phone, :target])} />
+    </section>
+    """
+  end
+
+  defp docked_bar(assigns) do
+    ~H"""
+    <div
+      id="terminal-bar"
+      data-place={@place}
+      class="flex h-11 shrink-0 items-center gap-1 border-b border-line px-3 data-[place=split]:border-t data-[place=split]:bg-tray desk:pl-4"
+    >
+      <.switcher :if={@place == :split} {Map.take(assigns, [:terminal, :terminals, :live, :target])} />
+      <.standing :if={@place == :alone} terminal={@terminal} live={@now} />
+      <span class="flex-1"></span>
+      <.icon_button
+        :if={@place == :split}
+        id="terminal-away"
+        icon="hero-chevron-down-mini"
+        label="Put the terminal away"
+        size="sm"
+        phx-click="terminal_away"
+        phx-target={@target}
+      />
+      <.acts {assigns} />
+    </div>
+    """
+  end
+
+  @doc "What stands at the right of a terminal's header: its own window, and More."
+  attr :terminal, Terminal, required: true
+  attr :terminals, :list, required: true
+  attr :place, :atom, required: true
+  attr :agent, :string, default: nil
+  attr :phone, :boolean, default: false
+  attr :target, :any, required: true
+  attr :rest, :global
+
+  def acts(assigns) do
+    ~H"""
+    <.icon_button
+      id="terminal-pop"
+      icon="hero-arrow-top-right-on-square-mini"
+      label="Pop out"
+      title="Open in its own window"
+      size="sm"
+      disabled={@terminal.closed_at != nil}
+      phx-click={act("window", @terminal)}
+      class="max-desk:hidden"
+    />
+    <.menu id="terminal-more" label="Terminal">
+      <:trigger label="More" icon="hero-ellipsis-horizontal-mini" />
+      <:item
+        id="terminal-more-new"
+        icon="hero-plus-micro"
+        disabled={full?(@terminals)}
+        on_pick={JS.push("terminal_new", target: @target)}
+      >
+        New terminal
+      </:item>
+      <:item
+        :if={@place == :split}
+        id="terminal-more-hide"
+        icon="hero-chevron-up-micro"
+        on_pick={JS.push("terminal_list", target: @target, value: %{on: false})}
+      >
+        Hide the list
+      </:item>
+      <:item
+        id="terminal-more-message"
+        icon="hero-chat-bubble-left-micro"
+        on_pick={act("message", @terminal)}
+      >
+        Add output to message
+      </:item>
+      <:item
+        :if={@phone and @terminal.access != :type and is_nil(@terminal.closed_at)}
+        id="terminal-more-share"
+        icon={if @terminal.access == :private, do: "hero-eye-micro", else: "hero-lock-closed-micro"}
+        on_pick={
+          JS.push("terminal_share",
+            target: @target,
+            value: %{
+              id: @terminal.id,
+              value: if(@terminal.access == :private, do: "read", else: "private")
+            }
+          )
+        }
+      >
+        {if @terminal.access == :private,
+          do: "Share with #{@agent || "the agent"}",
+          else: "Make private"}
+      </:item>
+      <:item id="terminal-more-clear" icon="hero-backspace-micro" on_pick={act("clear", @terminal)}>
+        Clear
+      </:item>
+      <:item
+        id="terminal-more-end"
+        icon="hero-x-mark-micro"
+        heading=""
+        on_pick={JS.push("terminal_end", target: @target, value: %{id: @terminal.id})}
+      >
+        {if @terminal.closed_at, do: "Close", else: "End terminal"}
+      </:item>
+    </.menu>
+    """
+  end
+
+  attr :terminal, Terminal, required: true
+  attr :terminals, :list, required: true
+  attr :live, :map, required: true
+  attr :target, :any, required: true
+
+  defp switcher(assigns) do
+    ~H"""
+    <.menu id="terminal-switch" label="Terminals of this thread" class="min-w-0">
+      <:trigger
+        label={"Terminal: " <> @terminal.title}
+        chevron="hero-chevron-down-micro"
+        class="flex min-h-(--o-hit) min-w-0 items-center gap-1 text-body-sm font-semibold text-ink desk:min-h-(--o-row)"
+      >
+        <span class="truncate">{@terminal.title}</span>
+      </:trigger>
+      <:item
+        :for={terminal <- @terminals}
+        checked={terminal.id == @terminal.id}
+        value={terminal.id}
+        on_pick={JS.push("terminal", target: @target, value: %{id: terminal.id})}
+      >
+        <span class="flex min-w-0 flex-1 items-center gap-2">
+          <span class="truncate">{terminal.title}</span>
+          <.standing terminal={terminal} live={now(@live, terminal)} class="ml-auto" />
+        </span>
+      </:item>
+      <:item
+        id="terminal-switch-new"
+        icon="hero-plus-micro"
+        heading=""
+        disabled={full?(@terminals)}
+        on_pick={JS.push("terminal_new", target: @target)}
+      >
+        New terminal
+      </:item>
+    </.menu>
+    """
+  end
+
+  @doc "The terminals as tabs, in full screen without the rail."
+  attr :terminal, Terminal, required: true
+  attr :terminals, :list, required: true
+  attr :target, :any, required: true
+
+  def strip(assigns) do
+    ~H"""
+    <div id="terminal-strip" class="o-terminal-strip flex min-w-0 items-center gap-1">
+      <.segmented
+        id="terminal-tabs"
+        label="Terminals of this thread"
+        size="sm"
+        name="id"
+        value={@terminal.id}
+        on_pick="terminal"
+        phx-target={@target}
+        options={for t <- @terminals, do: %{value: t.id, label: t.title}}
+      />
+      <.icon_button
+        id="terminal-strip-new"
+        icon="hero-plus-mini"
+        label="New terminal"
+        size="sm"
+        disabled={full?(@terminals)}
+        phx-click="terminal_new"
+        phx-target={@target}
+      />
+    </div>
+    """
+  end
+
+  @doc "What a terminal is for an agent, and whether it goes on: an icon and a word."
+  attr :terminal, Terminal, required: true
+  attr :live, :map, required: true
+  attr :class, :any, default: nil
+
+  def standing(assigns) do
+    assigns = assign(assigns, :is, standing_of(assigns.terminal, assigns.live))
+
+    ~H"""
+    <span
+      :if={@is}
+      data-standing={elem(@is, 0)}
+      class={[
+        "inline-flex shrink-0 items-center gap-1 text-meta whitespace-nowrap",
+        elem(@is, 3),
+        @class
+      ]}
+    >
+      <.icon :if={elem(@is, 1)} name={elem(@is, 1)} class="size-4 shrink-0" />{elem(@is, 2)}
+    </span>
+    """
+  end
+
+  defp standing_of(%{closed_at: %{}, last_exit_code: code}, _live) when code in [0, nil],
+    do: {"ended", nil, ended(code), "text-graphite"}
+
+  defp standing_of(%{closed_at: %{}, last_exit_code: code}, _live),
+    do: {"ended", nil, ended(code), "text-stuck-ink"}
+
+  defp standing_of(%{access: :private}, _live),
+    do: {"private", "hero-lock-closed-micro", "Private", "text-graphite"}
+
+  defp standing_of(_terminal, %{hidden_input: true}),
+    do: {"paused", "hero-pause-micro", "Paused", "text-ink-2"}
+
+  defp standing_of(%{access: :read}, _live),
+    do: {"read", "hero-eye-micro", "Read", "text-graphite"}
+
+  defp standing_of(_terminal, _live), do: nil
+
+  defp ended(nil), do: "Ended"
+  defp ended(code), do: "Ended · Exit #{code}"
+
+  ## Below the screen
+
+  attr :terminal, Terminal, required: true
+  attr :now, :map, required: true
+  attr :phone, :boolean, default: false
+
+  # A native app holds the size, so the screen keeps its columns and moves sideways.
+  defp width_bar(assigns) do
+    ~H"""
+    <div
+      :if={@now.owner == "other" and @now.cols != nil and is_nil(@terminal.closed_at)}
+      id="terminal-width"
+      class="flex h-9 shrink-0 items-center gap-3 border-t border-line bg-raised px-4 text-meta text-graphite max-desk:h-14"
+    >
+      <span class="min-w-0 truncate">
+        {@now.cols} columns, sized by {Terminals.app(@terminal) || "its own app"}
+      </span>
+      <span class="flex-1"></span>
+      <.button id="terminal-fit" type="button" size="xs" phx-click={act("fit", @terminal)}>
+        {if @phone, do: "Fit to phone", else: "Fit here"}
+      </.button>
+    </div>
+    """
+  end
+
+  attr :terminal, Terminal, required: true
+  attr :now, :map, required: true
+  attr :agent, :string, default: nil
+  attr :phone, :boolean, default: false
+  attr :target, :any, required: true
+
+  defp foot(assigns) do
+    assigns =
+      assign(assigns, :says, says(assigns.terminal, assigns.now, assigns.agent || "The agent"))
+
+    ~H"""
+    <div
+      id="terminal-foot"
+      class="@container flex min-h-10 shrink-0 items-center gap-3 border-t border-line bg-raised px-4 max-desk:min-h-14 max-desk:pb-safe"
+    >
+      <p
+        id="terminal-says"
+        role="status"
+        data-says={elem(@says, 0)}
+        class={
+          [
+            "min-w-0 flex-1 items-center gap-1.5 text-meta",
+            # Its badge says so too, and the three buttons need the room.
+            if(elem(@says, 0) == "ended", do: "hidden @lg:flex", else: "flex"),
+            if(elem(@says, 0) == "password", do: "font-semibold text-turn-ink", else: "text-graphite")
+          ]
+        }
+      >
+        <OnticWeb.ShellComponents.lamp
+          :if={elem(@says, 0) == "password"}
+          kind="turn"
+          variant={:text}
+        >
+          {elem(@says, 1)}
+        </OnticWeb.ShellComponents.lamp>
+        <span :if={elem(@says, 0) != "password"} class={["truncate", elem(@says, 2) && "@lg:hidden"]}>
+          {elem(@says, 1)}
+        </span>
+        <span :if={elem(@says, 2)} class="hidden truncate font-regular text-graphite @lg:inline">
+          {elem(@says, 2)}
+          <span :if={elem(@says, 0) == "private"}>
+            <span class="pc-keys:hidden">⌘⇧X</span><span class="hidden pc-keys:inline">Ctrl+Shift+X</span>
+            leaves the terminal
+          </span>
+        </span>
+      </p>
+      <span :if={@terminal.closed_at} class="flex shrink-0 items-center gap-2 py-1">
+        <.button
+          :if={@terminal.last_exit_code not in [0, nil]}
+          id="terminal-message"
+          type="button"
+          intent={:tertiary}
+          size="sm"
+          phx-click={act("message", @terminal)}
+        >
+          Add to message
+        </.button>
+        <.button
+          id="terminal-again"
+          type="button"
+          size="sm"
+          phx-click="terminal_again"
+          phx-value-id={@terminal.id}
+          phx-target={@target}
+        >
+          {if @terminal.last_exit_code in [0, nil], do: "New terminal", else: "Run again"}
+        </.button>
+        <.button
+          id="terminal-close"
+          type="button"
+          intent={:tertiary}
+          size="sm"
+          phx-click="terminal_end"
+          phx-value-id={@terminal.id}
+          phx-target={@target}
+        >
+          Close
+        </.button>
+      </span>
+      <.segmented
+        :if={is_nil(@terminal.closed_at) and @terminal.access != :type and !@phone}
+        id="terminal-access"
+        label="Who sees this terminal"
+        size="sm"
+        name="value"
+        value={to_string(@terminal.access)}
+        on_pick="terminal_share"
+        phx-target={@target}
+        phx-value-id={@terminal.id}
+        options={[%{value: "private", label: "Private"}, %{value: "read", label: "Shared"}]}
+        class="shrink-0"
+      />
+    </div>
+    """
+  end
+
+  # One state at a time, the one that matters most: {which, its words, its words where there is room}.
+  defp says(%{closed_at: %{}, last_exit_code: code}, _now, _agent),
+    do: {"ended", ended(code), nil}
+
+  defp says(_terminal, %{line: false}, _agent),
+    do: {"away", "Keys do nothing until it is back", nil}
+
+  defp says(_terminal, %{hidden_input: true}, _agent),
+    do:
+      {"password", "Needs your password",
+       "Nobody sees what you type, and agents see nothing here now"}
+
+  defp says(%{access: :read}, _now, agent),
+    do:
+      {"read", "Reads and stages only",
+       "#{agent} can read this and stage a command. Only you run one"}
+
+  defp says(%{access: :private}, _now, _agent),
+    do: {"private", "Only you see this", "Only you see this."}
+
+  defp says(_terminal, _now, _agent), do: {"quiet", "", nil}
+
+  ## Words
+
+  @doc "What the browser said of `terminal`."
+  def now(live, %{id: id}), do: Map.get(live, id) || quiet()
+
+  @doc "Whether the thread has as many open terminals as it can."
+  def full?(terminals), do: Enum.count(terminals, &is_nil(&1.closed_at)) >= Terminals.most()
+
+  defp meta(_terminal, %{out: true}), do: "own window"
+
+  defp meta(%{closed_at: %{}, last_exit_code: code}, _now) when is_integer(code),
+    do: "Exit #{code}"
+
+  defp meta(%{closed_at: %{}}, _now), do: "ended"
+  defp meta(_terminal, %{hidden_input: true}), do: "waits for you"
+  defp meta(_terminal, %{idle?: false}), do: "running"
+  defp meta(_terminal, %{idle?: true}), do: "idle"
+  defp meta(_terminal, _now), do: "at the prompt"
+
+  defp act(act, %{id: id}, to \\ "#workbench-terminals"),
+    do: JS.dispatch("ontic:terminal", to: to, detail: %{act: act, id: id})
+end

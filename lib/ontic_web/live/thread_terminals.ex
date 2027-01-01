@@ -1,0 +1,262 @@
+defmodule OnticWeb.ThreadTerminals do
+  @moduledoc """
+  The terminals of a thread in its workbench (ontic.terminals.page): which there are, which one
+  is open and how it stands. `OnticWeb.ThreadPanel` keeps the state and hands its events on, and
+  `OnticWeb.TerminalComponents` draws it.
+
+  While `Ontic.Terminals.on?/0` is false a thread has none and nothing is read.
+  """
+  import Phoenix.Component, only: [assign: 2, update: 3]
+  import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1, send_update: 2, start_async: 3]
+
+  alias Ontic.{Terminals, Threads}
+  alias OnticWeb.{TerminalComponents, TerminalSocket, ThreadPanel}
+  alias OnticWeb.ThreadLive.Thread
+
+  @doc "What a panel starts with."
+  def none,
+    do: [
+      terminals: nil,
+      term: nil,
+      term_list?: true,
+      term_live: %{},
+      term_failed: nil,
+      term_taints: []
+    ]
+
+  @doc "Tells the panel of a thread page when a terminal of its thread came, ended or was shared."
+  def attach(socket) do
+    if Terminals.on?() and connected?(socket) do
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+      attach_hook(socket, :terminals, :handle_info, &told/2)
+    else
+      socket
+    end
+  end
+
+  defp told({:terminals_changed, id}, socket) do
+    with %{thread: %{record: %{id: ^id}, slug: slug}} <- socket.assigns,
+         do: send_update(ThreadPanel, id: "workbench-" <> slug, terminals_changed: true)
+
+    {:halt, socket}
+  end
+
+  defp told(_message, socket), do: {:cont, socket}
+
+  @doc "Reads the terminals of the thread the panel shows. `anew?` when it is another thread."
+  def read(socket, anew?) do
+    socket = if anew?, do: assign(socket, none()), else: socket
+
+    case socket.assigns.thread do
+      %{record: %{id: id}} ->
+        if Terminals.on?(), do: read_all(socket, id), else: socket
+
+      _no_record ->
+        socket
+    end
+  end
+
+  # One whose program just ended stays with its last screen until they close it or come back.
+  defp read_all(%{assigns: %{terminals: before}} = socket, thread_id) do
+    now = Terminals.shown(thread_id)
+    ids = Enum.map(now, & &1.id)
+
+    ended =
+      for %{id: id} = terminal <- before || [], id not in ids, kept = ended(terminal), do: kept
+
+    all = Enum.sort_by(now ++ ended, &{DateTime.to_unix(&1.inserted_at, :microsecond), &1.id})
+
+    socket
+    |> assign(terminals: all)
+    |> update(:term, fn at -> if Enum.any?(all, &(&1.id == at)), do: at end)
+    |> read_facts(all)
+  end
+
+  defp ended(%{closed_at: %{}} = terminal), do: terminal
+  defp ended(%{id: id}), do: Ontic.Repo.get(Terminals.Terminal, id)
+
+  defp read_facts(socket, terminals) do
+    open = Enum.filter(terminals, &is_nil(&1.closed_at))
+
+    if open == [] or not connected?(socket),
+      do: socket,
+      else: start_async(socket, :terminal_facts, fn -> for(t <- open, do: {t.id, idle?(t)}) end)
+  end
+
+  defp idle?(terminal) do
+    case Terminals.facts(terminal) do
+      {:ok, %{idle_shell?: idle?}} when is_boolean(idle?) -> idle?
+      _unknown -> nil
+    end
+  end
+
+  def facts({:ok, idles}, socket) do
+    Enum.reduce(idles, socket, fn {id, idle?}, socket -> say(socket, id, %{idle?: idle?}) end)
+  end
+
+  def facts({:exit, _reason}, socket), do: socket
+
+  @doc "An event of the panel whose name starts with terminal."
+  def event("terminal", %{"id" => id}, socket), do: {:noreply, open(socket, id)}
+  def event("terminal_away", _params, socket), do: {:noreply, assign(socket, term: nil)}
+
+  def event("terminal_list", %{"on" => on?}, socket) when is_boolean(on?),
+    do: {:noreply, assign(socket, term_list?: on?)}
+
+  def event("terminal_new", _params, socket), do: {:noreply, create(socket, nil)}
+
+  # The same title and folder, in the place of the one that ended.
+  def event("terminal_again", %{"id" => id}, socket) do
+    with_one(socket, id, fn
+      %{closed_at: %{}} = ended ->
+        Terminals.forget(ended)
+        socket |> leave(ended) |> create(ended)
+
+      _open ->
+        socket
+    end)
+  end
+
+  def event("terminal_end", %{"id" => id}, socket) do
+    with_one(socket, id, fn
+      %{closed_at: %{}} = ended ->
+        Terminals.forget(ended)
+        leave(socket, ended)
+
+      terminal ->
+        case Terminals.close(terminal) do
+          :ok ->
+            leave(socket, terminal)
+
+          {:error, why} ->
+            failed = broke("This terminal could not be ended. Try again.", "End a terminal", why)
+            assign(socket, term_failed: failed)
+        end
+    end)
+  end
+
+  def event("terminal_share", %{"id" => id, "value" => value}, socket)
+      when value in ["private", "read"] do
+    with_one(socket, id, fn
+      %{access: :type} ->
+        socket
+
+      terminal ->
+        Terminals.share(terminal, String.to_existing_atom(value))
+        read(socket, false)
+    end)
+  end
+
+  def event("terminal_taint_seen", %{"id" => id}, socket),
+    do: {:noreply, update(socket, :term_taints, &[id | &1])}
+
+  def event("terminal_token", %{"id" => id}, socket) do
+    with %{closed_at: nil} = terminal <- one(socket, id),
+         {:ok, token} <- TerminalSocket.token(socket.assigns.scope, terminal) do
+      {:reply, %{token: token}, socket}
+    else
+      _none -> {:reply, %{token: nil}, socket}
+    end
+  end
+
+  # What the browser sees of an open terminal. The end comes from the row, which has the code.
+  def event("terminal_now", %{"id" => id, "now" => now}, socket) when is_map(now) do
+    with_one(socket, id, fn terminal ->
+      socket = say(socket, id, heard(now))
+
+      cond do
+        is_map_key(now, "closed") -> read(socket, false)
+        is_map_key(now, "foreground") -> read_facts(socket, [terminal])
+        true -> socket
+      end
+    end)
+  end
+
+  def event(_event, _params, socket), do: {:noreply, socket}
+
+  @doc "What a browser said of its terminal, as far as the page knows the words."
+  def heard(now) do
+    for {name, key, ok?} <- [
+          {"foreground", :foreground, &(is_binary(&1) or is_nil(&1))},
+          {"hidden_input", :hidden_input, &is_boolean/1},
+          {"owner", :owner, &(&1 in ["ontic", "other", nil])},
+          {"cols", :cols, &is_integer/1},
+          {"wider", :wider, &is_boolean/1},
+          {"line", :line, &is_boolean/1},
+          {"out", :out, &is_boolean/1}
+        ],
+        {:ok, value} <- [Map.fetch(now, name)],
+        ok?.(value),
+        into: %{},
+        do: {key, value}
+  end
+
+  defp say(socket, id, more) do
+    update(socket, :term_live, fn live ->
+      Map.put(live, id, live |> Map.get(id, TerminalComponents.quiet()) |> Map.merge(more))
+    end)
+  end
+
+  defp create(%{assigns: %{thread: thread}} = socket, like) do
+    terminals = socket.assigns.terminals || []
+    cwd = (like && like.cwd) || Thread.cwd(thread, socket.assigns.info[:session])
+
+    with "/" <> _ <- cwd || :no_folder,
+         domain when domain != nil <- Threads.domain(thread.record),
+         attrs = %{
+           origin: :human,
+           cwd: cwd,
+           title: (like && like.title) || Terminals.next_title(terminals)
+         },
+         {:ok, terminal} <- Terminals.create(thread.record, domain, attrs) do
+      socket |> read(false) |> open(terminal.id)
+    else
+      why -> assign(socket, term_failed: refusal(why))
+    end
+  end
+
+  # What a person can act on reads quietly. What broke offers the Operator.
+  defp refusal({:error, :unavailable}),
+    do: %{words: "This machine has no terminal program that Ontic can use.", failure: nil}
+
+  defp refusal({:error, :full}),
+    do: %{
+      words: "This thread has #{Terminals.most()} terminals. End one to open another.",
+      failure: nil
+    }
+
+  defp refusal(:no_folder),
+    do: %{words: "The folder of this thread is not ready yet.", failure: nil}
+
+  defp refusal(why),
+    do: broke("The terminal could not be opened. Try again.", "Open a terminal", why)
+
+  defp broke(words, what, why),
+    do: %{
+      words: words,
+      failure: %{what: what, error: inspect(why), at: DateTime.utc_now(), modules: [Terminals]}
+    }
+
+  defp open(socket, id) do
+    if one(socket, id),
+      do: assign(socket, term: id, at: nil, view: :work, term_failed: nil),
+      else: socket
+  end
+
+  defp leave(socket, %{id: id}) do
+    socket
+    |> update(:terminals, fn all -> Enum.reject(all || [], &(&1.id == id)) end)
+    |> update(:term, &if(&1 == id, do: nil, else: &1))
+    |> update(:term_live, &Map.delete(&1, id))
+    |> assign(term_failed: nil)
+  end
+
+  defp one(socket, id), do: Enum.find(socket.assigns.terminals || [], &(&1.id == id))
+
+  defp with_one(socket, id, act) do
+    case one(socket, id) do
+      nil -> {:noreply, socket}
+      terminal -> {:noreply, act.(terminal)}
+    end
+  end
+end

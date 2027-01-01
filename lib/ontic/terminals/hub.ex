@@ -33,7 +33,8 @@ defmodule Ontic.Terminals.Hub do
   @type state :: %{
           access: :private | :read | :type,
           foreground: String.t() | nil,
-          hidden_input: boolean()
+          hidden_input: boolean(),
+          viewers: pos_integer()
         }
 
   @flush_ms 8
@@ -68,6 +69,13 @@ defmodule Ontic.Terminals.Hub do
   @doc "Sends what the owner typed or pasted."
   @spec input(pid(), Backend.input()) :: :ok
   def input(hub, input), do: GenServer.cast(hub, {:input, input})
+
+  @doc "Tells the viewers of the terminal `id` when its row changed. Without a Hub nobody watches."
+  @spec look_again(Ecto.UUID.t()) :: :ok
+  def look_again(id) do
+    with pid when is_pid(pid) <- Terminals.Supervisor.whereis(id), do: send(pid, :look)
+    :ok
+  end
 
   @doc "Asks for a size (`c:Ontic.Terminals.Backend.resize/3`)."
   @spec resize(pid(), Backend.size(), :request | :take) :: :ok
@@ -316,7 +324,8 @@ defmodule Ontic.Terminals.Hub do
       now = %{
         access: access,
         foreground: if(is_binary(facts.foreground), do: facts.foreground),
-        hidden_input: Policy.hidden?(facts)
+        hidden_input: Policy.hidden?(facts),
+        viewers: map_size(state.viewers)
       }
 
       # The prompt can have come just before what was typed, with no look between the two.
@@ -339,7 +348,12 @@ defmodule Ontic.Terminals.Hub do
 
   defp leave(state, viewer) do
     state = forget(state, viewer)
-    if state.viewers == %{} and state.idle == nil, do: %{state | idle: idle()}, else: state
+
+    cond do
+      state.viewers != %{} -> look_soon(state)
+      state.idle == nil -> %{state | idle: idle()}
+      true -> state
+    end
   end
 
   defp forget(state, viewer) do

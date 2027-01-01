@@ -153,6 +153,16 @@ defmodule Ontic.PhoneProbes do
       "ask-long-question" => &ask_wave70/0,
       "seed-pictures" => &seed_wave58/0,
       "seed-skyline" => &seed_wave57/0,
+      "seed-terminals" => &seed_wave73/0,
+      "terminals-three" => &three_wave73/0,
+      "terminals-none" => fn -> terminals_wave73([]) end,
+      "terminal-password" => fn -> password_wave73(true) end,
+      "terminal-no-password" => fn -> password_wave73(false) end,
+      "terminal-native" => fn -> native_wave73(true) end,
+      "terminal-no-native" => fn -> native_wave73(false) end,
+      "terminal-long" => fn -> long_wave73() end,
+      "terminal-fails" => fn -> Ontic.FakeTerminals.exit_program(ref_wave73("checks"), 2) end,
+      "terminals-off" => fn -> TestEnv.put(Ontic.Terminals, backends: []) end,
       "seed-move-there" => &seed_wave60/0,
       "seed-move-follows" => &seed_wave65/0,
       "crane-leaves" => &crane_leaves/0,
@@ -1949,6 +1959,96 @@ defmodule Ontic.PhoneProbes do
   end
 
   # Two threads of one project, one far busier than the other.
+  # A thread with three terminals on a backend that runs nothing. What they show is made up.
+  defp seed_wave73 do
+    TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
+    project = Ontic.Projects.get_by_slug("triage")
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Tide tables for March"}, by: :owner)
+    :persistent_term.put(:wave73, thread)
+  end
+
+  defp three_wave73 do
+    terminals_wave73([
+      {"shell", :human, wave73_tests()},
+      {"checks", :run_in_terminal, wave73_diff()},
+      {"shell 2", :human, "\e[32mtides\e[0m \e[34m~/quay\e[0m $ "}
+    ])
+  end
+
+  defp terminals_wave73(wanted) do
+    thread = :persistent_term.get(:wave73)
+
+    for terminal <- Ontic.Terminals.shown(thread.id) do
+      Ontic.Terminals.close(terminal)
+      Ontic.Repo.delete(terminal, allow_stale: true)
+    end
+
+    for {title, origin, screen} <- wanted do
+      attrs = %{origin: origin, cwd: "/work/quay", title: title}
+      {:ok, terminal} = Ontic.Terminals.create(thread, Ontic.Threads.domain(thread), attrs)
+      Ontic.FakeTerminals.print(terminal.backend_ref, screen)
+    end
+
+    :ok
+  end
+
+  defp ref_wave73(title) do
+    thread = :persistent_term.get(:wave73)
+    Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == title)).backend_ref
+  end
+
+  defp password_wave73(asks?) do
+    ref = ref_wave73("checks")
+
+    Ontic.FakeTerminals.put_facts(ref,
+      canonical?: asks?,
+      echo?: false,
+      foreground: if(asks?, do: "sudo", else: "sh")
+    )
+
+    Ontic.FakeTerminals.print(
+      ref,
+      if(asks?, do: "sudo make install\r\n[sudo] and now yours: ", else: "\r\n$ ")
+    )
+  end
+
+  defp native_wave73(on?) do
+    ref = ref_wave73("checks")
+    Ontic.FakeTerminals.own(ref, if(on?, do: {140, 40}))
+  end
+
+  defp long_wave73 do
+    ref = ref_wave73("shell")
+
+    for n <- 1..4000,
+        do:
+          Ontic.FakeTerminals.print(
+            ref,
+            "line #{n} of the tide gauge, #{String.duplicate("~", rem(n, 60))}\r\n"
+          )
+
+    Ontic.FakeTerminals.print(ref, "the end\r\n$ ")
+  end
+
+  defp wave73_tests do
+    "\e[32mtides\e[0m \e[34m~/quay\e[0m $ mix test\r\n" <>
+      "Compiling 4 files (.ex)\r\n\r\n" <>
+      "\e[32m..................\e[0m\e[33m*\e[0m\e[32m......\e[0m\r\n\r\n" <>
+      "  1) test the moon pulls twice a day (Quay.MoonTest)\r\n" <>
+      "     \e[2mtest/quay/moon_test.exs:14\e[0m\r\n" <>
+      "     \e[31mAssertion with == failed\e[0m\r\n" <>
+      "     \e[36mcode:\e[0m  assert high_waters(day) == 2\r\n" <>
+      "     \e[36mleft:\e[0m  \e[31m1\e[0m\r\n     \e[36mright:\e[0m \e[32m2\e[0m\r\n\r\n" <>
+      "Finished in \e[35m0.4\e[0m seconds\r\n" <>
+      "26 tests, \e[1;31m1 failure\e[0m, \e[33m1 skipped\e[0m\r\n" <>
+      "\e[32mtides\e[0m \e[34m~/quay\e[0m $ "
+  end
+
+  defp wave73_diff do
+    "$ git diff --stat\r\n lib/quay/moon.ex | 6 \e[32m++++\e[31m--\e[0m\r\n" <>
+      " lib/quay/tides.ex | 2 \e[32m+\e[31m-\e[0m\r\n 2 files changed\r\n$ "
+  end
+
   defp seed_wave57_project do
     now = DateTime.utc_now()
     pm = Agents.get("triage-pm")

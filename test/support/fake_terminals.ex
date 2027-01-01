@@ -31,6 +31,9 @@ defmodule Ontic.FakeTerminals do
   def exit_program(ref, code \\ 0), do: call(ref, {:stop, {:terminal_exit, code}})
   def lose(ref, reason \\ :lost), do: call(ref, {:stop, {:terminal_gone, reason}})
 
+  @doc "Gives the size to a native client, or with nil back to who asks."
+  def own(ref, size), do: call(ref, {:own, size})
+
   @doc "Ends the terminal with no message to the sink."
   def vanish(ref), do: call(ref, :vanish)
 
@@ -135,6 +138,14 @@ defmodule Ontic.FakeTerminals do
 
   def handle_call({:input, input}, _from, state),
     do: {:reply, :ok, %{state | inputs: [input | state.inputs]}}
+
+  def handle_call({:own, nil}, _from, state),
+    do: {:reply, :ok, %{state | facts: %{state.facts | size_owner: nil}}}
+
+  def handle_call({:own, {cols, rows} = size}, _from, state) do
+    tell(state, {:terminal_size, cols, rows, :other})
+    {:reply, :ok, %{state | facts: %{state.facts | size: size, size_owner: :other}}}
+  end
 
   def handle_call({:resize, _size, :request}, _from, %{facts: %{size_owner: :other}} = state),
     do: {:reply, :ok, state}

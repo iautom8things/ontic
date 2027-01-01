@@ -5167,6 +5167,90 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* The screens of a thread's terminals, laid over the room their panel leaves for the open one
+   (OnticWeb.TerminalComponents.screens/1). The others wait out of sight and go on. */
+.o-terminals {
+  position: absolute;
+  pointer-events: none;
+}
+
+.o-terminal {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--o-shelf);
+  pointer-events: auto;
+
+  &[data-parked] {
+    visibility: hidden;
+  }
+
+  /* Another window decides the size, so the lines keep their length and move sideways. */
+  &[data-wider] {
+    overflow-x: auto;
+  }
+
+  > .xterm {
+    block-size: 100%;
+    padding: 7px 10px;
+  }
+
+  .xterm .xterm-viewport,
+  .xterm .xterm-scrollable-element {
+    background-color: transparent !important;
+  }
+
+  .xterm-dim {
+    opacity: 1 !important;
+    color: var(--o-graphite) !important;
+  }
+}
+
+@media (width >= 47.5625rem) {
+  .o-terminal:focus-within::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 12;
+    box-shadow: inset 0 0 0 2px var(--o-focus);
+    pointer-events: none;
+  }
+}
+
+.o-terminals:has(> .o-terminal[data-wider]:not([data-parked]))::after {
+  content: "";
+  position: absolute;
+  inset-block: 2px;
+  inset-inline-end: 2px;
+  inline-size: var(--o-sp-7);
+  background: linear-gradient(to left, var(--o-shelf), transparent);
+}
+
+/* The list above an open terminal is as high as the sections it shows whole (the .Terminals hook). */
+#workbench-body[data-split] > #workbench-list {
+  flex: 0 1 auto;
+  max-block-size: 46%;
+}
+
+/* In full screen the rail names the terminals. Without it they are tabs in the header. */
+.o-workbench[data-rail] .o-terminal-strip,
+.o-workbench:not([data-rail]) .o-terminal-pager {
+  display: none;
+}
+
+@media (width >= 47.5625rem) {
+  .o-workbench:not([data-rail]) .o-terminal-title {
+    display: none;
+  }
+}
+
+/* A phone has no room for tabs. Its terminals are in the list. */
+@media (width < 47.5625rem) {
+  .o-terminal-strip {
+    display: none;
+  }
+}
+
 /* From here the thread's commands stand beside it, and their tips show over it. */
 @media (min-width: 80rem) {
   .o-inspector {
