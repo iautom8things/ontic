@@ -96,7 +96,11 @@ defmodule OnticWeb.ThreadLive.Kept do
   @spec answered(String.t()) :: :ok
   def answered(key), do: Registry.unregister(@registry, Runtime.registry_key({:sending, key}))
 
-  defp on_its_way?({_, _} = place), do: Registry.lookup(@registry, sending(place)) != []
+  # The registry forgets a page that is gone a moment later than the page ends.
+  defp on_its_way?({_, _} = place) do
+    Enum.any?(Registry.lookup(@registry, sending(place)), fn {pid, _} -> Process.alive?(pid) end)
+  end
+
   defp on_its_way?(_here), do: false
 
   defp sending({instance, slug}),
