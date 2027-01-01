@@ -114,7 +114,7 @@ defmodule OnticWeb.Peer.OperatorController do
     Workers
   }
 
-  alias Ontic.Attention.Row
+  alias Ontic.Attention.{LeftWaiting, Row}
   alias Ontic.CommandRoutines
   alias Ontic.CommandRoutines.Run
   alias Ontic.Evals.Sweeps
@@ -2669,6 +2669,8 @@ defmodule OnticWeb.Peer.OperatorController do
       "skip" => kind == :handover,
       # The thread's own card answers it (ontic.web.threads.req.linked_move).
       "in_thread" => item.kind == :thread_move,
+      "waits" => LeftWaiting.item?(item),
+      "more" => if(LeftWaiting.item?(item), do: item.refs["more"]),
       "sources" => sources_json(item),
       "conflict" => conflict_json(item),
       "changes" => changes_json(item),

@@ -92,8 +92,10 @@ defmodule Ontic.Runtime.Inbox do
         if scheduled_wake?(row.via),
           do: Impact.bind_session(row.via, row.message_id, session_id)
 
-        if by == :owner and message[:starter] == nil,
-          do: Threads.Starter.owner_wrote(session_id, now)
+        if by == :owner and message[:starter] == nil do
+          Threads.Starter.owner_wrote(session_id, now)
+          Ontic.Attention.LeftWaiting.over_in(session_id, :wrote)
+        end
 
         :ok = Ontic.Agents.stir_session(session_id)
         {:ok, row}

@@ -82,7 +82,7 @@ decisions:
   statement: "No `fact_sources` row stores an excerpt longer than 280 characters. Postgres refuses a longer one on every path, including a write inside `Ontic.Ledger.transact/3`, and an excerpt of exactly 280 characters is stored unchanged."
 - id: ontic.visibility.no_conversation_copies
   priority: must
-  statement: "After a turn ends, no text, varchar or jsonb column of any Ontic table holds text from that turn's messages, replies, tool call arguments or tool results, except a fact excerpt in `fact_sources` or a draft payload in `holds`. `sessions` and `turns` rows keep ids, times, status, end reason, usage and the pointer to harness storage."
+  statement: "After a turn ends, no text, varchar or jsonb column of any Ontic table holds text from that turn's messages, replies, tool call arguments or tool results, except a fact excerpt in `fact_sources`, a draft payload in `holds`, or the sentence and short list a note on Home quotes from a reply that waits on the owner (ontic.attention.left_waiting). `sessions` and `turns` rows keep ids, times, status, end reason, usage and the pointer to harness storage."
 - id: ontic.visibility.launch_secrets_unlogged
   priority: must
   statement: "`Ontic.Runtime.Launch.build/3` puts no MCP bearer token in argv for any of the four harnesses. Nothing Ontic logs while it builds, starts, runs or ends a session contains the argv, the value of an environment variable it passes to the harness, or the bearer token. That holds for a crash report of the session process too, which shows the session's id and status and never its state or last message."

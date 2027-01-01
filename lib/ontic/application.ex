@@ -208,6 +208,7 @@ defmodule Ontic.Application do
         # before endpoints and Recovery so no competing launch can bypass it.
         {Ontic.Ops.ShipReceipt, preload: background?},
         {Ontic.Holds.Delivery, enabled: background?},
+        {Task.Supervisor, name: Ontic.Attention.Tasks},
         {Task.Supervisor, name: Ontic.Updates.Tasks},
         {Ontic.Updates.Machine, background: background?},
         {Ontic.Updates, background: background?},

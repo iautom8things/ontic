@@ -792,8 +792,10 @@ defmodule Ontic.Threads do
   cancels its watches, and it tells every rail.
   """
   @spec settle(Thread.t()) :: {:ok, Thread.t()}
-  def settle(%Thread{} = thread),
-    do: put_tuck(thread, settled_at: DateTime.utc_now(), snoozed_until: nil)
+  def settle(%Thread{} = thread) do
+    :ok = Ontic.Attention.LeftWaiting.over("thread:" <> thread.id, :away)
+    put_tuck(thread, settled_at: DateTime.utc_now(), snoozed_until: nil)
+  end
 
   @doc """
   Settles a thread for Ontic or an agent, not the owner, as a merged PR does.
@@ -1517,6 +1519,7 @@ defmodule Ontic.Threads do
 
   defp set_archived(thread, at) do
     with {:ok, thread} <- thread |> Ecto.Changeset.change(archived_at: at) |> Repo.update() do
+      if at, do: Ontic.Attention.LeftWaiting.over("thread:" <> thread.id, :away)
       # Without a live session nothing else says so.
       changed(thread.id)
       {:ok, thread}
