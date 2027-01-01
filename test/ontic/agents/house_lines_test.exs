@@ -55,6 +55,29 @@ defmodule Ontic.Agents.HouseLinesTest do
   end
 
   @tag spec: "ontic.tools.house_lines"
+  test "a session with a shell reads where the desktop driver is, on a machine that has one" do
+    Ontic.TestEnv.put(Ontic.Desktop, driver: "/opt/demo/cua-driver")
+
+    version = %Ontic.Agents.Version{
+      harness: :codex,
+      profile: "work",
+      tools: ["helpers.ask"],
+      mcpd_mounts: []
+    }
+
+    text = fn kind ->
+      version |> Ontic.Runtime.Launch.layers(kind, nil) |> Enum.map_join(& &1.text)
+    end
+
+    line = "use cua-driver: its tools, or `/opt/demo/cua-driver` in a shell"
+    for kind <- [:chat, :worker, :helper], do: assert(text.(kind) =~ line)
+    refute text.(:extractor) =~ "cua-driver"
+
+    Ontic.TestEnv.put(Ontic.Desktop, driver: nil)
+    refute text.(:worker) =~ "cua-driver"
+  end
+
+  @tag spec: "ontic.tools.house_lines"
   test "workers.start, capability lines, and live autonomy summary order before provenance without typing/make-gates bloat" do
     workers = HouseLines.text(["workers.start"])
 

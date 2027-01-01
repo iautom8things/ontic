@@ -94,7 +94,7 @@ defmodule Ontic.Runtime.Gate do
   `answer/2` and `ask/2` are the seams the harness modules call.
   """
 
-  alias Ontic.{Autonomy, Holds, Ledger}
+  alias Ontic.{Autonomy, Desktop, Holds, Ledger}
   alias Ontic.Harness.Antigravity
   alias Ontic.Mcpd.Policy
   alias Ontic.OwnServers
@@ -1158,6 +1158,54 @@ defmodule Ontic.Runtime.Gate do
   @spec schedule_hint(term()) :: String.t() | nil
   def schedule_hint(tool), do: if(tool in @schedulers, do: @schedule_hint)
 
+  ## The desktop driver
+
+  @doc """
+  What the agent reads in place of `call` when it is the session's first `screencapture`,
+  `cliclick` or `osascript` with System Events on a Mac with cua-driver
+  (ontic.runtime.floor.desktop_pointer). Each of the three is stopped once, and the same call
+  asked about twice under one id gets the same answer. nil lets the call go on, also when
+  this check fails.
+  """
+  @spec desktop_pointer(map(), map() | Call.t()) :: String.t() | nil
+  def desktop_pointer(row, %Call{} = call) do
+    with program when is_binary(program) <- raw_desktop(call),
+         driver when is_binary(driver) <- Desktop.driver(),
+         true <- Rows.point_once?(row.session_id, program, call.tool_use_id) do
+      Desktop.pointer(driver)
+    else
+      _goes_on -> nil
+    end
+  rescue
+    _error -> nil
+  end
+
+  def desktop_pointer(row, raw) do
+    desktop_pointer(row, Normalize.call(raw, row))
+  rescue
+    _error -> nil
+  end
+
+  defp raw_desktop(%Call{server: nil, cmds: cmds, command: command}) do
+    Enum.find_value(cmds, fn
+      %{argv: [%{text: first} | _]} ->
+        case Path.basename(first) do
+          name when name in ~w(screencapture cliclick) -> name
+          "osascript" -> if command =~ ~r/system events/i, do: "osascript"
+          _other -> nil
+        end
+
+      _unreadable ->
+        nil
+    end)
+  end
+
+  defp raw_desktop(_call), do: nil
+
+  # A harness whose refusal carries no text says so, and the call then goes on.
+  defp pointed(%{mute?: true}, _call), do: nil
+  defp pointed(row, call), do: desktop_pointer(row, call)
+
   ## Live sessions
 
   @doc """
@@ -1200,8 +1248,10 @@ defmodule Ontic.Runtime.Gate do
 
     row = if call.own?, do: Map.put(row, :own_allowed, own_allowed(row, call)), else: row
 
+    pointer = pointed(row, call)
+
     answer =
-      case classify(call, row) do
+      case if(pointer, do: {:deny, pointer}, else: classify(call, row)) do
         :allow ->
           if autonomous_mcp_write?(call, row), do: log_autonomous_mcp(row, call)
           if call.own? and not own_read?(call, row), do: spend(row, call)
@@ -1455,12 +1505,14 @@ defmodule Ontic.Runtime.Gate do
         detached(call, context)
 
       row ->
-        case check(row, raw(call, context)) do
+        case check(mute(row, context), raw(call, context)) do
           {:allow, _} -> :allow
           {_deny_or_hold, reason} -> {:deny, reason}
         end
     end
   end
+
+  defp mute(row, context), do: if(context[:mute?], do: Map.put(row, :mute?, true), else: row)
 
   # No live row: a harness driven outside a session. It meets the floor of
   # the mode it runs in.
@@ -1509,26 +1561,37 @@ defmodule Ontic.Runtime.Gate do
         normalized = Normalize.call(raw(call, context), row)
         verdict = classify(normalized, row)
         key = Call.session_key(normalized)
+        pointer = pointed(mute(row, context), normalized)
 
-        if verdict == :allow and
-             (Rows.session_allowed?(row.session_id, key) or Reads.plain?(normalized, row)) do
-          Rows.checked!(row.session_id, normalized.tool_use_id, :allow)
-          :allow
-        else
-          offers =
-            if verdict == :allow, do: ~w(deny allow_once allow_session), else: ~w(allow_once deny)
+        cond do
+          pointer ->
+            Rows.checked!(row.session_id, normalized.tool_use_id, :deny)
+            {:deny, pointer}
 
-          class = with {:hold, class} <- verdict, do: class, else: (_ -> nil)
+          verdict == :allow and
+              (Rows.session_allowed?(row.session_id, key) or Reads.plain?(normalized, row)) ->
+            Rows.checked!(row.session_id, normalized.tool_use_id, :allow)
+            :allow
 
-          case Holds.open_ask(row, normalized, call[:request_id], offers, key, class) do
-            {:ok, hold} ->
-              {:ask, hold}
-
-            {:error, reason} ->
-              Rows.checked!(row.session_id, normalized.tool_use_id, :deny)
-              {:deny, unheld(reason)}
-          end
+          true ->
+            open_ask(row, normalized, call[:request_id], key, verdict)
         end
+    end
+  end
+
+  defp open_ask(row, call, request_id, key, verdict) do
+    offers =
+      if verdict == :allow, do: ~w(deny allow_once allow_session), else: ~w(allow_once deny)
+
+    class = with {:hold, class} <- verdict, do: class, else: (_ -> nil)
+
+    case Holds.open_ask(row, call, request_id, offers, key, class) do
+      {:ok, hold} ->
+        {:ask, hold}
+
+      {:error, reason} ->
+        Rows.checked!(row.session_id, call.tool_use_id, :deny)
+        {:deny, unheld(reason)}
     end
   end
 

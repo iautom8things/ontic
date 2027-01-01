@@ -274,6 +274,7 @@ defmodule Ontic.Runtime.Launch do
       code_mode?: version.harness == :claude and builtin_tools?(version) and code_mode?(),
       harness: if(artifacts?(version, kind), do: version.harness),
       exoterm?: Exoterm.mount() in mounts,
+      desktop: if(artifacts?(version, kind), do: Ontic.Desktop.driver()),
       memory?: kind not in [:eval, :side_chat, :extractor],
       plan?: plan? and plan_tool?(version) and kind not in [:eval, :side_chat, :extractor],
       runs_workers?: Ontic.Tools.grants?(Map.get(version, :tools) || [], "workers.start"),

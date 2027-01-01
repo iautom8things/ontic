@@ -62,6 +62,7 @@ defmodule OnticWeb.AgentRouter do
   # Calls stay out of the request log.
   scope "/", OnticWeb.Agent do
     post "/gate", GateController, :check, log: false
+    post "/gate/desktop", GateController, :desktop, log: false
   end
 
   scope "/ops", OnticWeb do

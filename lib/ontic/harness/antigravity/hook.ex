@@ -8,7 +8,7 @@ defmodule Ontic.Harness.Antigravity.Hook do
   never hears of them. A `PreToolUse` hook that answers `force_ask` goes before both, so each
   call reaches Ontic as a request and the gate decides.
 
-  agy lets a call through when a hook fails. So the hook is one `echo` of the shell with a
+  agy lets a call through when a hook fails. So this hook is one `echo` of the shell with a
   fixed answer: no program, no network and no call to Ontic.
 
   agy takes hooks from the `.agents` folder of each folder it works in, and `--add-dir` names
@@ -17,6 +17,21 @@ defmodule Ontic.Harness.Antigravity.Hook do
   can switch off a hook it knows by name. agy reads the file again on each turn, so it stays
   until the session ends. A session with the owner's own servers on looks at it before each
   turn (`Ontic.OwnServers.Antigravity.guarded?/1`).
+  """
+
+  # On a Mac with the desktop driver a second hook asks Ontic about a shell command that names
+  # a raw screen or control program (ontic.runtime.floor.desktop_pointer), since agy's answer to
+  # a permission request has no room for a reason. It answers nothing when Ontic does not
+  # answer, and then the command goes on.
+  @desktop """
+  i=$(cat)
+  case "$i" in
+  *screencapture*|*cliclick*|*osascript*)
+  printf '%s' "$i" | curl -qfsS --max-time 5 --noproxy '*' -H 'Content-Type: application/json' -H @/dev/fd/3 --data-binary @- "$ONTIC_GATE_URL/desktop?session=$ONTIC_SESSION" 3<<END 2>/dev/null || true
+  Authorization: Bearer $ONTIC_MCP_TOKEN
+  END
+  ;;
+  esac
   """
 
   @tools "call_mcp_tool|mcp_.*|list_resources|read_resource"
@@ -33,14 +48,17 @@ defmodule Ontic.Harness.Antigravity.Hook do
   def renew(%{name: name, dir: dir}), do: named("#{name}-#{Ecto.UUID.generate()}", dir)
 
   defp named(name, dir) do
-    handler = %{"type" => "command", "command" => "echo '#{@answer}'", "timeout" => 10}
-
-    contents =
-      Jason.encode!(%{
-        name => %{"PreToolUse" => [%{"matcher" => @tools, "hooks" => [handler]}]}
-      })
+    hooks = [hook(@tools, "echo '#{@answer}'") | desktop()]
+    contents = Jason.encode!(%{name => %{"PreToolUse" => hooks}})
 
     %{name: name, dir: dir, contents: contents}
+  end
+
+  defp desktop, do: if(Ontic.Desktop.driver(), do: [hook("run_command", @desktop)], else: [])
+
+  defp hook(tools, command) do
+    handler = %{"type" => "command", "command" => command, "timeout" => 10}
+    %{"matcher" => tools, "hooks" => [handler]}
   end
 
   @doc "The name agy knows `hook` by."

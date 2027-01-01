@@ -75,6 +75,10 @@ defmodule Ontic.Agents.HouseLines do
 
   @tmp "`$TMPDIR` is this session's own folder and is deleted when the session ends, also when it ends because it was idle. Keep what you need later in your working folder."
 
+  defp desktop_copy(driver),
+    do:
+      "To see or use a desktop app, use cua-driver: its tools, or `#{driver}` in a shell (`list-tools`, `describe NAME`, `call NAME JSON`). Never use screencapture, cliclick, osascript with System Events or a script of your own: macOS would ask #{Ontic.Identity.display_name()} in Ontic's name. If it lacks a permission, stop and say so, on a card if you can. For a web page, browser tools come first."
+
   @watches "To check back on something later, call `watches_create`: a timer runs once, an interval repeats, and each run wakes you even after your session went idle. Never wait in a shell loop."
 
   @pr "Ontic watches a PR you open with `gh pr create`, and `pr_watch` adds one, and wakes you when its checks fail or pass, a reviewer requests changes or approves it, or it conflicts with its base. Never poll a PR's checks or reviews with gh in a loop or a watch; `pr_status` reads what Ontic last saw."
@@ -158,6 +162,9 @@ defmodule Ontic.Agents.HouseLines do
   def provenance(_seed_set), do: provenance_copy()
 
   @doc """
+  `desktop:` is the path of the desktop driver on this machine (`Ontic.Desktop`), for a session
+  with a shell, which then reads to use it for desktop apps.
+
   The lines for a version whose grants are `grants`. `code_mode?: true`
   adds the batching line for a Claude session in Code Mode, and `harness:`
   the line on where a page goes, with `exoterm?:` for a session that mounts
@@ -201,7 +208,8 @@ defmodule Ontic.Agents.HouseLines do
           Ontic.Tools.grants?(grants, "shared.write") && @shared_write,
           links?(grants) && if(starter?, do: starter_links_copy(), else: links_copy()),
           pages(opts[:harness], Keyword.get(opts, :exoterm?, false), starter?),
-          opts[:harness] && @tmp
+          opts[:harness] && @tmp,
+          opts[:desktop] && desktop_copy(opts[:desktop])
         ],
         &is_binary/1
       )
