@@ -125,7 +125,8 @@ defmodule OnticWeb.Components.Surfaces do
       // ([data-band=top]), away from the buttons under the thumb, or at the
       // viewport's top while a sheet covers that header. A sheet that reaches up
       // there, as with the keyboard open, has it under its own top row, so
-      // its tabs and its Close stay free. On the desk a docked
+      // its tabs and its Close stay free, or stands over the keyboard where it
+      // would cover the field with the cursor. On the desk a docked
       // stack (data-dock composer or save_bar) stands GAP px above the page's
       // dock: the highest visible [data-band=bottom] (the composer's dock, a
       // save bar) or the ask pill over the composer. It moves when the stack,
@@ -133,6 +134,7 @@ defmodule OnticWeb.Components.Surfaces do
       // (ontic:layers from the .Overlay hook), when the page scrolls (a save
       // bar not yet stuck rides the page) and when the window resizes.
       const GAP = 8, HIT = 44
+      const FIELD = "input, textarea, select, [contenteditable]"
       const phone = matchMedia("(width < 47.5625rem)")
       const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 }
       const bottomSheet = (el, bottom) => {
@@ -152,8 +154,10 @@ defmodule OnticWeb.Components.Surfaces do
           this.queue = () => { this.frame ||= requestAnimationFrame(() => { this.frame = null; this.place() }) }
           this.sizes = new ResizeObserver(this.queue)
           this.sizes.observe(this.el)
-          this.scroller = document.getElementById("main")
-          this.scroller?.addEventListener("scroll", this.queue, {passive: true})
+          // A sheet scrolls its field under the stack, or out from under it.
+          this.scrolled = e => { if (e.target.id === "main" || this.el.offsetHeight) this.queue() }
+          document.addEventListener("scroll", this.scrolled, {passive: true, capture: true})
+          document.addEventListener("focusin", this.queue)
           window.addEventListener("resize", this.queue)
           window.visualViewport?.addEventListener("resize", this.queue)
           window.visualViewport?.addEventListener("scroll", this.queue)
@@ -163,12 +167,20 @@ defmodule OnticWeb.Components.Surfaces do
         updated() { this.place() },
         destroyed() {
           this.sizes.disconnect()
-          this.scroller?.removeEventListener("scroll", this.queue)
+          document.removeEventListener("scroll", this.scrolled, {capture: true})
+          document.removeEventListener("focusin", this.queue)
           window.removeEventListener("resize", this.queue)
           window.visualViewport?.removeEventListener("resize", this.queue)
           window.visualViewport?.removeEventListener("scroll", this.queue)
           window.removeEventListener("ontic:layers", this.queue)
           if (this.frame) cancelAnimationFrame(this.frame)
+        },
+        // Where the field with the cursor lies at `top`, the stack stands at the lower end, over the keyboard.
+        clear(top, bottom) {
+          const field = document.activeElement?.matches(FIELD) && document.activeElement.getBoundingClientRect()
+          const size = Math.max(this.el.offsetHeight, HIT), low = bottom - size
+          const hides = at => field && field.top < at + size && field.bottom > at
+          return hides(top) && low > top && !hides(low) ? low : top
         },
         place() {
           const docks = [...document.querySelectorAll("[data-band=bottom], #ask-pill")]
@@ -187,7 +199,7 @@ defmodule OnticWeb.Components.Surfaces do
             const under = Math.max(inset, ...(covers.length
               ? covers.filter(el => !("under" in el.dataset) && el.offsetTop < reach).map(topRow)
               : tops.filter(shown).map(el => el.getBoundingClientRect().bottom)))
-            this.js().setAttribute(this.el, "style", "top: " + Math.round(under + GAP) + "px")
+            this.js().setAttribute(this.el, "style", "top: " + Math.round(this.clear(under + GAP, bottom - GAP)) + "px")
             return
           }
           if (this.el.dataset.dock === "tabbar") {
