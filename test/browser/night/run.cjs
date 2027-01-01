@@ -180,8 +180,7 @@ function hand(page, base) {
   return {go, rows, key, palette, open, paletteOnTop, fromEnd, inView, threads, rowOf, composer: page.locator("#composer-input")}
 }
 
-// Opens the thread of a row by its name: Pin, Snooze and Archive lie over the row's middle
-// while the pointer is on it.
+// Opens the thread of a row by its name, where none of its buttons lies.
 const press = row => row.locator("[data-name]").click({position: {x: 12, y: 8}})
 
 // A row that needs the owner cuts neither its machine's name nor its state,
