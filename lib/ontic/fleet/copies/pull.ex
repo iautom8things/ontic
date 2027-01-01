@@ -94,7 +94,9 @@ defmodule Ontic.Fleet.Copies.Pull do
 
   defp row(_row, _domains), do: :damaged
 
-  defp domains(name) do
+  @doc "The domains that the link with the machine `name` has on both sides."
+  @spec domains(String.t()) :: [Served.domain()]
+  def domains(name) do
     with {:ok, %{peers: peers}} <- Instances.read_peers(),
          %{allowed_domains: domains} <- Enum.find(peers, &(&1.name == name)),
          do: Served.both(name, domains),

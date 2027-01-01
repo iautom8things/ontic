@@ -9,19 +9,22 @@ defmodule Ontic.Fleet.Copies.KeptCheck do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.{Files, Kept, KeptFile, Pull, Receipts}
+  alias Ontic.Fleet.Copies.{Files, Kept, KeptFile, Own, Pull, Receipts}
   alias Ontic.Repo
 
   @rows 200
 
   @doc """
-  Goes on with the check of `machine`, if there is one, until the time `until`. First it says how
-  far its use is here (`Ontic.Usage.Linked.read_to/1`), or nothing when that could not be read.
+  Goes on with the check of `machine`, if there is one, until the time `until`. First it says which
+  projects, agents and eval suites this machine has (`Ontic.Fleet.Copies.Own`), and how far its use
+  is here (`Ontic.Usage.Linked.read_to/1`), unless that could not be read.
   """
   @spec run(String.t(), integer(), map() | nil) ::
           {:ok, :done | :more} | {:error, :skipped | String.t()}
-  def run(machine, until, used \\ nil),
-    do: say(machine, if(used, do: %{usage: used}, else: %{}), until)
+  def run(machine, until, used \\ nil) do
+    said = %{has: machine |> Pull.domains() |> Own.here()}
+    say(machine, if(used, do: Map.put(said, :usage, used), else: said), until)
+  end
 
   defp say(machine, said, until) do
     case Pull.ask(machine, "check", said) do

@@ -19,7 +19,8 @@ defmodule OnticWeb.Peer.CopiesController do
 
     * `check` answers the check that waits for that machine, and the key after which it goes on.
       It takes what that machine read of its copies, as `rows` with `kind`, `key` and `sha256`. The
-      first of a run has `usage`: how far it has what was used here.
+      first of a run has `usage`, how far it has what was used here, and `has`, its own projects,
+      agents and eval suites.
     * `failed` takes the `key` of a file it could not copy, and `why`.
 
   A file that is gone, or of a domain the link does not have, answers 404. One that is
@@ -28,7 +29,7 @@ defmodule OnticWeb.Peer.CopiesController do
   """
   use OnticWeb, :controller
 
-  alias Ontic.Fleet.Copies.{Check, Files, KeptFile, Pieces, Receipts}
+  alias Ontic.Fleet.Copies.{Check, Files, KeptFile, Own, Pieces, Receipts}
   alias Ontic.Fleet.Served
   alias Ontic.Instances
 
@@ -127,6 +128,7 @@ defmodule OnticWeb.Peer.CopiesController do
 
   def check(conn, params) do
     used(conn.assigns.peer_name, params["usage"])
+    if has = Own.read(params["has"]), do: Check.has(conn.assigns.peer_name, has)
     json(conn, Check.wanted(conn.assigns.peer_name) || %{check: nil})
   end
 

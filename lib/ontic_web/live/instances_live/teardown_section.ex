@@ -326,6 +326,9 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
             </dl>
           </div>
           <.gone count={@here.gone} />
+          <p id="teardown-not-kept" class="text-meta text-graphite">
+            Settings, layout and read marks of {@name} are not kept.
+          </p>
           <p class="text-meta text-graphite">
             Ontic looked at its own data, the conversations of your programs, and Git. Other files on {@name}, such as .env files, go with it. New work on {@name} ends this.
           </p>

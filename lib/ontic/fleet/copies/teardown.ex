@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.{Copies, FactSync, Outbox, Remote, Store}
-  alias Ontic.Fleet.Copies.{Check, Commits, Folders, Inventory, Preparing, Receipts}
+  alias Ontic.Fleet.Copies.{Check, Commits, Folders, Inventory, Own, Preparing, Receipts}
   alias Ontic.Fleet.FactSync.Match
   alias Ontic.{Pending, Projects, Repo, Stamp}
   alias Ontic.Ontology.Fact
@@ -105,7 +105,8 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
     lost =
       commits(check.commits || [], check.pushes) ++
-        files(check.lost) ++ domains() ++ holds() ++ parked ++ unsent() ++ facts_lost
+        files(check.lost) ++
+        domains() ++ holds() ++ parked ++ unsent() ++ live() ++ alone(check) ++ facts_lost
 
     state =
       cond do
@@ -130,7 +131,8 @@ defmodule Ontic.Fleet.Copies.Teardown do
     for name <-
           Enum.uniq(
             check.waits_for ++
-              check.usage_waits_for ++ check.older ++ if(open?, do: to(), else: [])
+              check.usage_waits_for ++
+              check.older ++ untold(check) ++ if(open?, do: to(), else: [])
           ),
         group = machine(name, Store.get(name), check),
         do: group
@@ -153,6 +155,9 @@ defmodule Ontic.Fleet.Copies.Teardown do
 
       name in check.usage_waits_for ->
         group(:usage, name, 1, "#{name} has yet to take what the last turns used.")
+
+      name in untold(check) ->
+        group(:untold, name, 1, "#{name} has yet to say which projects and agents it has.")
 
       true ->
         nil
@@ -351,6 +356,59 @@ defmodule Ontic.Fleet.Copies.Teardown do
   defp some(_kind, 0, _words), do: []
   defp some(kind, count, words), do: [group(kind, nil, count, words)]
 
+  ## What ends with the machine, and what only it has
+
+  defp live do
+    %{watches: watches, routines: routines, subscriptions: subscriptions, for_others: others} =
+      Own.live()
+
+    named(:watches, watches, fn n, names ->
+      "#{n(n, "timer or watch", "timers and watches")} that still #{if n == 1, do: "runs", else: "run"} here: #{names}."
+    end) ++
+      named(:routines, routines, fn n, names ->
+        "#{n(n, "routine")} that only this machine runs: #{names}."
+      end) ++
+      named(:subscriptions, subscriptions, fn n, names ->
+        "#{n(n, "subscription")} to events that #{if n == 1, do: "ends", else: "end"} here: #{names}."
+      end) ++
+      named(:for_others, others, fn n, names ->
+        "#{n(n, "subscription")} of other machines that this one reads with its login: #{names}."
+      end)
+  end
+
+  # Nothing is said to be only here before each machine that keeps copies told what it has.
+  defp untold(check), do: to() -- Map.keys(check.has)
+
+  defp alone(check) do
+    if untold(check) == [] do
+      %{projects: projects, agents: agents, changed: changed, suites: suites} =
+        Own.alone(Copies.keepers(), check.has)
+
+      named(:projects, projects, fn n, names ->
+        "#{n(n, "project")} that only this machine has, with the agents and their instructions: #{names}."
+      end) ++
+        named(:agents, agents, fn n, names ->
+          "#{n(n, "agent")} that only this machine has, with the instructions: #{names}."
+        end) ++
+        named(:changed, changed, fn n, names ->
+          "#{n(n, "agent")} whose instructions differ here: #{names}."
+        end) ++
+        named(:suites, suites, fn n, names ->
+          "#{n(n, "eval suite")} with results that only this machine has: #{names}."
+        end)
+    else
+      []
+    end
+  end
+
+  defp named(_kind, [], _words), do: []
+
+  defp named(kind, all, words) do
+    items = for name <- all, do: %{name: name}
+    count = length(all)
+    [%{group(kind, nil, count, words.(count, names(items))) | items: items}]
+  end
+
   ## Facts
 
   defp facts do
@@ -464,6 +522,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
   defp size(bytes) when bytes >= 1_000_000_000, do: "#{Float.round(bytes / 1.0e9, 1)} GB"
   defp size(bytes), do: "#{ceil(bytes / 1.0e6)} MB"
 
-  defp n(1, one), do: "1 #{one}"
-  defp n(n, one), do: "#{n} #{one}s"
+  defp n(n, one, more \\ nil)
+  defp n(1, one, _more), do: "1 #{one}"
+  defp n(n, one, more), do: "#{n} #{more || one <> "s"}"
 end

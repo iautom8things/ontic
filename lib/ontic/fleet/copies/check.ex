@@ -17,7 +17,7 @@ defmodule Ontic.Fleet.Copies.Check do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.Copies
-  alias Ontic.Fleet.Copies.{Commits, Files, Folders, Inventory, Preparing, Receipt, Receipts}
+  alias Ontic.Fleet.Copies.{Commits, Files, Folders, Inventory, Own, Preparing, Receipt, Receipts}
   alias Ontic.Repo
   alias Ontic.Usage.ForLink
 
@@ -33,6 +33,7 @@ defmodule Ontic.Fleet.Copies.Check do
           waits_for: [String.t()],
           usage_waits_for: [String.t()],
           older: [String.t()],
+          has: %{String.t() => Own.has()},
           lost: [Inventory.item()],
           gone: [Inventory.item()],
           commits: [Commits.item() | Folders.item()] | nil,
@@ -95,6 +96,10 @@ defmodule Ontic.Fleet.Copies.Check do
   @spec used(String.t(), ForLink.mark() | :skipped, GenServer.server()) :: :ok
   def used(keeper, mark, check \\ named()), do: GenServer.cast(check, {:used, keeper, mark})
 
+  @doc "`keeper` has these projects, agents and eval suites of its own."
+  @spec has(String.t(), Own.has(), GenServer.server()) :: :ok
+  def has(keeper, has, check \\ named()), do: GenServer.cast(check, {:has, keeper, has})
+
   @doc "`keeper` asks for records of these `kinds`, so it can keep no others."
   @spec takes(String.t(), [String.t()], GenServer.server()) :: :ok
   def takes(keeper, kinds, check \\ named()), do: GenServer.cast(check, {:takes, keeper, kinds})
@@ -154,6 +159,7 @@ defmodule Ontic.Fleet.Copies.Check do
       waits_for: [],
       usage_waits_for: [],
       older: [],
+      has: %{},
       lost: [],
       gone: [],
       commits: nil,
@@ -212,6 +218,7 @@ defmodule Ontic.Fleet.Copies.Check do
         waits_for: waits_for,
         usage_waits_for: behind,
         older: if(records > 0, do: Enum.filter(named, &older?(data, &1)), else: []),
+        has: Map.take(data.has, named),
         lost: lost,
         gone: gone,
         commits: data.commits,
@@ -370,6 +377,9 @@ defmodule Ontic.Fleet.Copies.Check do
   def handle_cast({:takes, keeper, kinds}, %{data: %{}} = state),
     do: {:noreply, put_in(state.data.takes[keeper], kinds)}
 
+  def handle_cast({:has, keeper, has}, %{data: %{}} = state),
+    do: {:noreply, put_in(state.data.has[keeper], has)}
+
   def handle_cast({:used, keeper, mark}, %{data: %{}} = state),
     do: {:noreply, put_in(state.data.usage[keeper], mark)}
 
@@ -436,6 +446,7 @@ defmodule Ontic.Fleet.Copies.Check do
           failed: %{},
           usage: %{},
           takes: %{},
+          has: %{},
           commits: nil,
           looked_at: nil,
           pushes: %{}

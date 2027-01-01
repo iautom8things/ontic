@@ -206,6 +206,13 @@ defmodule OnticWeb.TeardownSectionTest do
     view = open!(conn)
     assert words(view, "#teardown-kept") =~ ~r/studio has all of it.*Conversations\s*412/s
     assert words(view, "#teardown-kept") =~ "20 GB"
+
+    assert has_element?(
+             view,
+             "#teardown-not-kept",
+             "Settings, layout and read marks of buildbox are not kept."
+           )
+
     refute has_element?(view, "#teardown-gone")
   end
 

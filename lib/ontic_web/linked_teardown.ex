@@ -102,7 +102,9 @@ defmodule OnticWeb.LinkedTeardown do
     do: "#{kind}-#{:erlang.phash2({kind, about}) |> Integer.to_string(36) |> String.downcase()}"
 
   defp names(%{kind: kind, items: items})
-       when kind in [:branch, :detached, :changes, :unread, :folder, :folder_name],
+       when kind in [:branch, :detached, :changes, :unread, :folder, :folder_name] or
+              kind in [:watches, :routines, :subscriptions, :for_others] or
+              kind in [:projects, :agents, :changed, :suites],
        do: Enum.map(items, & &1.name)
 
   # A file by its name, and a conversation by its file's.
