@@ -65,6 +65,9 @@ defmodule Ontic.Fleet.Copies do
           :ok | {:error, :owner_only | String.t() | term()}
   def switch(:owner, on?) when is_boolean(on?) do
     cond do
+      not Instances.temporary_machines?() ->
+        {:error, "Ontic does not offer temporary machines now."}
+
       on? ->
         save(on?, 2)
 

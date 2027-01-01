@@ -179,6 +179,21 @@ defmodule Ontic.Fleet.Copies.CheckTest do
     assert body =~ "Order the paint"
   end
 
+  @tag spec: "ontic.platform.temporary_machines_rest"
+  test "while temporary machines are off, a run copies and checks nothing", ctx do
+    conversation!(ctx, "a line")
+    TestEnv.put(:temporary_machines, false)
+    Run.run("annex", [])
+    send(@check, :pass)
+    assert :sys.get_state(@check).task == nil
+    assert Repo.aggregate(Kept, :count) + Repo.aggregate(Receipt, :count) == 0
+    refute File.exists?(Paths.copies_dir("annex"))
+
+    TestEnv.put(:temporary_machines, true)
+    Run.run("annex", [])
+    assert Repo.aggregate(Kept, :count) > 0
+  end
+
   test "what the other machine no longer has goes once more", ctx do
     texts = for n <- 1..3, do: lines(5_000, n)
     [{lost, _}, {damaged, _}, {kept, _}] = for text <- texts, do: conversation!(ctx, text)

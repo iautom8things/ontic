@@ -501,6 +501,32 @@ defmodule OnticWeb.TeardownSectionTest do
     end
   end
 
+  @tag spec: "ontic.platform.temporary_machines_rest"
+  test "off, as it ships, no page shows any of it, whatever was marked before", %{conn: conn} do
+    shipped = Config.Reader.read!("config/config.exs", env: :prod)
+    assert shipped[:ontic][:temporary_machines] == false
+
+    linked!(@off)
+    Served.learn_temporary("buildbox", ["yes"])
+    TestEnv.put(Instances.Config, domains: @both, lifetime: :temporary)
+    assert Instances.temporary?()
+    TestEnv.put(:temporary_machines, false)
+    refute Instances.temporary?()
+    assert {"x-ontic-temporary", "no"} in Served.headers("buildbox")
+    assert {"x-ontic-keeps-copies", "no"} in Served.headers("buildbox")
+    assert {:error, "Ontic does not offer" <> _} = Copies.switch(:owner, true)
+
+    view = open!(conn)
+    assert has_element?(view, "#peer-sheet-lamp", "Online")
+
+    for id <- ~w(teardown instance-temporary instance-copies peer-instance-buildbox-temporary),
+        do: refute(has_element?(view, "##{id}"), id)
+
+    render_click(view, "link-machine", %{"name" => "buildbox"})
+    assert has_element?(view, "#link-form")
+    refute has_element?(view, "#link-copies")
+  end
+
   test "a machine on an older Ontic is asked to update, and one that stays has none", %{
     conn: conn
   } do

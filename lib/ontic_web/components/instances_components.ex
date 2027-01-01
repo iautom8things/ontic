@@ -281,7 +281,11 @@ defmodule OnticWeb.InstancesComponents do
           </div>
         </.fact_row>
         <%!-- A frame on another machine has no switch for what belongs to this one's owner here. --%>
-        <.fact_row :if={not @framed?} id="instance-temporary" label="Temporary">
+        <.fact_row
+          :if={not @framed? and Ontic.Instances.temporary_machines?()}
+          id="instance-temporary"
+          label="Temporary"
+        >
           <div class="flex items-center justify-between gap-4">
             <p id="instance-temporary-says" class="min-w-0 text-meta text-pretty text-graphite">
               This machine will be deleted one day. A linked machine can keep its copies.

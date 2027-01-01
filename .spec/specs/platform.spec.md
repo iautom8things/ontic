@@ -847,6 +847,17 @@ decisions:
     wins for the folders.
   priority: must
   stability: evolving
+- id: ontic.platform.temporary_machines_rest
+  statement: >-
+    Temporary machines rest. The app setting temporary_machines is off in every release, and
+    no page turns it on. While it is off no machine counts as temporary and none keeps
+    copies, whatever its instance file, its settings or a link's entry say
+    (Ontic.Instances.temporary_machines?/0). No page shows the switch Temporary, the box
+    Keep copies, Prepare for teardown, Retire or the line Copies. A run with a linked machine
+    takes only what was used there, and nothing is copied or checked. What the other
+    requirements of temporary machines say counts while it is on, as in the tests.
+  priority: must
+  stability: evolving
 - id: ontic.platform.temporary_machine
   statement: >-
     The owner marks a machine they will delete as temporary, and lets a machine

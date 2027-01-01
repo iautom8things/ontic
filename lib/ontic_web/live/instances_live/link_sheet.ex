@@ -133,7 +133,8 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
 
   # Only on this machine's own page, for one that says it is temporary, or that is ticked already.
   defp keeps?(%{name: name, form: form}) do
-    is_binary(name) and not Paths.framed?() and not Ontic.Instances.temporary?() and
+    is_binary(name) and Ontic.Instances.temporary_machines?() and not Paths.framed?() and
+      not Ontic.Instances.temporary?() and
       (Served.temporary?(name) or form["accepts_offload"] == "true" or
          Ontic.Instances.accepts_offload?(name))
   end

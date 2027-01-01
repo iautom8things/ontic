@@ -71,6 +71,10 @@ config :ontic, Ontic.Fleet.FactSync, on: true
 config :ontic, Ontic.Terminals,
   backends: [{"rex", Ontic.Terminals.Backend.Rex}, {"tmux", Ontic.Terminals.Backend.Tmux}]
 
+# Temporary machines rest (ontic.decision.temporary_machine_copies). Off, no page shows them and
+# nothing is copied or checked (Ontic.Instances.temporary_machines?/0).
+config :ontic, :temporary_machines, false
+
 # What a temporary machine has copied to the one that keeps its copies.
 config :ontic, Ontic.Fleet.Copies,
   kinds: [
