@@ -676,6 +676,13 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert overlay =~ ~s|addEventListener("ontic:viewport", this.onResize)|
     assert overlay =~ ~s|removeEventListener("ontic:viewport", this.onResize)|
     assert overlay =~ ~s|const top = kb ? vvTop : Math.max(headerBottom(), vvTop)|
+
+    assert overlay =~
+             ~s|if (detents.length) css.height = (kb ? Math.max(0, Math.floor(vh() - GAP)) : Math.round(vh() * this.detent)) + "px"|
+
+    assert overlay =~ ~s<this.kbdField !== focused || this.kbdKey !== revealKey>
+    assert overlay =~ ~s|const scroller = focused.closest(".overflow-y-auto, .overflow-auto")|
+    assert overlay =~ ~s|scroller.scrollTop += ab.bottom - (sb.bottom - pad)|
     assert overlay =~ ~s|if (getComputedStyle(this.el).position === "sticky") return|
     assert overlay =~ ~s|const alignEnd = this.el.dataset.align !== "start"|
     assert overlay =~ ~s|css.left = "auto"|

@@ -1385,14 +1385,14 @@ defmodule OnticWeb.Components.Surfaces do
           }
           const detents = (this.el.dataset.detents || "").split(" ").filter(Boolean)
           if (this.isOpen && phone() && !this.menu()) {
-            if (this.el.id === "palette") css.height = vh() + "px"
-            if (detents.length) css.height = Math.round(vh() * this.detent) + "px"
+            const kb = document.documentElement.hasAttribute("data-keyboard-open")
             const viewport = window.visualViewport
             const live = !!viewport && viewport.height >= 80
+            const vvTop = live ? viewport.offsetTop : 0
+            if (this.el.id === "palette") css.height = vh() + "px"
+            if (detents.length) css.height = (kb ? Math.max(0, Math.floor(vh() - GAP)) : Math.round(vh() * this.detent)) + "px"
             if (coarse() && live) css.bottom = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) + "px"
             if (headerClear) {
-              const kb = document.documentElement.hasAttribute("data-keyboard-open")
-              const vvTop = live ? viewport.offsetTop : 0
               const top = kb ? vvTop : Math.max(headerBottom(), vvTop)
               css["max-height"] = Math.max(0, Math.floor(vh() + vvTop - top - GAP)) + "px"
             }
@@ -1417,6 +1417,24 @@ defmodule OnticWeb.Components.Surfaces do
           }
           if (!this.floating()) this.paint(this.el, css)
           else if (this.isOpen) this.cap()
+          const kbSheet = this.isOpen && phone() && !this.menu() && document.documentElement.hasAttribute("data-keyboard-open")
+          const active = kbSheet ? document.activeElement : null
+          const focused = active && this.el.contains(active) && active.matches(TEXT) ? active : null
+          const revealKey = focused ? (css.height || css["max-height"] || "") : null
+          if (focused && (this.kbdField !== focused || this.kbdKey !== revealKey)) {
+            this.kbdField = focused
+            this.kbdKey = revealKey
+            requestAnimationFrame(() => {
+              if (!this.isOpen || !this.el.isConnected || document.activeElement !== focused) return
+              const scroller = focused.closest(".overflow-y-auto, .overflow-auto")
+              if (!scroller || !this.el.contains(scroller)) return
+              const sb = scroller.getBoundingClientRect(), ab = focused.getBoundingClientRect(), pad = 16
+              if (ab.bottom > sb.bottom - pad) scroller.scrollTop += ab.bottom - (sb.bottom - pad)
+              else if (ab.top < sb.top + pad) scroller.scrollTop -= (sb.top + pad) - ab.top
+            })
+          } else if (!focused) {
+            this.kbdField = this.kbdKey = null
+          }
           if (this.edge && !phone() && this.isOpen) {
             const percent = px => Math.round(px * 100 / innerWidth)
             this.edge.setAttribute("aria-valuemin", percent(parseFloat(getComputedStyle(this.el).minWidth)))

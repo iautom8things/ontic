@@ -3043,6 +3043,52 @@ a:has(> .md-url-icon):focus-visible::before {
     min(var(--spacing) * 60, var(--o-vv-h, 100dvh) * 0.3) - 2 * var(--o-sp-1_5), 1lh));
 }
 
+/* On a phone with the software keyboard open, float #dock-band above the dock so it eats no
+   band when empty or showing only Return, tighten card padding while keeping 44 px targets,
+   cap the draft to 3 lines, and keep Workbench card footers compact so the question stays visible. */
+@media (width < 47.5625rem) {
+  :root[data-keyboard-open] .o-sheet {
+    transition-property: translate, display;
+  }
+
+  :root[data-keyboard-open] #composer-dock {
+    padding-top: var(--o-sp-1);
+  }
+
+  :root[data-keyboard-open] #dock-band {
+    position: absolute;
+    inset-inline: var(--o-sp-3);
+    bottom: calc(100% + var(--o-sp-1_5));
+    min-height: 0;
+    margin-bottom: 0;
+  }
+
+  :root[data-keyboard-open] #composer-card {
+    padding-block: var(--o-sp-1);
+    row-gap: var(--o-sp-0_5);
+  }
+
+  :root[data-keyboard-open] #composer-card:has(> #composer-tools > :not(input)) #composer-field {
+    padding-top: var(--o-sp-0_5);
+  }
+
+  :root[data-keyboard-open] #composer-grow > textarea,
+  :root[data-keyboard-open] #composer-grow::after {
+    max-height: calc(2 * var(--o-sp-1_5) + 3lh);
+  }
+
+  :root[data-keyboard-open] .o-workbench-item :is([data-card-foot], [id$="-controls"]:not([data-card-foot] *), [id$="-answered"]) {
+    padding-block: var(--o-sp-2);
+    gap: var(--o-sp-2);
+  }
+
+  :root[data-keyboard-open] .o-workbench-stage:not([data-foot-flows]) .o-workbench-item [data-card-foot] {
+    max-height: calc(var(--o-vv-h, 100dvh) * 0.36);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
 :root[data-keyboard-open] #composer-quota-slot:not(:has(> #composer-quota:is([data-level="near"], [data-level="used_up"]))) {
   display: none;
 }

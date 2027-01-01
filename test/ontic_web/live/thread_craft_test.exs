@@ -218,6 +218,26 @@ defmodule OnticWeb.ThreadCraftTest do
     js = File.read!("assets/js/app.js")
     assert js =~ "height >= 80"
     assert js =~ ~s|new Event("ontic:viewport")|
+    assert js =~ ~s{document.getElementById("shell") && (scrollY > 0 || offsetTop > 0)}
+    assert js =~ "window.scrollTo(0, 0)"
+    assert js =~ ~s|window.addEventListener("scroll", schedule, {passive: true})|
+
+    # Portrait phone keyboard reclaims #dock-band, tightens composer padding to 3 lines,
+    # skips sheet height transition lag, and keeps Workbench footers compact without nesting scroll on flowing cards.
+    assert css =~
+             ~r/@media \(width < 47\.5625rem\) \{\s*:root\[data-keyboard-open\] \.o-sheet \{\s*transition-property: translate, display;/
+
+    assert css =~
+             ~r/:root\[data-keyboard-open\] #dock-band \{\s*position: absolute;\s*inset-inline: var\(--o-sp-3\);\s*bottom: calc\(100% \+ var\(--o-sp-1_5\)\);\s*min-height: 0;\s*margin-bottom: 0;/
+
+    assert css =~
+             ~r/:root\[data-keyboard-open\] #composer-card \{\s*padding-block: var\(--o-sp-1\);\s*row-gap: var\(--o-sp-0_5\);/
+
+    assert css =~
+             ~r/:root\[data-keyboard-open\] \.o-workbench-item :is\(\[data-card-foot\], \[id\$="-controls"\]:not\(\[data-card-foot\] \*\), \[id\$="-answered"\]\) \{\s*padding-block: var\(--o-sp-2\);\s*gap: var\(--o-sp-2\);/
+
+    assert css =~
+             ~r/:root\[data-keyboard-open\] \.o-workbench-stage:not\(\[data-foot-flows\]\) \.o-workbench-item \[data-card-foot\] \{\s*max-height: calc\(var\(--o-vv-h, 100dvh\) \* 0\.36\);/
 
     # Lock document overscroll so pulling at the top of a thread never reloads Safari.
     assert css =~ ~r/:root \{\s*color-scheme: light dark;\s*overscroll-behavior-y: none;/
