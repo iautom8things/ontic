@@ -143,8 +143,9 @@ defmodule OnticWeb.Peer.UsageEntriesTest do
     link!(["work"])
     page = call()
 
-    assert [{"opened", 1}, {"merged", 1}] =
-             for(l <- page["links"], do: {l["event"], l["pr_number"]})
+    # Two saved within one millisecond can come in either order.
+    assert Enum.sort(for l <- page["links"], do: {l["event"], l["pr_number"]}) ==
+             [{"merged", 1}, {"opened", 1}]
 
     assert Enum.all?(page["links"], &(&1["session_id"] == session.id))
     refs = Map.new(page["sessions"], &{&1["id"], &1["ticket_ref"]})
