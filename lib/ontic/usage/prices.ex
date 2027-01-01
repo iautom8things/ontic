@@ -15,8 +15,14 @@ defmodule Ontic.Usage.Prices do
 
   @suffix ~r/-(?:minimal|low|medium|high|xhigh|max|\d{8})\z/
 
-  # What each program calls a tier. Codex's `priority` is OpenAI's Fast.
-  @tiers %{"priority" => "fast", "fast" => "fast", "standard" => "standard"}
+  # What each program calls a tier. Codex's `priority` is OpenAI's Fast, and its `default` is
+  # standard speed.
+  @tiers %{
+    "priority" => "fast",
+    "fast" => "fast",
+    "standard" => "standard",
+    "default" => "standard"
+  }
 
   @type tokens :: %{
           optional(:tier) => String.t() | nil,

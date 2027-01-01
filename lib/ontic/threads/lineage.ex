@@ -16,6 +16,7 @@ defmodule Ontic.Threads.Lineage do
   alias Ontic.Agents.{Agent, Presence}
   alias Ontic.Bw.Opened
   alias Ontic.Domains.ProfileDomain
+  alias Ontic.Fleet.RemoteNotify
   alias Ontic.Flows.{Run, Step}
   alias Ontic.Harness.Models
   alias Ontic.{Helpers, Repo}
@@ -242,6 +243,9 @@ defmodule Ontic.Threads.Lineage do
   defp sessions("worker:" <> ref),
     do: from(s in Session, where: s.kind == :worker and s.ticket_ref == ^ref)
 
+  defp sessions({:workers, refs}),
+    do: from(s in Session, where: s.kind == :worker and one_of(s.ticket_ref, ^refs))
+
   defp sessions("chat:" <> id),
     do: from(s in Session, where: s.agent_id == ^id and s.kind == :chat and is_nil(s.thread_id))
 
@@ -275,6 +279,7 @@ defmodule Ontic.Threads.Lineage do
 
     case key do
       "worker:" <> _ref -> dynamic([s], is_nil(s.project_id) or ^here)
+      {:workers, _refs} -> dynamic([s], is_nil(s.project_id) or ^here)
       "thread:" <> id -> in_project(Repo.get(Thread, id), here)
       _chat_or_helper -> here
     end
@@ -330,6 +335,75 @@ defmodule Ontic.Threads.Lineage do
     own = with "worker:" <> ref <- key, do: [ref], else: (_other -> [])
     found = Enum.sort_by(Repo.all(started) ++ Repo.all(opened), &unix(elem(&1, 1)), :desc)
     Enum.uniq(own ++ Enum.map(found, &elem(&1, 0)))
+  end
+
+  @doc """
+  The sessions that carried the conversation `key`, those of every helper it asked and those of
+  every worker it started, also through one of them, as far as this machine holds them. `away`
+  names those that one of these sessions started on another machine. `opts` are `record/2`'s.
+  """
+  @spec family(String.t(), keyword()) :: %{
+          own: [Ecto.UUID.t()],
+          helpers: [Ecto.UUID.t()],
+          workers: [Ecto.UUID.t()],
+          away: [%{machine: String.t(), kind: :helper | :worker, id: String.t()}]
+        }
+  def family(key, opts \\ []) do
+    wall = {opts[:only] || :all, opts[:linked] == true}
+    own = key |> askers(wall) |> Repo.all()
+    found = family(own, wall, MapSet.new(own), %{helpers: [], workers: []})
+    all = own ++ found.helpers ++ found.workers
+    Map.merge(found, %{own: own, away: away(all, wall)})
+  end
+
+  # A start that never ran there, as `Ontic.Fleet.Starters` has it, is none.
+  defp away(ids, wall) do
+    workers =
+      from w in RemoteNotify,
+        where: one_of(w.starter_session_id, ^ids),
+        where: is_nil(w.last_state) or w.last_state not in ["lost", "replaced"],
+        distinct: true,
+        select: %{machine: w.peer, kind: :worker, id: w.ticket_ref}
+
+    helpers =
+      from h in Helpers.Away,
+        where: one_of(h.parent_session_id, ^ids) and not is_nil(h.session_id),
+        select: %{machine: h.instance, kind: :helper, id: type(h.session_id, :string)}
+
+    for query <- [workers, helpers], row <- query |> away_of(wall) |> Repo.all(), do: row
+  end
+
+  defp away_of(query, {{:opened, only}, linked?}), do: away_of(query, {only || :all, linked?})
+  defp away_of(query, {:all, _linked?}), do: query
+  defp away_of(query, {only, _linked?}), do: where(query, [row], row.domain == ^only)
+
+  defp family([], _wall, _seen, found), do: found
+
+  defp family(ids, wall, seen, found) do
+    helpers =
+      from(h in Session,
+        as: :domain,
+        where: h.kind == :helper and one_of(h.parent_session_id, ^ids)
+      )
+      |> of_domain(:session, wall)
+      |> select([h], h.id)
+      |> Repo.all()
+      |> Enum.reject(&(&1 in seen))
+
+    refs =
+      any_worker()
+      |> where([worker: w], one_of(w.started_by_session_id, ^ids))
+      |> of_domain(:worker, wall)
+      |> select([worker: w], w.ticket_ref)
+      |> Repo.all()
+
+    workers =
+      if refs == [],
+        do: [],
+        else: {:workers, refs} |> askers(wall) |> Repo.all() |> Enum.reject(&(&1 in seen))
+
+    found = %{helpers: helpers ++ found.helpers, workers: workers ++ found.workers}
+    family(helpers ++ workers, wall, MapSet.union(seen, MapSet.new(helpers ++ workers)), found)
   end
 
   # A worker that a helper started belongs to the conversation the helper works for.

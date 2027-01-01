@@ -1,6 +1,6 @@
 # Usage in quarters of an hour
 
-What the sessions of this machine used, kept so that a page can add up a day or a year without reading every turn, and what those tokens cost at public list prices. This spec covers the table and the prices. No page reads them yet.
+What the sessions of this machine used, kept so that a page can add up a day or a year without reading every turn, and what those tokens cost at public list prices. This spec covers the table and the prices. The workbench's About reads them.
 
 Every number comes from a turn. A program that says what its tokens cost is taken at its word. For the others Ontic knows the list prices, and where it does not know one exactly it says so and shows none.
 
@@ -14,6 +14,7 @@ surface:
   - lib/ontic/usage/entry.ex
   - lib/ontic/usage/filler.ex
   - lib/ontic/usage/prices.ex
+  - lib/ontic/usage/spend.ex
   - priv/pricing.json
 decisions:
   - ontic.decision.test_tiers
@@ -32,6 +33,9 @@ decisions:
 - id: ontic.usage.prices
   priority: must
   statement: "priv/pricing.json holds dollars for a million tokens from each maker's own page, with the page and the day it was read. A price goes by model, tier, prompt length, kind of token and, where a maker announced a change, the day. The effort or release day behind a model's name changes nothing. A model, tier, length or kind of token the file does not have makes the whole price unknown. No price is taken from a model like it. What a program itself reports comes first."
+- id: ontic.usage.spend
+  priority: must
+  statement: "`Ontic.Usage.Spend.conversation/3` says what a conversation used at API prices, with every helper it asked and every worker it started, also through one of them (`Ontic.Threads.Lineage.family/2`), on this machine. How many helpers and workers they started on other machines are not in the sum is said beside it, never left out silently. Tokens with no known price are counted apart and never stand behind a price. Before the first turn with a price it says nothing. A conversation that began more than 30 days ago shows this month alone, and says so. What the domain focus hides and what a link may not know is not in the sum. About in the workbench ends with it: whole dollars from $10, cents below. It changes only as a turn ends, and a tap opens Usage in Logs. A linked machine sends its own sum, and an older Ontic sends none."
 ```
 
 ```spec-verification
@@ -41,4 +45,5 @@ decisions:
     - ontic.usage.parts
     - ontic.usage.filled_once
     - ontic.usage.prices
+    - ontic.usage.spend
 ```
