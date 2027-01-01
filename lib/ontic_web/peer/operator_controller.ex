@@ -114,7 +114,7 @@ defmodule OnticWeb.Peer.OperatorController do
     Workers
   }
 
-  alias Ontic.Attention.{LeftWaiting, Row}
+  alias Ontic.Attention.Row
   alias Ontic.CommandRoutines
   alias Ontic.CommandRoutines.Run
   alias Ontic.Evals.Sweeps
@@ -162,7 +162,7 @@ defmodule OnticWeb.Peer.OperatorController do
                    field to table body kind questions about summary description comment)
 
   @decision_keys ~w(topic question options recommendation impact about project_slug
-                    ticket)
+                    ticket dismiss)
   @routine_keys ~w(runs name reason prompt cron cadence delivery agent_id agent_name script folder
                    environment instruction time_limit_minutes retries retry_minutes)
 
@@ -2692,9 +2692,7 @@ defmodule OnticWeb.Peer.OperatorController do
       "skip" => kind == :handover,
       # The thread's own card answers it (ontic.web.threads.req.linked_move).
       "in_thread" => item.kind == :thread_move,
-      "waits" => LeftWaiting.item?(item),
       "stays" => kind == :note and Attention.stays?(item),
-      "more" => if(LeftWaiting.item?(item), do: item.refs["more"]),
       "sources" => sources_json(item),
       "conflict" => conflict_json(item),
       "changes" => changes_json(item),

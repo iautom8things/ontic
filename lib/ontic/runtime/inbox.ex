@@ -94,7 +94,7 @@ defmodule Ontic.Runtime.Inbox do
 
         if by == :owner and message[:starter] == nil do
           Threads.Starter.owner_wrote(session_id, now)
-          Ontic.Attention.LeftWaiting.over_in(session_id, :wrote)
+          Ontic.Attention.LeftWaiting.wrote(session_id)
         end
 
         :ok = Ontic.Agents.stir_session(session_id)

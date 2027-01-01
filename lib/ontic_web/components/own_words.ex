@@ -67,6 +67,7 @@ defmodule OnticWeb.Components.OwnWords do
             cond do
               @placeholder -> @placeholder
               @after? or @note_only? -> "Add a note"
+              match?(%{"options" => []}, @hold.payload) -> "Your answer"
               true -> "Add a note, or your own answer"
             end
           }

@@ -489,6 +489,49 @@ defmodule Ontic.Holds do
     })
   end
 
+  @left_waiting "reply.left_waiting"
+
+  @doc "The `tool` of a card that Ontic opened for a reply that waits on the owner."
+  @spec left_waiting() :: String.t()
+  def left_waiting, do: @left_waiting
+
+  @doc """
+  Opens the card an agent did not open (ontic.attention.left_waiting): what its reply in `row`
+  said waits, under the `topic` of its thread. It is a `:decision_ask` with no options, so the
+  owner answers in their own words. Its Dismiss reads Nothing waits, and tells the agent nothing.
+  """
+  @spec open_left_waiting(map(), String.t(), %{says: String.t() | nil, more: String.t() | nil}) ::
+          {:ok, Hold.t()} | {:error, term()}
+  def open_left_waiting(row, topic, said) do
+    {row, turn} = extract_row_and_turn(row)
+    owner = Ontic.Identity.display_name()
+    question = said.says || "Its reply says that something waits on #{owner}."
+    list = for line <- String.split(said.more || "", "\n", trim: true), do: "- " <> line
+
+    open({:agent, row.agent_id, row.session_id, turn}, "Left something waiting without a card", %{
+      kind: :decision_ask,
+      class: nil,
+      tool: @left_waiting,
+      digest: nil,
+      target: clip("#{topic}: #{question}"),
+      payload: %{
+        "topic" => topic,
+        "question" => Enum.join([question | list], "\n"),
+        "impact" => "The agent said so in its reply and opened no card.",
+        "options" => [],
+        "dismiss" => "Nothing waits",
+        "turn" => turn
+      },
+      summary: "#{clip(topic, 120)} says that something waits on #{owner}.",
+      offers: ~w(decide dismiss),
+      row: row
+    })
+  end
+
+  @doc "Takes an open decision off, since `receipt`. Its agent hears nothing of it."
+  @spec take_off(Hold.t(), Ledger.actor(), String.t()) :: {:ok, Hold.t()} | {:already, Hold.t()}
+  def take_off(hold, actor, receipt), do: close(hold, actor, "Took off", receipt)
+
   @doc """
   Opens a durable `:routine_proposal` hold for `routines.propose`.
   One-tap approval via `approve/3` creates the real `Ontic.Schedules.Schedule`
@@ -700,7 +743,7 @@ defmodule Ontic.Holds do
     |> case do
       {:ok, {_change, hold}} ->
         :ok = stir(hold)
-        :ok = Ontic.Attention.LeftWaiting.over_in(hold.session_id, :card)
+        :ok = Ontic.Attention.LeftWaiting.carded(hold)
         {:ok, hold}
 
       {:error, {:pending, hold}} ->
@@ -2216,6 +2259,10 @@ defmodule Ontic.Holds do
       deliver(hold, "#{owner} dismissed your question (#{hold.ref}): #{note}")
     end
   end
+
+  # The owner says that nothing waits, so there is nothing to tell.
+  defp after_decision(%Hold{tool: @left_waiting}, :denied, note, _opts) when note in [nil, ""],
+    do: :ok
 
   defp after_decision(%Hold{kind: :decision_ask, session_id: sid} = hold, :denied, note, _opts)
        when is_binary(sid) do

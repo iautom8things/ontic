@@ -1,13 +1,14 @@
 defmodule Ontic.Attention.LeftWaitingTest do
   # A reply that seems to wait on the owner shows nowhere. An agent is asked about it, once.
   use Ontic.RuntimeCase, async: true
+  use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :runtime
 
   import Ecto.Query, only: [from: 2]
   import Ontic.ToolsHelpers
 
-  alias Ontic.{Attention, Holds, Identity, Ledger, Pending, Repo, Threads, Workers}
+  alias Ontic.{Attention, Holds, Identity, Ledger, Repo, Threads, Workers}
   alias Ontic.Attention.LeftWaiting
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Turn
@@ -29,14 +30,20 @@ defmodule Ontic.Attention.LeftWaitingTest do
 
   # Only this test's own tasks, since others run beside it.
   defp settle_tasks do
-    for pid <- Task.Supervisor.children(Ontic.Attention.Tasks),
-        {:dictionary, words} <- [Process.info(pid, :dictionary)],
-        self() in List.wrap(words[:"$callers"]) do
+    for pid <- Task.Supervisor.children(Ontic.Attention.Tasks), self() in callers(pid) do
       ref = Process.monitor(pid)
       assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 10_000
     end
 
     :ok
+  end
+
+  # A task names its callers once it runs, so one that has not begun is asked again.
+  defp callers(pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, words} -> words[:"$callers"] || callers(pid)
+      nil -> []
+    end
   end
 
   # Ontic's own model, which answers `said` and tells the test what it read.
@@ -114,9 +121,8 @@ defmodule Ontic.Attention.LeftWaitingTest do
   end
 
   defp nowhere!(session) do
-    assert Pending.open_for(:report, "thread", Threads.Starter.key(session.id)) == []
     state = Attention.state(cards: [], agents: false, fleet: false)
-    refute Enum.any?(state.rows, &LeftWaiting.row?/1)
+    refute Enum.any?(state.rows, &(&1.data[:hold] && &1.data.hold.session_id == session.id))
   end
 
   defp card!(session) do
@@ -148,6 +154,13 @@ defmodule Ontic.Attention.LeftWaitingTest do
     ends(c.session, @reply)
     ends(c.session, @reply)
     assert [%{text: text}] = asked(c.session)
+
+    # One look in ten minutes, in case nothing comes of it.
+    says = "It waits for your review."
+
+    assert [%{args: %{"seq" => 1, "says" => ^says}}] =
+             all_enqueued(worker: Ontic.Jobs.LeftWaiting)
+
     assert text =~ "something waits on #{Identity.display_name()}"
     assert text =~ "decisions_ask"
     nowhere!(c.session)
@@ -301,12 +314,187 @@ defmodule Ontic.Attention.LeftWaitingTest do
     refute eventually(fn -> length(asks(c.log)) > 1 end, 500)
   end
 
+  # The look ten minutes after the question about `reply`, when the agent could not answer it.
+  defp looks(session, reply \\ @reply) do
+    said = Ontic.Turns.Waits.hint(reply, Identity.display_name())
+    args = %{session_id: session.id, seq: 1, message_id: "m", says: said.says, more: said.more}
+    perform_job(Ontic.Jobs.LeftWaiting, args)
+  end
+
+  # A thread whose agent cannot answer any more.
+  defp silent!(c, attrs \\ %{}) do
+    told!(c.pm, Map.merge(%{thread_id: thread!(c.project).id, status: :ended}, attrs), by: :owner)
+  end
+
+  defp left(session) do
+    Repo.all(
+      from h in Holds.Hold,
+        where: h.session_id == ^session.id and h.tool == ^Holds.left_waiting(),
+        order_by: h.n
+    )
+  end
+
+  defp turn!(session, seq, attrs) do
+    Repo.insert!(
+      struct!(%Turn{session_id: session.id, seq: seq, started_at: DateTime.utc_now()}, attrs)
+    )
+  end
+
   @tag spec: "ontic.attention.left_waiting"
-  test "what the agent says to the question is not read again", c do
-    Repo.insert!(asked_turn(c.session, 2))
-    ends(c.session, "It still waits for your review.", 2)
-    assert [] = asked(c.session)
-    refute_received {:read, _pick, _input}
+  test "a reply that stops at waiting on the owner gets a card after ten minutes, answered on Home",
+       c do
+    session = silent!(c)
+    reply = "Both pages are drawn.\n\nWaiting on you:\n- Sign in on the test server\n- A name"
+    nowhere!(session)
+
+    assert :ok = looks(session, reply)
+    assert [hold] = left(session)
+    assert hold.payload["question"] == "Waiting on you:\n- Sign in on the test server\n- A name"
+
+    state = Attention.state(cards: [], agents: false, fleet: false)
+    assert [row] = for(%{kind: :decision_ask} = row <- state.rows, do: row)
+    assert row.data.path =~ "/chat/#{session.thread_id}?"
+    assert row.data.path =~ "turn=1"
+
+    # A second look opens no second one.
+    assert :ok = looks(session, reply)
+    assert [_one] = left(session)
+
+    {:ok, _} = Holds.answer_decision(hold.id, "", "Call it Pier nine.")
+
+    {:ok, %{hold: %{status: :approved}}} =
+      Holds.send_answer(hold.id, DateTime.add(DateTime.utc_now(), 60))
+
+    assert [%{args: %{"session_id" => to, "text" => text}}] = all_enqueued(worker: Holds.Notify)
+    assert to == session.id
+    assert text =~ "Pier nine"
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  test "Nothing waits closes the card and tells the agent nothing", c do
+    session = silent!(c)
+    assert :ok = looks(session)
+    [hold] = left(session)
+    before = Repo.aggregate(Inbox.Row, :count)
+    {:ok, %{status: :denied}} = Holds.deny(:owner, hold, nil)
+    assert Repo.aggregate(Inbox.Row, :count) == before
+    nowhere!(session)
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  test "an answer in time brings no card, and a thread that works is looked at later", c do
+    for {attrs, looked} <- [
+          {%{by: :system, via: "Waiting on you", stop_reason: "end_turn"}, :ok},
+          {%{by: :system, via: "Waiting on you", stop_reason: "quota"}, :card}
+        ] do
+      session = silent!(c)
+      turn!(session, 2, attrs)
+      assert :ok = looks(session)
+      assert {looked, length(left(session))} == {looked, if(looked == :card, do: 1, else: 0)}
+    end
+
+    busy = silent!(c)
+    busy |> Ecto.Changeset.change(status: :running) |> Repo.update!()
+    assert {:snooze, 600} = looks(busy)
+    assert [] = left(busy)
+
+    wrote = silent!(c)
+    writes(wrote, :owner)
+    assert :ok = looks(wrote)
+    assert [] = left(wrote)
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  test "what the agent says to the question is read once, and only a wait brings a card", c do
+    for {reply, answer, cards} <- [
+          {"Nothing waits.", "yes", 0},
+          {"Nothing waits on you. Let me know if the blue is too dark.", "yes", 0},
+          {"I wait for the checks, then I merge it. Tell me if you mind.", "no", 0},
+          {"It still waits for your review.", "yes", 1},
+          {"It still waits for your review.", "unsure", 1},
+          {"Tell me if you want more.", "unsure", 0}
+        ] do
+      session = session!(c.pm, %{thread_id: thread!(c.project).id})
+      model(%{answer: answer, sentence: reply})
+      Repo.insert!(asked_turn(session, 2))
+      ends(session, reply, 2)
+      assert {reply, answer, cards} == {reply, answer, length(left(session))}
+      assert [] = asked(session)
+    end
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  test "a thread an agent or a routine started, and a worker of an agent, get no card", c do
+    for by <- [:agent, :routine] do
+      thread = c.project |> thread!() |> Ecto.Changeset.change(started_by: by) |> Repo.update!()
+      session = silent!(c, %{thread_id: thread.id})
+      ends(session, @reply)
+      assert [] = for(%{args: %{"session_id" => id}} <- all_enqueued(), id == session.id, do: id)
+      Repo.insert!(asked_turn(session, 2))
+      ends(session, "It still waits for your review.", 2)
+      assert [] = left(session)
+    end
+
+    worker = worker!(c, session!(c.pm, %{thread_id: thread!(c.project).id}))
+    Repo.insert!(asked_turn(worker, 2))
+    ends(worker, "It waits for #{Identity.display_name()}'s review.", 2)
+    assert [] = left(worker)
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  test "another card on the same work takes it off, and one on other work does not", c do
+    opens = fn reply ->
+      session = silent!(c)
+      assert :ok = looks(session, reply)
+      assert [%{status: :pending}] = left(session)
+      session
+    end
+
+    gone? = fn session -> match?([%{status: :withdrawn}], left(session)) end
+
+    own = opens.(@reply)
+    card!(own)
+    assert gone?.(own)
+
+    started = opens.(@reply)
+    card!(worker!(c, started))
+    assert gone?.(started)
+
+    asks = fn question ->
+      lead = session!(c.pm, %{thread_id: thread!(c.project).id})
+      row = Map.put(Map.take(lead, [:agent_id, :project_id]), :session_id, lead.id)
+      options = [%{"label" => "Yes"}]
+      attrs = %{topic: "Merge", question: question, options: options}
+      {:ok, _} = Holds.open_decision_ask(Map.put(row, :turn, 1), attrs)
+    end
+
+    named = opens.("Pull request #412 waits for your review.")
+    asks.("Shall I merge #413?")
+    refute gone?.(named)
+    asks.("Shall I merge #412?")
+    assert gone?.(named)
+
+    # The other card was there first.
+    asks.("Shall I merge #500?")
+    late = silent!(c)
+    assert :ok = looks(late, "Pull request #500 waits for your review.")
+    assert [] = left(late)
+  end
+
+  @tag spec: "ontic.attention.left_waiting"
+  test "it goes when the owner writes in the thread or puts it away", c do
+    [wrote, away] =
+      for _n <- 1..2 do
+        session = silent!(c)
+        assert :ok = looks(session)
+        session
+      end
+
+    writes(wrote, :owner)
+    assert [%{status: :withdrawn, result: "You wrote in the thread."}] = left(wrote)
+    {:ok, _} = away.thread_id |> Threads.get() |> Threads.settle()
+    settle_tasks()
+    assert [%{status: :withdrawn}] = left(away)
   end
 
   @tag spec: "ontic.attention.left_waiting"

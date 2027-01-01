@@ -795,7 +795,7 @@ defmodule Ontic.Threads do
   """
   @spec settle(Thread.t()) :: {:ok, Thread.t()}
   def settle(%Thread{} = thread) do
-    :ok = Ontic.Attention.LeftWaiting.over("thread:" <> thread.id, :away)
+    :ok = Ontic.Attention.LeftWaiting.away(thread.id)
     put_tuck(thread, settled_at: DateTime.utc_now(), snoozed_until: nil)
   end
 
@@ -1521,7 +1521,7 @@ defmodule Ontic.Threads do
 
   defp set_archived(thread, at) do
     with {:ok, thread} <- thread |> Ecto.Changeset.change(archived_at: at) |> Repo.update() do
-      if at, do: Ontic.Attention.LeftWaiting.over("thread:" <> thread.id, :away)
+      if at, do: Ontic.Attention.LeftWaiting.away(thread.id)
       # Without a live session nothing else says so.
       changed(thread.id)
       {:ok, thread}
