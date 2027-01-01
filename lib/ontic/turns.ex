@@ -18,7 +18,8 @@ defmodule Ontic.Turns do
       provider, where it lives, its version, the thread, session and
       turn that last made it, and the session and turn that first did. A file written or published again, or one the
       agent already linked, keeps its one node, found by its path, its URL,
-      its id at its host or its part, and takes the new call's facts. A page
+      its id at its host or its part, and takes the new call's facts. What a widget
+      or chart was drawn from is kept too (`Ontic.Artifacts.KeptInputs`). A page
       written only for the agent itself is none
       (`Ontic.Artifacts.Versions.scratch?/1`) until it links to it. An
       eval session links none: it runs read-only, and an answer leaves
@@ -31,7 +32,7 @@ defmodule Ontic.Turns do
   import Ontic.Repo.Dialect, only: [json_has: 2]
 
   alias Ontic.{Agents, Artifacts, Ontology, Repo, Tools}
-  alias Ontic.Artifacts.{Capture, Membership, Versions}
+  alias Ontic.Artifacts.{Capture, KeptInputs, Membership, Versions}
   alias Ontic.Ontology.Node
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Launch
@@ -197,6 +198,7 @@ defmodule Ontic.Turns do
           {:ok, node} = artifact_node!(actor, stamp(artifact, session, seq), session)
 
           Membership.record(node, session, seq)
+          keep_input(session, artifact, calls)
 
           links =
             [{"made_by", agent_node.id}, {"made_in", conversation.id}] ++
@@ -230,6 +232,15 @@ defmodule Ontic.Turns do
         end
     end
   end
+
+  # The program may empty the call later, and nothing else says how to draw the part.
+  defp keep_input(session, %{provider: provider, call_id: id}, calls)
+       when provider in ["widget", "chart"] do
+    with %{input: %{} = input} <- calls[id],
+         do: KeptInputs.keep(session, id, input, &OnticWeb.ThreadLive.Thread.stored_call/2)
+  end
+
+  defp keep_input(_session, _artifact, _calls), do: :ok
 
   # A session has its login's domain, and a node of a personal project is personal on any login.
   defp domain(_session, %Project{domain: :personal}), do: :personal

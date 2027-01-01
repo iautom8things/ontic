@@ -188,6 +188,8 @@ defmodule Ontic.Application do
         # before anybody looks where background work runs (Ontic.Artifacts.Thumbs).
         {Task.Supervisor, name: Ontic.Artifacts.ThumbTasks, max_children: 1},
         {Ontic.Artifacts.Thumbs, round: background?},
+        # What a turn's widgets and charts were drawn from (Ontic.Artifacts.KeptInputs).
+        {Task.Supervisor, name: Ontic.Artifacts.KeepTasks},
         # The models each harness profile offers, filled by sessions and, where
         # background work runs, by a model-free probe at boot, every 24 hours
         # and when Ontic.Canary finds a harness's executable replaced.

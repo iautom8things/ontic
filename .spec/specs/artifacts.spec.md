@@ -17,6 +17,7 @@ surface:
   - lib/ontic/artifacts/cache.ex
   - lib/ontic/artifacts/capture.ex
   - lib/ontic/artifacts/exoterm.ex
+  - lib/ontic/artifacts/kept_inputs.ex
   - lib/ontic/artifacts/thumbs.ex
   - lib/ontic/artifacts/versions.ex
   - lib/ontic_web/live/artifacts_drawer.ex
@@ -78,7 +79,10 @@ decisions:
   statement: "A local page or Markdown file previews from its own text through `Ontic.Parts.Source.read/3` with bounded reads, so a path that can hold credentials is refused as given and through a link, and at most 2 MB is read. A local raster image (.png, .jpg, .jpeg, .gif or .webp) reads through `Ontic.Parts.Source.read/3` up to 8 MB (`Ontic.Attachments.max_bytes/0`), validates its magic bytes, dimensions and complete container framing through `Ontic.Attachments.inspect_image/1` and format checks against its extension (refusing SVG, truncated, corrupt, mismatched and oversized files), and previews through the authenticated read-only `GET /files/artifacts/:id` route keyed strictly by the active, non-held artifact node id with a `?v=` content digest, `Content-Security-Policy: sandbox; frame-ancestors 'self'`, `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-cache`; raw .svg files never render inline and fall back to facts alone with no local-file notice. A missing file says so. A Claude or Codex page whose file still lies beside it shows that file and says the published page may differ; when the file is gone or has no preview it shows its facts alone, with no failure."
 - id: ontic.artifacts.part_preview
   priority: must
-  statement: "A row whose provider is widget or chart previews from its call's input, read from the live session or from the harness's own storage, and its file source through the same check the thread uses. When the program no longer keeps the call's input, a widget drawn from a file previews from that file through `Ontic.Parts.Source.read/3`, as usual while its SHA-256 is the one the reply recorded and with the mark that the file changed since when it is another. It wears Ontic's look when the file uses the look's variables. A file that is gone is named by its path, and a part with no file says that the program no longer keeps what it was drawn from. A widget whose file was published since previews as the published page, whatever session published it."
+  statement: "A row whose provider is widget or chart previews from its call's input, read from the live session or from the harness's own storage, and its file source through the same check the thread uses. When the program no longer keeps the call's input, the one Ontic kept (ontic.artifacts.kept_inputs) takes its place. With or without it, a widget drawn from a file previews from that file through `Ontic.Parts.Source.read/3`, as usual while its SHA-256 is the one the reply recorded and with the mark that the file changed since when it is another. Without a kept input it wears Ontic's look when the file uses the look's variables. A file that is gone is named by its path, and a part with neither says that the program no longer keeps what it was drawn from. A widget whose file was published since previews as the published page, whatever session published it."
+- id: ontic.artifacts.kept_inputs
+  priority: must
+  statement: "At a turn's end `Ontic.Artifacts.KeptInputs` keeps the input of each widget and chart the turn showed, as one JSON file below `Ontic.Paths.part_inputs_dir/1` of its session that the owner alone can read. It is written in a task, so no turn waits for the scan for secrets. An input that the live session cut is read whole from the program's own storage first. One over 512 KB, one that may hold a secret and one the scan gave no answer for are not kept, and the log says why without the text."
 - id: ontic.artifacts.page_frame
   priority: must
   statement: "Every HTML page the pane shows, from Exoterm or from disk, runs in the widget's frame (`OnticWeb.PartComponents.page/3`): an iframe with sandbox allow-scripts alone over `Ontic.Parts.Html.document/2`, whose policy comes first and loads nothing from the network, with Light and Dark, Desktop and Phone, and Expand. The preview uses the artifact node’s domain or the historical session’s domain, with the same exemption for projectless own agents as the thread. Switching or clearing a preview revokes its registration without affecting the thread. Claude and Codex pages are never framed."
@@ -172,6 +176,7 @@ decisions:
     - ontic.artifacts.exoterm_preview
     - ontic.artifacts.file_preview
     - ontic.artifacts.part_preview
+    - ontic.artifacts.kept_inputs
     - ontic.artifacts.page_frame
     - ontic.artifacts.button
     - ontic.artifacts.drawer

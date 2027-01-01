@@ -6,11 +6,12 @@ defmodule Ontic.ArtifactsTest do
   @moduletag :context
 
   alias Ontic.{Artifacts, Projects, Repo, Threads, Turns}
-  alias Ontic.Artifacts.Exoterm
+  alias Ontic.Artifacts.{Exoterm, KeptInputs}
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Sessions.Session
   alias OnticWeb.PartComponents
 
+  import ExUnit.CaptureLog
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
   defmodule Reader do
@@ -358,6 +359,106 @@ defmodule Ontic.ArtifactsTest do
       File.mkdir_p!(Path.dirname(closed))
       File.write!(closed, "key")
       assert {:error, "This file may hold" <> _} = read.(put_in(row, [:source, "path"], closed))
+    end
+
+    @tag spec: ["ontic.artifacts.part_preview", "ontic.artifacts.kept_inputs"]
+    test "a part whose call Antigravity emptied is drawn from what Ontic kept", ctx do
+      session = emptied!(ctx, "call-1")
+      tool = "mcp__ontic__thread_show_part"
+      stored = fn session, id -> AgyStore.call(session.pointer, id) end
+      emptied = fn _session, _id -> %{input: %{}} end
+      ref = &"p-#{&1}-#{System.unique_integer([:positive])}"
+
+      widget = %{
+        "kind" => "html",
+        "spec" => %{"title" => "Layout", "html" => "<p>Two</p>", "height" => 200}
+      }
+
+      chart = %{
+        "kind" => "chart",
+        "spec" => %{
+          "mark" => "bar",
+          "title" => "Retries",
+          "data" => %{"values" => [%{"day" => "Mon", "n" => 3}]},
+          "encoding" => %{
+            "x" => %{"field" => "day", "type" => "nominal"},
+            "y" => %{"field" => "n", "type" => "quantitative"}
+          }
+        }
+      }
+
+      made!(session, 1, tool, widget, %{part_ref: ref.("w")})
+      made!(session, 1, tool, chart, %{part_ref: ref.("c")})
+      rows = Map.new(Artifacts.list({:thread, {:session, session.id}}), &{&1.name, &1})
+
+      for {name, input} <- [{"Layout", widget}, {"Retries", chart}] do
+        %{call_id: call_id} = row = rows[name]
+        eventually(fn -> KeptInputs.read(session.id, call_id) end)
+        assert {:ok, %{kind: :part, entry: %{input: ^input}}} = Artifacts.preview(row, emptied)
+      end
+
+      # A widget's file is read as ever, and what the call said of it is kept.
+      file = Path.join(ctx.dir, "wide.html")
+      File.write!(file, "<p>Wide</p>")
+      input = %{"kind" => "html", "spec" => %{"title" => "Wide", "path" => file, "height" => 640}}
+      keep!(session, "call-1", input, stored)
+      source = %{"path" => file, "sha256" => "another"}
+      row = Map.merge(rows["Layout"], %{call_id: "call-1", source: source})
+      assert {:ok, %{entry: entry}} = Artifacts.preview(row, stored)
+      assert {:ok, %{height: 640, html: "<p>Wide</p>", title: "Wide"}} = entry.validation
+      assert shown(entry) =~ "File changed since"
+
+      File.rm!(file)
+      assert {:error, words} = Artifacts.preview(row, stored)
+      assert words =~ file
+    end
+
+    @tag spec: "ontic.artifacts.kept_inputs"
+    test "an input is kept whole and for the owner alone, or not at all", %{seeded: s} do
+      Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.FoundSecrets)
+      session = session!(s.pm)
+      input = &%{"kind" => "html", "spec" => %{"title" => "Layout", "html" => &1}}
+
+      # The live session keeps 64 KB of a text, and the program's store has all of it.
+      whole = input.(String.duplicate("<p>row</p>", 10_000))
+      cut = input.(binary_part(whole["spec"]["html"], 0, 64 * 1024))
+
+      keep!(session, "c-cut", cut, fn %{id: id}, "c-cut" when id == session.id ->
+        %{input: whole}
+      end)
+
+      assert KeptInputs.read(session.id, "c-cut") == whole
+
+      dir = Ontic.Paths.part_inputs_dir(session.id)
+      assert [file] = File.ls!(dir)
+      assert Bitwise.band(File.stat!(dir).mode, 0o777) == 0o700
+      assert Bitwise.band(File.stat!(Path.join(dir, file)).mode, 0o777) == 0o600
+
+      log =
+        capture_log(fn ->
+          keep!(session, "c-gone", cut, &none/2)
+          keep!(session, "c-token", input.("<p>ghp_abc</p>"), &none/2)
+          large = input.(String.duplicate("a", 600_000))
+          keep!(session, "c-large", cut, fn _, _ -> %{input: large} end)
+        end)
+
+      for {id, why} <- [
+            {"c-gone", "its call can't be read"},
+            {"c-token", "it may hold a secret"},
+            {"c-large", "it is over 512 KB"}
+          ] do
+        assert KeptInputs.read(session.id, id) == nil
+        assert log =~ "#{id} in #{session.id} is not kept: #{why}"
+      end
+
+      refute log =~ "ghp_"
+    end
+
+    defp keep!(session, call_id, input, stored_call) do
+      {:ok, pid} = KeptInputs.keep(session, call_id, input, stored_call)
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 5_000
+      assert reason in [:normal, :noproc]
     end
 
     # As the pane draws it.
