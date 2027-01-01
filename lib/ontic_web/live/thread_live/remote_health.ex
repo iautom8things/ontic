@@ -166,7 +166,8 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
       "servers" => servers,
       "at" => mcp[:updated_at],
       "error" => if(only == nil, do: mcp[:error]),
-      "timed_out" => mcp[:refresh] == :timed_out
+      "timed_out" => mcp[:refresh] == :timed_out,
+      "desktop" => mcp[:desktop?] == true
     }
   end
 
@@ -255,7 +256,8 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
     %{
       servers: servers,
       error: text(json["error"]),
-      refresh: if(json["timed_out"] == true, do: :timed_out)
+      refresh: if(json["timed_out"] == true, do: :timed_out),
+      desktop?: json["desktop"] == true
     }
   end
 

@@ -57,7 +57,7 @@ defmodule Ontic.Runtime.Session do
   import Ontic.Runtime.Inbox.Row, only: [scheduled_wake?: 1]
   require Logger
 
-  alias Ontic.{Holds, Repo, Threads, Turns}
+  alias Ontic.{Desktop, Holds, Repo, Threads, Turns}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.LeftWaiting
   alias Ontic.Evals.Layers.Sent, as: SentLayers
@@ -1982,6 +1982,10 @@ defmodule Ontic.Runtime.Session do
 
   defp publish_status(s, status) do
     status = if s.ontic_seen?, do: Map.update!(status, :servers, &ontic_connected/1), else: status
+
+    status =
+      if Desktop.by_command?(status.servers), do: Map.put(status, :desktop?, true), else: status
+
     Rows.put_mcp_status(s.session.id, status)
     put_own_servers(s, status)
     broadcast(s, {:mcp_status, Rows.mcp_status(s.session.id) || status})
