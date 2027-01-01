@@ -23,7 +23,7 @@ defmodule Ontic.Threads do
 
   require Logger
 
-  alias Ontic.{Agents, Domains, House, Projects, Repo, Runtime, Secrets, Worktrees}
+  alias Ontic.{Agents, Domains, House, Projects, Repo, Runtime, Secrets, StartModels, Worktrees}
   alias Ontic.Agents.Agent
   alias Ontic.Harness.Models
   alias Ontic.Ops.LocalZone
@@ -80,7 +80,8 @@ defmodule Ontic.Threads do
   end
 
   defp create_with(agent, project, attrs, opts) do
-    version = Agents.current_version(agent)
+    domain = opts[:link] || project.domain
+    version = agent |> Agents.current_version() |> StartModels.on(agent, domain)
     attrs = normalize(attrs)
     harness = harness(attrs[:harness]) || version.harness
 
@@ -269,6 +270,7 @@ defmodule Ontic.Threads do
     case chat_agent(agent) do
       %Agent{} = agent ->
         version = Agents.current_version(agent)
+        version = StartModels.on(version, agent, StartModels.standalone(version))
         attrs = normalize(attrs)
         harness = harness(attrs[:harness]) || version.harness
         attrs = on_account(attrs, harness, nil, opts[:account])

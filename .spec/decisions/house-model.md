@@ -27,3 +27,5 @@ A title costs under 2,000 input tokens. Existing titles count as the owner's. Co
 ## Changed on 2027-01-01
 
 A saved pick read both domains, whatever its login was marked, and nobody could set one for each. The owner now picks a model for Work and one for Personal, in `job_models`, one row per job and domain, so that other jobs can follow. A login marked with the other domain is not offered. Without a pick, or while its login cannot run, a domain is on Automatic, so nothing stops. The old pick stays for the domain of its login. `house_model` is kept unread for an Ontic that goes back.
+
+The same table then took the pick for new threads and workers. Whether an agent follows it is a field on the agent and not worked out from its versions each time, so its page can set it both ways. The migration let only those follow that Ontic made and nobody had changed since. In doubt an agent has its own, so none changes its model by surprise.

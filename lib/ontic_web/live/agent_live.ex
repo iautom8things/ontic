@@ -63,6 +63,7 @@ defmodule OnticWeb.AgentLive do
     Repo,
     Runtime,
     Schedules,
+    StartModels,
     Watches
   }
 
@@ -74,7 +75,7 @@ defmodule OnticWeb.AgentLive do
   alias Ontic.Projects.{Lead, Project}
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
-  alias OnticWeb.{AgentComponents, ChiefRest, DomainFocus}
+  alias OnticWeb.{AgentComponents, ChiefRest, DomainFocus, JobModels}
   alias OnticWeb.Components.LinkedNewAgent
   alias OnticWeb.Live.Shell
   alias OnticWeb.AgentLive.{Diff, Grid, History, Linked, Loops, NewProject, Sent}
@@ -306,6 +307,7 @@ defmodule OnticWeb.AgentLive do
       local_choices: local_choices(rows, version),
       pick: Map.get(picks(agents), agent.id),
       runs_on: runs(version),
+      start: start(agent, project, version),
       history: hist,
       history_total: max(total, length(hist)),
       history_more?: more?,
@@ -318,6 +320,18 @@ defmodule OnticWeb.AgentLive do
       chiefs: chiefs(agent),
       paused: if(Rest.machine(agent), do: Rest.paused(agent))
     }
+  end
+
+  # What the owner picked for the new threads or workers that this agent starts
+  # (ontic.agents.follows_pick), a part for each of their domains.
+  defp start(agent, project, version) do
+    if StartModels.starts?(agent),
+      do:
+        for(
+          domain <- StartModels.domains(agent, project, version),
+          do: JobModels.part(:start, StartModels.setting(domain))
+        ),
+      else: []
   end
 
   # The linked machines whose chief of staff the owner can use in place of this one.
@@ -580,6 +594,17 @@ defmodule OnticWeb.AgentLive do
     if socket.assigns.browse == definition(socket).harness,
       do: {:noreply, change(socket, %{model: model}, "runs-on")},
       else: {:noreply, assign(socket, browse_model: model)}
+  end
+
+  def handle_event("follow", %{"on" => on}, %{assigns: %{live_action: :show}} = socket) do
+    case StartModels.follow(Agents.get(socket.assigns.agent.id), on == "true") do
+      {:ok, _agent} ->
+        {:noreply, refresh(socket)}
+
+      {:error, reason} ->
+        why = Ontic.Reason.words(reason, "Saving it")
+        {:noreply, put_flash(socket, :error, "That did not save. " <> why)}
+    end
   end
 
   # Effort applies to the definition's own harness, so it saves at once on
@@ -1942,6 +1967,7 @@ defmodule OnticWeb.AgentLive do
 
               <.card id="runs-on" title="Runs on">
                 <.card_refusal refusal={@refusal} card="runs-on" />
+                <JobModels.follows :if={@start != []} agent={@agent} parts={@start} />
                 <.runs_on_grid
                   rows={@rows}
                   browse={@browse}

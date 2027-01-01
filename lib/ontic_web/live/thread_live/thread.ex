@@ -812,7 +812,9 @@ defmodule OnticWeb.ThreadLive.Thread do
     agent = Agents.get(agent.id)
     saved = Agents.current_version(agent)
 
-    case Agents.update(:owner, agent, retry_pick(saved, harness, profile), agent.version) do
+    pick = retry_pick(saved, harness, profile)
+
+    case Agents.update(:owner, agent, pick, agent.version, by_hand: false) do
       {:ok, _result} -> :ok
       {:error, :no_change} -> :ok
       {:error, {:domain_rule, reason}} -> {:error, {:refused, reason}}

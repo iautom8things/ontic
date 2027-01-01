@@ -33,6 +33,7 @@ surface:
   - lib/ontic_web/linked_agents.ex
   - lib/ontic_web/peer/agents_controller.ex
   - lib/ontic/agents.ex
+  - lib/ontic/start_models.ex
   - lib/ontic/projects/lead.ex
   - lib/ontic/projects/lead_pin.ex
   - lib/ontic/context/lead_elsewhere.ex
@@ -63,6 +64,9 @@ decisions:
 - id: ontic.agents.effort
   priority: must
   statement: "A definition names the effort level its sessions run at (`agent_versions.effort`: low, medium, high, xhigh or max, or none for the harness's own default), one its harness takes (`Ontic.Harness.Models.efforts/1`); `Agents.create` and `Agents.update` refuse any other with a changeset error and write nothing. A move to another harness that names no effort keeps the current one when the new harness takes it and drops it to the default otherwise. The agent page's Runs on card offers Default and each level the definition's harness takes as one `<.segmented>` choice under the grid, Default naming the level the definition's model resolves to on its profile (\"Default (High)\", `Models.default_effort/3`) when Ontic can tell, and a tap saves a version at once, as the grid's picks do. A new project thread starts at its PM's effort."
+- id: ontic.agents.follows_pick
+  priority: must
+  statement: "The owner picks a login, a model and an effort for new threads and workers, one for each domain (`Ontic.StartModels`, job start in job_models). A chat agent or the Worker template either follows that pick or has its own, in `agents.follows_pick`. What follows starts each new thread or worker of the domain on the pick, also in a project that existed before. What a thread, a worker start or its caller names goes before the pick. A worker start that names a program or login other than the picked one runs as without a pick. A thread or worker that exists keeps what it has, also at a Retry. With no pick, or while its login is off, signed out or marked with the other domain, each agent's own definition counts, as before. An agent that Ontic makes, a project's PM included, follows. One that somebody makes has its own, and so has one whose harness, model, login or effort somebody changes. Another login that Ontic takes at a limit is no such change. The agent's page says which it is, with the model and login of the pick, and one tap changes it. The migration let those follow that Ontic made and nobody had changed so since, and gave every other its own."
 - id: ontic.agents.plain_reads
   priority: must
   statement: "The plain chat agent holds `thread.*`, `projects.list`, `status.threads`, `status.sessions`, `messages.*` and the read-only `conversations.read`, and its instructions end \"Use projects.list and status.threads for Ontic's projects and threads.\" On an existing installation the seeds add each of these grants once, on a starter host `messages.*` alone, and respect a later removal, and a plain agent still on its first instructions takes the new ones as a new version; one anyone changed keeps its own."
@@ -436,6 +440,7 @@ decisions:
     - ontic.agents.helpers_granted
     - ontic.agents.definition_fields
     - ontic.agents.effort
+    - ontic.agents.follows_pick
     - ontic.agents.versions_append_only
     - ontic.agents.stale_save_refused
     - ontic.agents.restore_copies_old_version

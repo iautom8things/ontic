@@ -1750,13 +1750,17 @@ defmodule OnticWeb.InstancesComponents do
   attr :editing, :map, default: nil
 
   defp small_jobs(assigns) do
-    assigns = assign(assigns, :failed, failed_run(assigns.house.last_run))
+    %{house: house} = assigns
+    captions = %{start: start_caption(), small: house_caption(house)}
+
+    assigns =
+      assign(assigns,
+        failed: failed_run(house.last_run),
+        jobs: for(row <- house.jobs, do: Map.put(row, :caption, captions[row.job]))
+      )
 
     ~H"""
-    <OnticWeb.JobModels.job_models
-      small={Map.put(@house, :caption, house_caption(@house))}
-      editing={@editing}
-    >
+    <OnticWeb.JobModels.job_models jobs={@jobs} editing={@editing}>
       <:failure :if={@failed}>
         <.failure id="house-failure" failure={@failed}>
           Last run failed. {sentence(@failed.error)}
@@ -1765,6 +1769,9 @@ defmodule OnticWeb.InstancesComponents do
     </OnticWeb.JobModels.job_models>
     """
   end
+
+  @doc "What the row for new threads and workers is for."
+  def start_caption, do: "What a new thread or worker starts on when nothing else is named."
 
   defp house_caption(%{runs_today: 0, last_run: nil}),
     do: "Names new threads and describes projects. No runs yet."
@@ -2088,15 +2095,12 @@ defmodule OnticWeb.InstancesComponents do
   defp profile_pins(%{harness: h, names: names}, pins, house, image) do
     agents = Enum.flat_map(names, &Map.get(pins, {h, &1}, []))
 
+    jobs =
+      for %{job: job, parts: parts} <- if(house, do: house.jobs, else: []),
+          Enum.any?(parts, &(&1.saved && &1.saved.harness == h && &1.saved.profile in names)),
+          do: OnticWeb.JobModels.title(job)
+
     [
-      if(
-        house &&
-          Enum.any?(
-            house.parts,
-            &(&1.saved && &1.saved.harness == h && &1.saved.profile in names)
-          ),
-        do: "Small jobs"
-      ),
       if(
         image && image.setting.mode == :custom && image.setting.harness == h &&
           image.setting.profile in names,
@@ -2108,6 +2112,7 @@ defmodule OnticWeb.InstancesComponents do
         n -> "#{n} agents"
       end
     ]
+    |> then(&(jobs ++ &1))
     |> Enum.reject(&is_nil/1)
   end
 

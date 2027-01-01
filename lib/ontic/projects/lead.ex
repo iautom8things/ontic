@@ -351,6 +351,7 @@ defmodule Ontic.Projects.Lead do
           name: String.slice(project.name, 0, @name_room) <> " PM",
           kind: :chat,
           project_id: project.id,
+          follows_pick: true,
           instructions: instructions,
           tools: template_tools,
           tools_off: template_off,

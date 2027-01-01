@@ -60,6 +60,7 @@ defmodule Ontic.Workers do
     Repo,
     Runtime,
     Secrets,
+    StartModels,
     Threads
   }
 
@@ -625,12 +626,14 @@ defmodule Ontic.Workers do
   defp with_effort(run, opts) do
     asked = blank(opts[:effort])
 
-    case effort_fits(run, asked || opts[:own_effort]) do
+    case effort_fits(run, asked || opts[:own_effort] || to_level(run[:pick_effort])) do
       {:ok, effort} -> {:ok, put_in(run.requested[:effort], effort)}
       {:error, _why} when asked == nil -> {:ok, run}
       refused -> refused
     end
   end
+
+  defp to_level(effort), do: effort && to_string(effort)
 
   defp effort_fits(_run, nil), do: {:ok, nil}
 
@@ -647,11 +650,34 @@ defmodule Ontic.Workers do
       requested = %{run.requested | harness: harness, profile: profile}
       %{run | profile: profile, requested: requested}
     else
-      _ -> for_domain(run, domain)
+      _ -> run |> on_pick(domain) |> for_domain(domain)
     end
   end
 
-  defp place(run, domain, _account), do: for_domain(run, domain)
+  defp place(run, domain, _account), do: run |> on_pick(domain) |> for_domain(domain)
+
+  # What the owner picked for new workers of the domain, where the call names nothing else, or
+  # that login alone, as the form on /workers does. It lands on the worker's row, so a queued start and Retry run on it too.
+  defp on_pick(%{requested: asked} = run, domain) do
+    with %Agent{} = template <- template(),
+         %{harness: harness} = pick <- StartModels.pick(template, domain),
+         true <- asked.harness in [nil, harness] and asked.profile in [nil, pick.profile],
+         true <- asked.profile == nil or harness == run.harness,
+         true <- asked.model == nil or harness == run.harness do
+      picked = %{
+        harness: harness,
+        profile: pick.profile,
+        model: asked.model || pick.model,
+        effort: if(asked.model in [nil, pick.model], do: pick.effort)
+      }
+
+      run
+      |> Map.merge(Map.delete(picked, :effort))
+      |> Map.merge(%{requested: %{picked | effort: nil}, pick_effort: picked.effort})
+    else
+      _none_or_named -> run
+    end
+  end
 
   # A link for one domain gives its own logins, also in a project of the other one that the owner
   # opened to it.

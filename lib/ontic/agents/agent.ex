@@ -24,7 +24,8 @@ defmodule Ontic.Agents.Agent do
       :rest,
       :settled_at,
       :snoozed_until,
-      :pinned_at
+      :pinned_at,
+      :follows_pick
     ],
     topics: ["agents"]
 
@@ -44,6 +45,9 @@ defmodule Ontic.Agents.Agent do
     field :settled_at, :utc_datetime_usec
     field :snoozed_until, :utc_datetime_usec
     field :pinned_at, :utc_datetime_usec
+    # Whether its new threads and workers start on the owner's pick for them
+    # (`Ontic.StartModels`). False once somebody chose what it runs on.
+    field :follows_pick, :boolean, default: false
     timestamps()
   end
 

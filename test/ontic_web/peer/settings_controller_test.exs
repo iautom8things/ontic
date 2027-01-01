@@ -167,6 +167,7 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
     refute body =~ "personal"
     assert %{"logins" => [_ | _], "model" => model, "models" => [work]} = Jason.decode!(body)
     assert %{"domain" => "work", "saved" => nil, "choices" => [_ | _]} = work
+    assert %{"start" => [%{"domain" => "work", "agents" => %{"own" => _}}]} = Jason.decode!(body)
     assert %{"saved" => false, "choices" => [_ | _]} = model
 
     refused = [Map.put(personal, "harness", "claude")]

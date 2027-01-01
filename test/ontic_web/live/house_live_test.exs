@@ -4,7 +4,7 @@ defmodule OnticWeb.HouseLiveTest do
   # its Change sheet, Suggest a name with its Undo, and the descriptions in
   # Session info, the Rename sheet, the project head, /projects and the
   # project form. Every thread and project is new to this test.
-  use OnticWeb.ConnCase, async: true
+  use OnticWeb.ConnCase, async: true, group: :logins
 
   @moduletag :web_pages
 
@@ -54,11 +54,11 @@ defmodule OnticWeb.HouseLiveTest do
     assert has_element?(view, "#profiles-tab > #job-models:first-of-type")
     assert has_element?(view, "#job-small-work", "Haiku on work")
     assert has_element?(view, "#job-small-personal", "Haiku on personal")
-    assert has_element?(view, "#house-caption", "No runs yet.")
+    assert has_element?(view, "#job-small-caption", "No runs yet.")
 
     Repo.insert!(%Run{task: "name_thread", harness: :claude, model: "haiku", profile: "personal"})
     send(view.pid, {:house_ran, nil})
-    assert has_element?(view, "#house-caption", "1 today, last at")
+    assert has_element?(view, "#job-small-caption", "1 today, last at")
 
     press(view, "#job-small-work-change")
     assert has_element?(view, "#house-automatic[data-state=checked]", "Haiku on work")
@@ -88,6 +88,45 @@ defmodule OnticWeb.HouseLiveTest do
     press(view, "#house-automatic-input")
     press(view, "#house-save-both")
     assert [%{saved: nil}, %{saved: nil}] = House.settings()
+  end
+
+  @tag spec: "ontic.agents.follows_pick"
+  test "new threads and workers take a model and an effort, and the row says who follows", %{
+    conn: conn
+  } do
+    {:ok, project} = Projects.create(:owner, %{name: "Harbor", domain: :personal})
+    {:ok, thread} = Threads.create(project, %{}, by: :owner)
+    agent = Ontic.Agents.get(thread.agent_id)
+    assert agent.follows_pick
+
+    view = profiles(conn)
+    assert has_element?(view, "#job-start-personal", "Each agent's own model")
+    assert has_element?(view, "#job-start-personal-agents", "would follow a pick")
+
+    press(view, "#job-start-personal-change")
+    refute has_element?(view, "#house-effort")
+    press(view, "#house-runs-on-claude-personal-input")
+    press(view, "#house-model-sonnet-input")
+    press(view, "#house-effort-high-input")
+    press(view, "#house-save")
+    assert has_element?(view, "#job-start-personal", "Sonnet")
+    assert has_element?(view, "#job-start-personal", "High")
+    assert has_element?(view, "#job-start-work", "Automatic")
+    assert has_element?(view, "#job-small-personal", "Automatic")
+
+    assert %{profile: "personal", model: "sonnet", effort: :high} =
+             Ontic.StartModels.setting(:personal).now
+
+    # Its agent's page says so, and lets it go its own way and back.
+    {:ok, page, _html} = live(conn, ~p"/agents/#{agent.slug}")
+    render_async(page)
+    assert has_element?(page, "#agent-follows", "Sonnet")
+    press(page, "#agent-follow")
+    assert has_element?(page, "#agent-follows", "does not follow New threads and workers.")
+    refute Ontic.Agents.get(agent.id).follows_pick
+    press(page, "#agent-follow")
+    assert has_element?(page, "#agent-follows", "A change there gives it its own.")
+    assert Ontic.Agents.get(agent.id).follows_pick
   end
 
   @tag spec: "ontic.house.req.settings_card"
@@ -154,6 +193,17 @@ defmodule OnticWeb.HouseLiveTest do
     view = profiles(conn)
     assert has_element?(view, "#job-small-personal", "No Claude login for personal")
     assert has_element?(view, "#job-small-personal-none", "that run on a work login")
+
+    # Nor can new threads and workers take one there.
+    for %{harness: harness, profile: profile} <- Ontic.StartModels.choices_for(:personal),
+        do: {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, {harness, profile}, true)
+
+    view = profiles(conn)
+    assert has_element?(view, "#job-start-personal", "Each agent's own model")
+    assert has_element?(view, "#job-start-personal-no-login", "No login here is for Personal")
+    refute has_element?(view, "#job-start-personal-agents")
+    press(view, "#job-start-personal-change")
+    assert has_element?(view, "#house-no-login", "nothing to pick")
   end
 
   @tag spec: "ontic.house.req.suggest_name"
