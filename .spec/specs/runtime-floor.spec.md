@@ -52,6 +52,9 @@ decisions:
 - id: ontic.runtime.floor.own_schedules_run
   priority: must
   statement: "A program's own schedule call (Claude's `CronCreate` and `ScheduleWakeup`, Antigravity's `schedule`, Grok's `scheduler_create`) is allowed in every mode, and the thread shows it. `Gate.check/2` and Claude's hook answer add that the schedule ends with the session and that `watches_create` wakes it later. Antigravity's and Grok's protocols carry no text with an allow, so their agents read it in the `watches_create` description and in the house line on `watches_create`."
+- id: ontic.runtime.floor.desktop_pointer
+  priority: must
+  statement: "On a Mac with cua-driver (`Ontic.Desktop.driver/0`), a session's first shell command that runs `screencapture`, `cliclick` or `osascript` with System Events does not run, in every mode, and the agent reads `Ontic.Desktop.pointer/1` with the driver's path. Each of the three is stopped once in a session, so a later one runs, and the owner gets no card. Claude and Grok read it as the reason of the denial. Codex's decline has no room for one, so the text follows as `turn/steer`. Antigravity's reject has none either, so a second hook in its hooks file sends a shell command that names one of the three to `POST /gate/desktop` and answers with agy's own deny. Where no text can reach the agent (`mute?`), without the driver, or when the check fails, the call goes on."
 - id: ontic.runtime.floor.typing_note
   priority: must
   statement: "When the floor allows a shell command that types into another session with hc send, relay send or agents send, Gate.check/2 and POST /gate also say: Allowed. Typing into another session skips Ontic's record and sender line. For an Ontic session, messages_send reaches it. Gate.answer/2 still answers allow."
@@ -553,6 +556,7 @@ decisions:
   covers:
     - ontic.runtime.floor.withdraw_decision
     - ontic.runtime.floor.own_schedules_run
+    - ontic.runtime.floor.desktop_pointer
     - ontic.runtime.floor.outside_agent_held
     - ontic.runtime.floor.classify_pure
     - ontic.runtime.floor.ontic_tools_allowed

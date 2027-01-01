@@ -130,6 +130,9 @@ config :ontic, Ontic.Events, providers: %{}
 # host check's own tests turn it on (ontic.domains.req.default_runtime).
 config :ontic, Ontic.Runtime.Profiles, check_installed: false
 
+# No test depends on a desktop driver of this machine; its own tests name one.
+config :ontic, Ontic.Desktop, driver: nil
+
 # A test never asks this machine's own CLIs who is signed in.
 config :ontic, Ontic.HostCatalog.Accounts, ask: false
 

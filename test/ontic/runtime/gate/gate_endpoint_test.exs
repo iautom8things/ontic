@@ -123,6 +123,24 @@ defmodule Ontic.Runtime.Gate.GateEndpointTest do
     assert count(Hold) == 0
   end
 
+  @tag spec: "ontic.runtime.floor.desktop_pointer"
+  test "Antigravity's hook reads the pointer to the desktop driver in agy's words, once",
+       %{seeded: s, log: log} do
+    Ontic.TestEnv.put(Ontic.Desktop, driver: "/opt/demo/cua-driver")
+    id = start!(s.pm)
+    bearer = token(log, id)
+    call = %{"name" => "run_command", "args" => %{"CommandLine" => "screencapture a.png"}}
+    ask = &post("/gate/desktop?session=#{id}", %{"cwd" => "/tmp", "toolCall" => call}, &1)
+
+    assert ask.("another").status == 401
+    why = Ontic.Desktop.pointer("/opt/demo/cua-driver")
+
+    assert %{"decision" => "deny", "reason" => ^why} =
+             bearer |> ask.() |> Phoenix.ConnTest.json_response(200)
+
+    assert %{} == bearer |> ask.() |> Phoenix.ConnTest.json_response(200)
+  end
+
   @tag spec: "ontic.runtime.floor.own_artifacts_follow_permission"
   @tag spec: "ontic.runtime.floor.scenario.exoterm_publish_allowed"
   @tag spec: "ontic.runtime.floor.run_free_no_floor"

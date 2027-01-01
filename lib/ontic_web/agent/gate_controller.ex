@@ -31,6 +31,30 @@ defmodule OnticWeb.Agent.GateController do
     end
   end
 
+  @doc """
+  POST /gate/desktop: what Antigravity's hook answers for one shell command, in agy's own
+  words. A refusal with the pointer to the desktop driver, or nothing
+  (ontic.runtime.floor.desktop_pointer).
+  """
+  def desktop(conn, params) do
+    with {:ok, row} <- authorize(conn, params) do
+      call = params["toolCall"]
+      command = is_map(call) && is_map(call["args"]) && call["args"]["CommandLine"]
+
+      raw = %{
+        "tool" => "Bash",
+        "command" => command,
+        "cwd" => params["cwd"],
+        "tool_use_id" => is_map(call) && call["id"]
+      }
+
+      case is_binary(command) && Gate.desktop_pointer(row, raw) do
+        "" <> reason -> json(conn, %{decision: "deny", reason: reason})
+        _goes_on -> json(conn, %{})
+      end
+    end
+  end
+
   defp authorize(conn, params) do
     token =
       case get_req_header(conn, "authorization") do

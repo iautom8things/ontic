@@ -111,7 +111,7 @@ defmodule Ontic.Harness.Codex do
   before Codex starts the item and asks, under the same item id, so a
   request for a call a hook already took through the gate is answered from
   that check. A decline carries no reason, so the agent reads only that the
-  call was declined. Run free has no shell
+  call was declined. The pointer to the desktop driver follows as `turn/steer`. Run free has no shell
   floor (ontic.runtime.floor.run_free_no_floor): the gate allows every
   command and patch, and denies only an unmounted server's tool, a Slack,
   Jira or mcpd-questions write and a rival call from a work session. The
@@ -128,6 +128,7 @@ defmodule Ontic.Harness.Codex do
   require Logger
 
   alias Ontic.Activity
+  alias Ontic.Desktop
   alias Ontic.Mcpd.Keys
   alias Ontic.Harness.Command
   alias Ontic.Harness.History.Codex, as: History
@@ -2107,8 +2108,8 @@ defmodule Ontic.Harness.Codex do
         native_failure(state, "Codex requested an external MCP tool.")
 
       foreign?(call.server, state) or state.mode in [:gate_answered, :run_free] ->
-        verdict = if gate_answer(call, state) == :allow, do: "accept", else: "decline"
-        {[], [answer_line(call, verdict)], state}
+        {lines, state} = refuse_or_accept(call, gate_answer(call, state), state)
+        {[], lines, state}
 
       true ->
         case ask(call, state) do
@@ -2128,9 +2129,30 @@ defmodule Ontic.Harness.Codex do
             {[event], [], %{state | pending: Map.put(state.pending, call.request_id, call)}}
 
           verdict ->
-            answer = if verdict == :allow, do: "accept", else: "decline"
-            {[], [answer_line(call, answer)], state}
+            {lines, state} = refuse_or_accept(call, verdict, state)
+            {[], lines, state}
         end
+    end
+  end
+
+  # A decline has no room for a reason. The pointer to the desktop driver goes into the turn
+  # right behind it (ontic.runtime.floor.desktop_pointer).
+  defp refuse_or_accept(call, :allow, state), do: {[answer_line(call, "accept")], state}
+
+  defp refuse_or_accept(call, {:deny, reason}, state) do
+    declined = answer_line(call, "decline")
+
+    if Desktop.pointer?(reason) do
+      params = %{
+        "threadId" => state.thread,
+        "expectedTurnId" => state.turn.id,
+        "input" => [%{"type" => "text", "text" => reason}]
+      }
+
+      {line, state} = request("turn/steer", params, :pointer, state)
+      {[declined, line], state}
+    else
+      {[declined], state}
     end
   end
 
@@ -2211,7 +2233,9 @@ defmodule Ontic.Harness.Codex do
       cwd: call[:cwd] || state.cwd,
       mounts: state.mounts,
       foreign: state.foreign,
-      mode: state.mode
+      mode: state.mode,
+      # Only the thread's own running turn can be told why.
+      mute?: call[:work_id] != nil or not match?(%{turn: %{id: "" <> _}}, state)
     }
   end
 

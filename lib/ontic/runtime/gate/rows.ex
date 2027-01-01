@@ -367,6 +367,18 @@ defmodule Ontic.Runtime.Gate.Rows do
   @spec checked?(String.t(), String.t()) :: boolean()
   def checked?(session_id, tool_use_id), do: verdict(session_id, tool_use_id) != nil
 
+  @doc """
+  Whether the session is to be pointed to the desktop driver in place of `program`: yes the
+  first time, and again for that very call, whose id two checks can ask about.
+  """
+  @spec point_once?(String.t(), String.t(), String.t() | nil) :: boolean()
+  def point_once?(session_id, program, tool_use_id) do
+    key = {:allow, session_id, {:pointed, program}}
+
+    :ets.insert_new(@table, {key, tool_use_id}) or
+      (is_binary(tool_use_id) and lookup(key) == tool_use_id)
+  end
+
   @doc "Records Allow for this session for a session key (`Ontic.Runtime.Gate.session_key/1`)."
   @spec allow_session!(String.t(), String.t() | {:cross_domain, term()}) :: :ok
   def allow_session!(session_id, key) do

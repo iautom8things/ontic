@@ -1800,6 +1800,54 @@ defmodule Ontic.Harness.CodexTest do
     assert Map.has_key?(core.timers, :idle)
   end
 
+  @tag spec: "ontic.runtime.floor.desktop_pointer"
+  test "a command stopped for the desktop driver is declined, and the running turn reads why" do
+    put_env(Codex, gate: AskGate)
+    put_env(:codex_test_pid, self())
+    why = Ontic.Desktop.pointer("/opt/demo/cua-driver")
+    put_env(:codex_test_gate, {:deny, why})
+
+    state = %{ready() | thread: "thr_01", turn: %{id: "turn_1", seq: 1, cancel: nil}}
+    on_exit(fn -> Rows.close(state.session) end)
+
+    ask = fn state ->
+      Codex.handle_line(
+        line(%{
+          "id" => 9,
+          "method" => "item/commandExecution/requestApproval",
+          "params" => %{
+            "threadId" => "thr_01",
+            "turnId" => "turn_1",
+            "itemId" => "cmd_1",
+            "command" => "screencapture -x a.png",
+            "cwd" => "/tmp"
+          }
+        }),
+        state
+      )
+    end
+
+    assert {[], lines, _state} = ask.(state)
+    assert_received {:ask, %{tool: "Bash"}, %{mute?: false}}
+
+    assert [
+             %{"id" => 9, "result" => %{"decision" => "decline"}},
+             %{
+               "method" => "turn/steer",
+               "params" => %{
+                 "threadId" => "thr_01",
+                 "expectedTurnId" => "turn_1",
+                 "input" => [%{"type" => "text", "text" => ^why}]
+               }
+             }
+           ] = decode(lines)
+
+    # With no turn to tell, the gate hears that nobody would read its reason.
+    put_env(:codex_test_gate, :allow)
+    ask.(%{state | turn: nil})
+    assert_received {:ask, _call, %{mute?: true}}
+  end
+
   @tag spec: "ontic.harness.codex.req.image_generation"
   @tag spec: "ontic.harness.codex.req.image_content"
   test "Codex's image tool shows its saved image live and in its rollout, and local image input uses high detail" do

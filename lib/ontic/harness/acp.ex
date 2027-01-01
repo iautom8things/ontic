@@ -891,7 +891,9 @@ defmodule Ontic.Harness.ACP do
       cwd: state.cwd,
       mounts: state.mounts,
       foreign: state.foreign,
-      mode: state.mode
+      mode: state.mode,
+      # The protocol's reject has no room for a reason.
+      mute?: true
     }
   end
 
