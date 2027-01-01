@@ -307,6 +307,28 @@ defmodule Ontic.Terminals.HubTest do
   end
 
   @tag spec: "ontic.terminals.taint"
+  test "a prompt that printed nothing is found as soon as somebody types", c do
+    {:ok, hub} = Hub.join(c.terminal.id)
+    got(hub)
+    Fake.put_facts(c.ref, canonical?: true, echo?: false)
+    :sys.replace_state(hub, &%{&1 | looked_at: &1.looked_at - 501})
+    Hub.input(hub, {:bytes, "secret\r"})
+    got(hub)
+    assert Repo.get!(Terminal, c.terminal.id).tainted_after_auth
+  end
+
+  @tag spec: "ontic.terminals.taint"
+  test "a look always follows what came while one was due", c do
+    {:ok, hub} = Hub.join(c.terminal.id)
+    Hub.input(hub, {:bytes, "a"})
+    Hub.input(hub, {:bytes, "b"})
+    got(hub)
+    send(hub, :look)
+    assert %{look: timer, look_again?: false} = :sys.get_state(hub)
+    assert is_reference(timer)
+  end
+
+  @tag spec: "ontic.terminals.taint"
   test "a secret typed before anybody looked at the prompt counts too", c do
     {:ok, hub} = Hub.join(c.terminal.id)
     got(hub)

@@ -163,6 +163,19 @@ defmodule OnticWeb.TerminalSocketTest do
     assert for({:bytes, bytes} <- inputs, into: "", do: bytes) == burst
   end
 
+  test "a proposed command waits on the page, and its answer runs it", c do
+    browser = seeded(c)
+    :ok = Ontic.Terminals.Hub.stage(c.terminal.id, "mix test", "Triage")
+
+    {%{"type" => "staged", "staged" => %{"id" => id, "command" => "mix test", "by" => "Triage"}},
+     browser} = next(browser)
+
+    browser = say(browser, %{type: "hand_back"})
+    browser = say(browser, %{type: "answer", id: id, answer: "run"})
+    assert {%{"type" => "staged", "staged" => nil}, _} = next(browser)
+    assert {:paste, "mix test"} in Fake.inputs(c.ref)
+  end
+
   test "signing the device out closes it at once, and its token opens nothing more", c do
     browser = seeded(c)
     :ok = Devices.sign_out(c.sign_in)
