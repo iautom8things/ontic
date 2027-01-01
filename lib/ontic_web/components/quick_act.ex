@@ -625,8 +625,8 @@ defmodule OnticWeb.QuickAct do
         choice = socket.assigns.chosen[id]
         {:noreply, peer_done(socket, id, Shell.decision_flash(choice, %{row: id, open: "true"}))}
 
-      {:ok, {:ok, {:waits, _answer}}} ->
-        {:noreply, peer_done(socket, id, "Your answer goes out when #{name} is back.")}
+      {:ok, {:ok, {:waits, answer}}} ->
+        {:noreply, peer_done(socket, id, ObjectComponents.waits_words(answer))}
 
       {:ok, {:ok, outcome}} ->
         {:noreply, peer_done(socket, id, Home.remote_text(outcome, decision, kind, name))}

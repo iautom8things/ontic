@@ -68,6 +68,7 @@ defmodule OnticWeb.KeptAnswersTest do
       %{method: "POST"} = conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         send(test, {:posted, conn.request_path, Jason.decode!(body)})
+        send(test, {:job_at_the_post, job()})
 
         case Agent.get_and_update(left, &List.pop_at(&1, 0)) do
           :timeout -> Req.Test.transport_error(conn, :timeout)
@@ -77,7 +78,8 @@ defmodule OnticWeb.KeptAnswersTest do
 
       conn ->
         if card && String.contains?(conn.request_path, "/holds/"),
-          do: Req.Test.json(conn, %{"entry" => card}),
+          do:
+            Req.Test.json(conn, %{"entry" => %{"id" => "e-1", "type" => "held", "item" => card}}),
           else: Plug.Conn.send_resp(conn, 503, "")
     end)
   end
@@ -96,7 +98,13 @@ defmodule OnticWeb.KeptAnswersTest do
   defp row(id \\ @row), do: Enum.find(Remote.rows(), &(&1.id == id))
 
   defp answer!(choice, note \\ nil),
-    do: KeptAnswers.answer(row(), decision: "decide", choice: choice, note: note, digest: "d")
+    do:
+      KeptAnswers.answer(row(),
+        decision: "decide",
+        choice: choice,
+        note: note,
+        digest: item()["digest"]
+      )
 
   test "the card says that the answer waits, a new page too, and annex gets it once it is back",
        %{conn: conn} do
@@ -180,7 +188,7 @@ defmodule OnticWeb.KeptAnswersTest do
   end
 
   test "a try with no reply goes again under the same key, and cannot be taken back" do
-    annex!([item()], [:timeout, {200, %{"outcome" => "kept"}}])
+    annex!([item()], [:timeout, {200, %{"outcome" => "kept"}}], item())
     answer!("Move them")
     assert [%{data: %{hold: %{answer: %{"tried" => true}}}}] = Remote.answered()
     assert {:error, :decided} = KeptAnswers.take_back("annex", @row)
@@ -191,6 +199,104 @@ defmodule OnticWeb.KeptAnswersTest do
     assert [%{data: %{hold: %{answer: answer}}}] = Remote.answered()
     refute is_map_key(answer, "for")
     assert :none = KeptAnswers.take_back("annex", @row)
+  end
+
+  test "the answer is written down before the first try, and gone once it arrived" do
+    annex!([item()])
+    assert {:ok, "decided"} = answer!("Move them")
+    assert_received {:job_at_the_post, %{args: %{"state" => "tried"}}}
+    assert job() == nil
+  end
+
+  test "of two taps at once one counts, and the card says which" do
+    annex!([item()])
+    away!()
+    row = row()
+
+    said =
+      ["Move them", "Delete them"]
+      |> Task.async_stream(&KeptAnswers.answer(row, decision: "decide", choice: &1))
+      |> Enum.map(fn {:ok, {:ok, {:waits, answer}}} -> answer["choice"] end)
+
+    assert [choice] = Enum.uniq(said)
+
+    assert [%{args: %{"opts" => %{"choice" => ^choice}}}] =
+             Enum.filter(Repo.all(Oban.Job), &(&1.worker == inspect(KeptAnswers)))
+
+    assert [%{data: %{hold: %{answer: %{"choice" => ^choice}}}}] = Remote.answered()
+  end
+
+  test "one that may have arrived is not sent again once annex forgot its key" do
+    annex!([item()], [:timeout], item())
+    answer!("Move them", "On Sunday.")
+    assert_received {:posted, _, _}
+    long_ago = DateTime.utc_now() |> DateTime.add(-10, :minute) |> DateTime.to_iso8601()
+    job = job()
+    Repo.update!(Ecto.Changeset.change(job, args: %{job.args | "tried_at" => long_ago}))
+    assert {:snooze, _} = run!()
+    refute_received {:posted, _, _}
+    assert %{"note" => "On Sunday.", "why" => why} = row().data.hold.answer
+    assert why == "annex did not reply to your answer, and the question is still open there."
+    assert Attention.counts?(row())
+  end
+
+  test "a card that changed while the answer was on its way gets no answer to the new question" do
+    changed = item("decision_ask", Map.put(@decision, "impact", "The old ones are gone."))
+    annex!([item()], [:timeout, {409, %{"error" => Remote.changed_words()}}], changed)
+    answer!("Move them")
+    Store.update("annex", &put_in(&1.snapshot["waiting"], [changed]))
+    assert {:snooze, _} = run!()
+    first = item()["digest"]
+    assert_received {:posted, _, %{"digest" => ^first}}
+    assert_received {:posted, _, %{"digest" => ^first}}
+    assert %{"why" => "The question changed." <> _} = row().data.hold.answer
+  end
+
+  test "an answer on a page that shows an older question is not kept" do
+    annex!([item()])
+    away!()
+    old = row()
+    changed = item("decision_ask", %{@decision | "question" => "Delete all of them?"})
+    Store.update("annex", &put_in(&1.snapshot["waiting"], [changed]))
+    opts = [decision: "decide", choice: "Move them"]
+    assert {:error, {:refused, _changed}} = KeptAnswers.answer(old, opts)
+    assert job() == nil
+  end
+
+  test "words that may hold a secret are never written down" do
+    annex!([item()])
+    away!()
+    Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.Secrets.Builtin)
+    words = "Use ghp_" <> String.duplicate("a1B2", 9)
+    assert {:error, {:refused, "It may hold a secret" <> _}} = answer!("Move them", words)
+    assert job() == nil
+  end
+
+  test "Take back wins over a job that began, and not over one that sent" do
+    annex!([item()], [:timeout])
+    away!()
+    answer!("Move them")
+    began = job()
+    assert {:ok, "undone"} = KeptAnswers.take_back("annex", @row)
+    back!()
+    assert :ok = KeptAnswers.perform(began)
+    refute_received {:posted, _, _}
+
+    away!()
+    answer!("Delete them")
+    back!()
+    assert {:snooze, _} = run!()
+    assert {:error, :decided} = KeptAnswers.take_back("annex", @row)
+  end
+
+  test "the same choice with another note is another answer" do
+    there = put_in(settled("Move them"), ["settled", "said", "decision", "note"], "Today.")
+    annex!([item()], [{200, %{"outcome" => "already"}}], there)
+    away!()
+    answer!("Move them", "On Sunday.")
+    back!()
+    assert {:snooze, _} = run!()
+    assert %{data: %{unsent?: true}} = row()
   end
 
   defp settled(choice) do
@@ -267,7 +373,7 @@ defmodule OnticWeb.KeptAnswersTest do
     away!()
     answer!("Move them")
     back!()
-    same = item("decision_ask", Map.put(@decision, "new_field", 1), %{"more" => true})
+    same = item("decision_ask", @decision, %{"more" => true})
     Store.update("annex", &put_in(&1.snapshot["waiting"], [same]))
     assert :ok = run!()
     digest = same["digest"]

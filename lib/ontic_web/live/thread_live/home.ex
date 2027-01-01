@@ -1403,8 +1403,24 @@ defmodule OnticWeb.ThreadLive.Home do
     # A decision shows its answer and Undo until it goes out, also on a page where
     # nobody tapped (ontic.attention.decision_undo).
     held = Map.new(state.answered, &{&1.id, held(&1, answered[&1.id])})
-    sent = for {id, %{undo: undo}} <- answered, undo != nil, not is_map_key(held, id), do: id
-    answered = sent |> Enum.reduce(answered, &put_in(&2, [&1, :undo], nil)) |> Map.merge(held)
+
+    sent =
+      for {id, %{undo: undo} = kept} <- answered,
+          undo != nil or kept[:waits?] == true,
+          not is_map_key(held, id),
+          do: id
+
+    answered =
+      sent
+      |> Enum.reduce(answered, fn id, answered ->
+        Map.update!(
+          answered,
+          id,
+          &Map.merge(&1, %{undo: nil, waits?: false, text: &1[:sent] || &1.text})
+        )
+      end)
+      |> Map.merge(held)
+
     new = new ++ sent
 
     socket =
@@ -1431,6 +1447,8 @@ defmodule OnticWeb.ThreadLive.Home do
 
     Map.merge(kept, %{
       text: ObjectComponents.kept_words(hold),
+      # What it says once it is there.
+      sent: ObjectComponents.kept_words(%{hold | answer: Map.delete(hold.answer, "for")}),
       # It can stand for days, so nothing around it waits for it.
       waits?: is_map_key(hold.answer, "for"),
       undo_word: ObjectComponents.undo_word(hold.answer),

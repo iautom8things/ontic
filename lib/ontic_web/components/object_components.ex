@@ -2737,7 +2737,11 @@ defmodule OnticWeb.ObjectComponents do
   def kept_words(%Hold{answer: answer} = hold),
     do: doing(hold, decision_options(hold)) || chose(answer) <> goes_out(answer)
 
-  # An answer that waits for its machine (ontic.attention.kept_answers) says so.
+  @doc "What a page says once it kept `answer` for its machine (ontic.attention.kept_answers)."
+  @spec waits_words(map()) :: String.t()
+  def waits_words(answer), do: chose(answer) <> goes_out(answer)
+
+  # An answer that waits for its machine says so.
   defp goes_out(%{"for" => name, "tried" => true}),
     do: " It may have arrived. Ontic looks when #{name} is back."
 
@@ -5967,7 +5971,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
-      snooze={SnoozeMenu.token(@row)}
+      snooze={if(!@away?, do: SnoozeMenu.token(@row))}
     />
     """
   end
@@ -5993,7 +5997,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
-      snooze={SnoozeMenu.token(@row)}
+      snooze={if(!@away?, do: SnoozeMenu.token(@row))}
     />
     """
   end

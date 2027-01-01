@@ -3,11 +3,15 @@ defmodule Ontic.Fleet.KeptAnswers do
   The owner's answers to cards of a linked machine that is out of reach
   (ontic.attention.kept_answers).
 
-  Each answer is one job, so it outlives the page and a restart. The job waits until that machine
-  answers and then sends it as the tap would have: with the digest of the card they saw and one
-  key for every try. That machine settles a card once, so an answer never counts twice. The
+  Each answer is one job, so it outlives the page and a restart. It is written before the first
+  try, so a page that closes meanwhile loses nothing. The job waits until that machine answers and
+  then sends the answer as the tap would have: with the digest of the card they saw and one key
+  for every try. That machine settles a card once, so an answer never counts twice. The
   peer's entry in `Ontic.Fleet.Store` has a copy of the job's args under `:kept_answers`, from
   which `Ontic.Fleet.Remote` draws the card without a query.
+
+  What changes the answer to one card runs under one lock (`locked/2`): a tap, Take back and the
+  job's own steps.
 
   Only an answer to a decision or a question is kept. What runs something, signs something off or
   makes Ontic act is not: a yes that arrives late could meet a state the owner never saw. Nor is
@@ -16,15 +20,16 @@ defmodule Ontic.Fleet.KeptAnswers do
   `state` in the args says where an answer stands:
 
     * `waits`: it was never sent, so it can be taken back.
-    * `tried`: it was sent and no reply came. It may have arrived.
+    * `tried`: it is on its way, or no reply came. It may have arrived, so it cannot be taken
+      back, and before another try that machine says how the card stands.
     * `changed`: the card reads otherwise now. It is open again with the reason and the note.
     * `over`: somebody settled the card before. It stays until the owner has seen that.
     * `back`: they took it back, and the card has their note. Only the store knows this one.
   """
-  use Oban.Worker,
-    queue: :delivery,
-    max_attempts: 20,
-    unique: [keys: [:row], states: :incomplete, period: :infinity]
+  # What goes wrong in a try never uses up the job (`perform/1`). Only a killed one counts.
+  use Oban.Worker, queue: :delivery, max_attempts: 1_000
+
+  require Logger
 
   import Ecto.Query, only: [from: 2]
 
@@ -32,14 +37,20 @@ defmodule Ontic.Fleet.KeptAnswers do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.{Peer, Remote, Store}
   alias Ontic.Holds.{Hold, Words}
+  alias Ontic.Ontology.DecisionAsk
 
   @offline 5
+  # The page that sends an answer hears more than this long before whether it arrived.
+  @first 30
   @refused 30
   @unknown 60
   # Oban deletes ended jobs, so one that only tells how it went stays a scheduled one.
   @told 30 * 24 * 60 * 60
   # A refusal can be a machine that is about to update. After this many the card opens again.
   @refusals 5
+  # That machine knows a key for 10 minutes. Later the same try could answer a card that they
+  # opened again there.
+  @known 9 * 60
 
   @doc "Whether an answer to `row` can wait for its machine."
   @spec keeps?(Row.t()) :: boolean()
@@ -73,27 +84,53 @@ defmodule Ontic.Fleet.KeptAnswers do
   """
   @spec answer(Row.t(), keyword()) ::
           {:ok, String.t() | tuple() | {:waits, map()}} | {:error, term()}
-  def answer(%Row{kind: kind, data: %{instance: name, remote_id: id}} = row, opts) do
-    opts = Keyword.put(opts, :key, Ecto.UUID.generate())
+  def answer(%Row{data: %{instance: name, remote_id: id}} = row, opts) do
+    item = item(name, id)
+    waiting = waiting(name, row.id)
 
     cond do
       # The first answer counts, also against a tap on a page that still shows the card open.
-      waiting = waiting(name, row.id) ->
-        {:ok, {:waits, waiting["answer"]}}
+      waiting != nil ->
+        {:ok, {:waits, shown(waiting)}}
 
       not keeps?(row, opts) ->
-        forget(name, row.id)
-        Remote.decide_approval(name, {kind, id}, opts)
+        send_only(row, opts)
 
-      away?(name) ->
-        keep(row, opts, "waits")
+      why = unfit(row, item, opts) ->
+        if away?(name), do: {:error, {:refused, why}}, else: send_only(row, opts)
 
       true ->
-        case Remote.decide_approval(name, {kind, id}, opts) do
-          {:error, reason} when reason in [:offline, :timeout] -> keep(row, opts, "tried")
-          {:error, _refused} = error -> error
-          reply -> forget(name, row.id) && reply
+        keep(row, item, opts)
+    end
+  end
+
+  # Nothing of it stays here, and that machine says what is wrong with it.
+  defp send_only(%Row{id: id, kind: kind, data: data}, opts) do
+    with {:ok, _outcome} = reply <-
+           Remote.decide_approval(data.instance, {kind, data.remote_id}, opts) do
+      forget(data.instance, id)
+      reply
+    end
+  end
+
+  # Why the answer must not be written down, or nil. The card can have changed since this page
+  # drew it, and a text can hold a secret.
+  defp unfit(%Row{data: %{digest: digest, hold: hold}}, item, opts) do
+    {choice, note, _own?} = Words.answer(opts[:choice], opts[:note])
+
+    cond do
+      item["digest"] != digest ->
+        Remote.changed_words()
+
+      opts[:decision] == "decide" ->
+        case DecisionAsk.check(hold, choice || "", note) do
+          :ok -> nil
+          {:error, :empty_choice} -> "Pick a choice or write an answer first."
+          {:error, _secret} -> "It may hold a secret, so Ontic does not keep it."
         end
+
+      true ->
+        nil
     end
   end
 
@@ -108,16 +145,66 @@ defmodule Ontic.Fleet.KeptAnswers do
   defp away?(name),
     do: Remote.down?(Store.get(name) || %{}) or match?({:error, _}, Peer.rpc(name))
 
-  defp keep(%Row{id: id, kind: kind, data: data}, opts, state) do
-    forget(data.instance, id)
+  defp keep(%Row{id: id, kind: kind, data: %{instance: name} = data} = row, item, opts) do
+    away? = away?(name)
+    opts = Keyword.put(opts, :key, Ecto.UUID.generate())
+    args = args(row, item, opts, if(away?, do: "waits", else: "tried"))
 
-    args = %{
-      "row" => id,
+    case locked(id, fn -> admit(args, away?) end) do
+      {:first, %{"answer" => _} = first} ->
+        {:ok, {:waits, shown(first)}}
+
+      {:mine, mine} when away? ->
+        {:ok, {:waits, shown(mine)}}
+
+      {:mine, mine} ->
+        case Remote.decide_approval(name, {kind, data.remote_id}, opts) do
+          {:error, reason} when reason in [:offline, :timeout] ->
+            locked(id, fn -> if(job(id), do: remember(mine)) end)
+            :ok = Attention.broadcast()
+            {:ok, {:waits, shown(mine)}}
+
+          {:error, _refused} = error ->
+            locked(id, fn -> delete(id) end)
+            error
+
+          reply ->
+            forget(name, id)
+            reply
+        end
+    end
+  end
+
+  # One answer at a time has a job. An ended one makes room.
+  defp admit(%{"row" => id} = args, away?) do
+    case job(id) do
+      %{args: %{"state" => state} = first} when state in ["waits", "tried"] ->
+        {:first, first}
+
+      _none_or_ended ->
+        delete(id)
+        args |> new(schedule_in: if(away?, do: @offline, else: @first)) |> Oban.insert!()
+        args = args |> Jason.encode!() |> Jason.decode!()
+
+        if away? do
+          remember(args)
+          :ok = Attention.broadcast()
+        end
+
+        {:mine, args}
+    end
+  end
+
+  defp args(%Row{data: data} = row, item, opts, state) do
+    now = DateTime.to_iso8601(DateTime.utc_now())
+
+    %{
+      "row" => row.id,
       "instance" => data.instance,
-      "kind" => to_string(kind),
+      "kind" => to_string(row.kind),
       "remote_id" => data.remote_id,
       "slug" => get_in(data, [:thread, :slug]),
-      "item" => item(data.instance, data.remote_id),
+      "item" => item,
       "digest" => data.digest,
       "key" => opts[:key],
       "opts" =>
@@ -125,16 +212,11 @@ defmodule Ontic.Fleet.KeptAnswers do
         |> Keyword.take([:decision, :choice, :note, :answers, :own_answers])
         |> Map.new(fn {key, value} -> {to_string(key), value} end),
       "answer" => said(opts),
-      "at" => DateTime.to_iso8601(DateTime.utc_now()),
+      "at" => now,
       "state" => state,
+      "tried_at" => if(state == "tried", do: now),
       "refusals" => 0
     }
-
-    # Two taps at once leave one job, and its args say which of them counts.
-    %Oban.Job{args: args} = args |> new(schedule_in: @offline) |> Oban.insert!()
-    args |> Jason.encode!() |> Jason.decode!() |> remember()
-    :ok = Attention.broadcast()
-    {:ok, {:waits, args["answer"]}}
   end
 
   defp said(opts) do
@@ -165,23 +247,22 @@ defmodule Ontic.Fleet.KeptAnswers do
   """
   @spec take_back(String.t(), String.t()) :: {:ok, String.t()} | {:error, :decided} | :none
   def take_back(name, id) do
-    case kept(name)[id] do
-      %{"state" => "waits"} = args ->
-        # One that is on its way right now cannot be held back any more.
-        if drop(id) == 1 do
+    locked(id, fn ->
+      case job(id) do
+        # The job looks again before it sends, so a deleted one never goes out.
+        %{args: %{"state" => "waits", "instance" => ^name} = args} ->
+          delete(id)
           remember(%{args | "state" => "back"})
           :ok = Attention.broadcast()
           {:ok, "undone"}
-        else
+
+        %{args: %{"state" => "tried"}} ->
           {:error, :decided}
-        end
 
-      %{"state" => "tried"} ->
-        {:error, :decided}
-
-      _none ->
-        :none
-    end
+        _none ->
+          :none
+      end
+    end)
   end
 
   @doc "The owner has read that their answer to the row `id` of `name` was not used."
@@ -198,23 +279,64 @@ defmodule Ontic.Fleet.KeptAnswers do
   ## The job
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"state" => "over"}}), do: {:snooze, @told}
+  def perform(%Oban.Job{id: id, args: %{"row" => row}}) do
+    now = fn -> Repo.get(Oban.Job, id) end
 
-  def perform(%Oban.Job{args: %{"state" => "changed"} = args}) do
+    # Take back and a new answer delete the job, also one that runs.
+    case locked(row, fn -> with(%{args: args} = job <- now.(), do: remember(args) && job) end) do
+      nil -> :ok
+      job -> go(job.args, job)
+    end
+  catch
+    kind, reason ->
+      Logger.error(
+        "A kept answer waits for its next try: #{Exception.format(kind, reason, __STACKTRACE__)}"
+      )
+
+      {:snooze, @unknown}
+  end
+
+  defp go(%{"state" => "over"}, _job), do: {:snooze, @told}
+
+  defp go(%{"state" => "changed"} = args, _job) do
     update(args["instance"], &Map.delete(&1, args["row"]))
     :ok
   end
 
-  def perform(%Oban.Job{args: %{"instance" => name} = args} = job) do
-    remember(args)
-
+  defp go(%{"instance" => name, "state" => state} = args, job) do
     cond do
       # Its entry is gone, or not read yet after a start.
       Store.get(name) == nil -> {:snooze, @unknown}
       away?(name) -> {:snooze, @offline}
-      true -> send_it(args, job)
+      state == "tried" -> ask(args, job)
+      true -> if(claim(args, job), do: send_it(args, job), else: :ok)
     end
   end
+
+  # From here on it may arrive. What the card shows follows once no reply came.
+  defp claim(%{"row" => row} = args, %{id: id}) do
+    tried = %{args | "state" => "tried", "tried_at" => DateTime.to_iso8601(DateTime.utc_now())}
+    locked(row, fn -> write(id, tried) == 1 end)
+  end
+
+  # An earlier try may have arrived, so that machine says first how the card stands.
+  defp ask(args, job) do
+    case there(args) do
+      {:error, _away} ->
+        {:snooze, @offline}
+
+      hold ->
+        if(open?(hold) and known?(args), do: send_it(args, job), else: settled(hold, args, job))
+    end
+  end
+
+  defp known?(%{"tried_at" => at}) do
+    {:ok, at, _offset} = DateTime.from_iso8601(at)
+    DateTime.diff(DateTime.utc_now(), at) < @known
+  end
+
+  defp open?(%Hold{status: :pending, answer_at: nil}), do: true
+  defp open?(_hold), do: false
 
   defp send_it(%{"instance" => name, "kind" => kind, "remote_id" => id} = args, job) do
     opts =
@@ -225,11 +347,17 @@ defmodule Ontic.Fleet.KeptAnswers do
     opts = opts ++ [key: args["key"], digest: digest(args)]
 
     case Remote.decide_approval(name, {String.to_existing_atom(kind), id}, opts) do
-      {:ok, "already"} -> settled(args, job)
-      {:ok, outcome} -> arrived(args, outcome)
-      {:error, reason} when reason in [:gone, :not_found] -> settled(args, job)
+      {:ok, outcome} when outcome != "already" -> arrived(args, outcome)
       {:error, reason} when reason in [:offline, :timeout] -> tried(args, job)
-      {:error, reason} -> refused(args, job, reason)
+      {:error, reason} when reason not in [:gone, :not_found] -> refused(args, job, reason)
+      _settled -> with_there(args, job)
+    end
+  end
+
+  defp with_there(args, job) do
+    case there(args) do
+      {:error, _away} -> tried(args, job)
+      hold -> settled(hold, args, job)
     end
   end
 
@@ -247,7 +375,7 @@ defmodule Ontic.Fleet.KeptAnswers do
   defp asked(%{"detail" => %{"hold" => %{"payload" => %{} = payload}}}), do: payload
   defp asked(_item), do: nil
 
-  defp same?(%{} = had, %{} = now), do: Map.take(now, Map.keys(had)) == had
+  defp same?(%{} = had, now), do: had == now
   defp same?(_had, _now), do: false
 
   defp arrived(%{"instance" => name, "remote_id" => id, "row" => row} = args, outcome) do
@@ -257,7 +385,7 @@ defmodule Ontic.Fleet.KeptAnswers do
       peer -> peer
     end)
 
-    update(name, &Map.delete(&1, row))
+    forget(name, row)
     :ok = Attention.broadcast()
     :ok
   end
@@ -279,84 +407,114 @@ defmodule Ontic.Fleet.KeptAnswers do
   end
 
   # Somebody settled it, or a try with no reply did. What it says there tells which.
-  defp settled(%{"instance" => name} = args, job) do
-    case ended(args) do
-      {:error, _away} ->
-        tried(args, job)
+  defp settled(hold, %{"instance" => name} = args, job) do
+    cond do
+      open?(hold) ->
+        why = "#{name} did not reply to your answer, and the question is still open there."
+        stays(args, job, "changed", why, @told)
 
-      hold ->
-        if same_answer?(hold, args),
-          do: arrived(args, "decided"),
-          else: stays(args, job, "over", over_words(hold, name), @told)
+      same_answer?(hold, args) ->
+        arrived(args, "decided")
+
+      true ->
+        # One with no reply was sent, and only did not count.
+        not_sent = if args["state"] == "tried", do: "not used", else: "not sent"
+        why = "#{over_words(hold, name)} Your answer was #{not_sent}."
+        stays(args, job, "over", why, @told)
     end
   end
 
-  defp ended(%{"slug" => slug, "instance" => name, "remote_id" => id}) when is_binary(slug) do
+  # The card as that machine has it now, nil when it has none, or an error to ask again.
+  defp there(%{"slug" => slug, "instance" => name, "remote_id" => id}) when is_binary(slug) do
     ref = "h-" <> (id |> String.split("-h-") |> List.last())
 
     case Remote.get_hold(name, slug, ref) do
-      {:ok, %{"entry" => item}} ->
-        with %Row{data: %{hold: %Hold{} = hold}} <- Remote.thread_row(name, item), do: hold
-
-      {:error, reason} when reason in [:offline, :timeout] ->
-        {:error, reason}
-
-      _gone ->
-        nil
+      {:ok, %{"entry" => %{"item" => %{} = item}}} -> hold(name, item)
+      {:error, reason} when reason in [:offline, :timeout] -> {:error, reason}
+      _not_told -> listed(name, id)
     end
   end
 
-  defp ended(_no_thread), do: nil
+  defp there(%{"instance" => name, "remote_id" => id}), do: listed(name, id)
+
+  defp listed(name, id), do: if(item = item(name, id), do: hold(name, item))
+
+  defp hold(name, item),
+    do: with(%Row{data: %{hold: %Hold{} = hold}} <- Remote.thread_row(name, item), do: hold)
+
+  defp same_answer?(%Hold{status: :pending, answer: %{"choice" => _} = answer}, args),
+    do: same_words?(answer, args["answer"])
 
   defp same_answer?(%Hold{status: :approved, payload: payload}, %{"opts" => opts} = args) do
     case payload do
-      %{"answers" => %{} = answers} -> answers == opts["answers"]
-      %{"decision" => %{"choice" => choice}} -> choice == args["answer"]["choice"]
+      %{"answers" => %{} = answers} -> plain(answers) == plain(opts["answers"])
+      %{"decision" => %{"choice" => _} = decision} -> same_words?(decision, args["answer"])
       _other -> false
     end
   end
 
   defp same_answer?(_hold, _args), do: false
 
+  defp same_words?(one, other),
+    do: Enum.all?(~w(choice note own), &((one[&1] || nil) == (other[&1] || nil)))
+
+  defp plain(%{} = answers) do
+    for {id, said} <- answers,
+        said = for(text <- List.wrap(said), text = Words.clean(text), do: text),
+        said != [],
+        into: %{},
+        do: {id, said}
+  end
+
+  defp plain(_none), do: %{}
+
   defp over_words(%Hold{status: :approved, result: "" <> _ = result}, name),
-    do: "It was settled on #{name} before. #{result} Your answer was not sent."
+    do: "It was settled on #{name} before. #{result}"
+
+  defp over_words(%Hold{status: :pending, answer: %{"choice" => choice}}, name),
+    do: "It was answered on #{name} before, with #{choice}."
 
   defp over_words(_hold, name),
-    do: "It was closed on #{name} before. Your answer was not sent."
+    do: "It was closed on #{name} before."
 
-  defp tried(%{"state" => "tried"}, _job), do: {:snooze, @offline}
-  defp tried(args, job), do: stays(args, job, "tried", nil, @offline)
+  defp tried(args, job) do
+    tried = Repo.get(Oban.Job, job.id)
+    stays((tried && tried.args) || args, job, "tried", nil, @offline)
+  end
 
-  defp refused(args, job, reason) do
-    {words, last?} =
-      case reason do
-        {:refused, words} -> {words, words == Remote.changed_words()}
-        _updating -> {nil, false}
-      end
+  # Nothing of it was taken, so a first try that is refused can still be taken back.
+  defp refused(%{"instance" => name} = args, job, reason) do
+    words =
+      with({:refused, words} <- reason, do: words, else: (_ -> "#{name} could not take it."))
+
+    args = Map.update!(args, "refusals", &(&1 + 1))
 
     cond do
-      last? ->
+      words == Remote.changed_words() ->
         stays(args, job, "changed", "The question changed. Your answer was not sent.", @told)
 
-      args["refusals"] + 1 >= @refusals and words != nil ->
+      args["refusals"] >= @refusals ->
         stays(args, job, "changed", "Your answer was not sent. #{words}", @told)
 
       true ->
-        note(%{args | "refusals" => args["refusals"] + 1}, job)
-        {:snooze, @refused}
+        stays(args, job, args["state"], nil, @refused)
     end
   end
 
   defp stays(args, job, state, why, seconds) do
-    note(Map.merge(args, %{"state" => state, "why" => why}), job)
+    args = Map.merge(args, %{"state" => state, "why" => why})
+    locked(args["row"], fn -> if(write(job.id, args) == 1, do: remember(args)) end)
     :ok = Attention.broadcast()
     {:snooze, seconds}
   end
 
-  defp note(args, %{id: id}) do
-    Repo.update_all(from(j in Oban.Job, where: j.id == ^id), set: [args: args])
-    remember(args)
+  defp write(id, args) do
+    {count, _} = Repo.update_all(from(j in Oban.Job, where: j.id == ^id), set: [args: args])
+    count
   end
+
+  defp locked(row, fun),
+    do: :global.trans({{__MODULE__, row}, self()}, fun, [node()], :infinity)
 
   ## The store
 
@@ -364,8 +522,10 @@ defmodule Ontic.Fleet.KeptAnswers do
     do: update(name, &Map.put(&1, row, args))
 
   defp forget(name, row) do
-    drop(row)
-    update(name, &Map.delete(&1, row))
+    locked(row, fn ->
+      delete(row)
+      update(name, &Map.delete(&1, row))
+    end)
   end
 
   defp update(name, fun),
@@ -377,18 +537,16 @@ defmodule Ontic.Fleet.KeptAnswers do
     snapshot = (Store.get(name) || %{})[:snapshot] || %{}
 
     Enum.find(
-      List.wrap(snapshot["waiting"]) ++ List.wrap(snapshot["snoozed"]),
+      Enum.flat_map(~w(waiting snoozed answered), &List.wrap(snapshot[&1])),
       &(&1["id"] == id)
     )
   end
 
-  defp drop(row) do
+  defp job(row), do: Enum.find(jobs(), &(&1.args["row"] == row))
+
+  defp delete(row) do
     ids = for %{id: id, args: %{"row" => ^row}} <- jobs(), do: id
-
-    {dropped, _} =
-      Repo.delete_all(from j in Oban.Job, where: j.id in ^ids and j.state != "executing")
-
-    dropped
+    Repo.delete_all(from j in Oban.Job, where: j.id in ^ids)
   end
 
   # Few answers wait at a time, so the args are compared here and not in SQL, which would need
