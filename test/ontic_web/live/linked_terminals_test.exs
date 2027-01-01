@@ -1,0 +1,175 @@
+defmodule OnticWeb.LinkedTerminalsTest do
+  # The page here and a thread of a second installation, over a real link.
+  use OnticWeb.ConnCase, async: true
+
+  import Ontic.RuntimeCase, only: [eventually: 1]
+  import Phoenix.LiveViewTest
+
+  alias Ontic.FakeTerminals, as: Fake
+  alias Ontic.Fleet.{Manager, Store}
+
+  alias Ontic.{
+    FleetStub,
+    HostFiles,
+    Instances,
+    LinkInMiddle,
+    Projects,
+    SecondInstall,
+    Terminals,
+    Threads
+  }
+
+  @moduletag :web_threads
+  @moduletag spec: "ontic.terminals.page_linked"
+
+  setup :register_and_log_in_owner
+
+  setup do
+    FleetStub.use_stub!()
+    Ontic.ToolsHelpers.seed!()
+    Ontic.TestEnv.put(Terminals, backends: [{"fake", Fake}], on?: true)
+
+    there =
+      SecondInstall.start!("annex", fn conn ->
+        OnticWeb.AgentEndpoint.call(conn, OnticWeb.AgentEndpoint.init([]))
+      end)
+
+    middle = LinkInMiddle.start!(there.port)
+    SecondInstall.link!(%{there | port: middle.port}, "one-key")
+    allow!(there, true)
+    {:ok, project} = Projects.create(:owner, %{name: "Oakfield", slug: "oakfield", domain: :work})
+    login = %{harness: :claude, profile: "work", title: "Tide tables"}
+    {:ok, thread} = Threads.create(project, login, by: :owner)
+    thread = thread |> Ecto.Changeset.change(worktree: "/work/oakfield") |> Ontic.Repo.update!()
+    %{there: there, middle: middle, thread: thread}
+  end
+
+  defp allow!(there, on?) do
+    SecondInstall.at(there, fn ->
+      change = &{:ok, Enum.map(&1, fn link -> Map.put(link, "may_terminal_here", on?) end)}
+      :ok = HostFiles.update_json(Instances.peers_path(), [], change)
+      Manager.check_now()
+    end)
+  end
+
+  defp page!(c) do
+    {:ok, view, _html} = live(c.conn, "/instances/annex/chat/#{c.thread.id}")
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    view
+  end
+
+  defp soon(view, selector, text \\ nil),
+    do: assert(eventually(fn -> has_element?(view, selector, text) end))
+
+  defp open!(view) do
+    soon(view, "#terminals-first:not([disabled])")
+    view |> element("#terminals-first") |> render_click()
+    soon(view, "#workbench-terminal")
+    [terminal | _] = Terminals.Terminal |> Ontic.Repo.all() |> Enum.sort_by(& &1.inserted_at)
+    terminal
+  end
+
+  defp now(view, id, now),
+    do: view |> element(".o-terminals") |> render_hook("terminal_now", %{id: id, now: now})
+
+  test "a thread there opens, shares and ends a terminal, and the page gets its address", c do
+    # A terminal opens on a device that is known.
+    view = page!(%{c | conn: Plug.Conn.delete_session(c.conn, :unlisted)})
+    terminal = open!(view)
+    soon(view, "#workbench-terminal-list [aria-current=true] [data-instance=annex]")
+    assert has_element?(view, "#terminal-machine", "annex")
+    assert has_element?(view, ".o-terminals[data-linked]")
+
+    # Add output to message goes to the draft that the message field keeps.
+    [draft] =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(".o-terminals")
+      |> LazyHTML.attribute("data-thread")
+
+    assert has_element?(
+             view,
+             "#composer-input[data-thread='#{draft}'], #composer [data-thread='#{draft}'], #composer[data-thread='#{draft}']"
+           )
+
+    # Its own window comes later.
+    refute has_element?(view, "#terminal-pop")
+
+    view |> element(".o-terminals") |> render_hook("terminal_token", %{id: terminal.id})
+    assert_reply view, %{at: "/live/linked-terminal/websocket"} = reply
+    assert is_binary(reply.token)
+
+    view |> element("#terminal-access-read") |> render_click()
+    assert eventually(fn -> Terminals.get(terminal.id).access == :read end)
+    soon(view, "#terminal-says[data-says=read]")
+
+    view |> element("#terminal-more-end") |> render_click()
+    soon(view, "#terminals-first")
+    assert Terminals.get(terminal.id) == nil
+  end
+
+  test "a link without the switch is quiet until they ask, and then says where it is", c do
+    allow!(c.there, false)
+    view = page!(c)
+    soon(view, "#terminals-first")
+    refute has_element?(view, "#terminals-no-way")
+    view |> element("#terminals-first") |> render_click()
+    soon(view, "#terminals-no-way[data-why=not_allowed]", "Allow terminals")
+    assert has_element?(view, "#terminals-no-way", "in its link to birch")
+  end
+
+  test "taking the switch back takes the screen away, and giving it again brings it back", c do
+    view = page!(c)
+    terminal = open!(view)
+    allow!(c.there, false)
+    # The page tells that its line broke, and asks there why.
+    now(view, terminal.id, %{line: false})
+    soon(view, "#terminal-no-way[data-why=not_allowed]")
+    assert has_element?(view, ".o-terminals[data-listed='[]']:not([data-open])")
+    assert has_element?(view, "#terminal-row-#{terminal.id} [data-standing=not_allowed]")
+    refute has_element?(view, "#terminal-room")
+
+    allow!(c.there, true)
+    view |> element("#terminal-row-#{terminal.id}") |> render_click()
+    soon(view, ".o-terminals[data-open='#{terminal.id}']")
+  end
+
+  test "a machine that goes away leaves the last screen, and its line brings it back", c do
+    view = page!(c)
+    terminal = open!(view)
+    LinkInMiddle.down(c.middle)
+    assert eventually(fn -> Terminals.Linked.way("annex") == {:error, :offline} end)
+    now(view, terminal.id, %{line: false, tired: true})
+    soon(view, "#terminal-machine-away", "annex is away.")
+    assert has_element?(view, "#terminal-room")
+    assert has_element?(view, "#terminal-says[data-says=away]")
+    assert has_element?(view, "#terminal-row-#{terminal.id} [data-standing=away]")
+    refute has_element?(view, "#terminal-retry")
+    view |> element("#terminal-machine-try") |> render_click()
+    soon(view, "#terminal-machine-away", "annex is still away.")
+
+    LinkInMiddle.up(c.middle)
+    assert eventually(fn -> Terminals.Linked.way("annex") == :ok end)
+    now(view, terminal.id, %{line: true})
+    assert eventually(fn -> not has_element?(view, "#terminal-machine-away") end)
+  end
+
+  test "an older Ontic there asks for its update", c do
+    Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 13))
+    view = page!(c)
+    soon(view, "#terminals-first")
+    view |> element("#terminals-first") |> render_click()
+    soon(view, "#terminals-no-way[data-why=updating]", "Update annex")
+  end
+
+  test "one that ended there stays with its last screen until they close it", c do
+    view = page!(c)
+    terminal = open!(view)
+    Terminals.closed(terminal.id, 0)
+    now(view, terminal.id, %{closed: true})
+    soon(view, "#terminal-row-#{terminal.id} [data-standing=ended]")
+    view |> element("#terminal-close") |> render_click()
+    soon(view, "#terminals-first")
+  end
+end
