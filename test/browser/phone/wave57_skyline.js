@@ -114,12 +114,29 @@ async (page, {act}) => {
         const rail = phone ? 0 : await tab.evaluate(() => Math.round(document.querySelector("#rail").getBoundingClientRect().right))
         await tab.screenshot({path: proof + "/skyline-" + at + ".png", ...(phone ? {} : {clip: {x: 0, y: 0, width: rail, height: 1500}})})
         if (rows.length < 15) misses.push(at + " draws " + rows.length + " of 15 rows")
-        // The buttons under the pointer stand left of the picture.
+        // Pin alone stands left of the picture. A row at rest has three buttons, and they lie over its
+        // picture, which comes back when the pointer leaves. The middle of a row opens its thread.
         if (!phone) for (const name of ["Tide table", "Harbor rebuild", "Ferry timetable"]) {
           const row = tab.locator(list + " .o-triage-row", {hasText: name}).first()
           await row.hover()
-          const [quick, svg] = await Promise.all([row.locator(".o-row-quick").boundingBox(), row.locator("[data-skyline] svg").boundingBox()])
-          if (!quick || quick.x + quick.width > svg.x) misses.push(at + " " + name + " has its buttons on the picture")
+          const hovered = await row.evaluate(row => {
+            const [whole, quick, svg] = [row, row.querySelector(".o-row-quick"), row.querySelector("[data-skyline] svg")].map(e => e.getBoundingClientRect())
+            const hit = document.elementFromPoint((whole.left + whole.right) / 2, (whole.top + whole.bottom) / 2)
+            return {
+              three: row.querySelector(".o-row-quick").dataset.offers.includes("snooze"),
+              over: quick.right > svg.left,
+              drawn: getComputedStyle(row.querySelector("[data-skyline] svg")).visibility === "visible",
+              opens: row.querySelector(":scope > a").contains(hit)
+            }
+          })
+          if (hovered.three !== (name === "Tide table")) misses.push(at + " " + name + " has other buttons than expected")
+          if (hovered.over && hovered.drawn) misses.push(at + " " + name + " has its buttons on the picture")
+          if (!hovered.three && !hovered.drawn) misses.push(at + " " + name + " loses its picture under the pointer")
+          if (!hovered.opens) misses.push(at + " the middle of " + name + " does not open it")
+          if (hovered.three) {
+            await tab.mouse.move(rail + 200, 700)
+            if (!(await row.locator("[data-skyline] svg").isVisible())) misses.push(at + " " + name + " does not get its picture back")
+          }
           if (look === "dark" && name === "Harbor rebuild") await tab.screenshot({path: proof + "/skyline-hover-" + at + ".png", clip: {x: 0, y: 0, width: rail, height: 1500}})
         }
         // The same with the longest numbers a row can have.
