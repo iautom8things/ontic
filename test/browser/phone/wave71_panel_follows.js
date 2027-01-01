@@ -20,6 +20,8 @@ async (page, {act}) => {
         const pages = [...document.querySelectorAll(".o-slide:not([hidden]) > div")].map(el => el.getBoundingClientRect().left)
         seen.push({at, t: Math.round(performance.now()), top: sheets.map(el => Math.round(el.getBoundingClientRect().top)).join(), pages: pages.map(Math.round), lit: sheets[0]?.querySelector(".o-phone-tabs [aria-checked=true]")?.title.split(".")[0]})
       }
+      // A finger presses before it moves, and a press outside a sheet closes it.
+      on.dispatchEvent(new PointerEvent("pointerdown", {bubbles: true, cancelable: true, pointerType: "touch", isPrimary: true, clientX: x, clientY: y}))
       send("touchstart", x)
       let slowest = 0
       for (let n = 1; n <= steps; n++) {
@@ -93,6 +95,71 @@ async (page, {act}) => {
     } finally {
       await tab.close()
     }
+  }
+  // From the button over the message field, with a slow connection, and the second swipe as the first
+  // one fades. The panel stays, and no picture outlives it.
+  for (const delay of [0, 100, 300]) {
+    const at = "quick-" + delay, want = (ok, what) => { if (!ok) misses.push(at + " " + what) }
+    const tab = await page.context().browser().newPage({storageState, viewport: {width: 390, height: 664}, hasTouch: true, isMobile: true})
+    tab.setDefaultTimeout(10000)
+    const cdp = await tab.context().newCDPSession(tab).catch(() => null)
+    const point = n => ({x: 310 - 21 * n, y: 420})
+    const swipe = async () => {
+      if (!cdp) return tab.evaluate(async points => {
+        const on = document.elementFromPoint(points[0].x, points[0].y)
+        on.dispatchEvent(new PointerEvent("pointerdown", {bubbles: true, cancelable: true, pointerType: "touch", isPrimary: true}))
+        for (const [n, {x, y}] of points.entries()) {
+          on.dispatchEvent(Object.assign(new Event(n ? "touchmove" : "touchstart", {bubbles: true}), {touches: [{clientX: x, clientY: y}]}))
+          await new Promise(requestAnimationFrame)
+        }
+        on.dispatchEvent(Object.assign(new Event("touchend", {bubbles: true}), {touches: []}))
+      }, Array.from({length: 11}, (_, n) => point(n)))
+      for (let n = 0; n <= 10; n++) await cdp.send("Input.dispatchTouchEvent", {type: n ? "touchMove" : "touchStart", touchPoints: [point(n)]})
+      await cdp.send("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []})
+    }
+    const now = () => tab.evaluate(() => ({
+      open: [...document.querySelectorAll("#thread-workbench, .o-inspector")].filter(el => el.dataset.state === "open" && !el.inert && !el.closest(".o-slide")).map(el => el.querySelector(".o-phone-tabs [aria-checked=true]")?.title).join(),
+      pictures: document.querySelectorAll(".o-slide:not([hidden])").length, on: !!document.elementFromPoint(195, 420)?.closest(".o-slide"), entries: history.length
+    }))
+    try {
+      await tab.goto(new URL("/instances/sparebox/chat/invoice-far", page.url()).href)
+      await tab.locator(".phx-connected #thread-top").waitFor()
+      await tab.waitForTimeout(1200)
+      if (await tab.locator("#ask-pill-button").count()) await tab.locator("#ask-pill-button").tap()
+      else await tab.locator("#entries section[data-marker][data-status=pending] button").last().tap()
+      await tab.locator("#workbench-back").waitFor()
+      await tab.waitForTimeout(700)
+      const entries = (await now()).entries
+      if (delay) await tab.evaluate(delay => liveSocket.enableLatencySim(delay), delay)
+      await swipe()
+      // The very moment the first one begins to fade, or as soon as it may.
+      await tab.waitForFunction(() => { const s = document.querySelector(".o-slide:not([hidden])"); return !s || "leaves" in s.dataset }, null, {polling: "raf"})
+      await swipe()
+      await tab.waitForTimeout(1500 + 2 * delay)
+      const two = await now()
+      want(two.open === "Decisions" && !two.pictures && two.entries === entries, "two swipes end on " + JSON.stringify(two))
+      // The panel goes while a finger is on it, and then while a picture waits for its tab.
+      for (const held of [true, false]) {
+        if (!(await now()).open) { await tab.locator("#workbench-toggle").tap(); await tab.waitForTimeout(900 + 2 * delay) }
+        if (held) await tab.evaluate(() => {
+          const on = document.elementFromPoint(310, 420), send = (type, x) => on.dispatchEvent(Object.assign(new Event(type, {bubbles: true}), {touches: [{clientX: x, clientY: 420}]}))
+          send("touchstart", 310); for (const x of [280, 240, 200]) send("touchmove", x)
+        })
+        else await swipe()
+        await tab.evaluate(() => history.back())
+        await tab.waitForTimeout(450)
+        const gone = await now()
+        want(!gone.pictures && !gone.on, "a picture outlives the panel, with the finger " + (held ? "on it: " : "gone: ") + JSON.stringify(gone))
+        await tab.waitForTimeout(700 + 2 * delay)
+      }
+      // A tab that never comes leaves the open one.
+      await tab.locator("#workbench-toggle").tap()
+      await tab.waitForTimeout(1200 + 2 * delay)
+      await tab.evaluate(() => liveSocket.enableLatencySim(4000))
+      await swipe()
+      await tab.waitForTimeout(1400)
+      want(!(await now()).pictures, "a picture stays longer than a second")
+    } catch (error) { misses.push(at + " " + error.message.split("\n").slice(0, 3).join(" ")) } finally { await tab.close() }
   }
   // A command and a table too wide for the card scroll under the finger, and two fingers still zoom.
   const tab = await page.context().browser().newPage({storageState, viewport: {width: 390, height: 664}, hasTouch: true, isMobile: true})

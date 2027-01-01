@@ -6124,6 +6124,10 @@ defmodule OnticWeb.ThreadLive do
 
   def handle_event("one_card", _params, socket), do: {:noreply, clear_side(socket)}
 
+  # On the phone it closes as a whole, with a tab that was still on its way.
+  def handle_event("close_workbench", params, %{assigns: %{phone?: true}} = socket),
+    do: handle_event("close_inspector", params, socket)
+
   # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
     do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}

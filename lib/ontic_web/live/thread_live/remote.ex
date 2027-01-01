@@ -5857,6 +5857,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: {:noreply, leave_activity(clear_side(socket), remote)}
 
   # Beside the text it stays.
+  # On the phone it closes as a whole, with a tab that was still on its way.
+  def handle_event("close_workbench", params, %{assigns: %{phone?: true}} = socket),
+    do: handle_event("close_inspector", params, socket)
+
   def handle_event("close_workbench", _params, socket),
     do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}
 

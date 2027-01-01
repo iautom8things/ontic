@@ -2,12 +2,16 @@
 // time, so what moves is a picture of it: a copy of the open sheet, and beside it one of the tab that
 // comes, as it was when they left it, or its name alone. The tab itself changes under the two, and
 // they fade once it is there.
+//
+// A picture never outlives its panel. A clock of its own takes it away when no sheet is open, and a
+// second after the finger's last move in any case, whatever the movement is waiting for.
 
-const LONGEST_MS = 3000
+const LONGEST_MS = 1000, CLOCK_MS = 40
 const SHEETS = "#thread-workbench, .o-inspector"
 
 const seen = el => !!el?.checkVisibility?.({visibilityProperty: true})
-const openSheet = () => [...document.querySelectorAll(SHEETS)].find(el => !el.inert && seen(el) && seen(rowOf(el)))
+// A copy of a sheet is no sheet, or it would keep itself.
+const openSheet = () => [...document.querySelectorAll(SHEETS)].find(el => !el.closest(".o-slide") && el.dataset.state === "open" && !el.inert && seen(el) && seen(rowOf(el)))
 const rowOf = sheet => sheet.querySelector(".o-phone-tabs")
 const litIn = row => row?.querySelector("[aria-checked=true]")
 
@@ -57,10 +61,19 @@ export const panelSlide = () => {
   // A finger that began on it still sends its moves from there, so it leaves the page a little later.
   const drop = () => {
     const stage = live?.stage
+    clearInterval(live?.clock)
     live = null
     if (!stage) return
     stage.hidden = true
     setTimeout(() => stage.remove(), LONGEST_MS)
+  }
+  const touched = () => { live.at = performance.now() }
+  const watch = () => { if (live && (!openSheet() || performance.now() - live.at > LONGEST_MS)) drop() }
+
+  // The tab is there once the server answered the tap on it.
+  const there = () => {
+    const sheet = openSheet(), {tab, pressed} = live
+    return !!sheet && litIn(rowOf(sheet))?.dataset.value === tab && !(pressed?.isConnected && pressed.classList.contains("phx-click-loading"))
   }
 
   const stage = sheet => {
@@ -69,7 +82,7 @@ export const panelSlide = () => {
     el.ariaHidden = "true"
     Object.assign(el.style, {top: top + "px", height: innerHeight - top + "px"})
     document.body.append(el)
-    live = {stage: el, top, tab: litIn(row).dataset.value}
+    live = {stage: el, top, tab: litIn(row)?.dataset.value, at: performance.now(), clock: setInterval(watch, CLOCK_MS)}
     left.set(keyOf(live.tab), copyOf(sheet))
     live.page = place(left.get(keyOf(live.tab)), sheet, top)
   }
@@ -81,23 +94,19 @@ export const panelSlide = () => {
 
   const settled = () => Promise.all(live.stage.getAnimations({subtree: true}).map(a => a.finished.catch(() => {})))
 
-  // The tab is there once the server answered the tap on it.
-  const land = async pressed => {
-    const mine = live, turn = mine.turn = {}, from = performance.now()
+  const land = async () => {
+    const mine = live, turn = mine.turn = {}, over = () => live !== mine || mine.turn !== turn
     await settled()
-    const there = () => {
-      const row = openSheet() && rowOf(openSheet())
-      return litIn(row)?.dataset.value === mine.tab && !(pressed?.isConnected && pressed.classList.contains("phx-click-loading"))
-    }
-    while (live === mine && mine.turn === turn && !there() && performance.now() - from < LONGEST_MS) await new Promise(requestAnimationFrame)
-    if (live !== mine || mine.turn !== turn) return
+    mine.rests = mine.turn === turn
+    while (!over() && !there()) await new Promise(requestAnimationFrame)
+    if (over()) return
     for (const [id, at] of left.get(keyOf(mine.tab))?.scrolls || []) {
       const el = document.getElementById(id)
       if (el && el.scrollTop === 0) el.scrollTop = at
     }
     mine.stage.dataset.leaves = ""
     await settled()
-    if (live === mine && mine.turn === turn) drop()
+    if (!over()) drop()
   }
 
   return {
@@ -106,9 +115,13 @@ export const panelSlide = () => {
     open: openSheet,
     start: (next, by) => {
       const sheet = openSheet()
-      if (!sheet) return
+      if (!sheet) return drop()
+      // The tab itself is there already, so the finger moves that and not what stood for it.
+      if (live?.rests && there()) drop()
       if (!live) stage(sheet)
+      touched()
       live.turn = {}
+      live.rests = false
       live.next?.remove()
       delete live.stage.dataset.leaves
       delete live.stage.dataset.settles
@@ -119,6 +132,7 @@ export const panelSlide = () => {
     // With no tab that way it gives way a little.
     move: x => {
       if (!live) return
+      touched()
       const at = live.next ? (live.by > 0 ? Math.min(0, x) : Math.max(0, x)) : x / 5
       live.page.style.translate = at + "px"
       if (live.next) live.next.style.translate = `calc(${live.by * 100}% + ${at}px)`
@@ -126,6 +140,7 @@ export const panelSlide = () => {
     // On to the next tab, or back.
     end: next => {
       if (!live) return
+      touched()
       getComputedStyle(live.page).translate
       live.stage.dataset.settles = ""
       const on = next && live.next, [stays, goes] = on ? [live.next, live.page] : [live.page, live.next]
@@ -133,9 +148,12 @@ export const panelSlide = () => {
       if (goes) goes.style.translate = (on ? -live.by : live.by) * 100 + "%"
       live.page = stays
       live.next = goes
-      if (on) live.tab = next.dataset.value
-      if (on) next.click()
-      land(on ? next : null)
+      if (on) {
+        live.tab = next.dataset.value
+        live.pressed = next
+        next.click()
+      }
+      land()
     },
     keep,
     drop: () => { drop(); left.clear() }

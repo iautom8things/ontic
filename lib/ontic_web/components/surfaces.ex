@@ -1333,7 +1333,8 @@ defmodule OnticWeb.Components.Surfaces do
         pointerdown(e) {
           const t = e.target
           if (this.sheetDrag && !this.sheetDrag.grab.contains(t)) return this.sheetDrag.cancel()
-          if (!(t instanceof Element) || this.el.contains(t) || t.closest("#toasts")) return
+          // The tabs that a finger moves lie over their sheet (assets/js/panel_slide.js).
+          if (!(t instanceof Element) || this.el.contains(t) || t.closest("#toasts, .o-slide")) return
           // A tap in or around the palette is never outside what lies under it.
           const host = t.closest("dialog[data-top-layer]")
           if (host && host !== this.host) return
