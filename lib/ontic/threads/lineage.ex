@@ -356,6 +356,42 @@ defmodule Ontic.Threads.Lineage do
     Map.merge(found, %{own: own, away: away(all, wall)})
   end
 
+  @doc """
+  The conversations that `sessions` belong to, each key with the sessions that carried it and those
+  of its helpers. A helper belongs to the conversation it works for. `opts` are `record/2`'s.
+  """
+  @spec conversations([Ecto.UUID.t()], keyword()) :: %{String.t() => [Ecto.UUID.t()]}
+  def conversations(sessions, opts \\ []) do
+    wall = {opts[:only] || :all, opts[:linked] == true}
+
+    asked =
+      from s in Session,
+        where: one_of(s.id, ^sessions) and s.kind == :helper,
+        select: coalesce(s.root_session_id, s.parent_session_id)
+
+    carried = from s in Session, where: one_of(s.id, ^sessions) or s.id in subquery(asked)
+
+    for s <- Repo.all(carried), s.kind != :helper, uniq: true, into: %{} do
+      key = if s.kind == :worker, do: "worker:#{s.ticket_ref}", else: key(s)
+      askers = askers(key, wall)
+
+      helpers =
+        from(h in Session,
+          as: :domain,
+          where: h.kind == :helper,
+          where: coalesce(h.root_session_id, h.parent_session_id) in subquery(askers),
+          select: h.id
+        )
+        |> of_domain(:session, wall)
+
+      {key, Repo.all(askers) ++ Repo.all(helpers)}
+    end
+  end
+
+  @doc "Whether the conversation `key` leads a project."
+  @spec leads?(String.t()) :: boolean()
+  def leads?(key), do: Repo.exists?(led(key))
+
   # A start that never ran there, as `Ontic.Fleet.Starters` has it, is none.
   defp away(ids, wall) do
     workers =

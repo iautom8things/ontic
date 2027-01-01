@@ -1678,6 +1678,12 @@ defmodule OnticWeb.Components.PrComponents do
         <% end %>
       </div>
 
+      <.live_component
+        module={OnticWeb.PullCost}
+        id={"#{@id_prefix}-cost-#{@group.id}"}
+        group={@group}
+      />
+
       <%!-- Expanded vertical PR pipeline flowchart --%>
       <section
         id={"#{@id_prefix}-pipeline-sec-#{@group.id}"}

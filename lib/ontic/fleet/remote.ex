@@ -4485,6 +4485,16 @@ defmodule Ontic.Fleet.Remote do
     )
   end
 
+  @doc "Asks a peer what the work on each of `pulls` used there. An older Ontic has no such page."
+  @spec get_pull_usage(String.t(), [{String.t(), pos_integer()}]) ::
+          {:ok, map()} | {:error, term()}
+  def get_pull_usage(instance, pulls) do
+    get(instance, "/peer/v1/operator/pull_usage",
+      params: [pulls: Enum.map_join(pulls, ",", fn {repo, number} -> "#{repo}##{number}" end)],
+      receive_timeout: @update_ms
+    )
+  end
+
   @doc """
   Reads what the card of a peer's worker says beyond its row:
   `GET /peer/v1/operator/workers/:ref`. An older Ontic has no such page.

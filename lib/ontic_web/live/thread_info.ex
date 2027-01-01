@@ -11,7 +11,7 @@ defmodule OnticWeb.ThreadInfo do
 
   alias Ontic.Usage.Spend
   alias OnticWeb.Components.{Marks, PrComponents}
-  alias OnticWeb.{ShellComponents, TicketComponents}
+  alias OnticWeb.{PullPrices, ShellComponents, TicketComponents}
   alias OnticWeb.ThreadLive.Info
 
   @rest to_timeout(second: 15)
@@ -21,7 +21,15 @@ defmodule OnticWeb.ThreadInfo do
   def mount(socket), do: {:ok, blank(assign(socket, place: nil, open: false))}
 
   defp blank(socket),
-    do: assign(socket, info: %{}, changes: nil, all: MapSet.new(), read_at: nil, later: nil)
+    do:
+      assign(socket,
+        info: %{},
+        prices: %{},
+        changes: nil,
+        all: MapSet.new(),
+        read_at: nil,
+        later: nil
+      )
 
   @impl Phoenix.LiveComponent
   def update(%{again: later}, %{assigns: %{later: later, open: true}} = socket),
@@ -63,11 +71,24 @@ defmodule OnticWeb.ThreadInfo do
     |> start_async(:changes, fn -> {place, Info.changes(place, thread, session)} end)
   end
 
+  # They can come from another machine, so the rows stand before them. Only what shows has one.
+  defp read_prices(
+         %{assigns: %{info: %{pulls: [_ | _] = pulls}, place: place, all: all}} = socket
+       ) do
+    shown = few(pulls, "pulls" in all)
+    start_async(socket, :prices, fn -> {place, PullPrices.read(shown)} end)
+  end
+
+  defp read_prices(socket), do: socket
+
   defp now, do: System.monotonic_time(:millisecond)
 
   @impl Phoenix.LiveComponent
   def handle_async(:info, {:ok, {place, found}}, %{assigns: %{place: place}} = socket),
-    do: {:noreply, update(socket, :info, &Map.merge(&1, found))}
+    do: {:noreply, socket |> update(:info, &Map.merge(&1, found)) |> read_prices()}
+
+  def handle_async(:prices, {:ok, {place, found}}, %{assigns: %{place: place}} = socket),
+    do: {:noreply, update(socket, :prices, &Map.merge(&1, found))}
 
   def handle_async(:changes, {:ok, {place, found}}, %{assigns: %{place: place}} = socket)
       when found != :unread,
@@ -78,12 +99,14 @@ defmodule OnticWeb.ThreadInfo do
 
   @impl Phoenix.LiveComponent
   def handle_event("all", %{"part" => part}, socket) do
-    {:noreply,
-     update(
-       socket,
-       :all,
-       &if(part in &1, do: MapSet.delete(&1, part), else: MapSet.put(&1, part))
-     )}
+    socket =
+      update(
+        socket,
+        :all,
+        &if(part in &1, do: MapSet.delete(&1, part), else: MapSet.put(&1, part))
+      )
+
+    {:noreply, if(part == "pulls", do: read_prices(socket), else: socket)}
   end
 
   @impl Phoenix.LiveComponent
@@ -151,11 +174,12 @@ defmodule OnticWeb.ThreadInfo do
               <ShellComponents.lamp kind={pull.lamp.kind} variant={:text} class="shrink-0">
                 {pull.lamp.words}
               </ShellComponents.lamp>
-              <span
-                :if={pull.has_title?}
-                class="truncate font-mono text-caption text-graphite"
-              >
-                #{pull.pr_number} {pull.repo_slug}
+              <span class="truncate text-caption text-graphite tabular-nums">
+                <span :if={pull.has_title?} class="font-mono">#{pull.pr_number}</span>
+                <span :if={price = @prices[pull.id]} title="API price">
+                  <span :if={pull.has_title?} aria-hidden="true">·</span>
+                  {Spend.about(price.usd)}<span class="sr-only"> API price</span>
+                </span>
               </span>
               <PrComponents.state_age
                 id={"workbench-pull-age-" <> pull.id}

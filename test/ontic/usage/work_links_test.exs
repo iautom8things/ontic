@@ -82,6 +82,20 @@ defmodule Ontic.Usage.WorkLinksTest do
     assert spans([other]) == [{nil, nil}, {3, 7}]
   end
 
+  test "one that is closed a second time ended then", c do
+    opened!(c.session, 1, 1)
+    WorkLinks.ended!(watch!(1, :closed, 2))
+    touched!(c.session, {nil, 1}, 4)
+    first = Repo.get_by!(WorkLinks, event: :closed)
+    WorkLinks.ended!(watch!(1, :closed, 6))
+    assert spans([c.session]) == [{nil, 1}, {6, nil}]
+    # Linked machines read on by id, and hear of it so.
+    assert Repo.get_by!(WorkLinks, event: :closed).id > first.id
+    # An older word on it changes nothing.
+    WorkLinks.ended!(watch!(1, :closed, 3))
+    assert spans([c.session]) == [{nil, 1}, {6, nil}]
+  end
+
   test "a push counts for the open one whose branch it names", c do
     for n <- [1, 2], do: watch!(n, :active, n)
     opened!(c.session, 1, 1)
