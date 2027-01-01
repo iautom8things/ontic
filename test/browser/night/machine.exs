@@ -6,7 +6,7 @@
 # disk, read by the real reader. Live threads run test/browser/night/agent. It prints READY,
 # then takes one JSON command per line: {"hold": TITLE, "command": TEXT},
 # {"ask": TITLE, "question": TEXT} (and "topic", "impact" and "options" when it has them),
-# {"withdraw": TITLE, "hold": REF}, {"answer": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
+# {"withdraw": TITLE, "hold": REF}, {"answer": REF}, {"told": REF}, {"holds": true}, {"lead": PROJECT_SLUG} (and "thread") or
 # {"worker": TITLE, "ref": REF} (and "quota"),
 # {"helper": TITLE}, a helper that this thread asked, answered with its `id`,
 # {"say": TITLE, "text": TEXT}, {"hang_up": true} or {"stuck": TITLE}, a new thread whose session crashed, or
@@ -938,6 +938,27 @@ defmodule Ontic.Night.Seed do
     read = Holds.Words.for_agent(answer["note"]) || ""
     paths = Regex.scan(~r/, at `([^`]+)`/, read, capture: :all_but_first)
     Map.put(answer, "files", Enum.count(paths, fn [path] -> File.regular?(path) end))
+  end
+
+  # How often the owner's answer to a decision was taken, sent, and came to its agent.
+  def run(%{"told" => ref}) do
+    count = fn reason ->
+      Repo.aggregate(
+        from(c in Ontic.Ledger.Change, where: like(c.reason, ^(reason <> "%"))),
+        :count
+      )
+    end
+
+    hold = Holds.get(ref)
+    id = "decision-answer:" <> hold.id
+    jobs = Repo.all(from j in Oban.Job, where: j.worker == "Ontic.Holds.Notify")
+
+    %{
+      answered: count.("Answered #{ref}"),
+      sent: count.("Decided #{ref}:"),
+      heard: Enum.count(jobs, &(&1.args["message_id"] == id and &1.state == "completed")),
+      choice: get_in(hold.payload, ["decision", "choice"])
+    }
   end
 
   # Where a message to the lead of a project goes, as another machine names it. A

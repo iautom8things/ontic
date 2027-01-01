@@ -213,6 +213,7 @@ defmodule OnticWeb.KeptAnswersTest do
     render_hook(view, "workbench_room", %{"room" => "one"})
     view |> element("#panel-tabs-decisions") |> render_click()
     assert has_element?(view, "#decisions-answered", "It goes out when annex is back.")
+    assert has_element?(view, "#decisions-answered [data-state-words=done]", "Not sent yet")
   end
 
   test "the first answer counts, also against a page that still shows the card open" do
