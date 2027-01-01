@@ -6,7 +6,8 @@ defmodule OnticWeb.ThreadLive.NewChild do
   """
   require Logger
 
-  alias Ontic.Attachments
+  alias Ontic.{Attachments, Domains, Instances}
+  alias Ontic.Projects.Shared
   alias Ontic.Threads.Child
   alias Ontic.Threads.Thread, as: Record
   alias OnticWeb.ThreadComponents
@@ -30,12 +31,22 @@ defmodule OnticWeb.ThreadLive.NewChild do
   @doc """
   Opens the thread of message `mid` under `thread`, named after `title`, with `text` and the
   attachments `refs` as its first message, or says in words why not.
+
+  `link` is the one domain of a link to which the owner opened all of the thread's project
+  (ontic.access.req.shared_project). The new thread then runs on a login of that domain, and the
+  link sees it, or it does not open.
   """
-  @spec open(Thread.t(), String.t(), String.t(), String.t(), [map()]) ::
+  @spec open(Thread.t(), String.t(), String.t(), String.t(), [map()], :work | :personal | nil) ::
           {:ok, Record.t()} | {:error, String.t()}
-  def open(thread, mid, title, text, refs) do
-    case Child.open(mid, parent(thread), title, &keep(&1, mid, text, refs)) do
-      {:ok, child} -> {:ok, child}
+  def open(thread, mid, title, text, refs, link \\ nil) do
+    keep = fn child ->
+      with :ok <- seen(child, link), do: keep(child, mid, text, refs)
+    end
+
+    with %{} = picks <- thread |> picks() |> on_link(link),
+         {:ok, child} <- Child.open(mid, parent(thread, picks), title, keep) do
+      {:ok, child}
+    else
       {:error, reason} -> {:error, words(reason)}
     end
   end
@@ -45,11 +56,30 @@ defmodule OnticWeb.ThreadLive.NewChild do
   def opened(nil), do: "Sent in a new thread."
   def opened(title), do: "Sent in “#{Record.display_title(title)}”"
 
-  defp parent(%Thread{agent: agent, project: project, record: record, version: version} = thread) do
-    picks =
-      thread |> ThreadComponents.current_runs() |> Map.put(:permission, version.permission)
+  defp parent(%Thread{agent: agent, project: project, record: record}, picks),
+    do: %{agent: agent, project: project, record: record, picks: picks}
 
-    %{agent: agent, project: project, record: record, picks: picks}
+  defp picks(%Thread{version: version} = thread),
+    do: thread |> ThreadComponents.current_runs() |> Map.put(:permission, version.permission)
+
+  # On another program the thread takes that program's own model.
+  defp on_link(picks, nil), do: picks
+
+  defp on_link(%{harness: harness, profile: profile} = picks, link) do
+    case Domains.for_link(link, {harness, profile}) do
+      {^harness, profile} -> %{picks | profile: profile}
+      {other, profile} -> %{harness: other, profile: profile, permission: picks.permission}
+      nil -> {:error, "#{Instances.name()} has no #{link} login for a new thread."}
+    end
+  end
+
+  # Its agent can lead a closed project too, and then the link would not see the thread.
+  defp seen(_child, nil), do: :ok
+
+  defp seen(child, link) do
+    if link |> Shared.with_link() |> Shared.open?(:thread, child.id),
+      do: :ok,
+      else: {:error, "A new thread from this one opens only on #{Instances.name()}."}
   end
 
   # Its attachments go along, since a session takes only those of its own thread.

@@ -925,7 +925,7 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # What the page of an opened thread has no button for, so that no tap there is refused. Those of
   # `@full` it has when the link gets all of the project.
-  @full ~w(switch switching next_switch permission chat watch)
+  @full ~w(switch switching next_switch permission chat watch new_thread)
   @shut %{
     "shared" => true,
     "switch" => nil,
@@ -1020,6 +1020,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> Map.merge(
       if(shares == :full, do: json |> Map.take(@full) |> Map.put("whole", true), else: %{})
     )
+    |> then(&if(json["project"], do: &1, else: Map.delete(&1, "new_thread")))
     |> Map.merge(%{"record" => opened_record(json["record"], shares), "takes" => takes})
   end
 
