@@ -13,6 +13,7 @@ defmodule Ontic.Fleet.Copies.Run do
   """
   alias Ontic.Fleet.{Protocol, Store}
   alias Ontic.Fleet.Copies.{FilePull, KeptCheck, Pull, Retire, Room}
+  alias Ontic.Instances
   alias Ontic.Usage.Linked
 
   @long_ms to_timeout(second: 10)
@@ -23,6 +24,15 @@ defmodule Ontic.Fleet.Copies.Run do
   @doc "One run with `machine`, without the files in `held`."
   @spec run(String.t(), [String.t()]) :: result()
   def run(machine, held) do
+    if Instances.temporary_machines?(), do: with_copies(machine, held), else: only_used(machine)
+  end
+
+  # Temporary machines are off, so nothing is asked of their copies.
+  defp only_used(machine) do
+    with {:ok, _count} <- used(machine), do: {:ok, :done}
+  end
+
+  defp with_copies(machine, held) do
     :ok = Retire.undo(machine)
     used = used(machine)
 

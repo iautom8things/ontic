@@ -122,23 +122,6 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO ontic_app;
 ```
 
-## Tear down a temporary machine
-
-On the machine you will delete, open Instances and turn on Temporary. On the one
-that stays, open the link to it, choose Change this link and tick Keep copies.
-Both are off until you do that, and neither needs a restart. Before you delete the temporary machine, open it under Instances and tap Prepare
-for teardown. It then starts nothing new, and its page says what is still being
-copied and what would be lost.
-
-A script that deletes the machine can wait for the same answer:
-
-```sh
-ontic keep status --wait && your-teardown-command
-```
-
-It ends with 0 when the machine is safe to tear down, 2 when something would be
-lost, and 1 otherwise. Files that Git ignores, such as `.env` files, are not looked at.
-
 ## Offline maintenance
 
 Stop the server first. All maintenance runs on the host.

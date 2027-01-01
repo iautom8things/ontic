@@ -23,6 +23,7 @@ A rented or short-lived machine is deleted on purpose, and its harness storage g
 
 This record amends ontic.decision.pointers_not_copies for temporary machines alone. The rest of that record stays in force.
 
+- **It rests since 2027-01-01.** It was open whether the end of a machine belongs in Ontic at all, and the pages showed more than that question deserved. The code stays, switched off (ontic.platform.temporary_machines_rest). What follows counts once it is on.
 - **Who is copied.** Only a machine its owner marks as temporary. Machines that stay keep pointers and copy nothing to each other.
 - **Who keeps the copy.** A linked machine that stays and that its owner opted in. It takes only the domains its link allows. A domain no such machine covers counts as not copied.
 - **What is copied.** The files as the harness wrote them, byte for byte, save for the one database below:
