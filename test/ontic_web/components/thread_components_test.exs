@@ -10,6 +10,7 @@ defmodule OnticWeb.ThreadComponentsTest do
 
   alias OnticWeb.{HookSource, ThreadComponents}
 
+  @node System.find_executable("node")
   @thread %{name: "Diagnose", mark: %{shape: 2, hue: 3, dup: false}}
   @at ~U[2026-12-07 06:26:34Z]
 
@@ -334,6 +335,15 @@ defmodule OnticWeb.ThreadComponentsTest do
     assert panel_js =~ ~s|"pointerdown"|
     assert panel_js =~ ~s|hitText|
     assert panel_js =~ ~s|.o-panel-bar|
+  end
+
+  @tag spec: "ontic.web.threads.req.image_attachments"
+  @tag skip: is_nil(@node) && "needs node"
+  test "image gallery handles slow pinch, trackpad accumulation, wheel axis lock and pan listener cleanup" do
+    {out, status} =
+      System.cmd(@node, ["--test", "test/browser/image_gallery.mjs"], stderr_to_stdout: true)
+
+    assert status == 0, out
   end
 
   @tag spec: ["ontic.web.threads.req.thread_lane", "ontic.web.threads.req.paced_page"]

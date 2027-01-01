@@ -147,18 +147,64 @@ export const attachImageZoom = (pan, {onZoomChange} = {}) => {
   let scale = 1
   let base = null
   let pinch = null
+  let wheelZoom = null
   let tap = null
   let suppressClickUntil = 0
   let panDrag = null
 
   const isZoomed = () => scale > 1.05
 
-  const fit = () => {
+  const suppressClick = () => {
+    suppressClickUntil = performance.now() + 200
+    tap = null
+  }
+
+  const detachPanListeners = () => {
+    window.removeEventListener("pointermove", onPanMove)
+    window.removeEventListener("pointerup", onPanEnd)
+    window.removeEventListener("pointercancel", onPanEnd)
+  }
+
+  const endPanDrag = () => {
+    if (!panDrag) return
+    const moved = panDrag.moved
+    panDrag = null
+    delete pan.dataset.dragging
+    detachPanListeners()
+    if (moved) {
+      suppressClick()
+      swallowNextClick()
+    }
+  }
+
+  function onPanMove(e) {
+    if (!panDrag || e.pointerId !== panDrag.id) return
+    const dx = e.clientX - panDrag.x
+    const dy = e.clientY - panDrag.y
+    if (!panDrag.moved) {
+      if (Math.hypot(dx, dy) < 5) return
+      panDrag.moved = true
+      pan.dataset.dragging = "true"
+    }
+    e.preventDefault()
+    pan.scrollLeft = panDrag.sl - dx
+    pan.scrollTop = panDrag.st - dy
+  }
+
+  function onPanEnd(e) {
+    if (panDrag && e.pointerId === panDrag.id) endPanDrag()
+  }
+
+  const fit = ({keepPinch = false, keepWheelZoom = false} = {}) => {
     tap = null
     scale = 1
     base = null
-    pinch = null
-    panDrag = null
+    if (!keepPinch) pinch = null
+    if (!keepWheelZoom) wheelZoom = null
+    if (panDrag) {
+      detachPanListeners()
+      panDrag = null
+    }
     delete pan.dataset.zoomed
     delete pan.dataset.dragging
     const reset = resetBtn()
@@ -175,10 +221,12 @@ export const attachImageZoom = (pan, {onZoomChange} = {}) => {
     onZoomChange?.(false)
   }
 
-  const apply = (next, cx, cy, {center = false} = {}) => {
+  const apply = (next, cx, cy, {center = false, keepPinch = false, keepWheelZoom = false} = {}) => {
     if (!image) return
+    if (!keepPinch) pinch = null
+    if (!keepWheelZoom) wheelZoom = null
     const clamped = Math.min(4, Math.max(1, next))
-    if (clamped <= 1.05) return fit()
+    if (clamped <= 1.05) return fit({keepPinch, keepWheelZoom})
     const prev = scale
     if (!base) {
       const box = image.getBoundingClientRect()
@@ -209,13 +257,8 @@ export const attachImageZoom = (pan, {onZoomChange} = {}) => {
     onZoomChange?.(true)
   }
 
-  const suppressClick = () => {
-    suppressClickUntil = performance.now() + 200
-    tap = null
-  }
-
   const reset = resetBtn()
-  if (reset) reset.addEventListener("click", fit, {signal})
+  if (reset) reset.addEventListener("click", () => fit(), {signal})
 
   let watch = null
   if (sheet) {
@@ -250,6 +293,18 @@ export const attachImageZoom = (pan, {onZoomChange} = {}) => {
   pan.addEventListener("gesturestart", e => e.preventDefault(), {passive: false, signal})
   pan.addEventListener("gesturechange", e => e.preventDefault(), {passive: false, signal})
   pan.addEventListener(
+    "touchstart",
+    e => {
+      if (e.touches.length === 2) {
+        tap = null
+        pinch = {d: Math.max(1, span(e.touches)), s: scale}
+      } else if (e.touches.length > 2) {
+        pinch = null
+      }
+    },
+    {passive: true, signal}
+  )
+  pan.addEventListener(
     "touchmove",
     e => {
       if (e.touches.length !== 2) return
@@ -262,7 +317,7 @@ export const attachImageZoom = (pan, {onZoomChange} = {}) => {
       }
       const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2
       const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2
-      apply(pinch.s * (d / pinch.d), cx, cy, {center: false})
+      apply(pinch.s * (d / pinch.d), cx, cy, {center: false, keepPinch: true})
     },
     {passive: false, signal}
   )
@@ -279,46 +334,25 @@ export const attachImageZoom = (pan, {onZoomChange} = {}) => {
       if (!e.ctrlKey || e.metaKey || e.altKey) return
       e.preventDefault()
       const [, dy] = normalizeWheel(e)
-      const factor = Math.exp(-dy * 0.01)
-      apply(scale * factor, e.clientX, e.clientY, {center: false})
+      if (!dy) return
+      const at = typeof e.timeStamp === "number" ? e.timeStamp : performance.now()
+      if (!wheelZoom || at - wheelZoom.at > STILL_MS || at < wheelZoom.at) {
+        wheelZoom = {scale, at}
+      } else {
+        wheelZoom.at = at
+      }
+      wheelZoom.scale = Math.min(4, Math.max(1, wheelZoom.scale * Math.exp(-dy * 0.01)))
+      apply(wheelZoom.scale, e.clientX, e.clientY, {center: false, keepWheelZoom: true})
     },
     {passive: false, signal}
   )
 
   // Desktop mouse-drag panning while zoomed in.
-  const endPanDrag = () => {
-    if (!panDrag) return
-    const moved = panDrag.moved
-    panDrag = null
-    delete pan.dataset.dragging
-    window.removeEventListener("pointermove", onPanMove)
-    window.removeEventListener("pointerup", onPanEnd)
-    window.removeEventListener("pointercancel", onPanEnd)
-    if (moved) {
-      suppressClick()
-      swallowNextClick()
-    }
-  }
-  const onPanMove = e => {
-    if (!panDrag || e.pointerId !== panDrag.id) return
-    const dx = e.clientX - panDrag.x
-    const dy = e.clientY - panDrag.y
-    if (!panDrag.moved) {
-      if (Math.hypot(dx, dy) < 5) return
-      panDrag.moved = true
-      pan.dataset.dragging = "true"
-    }
-    e.preventDefault()
-    pan.scrollLeft = panDrag.sl - dx
-    pan.scrollTop = panDrag.st - dy
-  }
-  const onPanEnd = e => {
-    if (panDrag && e.pointerId === panDrag.id) endPanDrag()
-  }
   pan.addEventListener(
     "pointerdown",
     e => {
       if (e.pointerType !== "mouse" || e.button !== 0 || !e.isPrimary || !isZoomed()) return
+      if (panDrag) detachPanListeners()
       panDrag = {
         id: e.pointerId,
         x: e.clientX,
@@ -339,7 +373,6 @@ export const attachImageZoom = (pan, {onZoomChange} = {}) => {
     isZoomed,
     suppressClick,
     destroy() {
-      endPanDrag()
       fit()
       watch?.disconnect()
       ac.abort()
@@ -642,26 +675,55 @@ export const attachGalleryGestures = ({
   wheelTarget.addEventListener(
     "wheel",
     e => {
-      if (!isOpen() || e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return
+      if (!isOpen()) {
+        wheelRun = null
+        return
+      }
+      if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) {
+        wheelRun = null
+        return
+      }
       if (ignoreWheelIn && e.target instanceof Element && e.target.closest(ignoreWheelIn)) return
       const [dx, dy] = normalizeWheel(e)
-      if (Math.abs(dx) <= Math.abs(dy)) return
-      if (isZoomed()) return
-      if (e.target instanceof Element && sideways(e.target, wheelTarget)) return
-      if (!(canPrev() || canNext())) return
+      if (dx === 0 && dy === 0) return
+
+      const at = typeof e.timeStamp === "number" ? e.timeStamp : performance.now()
+      if (wheelRun && (at - wheelRun.at > STILL_MS || at < wheelRun.at)) wheelRun = null
+
+      if (isZoomed()) {
+        wheelRun = null
+        return
+      }
+
+      if (!wheelRun) {
+        if (
+          Math.abs(dx) <= Math.abs(dy) ||
+          (e.target instanceof Element && sideways(e.target, wheelTarget)) ||
+          !(canPrev() || canNext())
+        ) {
+          wheelRun = {axis: "vertical", at}
+          return
+        }
+        wheelRun = {axis: "horizontal", at, way: 0, by: dx > 0 ? 1 : -1, turned: false}
+      } else {
+        wheelRun.at = at
+      }
+
+      if (wheelRun.axis !== "horizontal") return
 
       // Always prevent horizontal wheel in a multi-item modal gallery so trackpad momentum
       // never falls through to macOS browser history back/forward navigation.
       if (e.cancelable) e.preventDefault()
 
-      if (wheelRun && e.timeStamp - wheelRun.at > STILL_MS) wheelRun = null
-      if (wheelRun) wheelRun.at = e.timeStamp
-
+      if (dx === 0) return
       const by = dx > 0 ? 1 : -1
-      if (!wheelRun) {
-        wheelRun = {at: e.timeStamp, way: 0, by, turned: false}
-      } else if (!wheelRun.turned && by !== wheelRun.by) {
-        wheelRun = {at: e.timeStamp, way: 0, by, turned: false}
+      if (!wheelRun.turned && by !== wheelRun.by) {
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          wheelRun.way = 0
+          wheelRun.by = by
+        } else {
+          return
+        }
       }
       wheelRun.way += dx * wheelRun.by
       if (wheelRun.turned || wheelRun.way < TRACKPAD_PX) return

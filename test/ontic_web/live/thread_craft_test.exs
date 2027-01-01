@@ -249,10 +249,14 @@ defmodule OnticWeb.ThreadCraftTest do
     zoom =
       OnticWeb.HookSource.read!("lib/ontic_web/components/thread_components.ex", ".ImageZoom")
 
-    assert zoom =~ ~s|addEventListener("gesturestart"|
-    assert zoom =~ ~s|addEventListener("touchmove"|
-    assert zoom =~ "if (clamped <= 1.05) return resetView()"
-    refute zoom =~ "if (clamped <= 1.05) return fit()"
+    assert zoom =~ ~s|import {attachImageViewer} from "@/js/image_gallery.js"|
+    assert zoom =~ "attachImageViewer(this.el)"
+
+    gallery_js = File.read!("assets/js/image_gallery.js")
+    assert gallery_js =~ ~r/addEventListener\(\s*"gesturestart"/
+    assert gallery_js =~ ~r/addEventListener\(\s*"touchmove"/
+    assert gallery_js =~ "if (clamped <= 1.05) return fit({keepPinch, keepWheelZoom})"
+    refute gallery_js =~ "if (clamped <= 1.05) return fit()"
   end
 
   @tag spec: ["ontic.web.threads.req.switch_dividers", "ontic.web.threads.req.copy_reply"]
