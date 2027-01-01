@@ -185,18 +185,13 @@ defmodule Ontic.Workers.Handoffs do
           next_attempts = attempts + 1
           delay = retry_delay_seconds(next_attempts)
 
-          failure =
-            if next_attempts >= @failure_notice_attempts,
-              do: "Waiting for worker start (retrying)",
-              else: "Delivery unconfirmed"
-
           attempt =
             Repo.update!(
               Ecto.Changeset.change(row,
                 notice_state: fingerprint,
                 attempts: next_attempts,
                 retry_at: DateTime.add(now, delay, :second),
-                failure: failure
+                failure: failure(next_attempts, "Waiting for worker start (retrying)")
               )
             )
 
@@ -204,6 +199,9 @@ defmodule Ontic.Workers.Handoffs do
       end
     end)
   end
+
+  # The next try can make it good, so only the third in a row is a failure.
+  defp failure(attempts, words), do: if(attempts >= @failure_notice_attempts, do: words)
 
   defp message_id(row, generation), do: "pm-#{row.id}-#{generation}"
 
@@ -247,7 +245,7 @@ defmodule Ontic.Workers.Handoffs do
     else
       Repo.update_all(query,
         set: [
-          failure: "PM delivery failed",
+          failure: failure(row.attempts, "PM delivery failed"),
           retry_at: row.retry_at
         ]
       )

@@ -78,6 +78,8 @@ defmodule Ontic.Attention do
 
   @topic "attention"
   @source_timeout to_timeout(second: 45)
+  # Longer than a routine's job tries.
+  @open_run_s 60 * 60
   @refresh_age to_timeout(minute: 1)
   @refresh_registry Ontic.Runtime.Registry
   @no_answer "It did not answer within 45 seconds."
@@ -1820,7 +1822,9 @@ defmodule Ontic.Attention do
       from s in Ontic.Schedules.Schedule,
         join: r in Ontic.Schedules.Run,
         on: r.schedule_id == s.id,
-        where: s.enabled and is_nil(s.deleted_at) and r.status == :failed
+        where: s.enabled and is_nil(s.deleted_at),
+        where: r.status == :failed,
+        where: not is_nil(r.finished_at) or r.started_at < ^DateTime.add(now, -@open_run_s)
 
     pr_watches =
       from w in Ontic.PrWatcher.Watch,
@@ -1856,7 +1860,7 @@ defmodule Ontic.Attention do
       fn -> if(p?, do: Proposal.list_open(), else: []) end,
       fn -> if(fc? or bp?, do: Commitment.failed_commitments(), else: []) end,
       fn -> if(pw?, do: paused_or_held_watches(), else: []) end,
-      fn -> if(fr?, do: failed_routine_pairs(), else: []) end,
+      fn -> if(fr?, do: failed_routine_pairs(now), else: []) end,
       fn -> if(ep?, do: errored_pr_watch_rows(), else: []) end,
       fn -> if(cr?, do: Commands.read(now), else: @no_commands) end,
       fn -> if(fl?, do: failing_logins(), else: []) end,
@@ -2017,8 +2021,9 @@ defmodule Ontic.Attention do
     end
   end
 
-  # A routine whose newest run failed, unless they dismissed that run.
-  defp failed_routine_pairs do
+  # A routine whose newest run failed, unless they dismissed that run. A run without an end is
+  # still on its way: its job hands it over, or tries again. After an hour that job is lost.
+  defp failed_routine_pairs(now) do
     newest = Repo.newest(Ontic.Schedules.Run, [:schedule_id], desc: :started_at)
 
     Repo.all(
@@ -2027,7 +2032,9 @@ defmodule Ontic.Attention do
         as: :run,
         on: r.schedule_id == s.id,
         where: r.id in subquery(newest),
-        where: s.enabled and is_nil(s.deleted_at) and r.status == :failed,
+        where: s.enabled and is_nil(s.deleted_at),
+        where: r.status == :failed,
+        where: not is_nil(r.finished_at) or r.started_at < ^DateTime.add(now, -@open_run_s),
         where:
           not exists(
             from k in QuotaAck,
