@@ -415,6 +415,37 @@ defmodule Ontic.Harness.History.Claude do
 
   defp summary_text(_content), do: ""
 
+  @doc """
+  What each model call of the main conversation used after `from`, newest
+  first, as `{model, usage}`. A call that wrote several records counts once.
+  A subagent's calls are in files of their own and stay out, as they do in the
+  usage of a turn's result.
+  """
+  @spec calls_since(Ontic.Sessions.Session.t() | map() | nil, DateTime.t()) ::
+          {:ok, [{String.t(), map()}]} | {:error, term()}
+  def calls_since(pointer, %DateTime{} = from) do
+    step = fn line, offset, _stop, acc -> call_since(line, offset, from, acc) end
+
+    with {:ok, path} <- locate(pointer),
+         {:ok, {_seen, calls}, _cursor, _bytes} <- Backward.fold(path, nil, {%{}, []}, step) do
+      {:ok, Enum.reverse(calls)}
+    end
+  end
+
+  defp call_since(line, offset, from, {seen, calls} = acc) do
+    with true <- Backward.matches?(line, "\"usage\""),
+         %{"type" => "assistant", "timestamp" => at, "message" => message} <- decode(line),
+         %{"id" => id, "model" => model, "usage" => %{} = usage} <- message do
+      cond do
+        not Backward.newer?(at, from) -> {:halt, acc, offset}
+        is_map_key(seen, id) or model == "<synthetic>" -> {:cont, acc}
+        true -> {:cont, {Map.put(seen, id, true), [{model, usage} | calls]}}
+      end
+    else
+      _no_call -> {:cont, acc}
+    end
+  end
+
   # A subagent's own file marks every record a sidechain; read there, its
   # records are the conversation.
   defp main_record(%{} = record), do: Map.delete(record, "isSidechain")

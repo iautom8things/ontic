@@ -13,8 +13,11 @@ defmodule Ontic.Runtime.Records do
   import Ecto.Query, only: [from: 2]
   import Ontic.Repo.Dialect, only: [json_sums: 4]
 
+  require Logger
+
   alias Ontic.Agents.Presence
   alias Ontic.Compat.LegacyOwner
+  alias Ontic.Harness.Claude
   alias Ontic.Repo
   alias Ontic.Repo.Dialect
   alias Ontic.Runtime.Gate.Rows
@@ -94,7 +97,7 @@ defmodule Ontic.Runtime.Records do
   end
 
   def apply!(session, {:turn_ended, turn}) do
-    usage = turn.usage
+    usage = if turn.usage == %{}, do: cut_usage(session.id, turn.seq), else: turn.usage
 
     {count, _} =
       Repo.update_all(
@@ -302,15 +305,49 @@ defmodule Ontic.Runtime.Records do
     Background.keep(session.id, [])
   end
 
-  @doc "Stops the open turn of `session`, if any, with `stop_reason`."
+  @doc """
+  Stops the open turn of `session`, if any, with `stop_reason`. What a cut
+  Claude turn used is read back from its transcript.
+  """
   @spec end_open_turn!(Session.t(), String.t(), DateTime.t()) :: :ok
   def end_open_turn!(session, stop_reason, now) do
+    open = open_turn(session.id)
+    usage = if open, do: cut_usage(session.id, open.seq), else: %{}
+
     Repo.update_all(
       from(t in Turn, where: t.session_id == ^session.id and is_nil(t.ended_at)),
       set: [ended_at: now, stop_reason: stop_reason, updated_at: DateTime.utc_now()]
     )
 
-    :ok
+    if usage == %{} do
+      :ok
+    else
+      Repo.update_all(from(t in Turn, where: t.id == ^open.id), set: [usage: usage])
+      sum_usage!(session.id)
+    end
+  end
+
+  # Claude gives a turn's usage with its result alone, so a turn that a restart or a
+  # crash cut has none. Its transcript holds each call's. The row is read again, since
+  # the caller's can be from before Claude named its conversation. A transcript that
+  # cannot be read must never keep a turn open.
+  defp cut_usage(session_id, seq) do
+    row =
+      Repo.one(
+        from s in Session,
+          join: t in Turn,
+          on: t.session_id == s.id and t.seq == ^seq,
+          where: s.id == ^session_id and s.harness == :claude and not is_nil(s.pointer),
+          select: {s, t.started_at}
+      )
+
+    with {session, %DateTime{} = from} <- row,
+         do: Claude.cut_usage(session, from),
+         else: (_ -> %{})
+  rescue
+    error in [File.Error, ArgumentError, MatchError, FunctionClauseError] ->
+      Logger.warning("no usage read for a cut turn: #{Exception.message(error)}")
+      %{}
   end
 
   @doc "The open turn of `session_id`, if any."

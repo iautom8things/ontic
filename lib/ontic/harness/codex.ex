@@ -69,8 +69,9 @@ defmodule Ontic.Harness.Codex do
   in its agent path; its token updates give `work_updated` with its own
   total, and its `turn/completed` gives `work_done`, failed when its turn
   failed, so a subagent's failure, a quota hit included, ends no turn and
-  no session. Usage events come from the session's thread alone, each the
-  change since that thread's previous total, so none is negative. A
+  no session. A usage event is the change since a thread's previous total, so
+  none is negative. What a subagent spent goes along with the session's next
+  one, or with its turn's end, so the turn counts it too. A
   subagent's approval request carries its thread as `work_id` and stays
   answerable after the session's turn ends.
 
@@ -331,8 +332,11 @@ defmodule Ontic.Harness.Codex do
       thinking: %{},
       error: nil,
       total: nil,
+      child_totals: %{},
+      owed: %{},
       context: 0,
       answers: nil,
+      tier: nil,
       rerouted: nil,
       servers: %{},
       skills: [],
@@ -643,6 +647,7 @@ defmodule Ontic.Harness.Codex do
         store: thread["path"],
         model: result["model"] || state.model,
         answers: result["model"],
+        tier: result["serviceTier"],
         phase: :mcp
     }
 
@@ -1110,9 +1115,14 @@ defmodule Ontic.Harness.Codex do
   defp notification("item/completed", %{"item" => item}, state),
     do: item |> item_completed(state) |> spawned(item)
 
-  defp notification("thread/settings/updated", %{"threadSettings" => %{"model" => model}}, state)
-       when is_binary(model),
-       do: {[], [], %{state | answers: model}}
+  defp notification(
+         "thread/settings/updated",
+         %{"threadSettings" => %{"model" => model} = settings},
+         state
+       )
+       when is_binary(model) do
+    {[], [], %{state | answers: model, tier: Map.get(settings, "serviceTier", state.tier)}}
+  end
 
   # The plan tool runs inside Codex's code mode, so this is its only trace. One of a turn
   # that is over changes nothing.
@@ -1236,7 +1246,14 @@ defmodule Ontic.Harness.Codex do
     work_over(thread, work_status(turn["status"]), duration, state)
   end
 
-  defp child("thread/tokenUsage/updated", thread, %{"tokenUsage" => %{"total" => total}}, state) do
+  defp child(
+         "thread/tokenUsage/updated",
+         thread,
+         %{"tokenUsage" => %{"total" => total} = usage},
+         state
+       ) do
+    state = child_spent(thread, usage, state)
+
     case state.children[thread] do
       %{live?: true} = known ->
         tokens = tokens(total, "totalTokens")
@@ -1673,26 +1690,58 @@ defmodule Ontic.Harness.Codex do
   # from the total before its last call, which a resumed thread needs.
   defp usage(%{"total" => total} = usage, state) do
     last = usage["last"] || %{}
-    before = state.total || subtract(total, last)
     context = tokens(last, "inputTokens") + tokens(last, "outputTokens")
+    {owed, state} = owed(state)
 
     event =
       {:usage,
-       %{
-         input: uncached(total) - uncached(before),
-         cache_read: tokens(total, "cachedInputTokens") - tokens(before, "cachedInputTokens"),
-         output: tokens(total, "outputTokens") - tokens(before, "outputTokens"),
+       usage
+       |> spent(state.total)
+       |> add(owed)
+       |> Map.merge(%{
          context_used: context - state.context,
          cost_usd: nil,
          model: answered_by(state) || state.model,
          model_confirmed: answered_by(state) != nil,
+         service_tier: state.tier,
          binary_version: state.version
-       }}
+       })}
 
     {[event], [], %{state | total: total, context: context}}
   end
 
   defp usage(_usage, state), do: {[], [], state}
+
+  defp spent(%{"total" => total} = usage, before) do
+    before = before || subtract(total, usage["last"] || %{})
+
+    %{
+      input: uncached(total) - uncached(before),
+      cache_read: tokens(total, "cachedInputTokens") - tokens(before, "cachedInputTokens"),
+      output: tokens(total, "outputTokens") - tokens(before, "outputTokens")
+    }
+  end
+
+  defp add(spent, more), do: Map.merge(spent, more, fn _key, a, b -> a + b end)
+
+  # A subagent's tokens wait here for the session's own next usage, so they never
+  # count as a sign of life of its turn. A thread first seen between turns is an
+  # earlier one that Codex repeats, counted when it ran.
+  defp child_spent(thread, %{"total" => total} = usage, state) do
+    before = state.child_totals[thread]
+    state = %{state | child_totals: Map.put(state.child_totals, thread, total)}
+
+    if before == nil and state.turn == nil,
+      do: state,
+      else: %{state | owed: add(spent(usage, before), state.owed)}
+  end
+
+  # Only a running turn can take them. One that outlived its turn counts in the next.
+  defp owed(%{turn: nil} = state), do: {%{}, state}
+  defp owed(state), do: {state.owed, %{state | owed: %{}}}
+
+  defp owed_usage(owed) when owed == %{}, do: []
+  defp owed_usage(owed), do: [{:usage, owed}]
 
   # The model Codex itself named for the running turn, or nil.
   defp answered_by(%{turn: %{id: id}, rerouted: {id, model}}), do: model
@@ -1722,7 +1771,8 @@ defmodule Ontic.Harness.Codex do
     open = MapSet.to_list(state.streamed)
     done = for id <- open, do: {:message_done, %{message_id: id, role: :assistant}}
     {steers, state} = unread_steers(state)
-    ending = ending(turn, state)
+    {owed, state} = owed(state)
+    ending = owed_usage(owed) ++ ending(turn, state)
     {left, background} = left_running(turn, state)
     goal = goal_progress(state)
     completed_turns = remember_completed_turn(state.completed_turns, turn["id"])

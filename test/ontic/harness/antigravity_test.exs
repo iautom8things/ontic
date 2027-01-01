@@ -542,6 +542,22 @@ defmodule Ontic.Harness.AntigravityTest do
   ## Failures
 
   @tag spec: "ontic.harness.acp.req.failures_and_usage"
+  test "agy's own total is its input, output and cached tokens, with thinking inside the output" do
+    usages =
+      for line <- @fixtures |> Path.join("agy_turn_session_update_stream.jsonl") |> File.stream!(),
+          %{"usage" => %{} = usage} <- [Jason.decode!(line)["msg"]["result"]],
+          do: usage
+
+    assert length(usages) == 3
+
+    for usage <- usages do
+      counted = Map.new(ACP.tokens(usage), fn {key, n} -> {to_string(key), n} end)
+      assert counted["thinking"] in 1..counted["output"]
+      assert Ontic.Tokens.total(counted) == usage["totalTokens"]
+    end
+  end
+
+  @tag spec: "ontic.harness.acp.req.failures_and_usage"
   @limit_line "transport error (ResourceExhausted, HTTP 429): Your usage limit has been reached. Contact your administrator to enable overages.: RESOURCE_EXHAUSTED (code 429): Your usage limit has been reached."
 
   defp stop_reason(id, seq), do: Repo.get_by!(Turn, session_id: id, seq: seq).stop_reason

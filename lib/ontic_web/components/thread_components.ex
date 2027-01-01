@@ -3332,7 +3332,7 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  @doc ~s(A session's usage in words: "412k in, 38k out, $1.24", or those for no usage yet.)
+  @doc ~s(A session's usage in words: "412k in, 38k out, $1.24 API price", or those for no usage yet.)
   @spec usage_line(map()) :: String.t()
   def usage_line(%Ontic.Sessions.Session{usage: usage} = session),
     do: with_cost(SessionComponents.usage(session), usage)
@@ -3353,8 +3353,10 @@ defmodule OnticWeb.ThreadComponents do
           {"input", "Uncached input"},
           {"cache_read", "Cache read"},
           {"cache_write", "Cache write"},
-          {"output", "Output"}
-        ] do
+          {"output", "Output"},
+          {"thinking", "Of which thinking"}
+        ],
+        key != "thinking" or is_number(usage[key]) do
       {label, SessionComponents.token_count(usage[key])}
     end
   end

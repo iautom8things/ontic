@@ -102,10 +102,10 @@ defmodule OnticWeb.SessionComponents do
     "#{Tokens.short(input)} in, #{Tokens.short(num(usage["output"]))} out"
   end
 
-  @doc ~s(A session's cost in dollars, such as "$1.24", or nil when the harness gave none.)
+  @doc ~s(What a session's tokens cost at API prices, such as "$1.24 API price", or nil when the harness gave none.)
   @spec cost(map() | nil) :: String.t() | nil
   def cost(%{"cost_usd" => cost}) when is_number(cost) and cost > 0,
-    do: "$" <> :erlang.float_to_binary(cost / 1, decimals: 2)
+    do: "$" <> :erlang.float_to_binary(cost / 1, decimals: 2) <> " API price"
 
   def cost(_usage), do: nil
 

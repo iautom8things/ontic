@@ -434,6 +434,7 @@ defmodule OnticWeb.ThreadQuotaTest do
         "cache_read" => 400_000,
         "cache_write" => 0,
         "output" => 38_000,
+        "thinking" => 21_000,
         "cost_usd" => 1.24
       }
     })
@@ -442,7 +443,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     render_async(view)
     view |> element("#thread-info") |> render_click()
 
-    assert has_element?(view, "#session-info-usage-line", "412k in, 38k out, $1.24")
+    assert has_element?(view, "#session-info-usage-line", "412k in, 38k out, $1.24 API price")
 
     assert has_element?(
              view,
@@ -451,6 +452,7 @@ defmodule OnticWeb.ThreadQuotaTest do
 
     assert has_element?(view, "#session-info-usage-breakdown.hidden", "Uncached input")
     assert has_element?(view, "#session-info-usage-breakdown", "400k")
+    assert has_element?(view, "#session-info-usage-breakdown dt", "Of which thinking")
     refute has_element?(view, "#session-info-usage [title]")
     refute has_element?(view, "#session-info-whole-line")
 
@@ -459,7 +461,7 @@ defmodule OnticWeb.ThreadQuotaTest do
     assert has_element?(
              view,
              "#session-info-whole-line",
-             "Whole thread, 2 sessions: 422k in, 40k out, $1.74"
+             "Whole thread, 2 sessions: 422k in, 40k out, $1.74 API price"
            )
   end
 

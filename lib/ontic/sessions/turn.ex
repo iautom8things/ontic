@@ -20,7 +20,8 @@ defmodule Ontic.Sessions.Turn do
   `tools` holds counts per tool, by the tool's name: `calls` that ended, `failed`,
   `denied`, the `ms` they ran, how often one stopped for the owner (`asked`) and how long
   that took (`waited_ms`). It is nil on a turn from before it was kept and on one that a
-  restart cut, whose usage is lost too.
+  restart cut. Such a turn has usage only where Claude's transcript gave it back, and then
+  without a cost.
 
   Beside its numbers, `usage` names what answered. A session's usage adds up
   the numbers alone, and turns from before these keys have none of them:
@@ -34,6 +35,11 @@ defmodule Ontic.Sessions.Turn do
     * `model_confirmed` is true when the program named the model itself, and
       false when it is only the one Ontic asked for.
     * `binary_version` is the program's version in that turn.
+    * `service_tier` is the tier Codex said it ran at, such as `priority`, whoever
+      picked it. A session's own `service_tier` is only what its thread picked.
+
+  Some numbers are parts of another, and no total adds them: `thinking` of `output`,
+  `cache_write_5m` and `cache_write_1h` of `cache_write`.
   """
   use Ontic, :schema
 

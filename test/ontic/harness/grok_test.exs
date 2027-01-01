@@ -415,8 +415,12 @@ defmodule Ontic.Harness.GrokTest do
 
     events = turn!(id, "m-1", "!reply hi")
 
-    assert [%{input: 22_255, output: 114, cache_read: 22_144, thinking: 52}] =
+    # Grok said 22,255 input, 22,144 of them cached, and 22,369 in total.
+    assert [%{input: 111, output: 114, cache_read: 22_144, thinking: 52} = usage] =
              for({:usage, u} <- events, do: u)
+
+    assert usage |> Map.new(fn {key, n} -> {to_string(key), n} end) |> Ontic.Tokens.total() ==
+             22_369
 
     assert eventually(fn -> Repo.get_by!(Turn, session_id: id, seq: 1).ended_at end)
 

@@ -1645,19 +1645,63 @@ defmodule Ontic.Harness.Claude do
           if is_number(total), do: max(total - state.cost, 0.0)
       end
 
-    usage = %{
-      input: u["input_tokens"],
-      output: u["output_tokens"],
-      cache_read: u["cache_read_input_tokens"],
-      cache_write: u["cache_creation_input_tokens"],
-      cost_usd: cost,
-      binary_version: state.version
-    }
-
-    models = Event.answered_by(msg["model_usage_since_last_result"], state.model)
-    usage = Map.merge(usage, models)
+    usage =
+      u
+      |> tokens()
+      |> Map.merge(%{cost_usd: cost, binary_version: state.version})
+      |> Map.merge(Event.answered_by(msg["model_usage_since_last_result"], state.model))
 
     {{:usage, usage}, %{state | cost: if(is_number(total), do: total, else: state.cost)}}
+  end
+
+  # `cache_write` is the whole. The other two are its parts by how long the cache
+  # lasts, since Claude prices them apart, so no total adds them.
+  defp tokens(usage) do
+    kept = usage["cache_creation"] || %{}
+
+    %{
+      input: usage["input_tokens"],
+      output: usage["output_tokens"],
+      cache_read: usage["cache_read_input_tokens"],
+      cache_write: usage["cache_creation_input_tokens"],
+      cache_write_5m: kept["ephemeral_5m_input_tokens"],
+      cache_write_1h: kept["ephemeral_1h_input_tokens"]
+    }
+  end
+
+  @doc """
+  What a turn that began at `from` used, read from the transcript, for one that
+  was cut before its result. It is the turn's `usage` map without a cost, which
+  only a result gives, and empty when nothing can be read.
+  """
+  @spec cut_usage(Ontic.Sessions.Session.t(), DateTime.t()) :: map()
+  def cut_usage(session, from) do
+    case History.calls_since(session, from) do
+      {:ok, [_ | _] = calls} ->
+        sums = Enum.reduce(calls, %{}, fn {_model, usage}, sums -> add(sums, tokens(usage)) end)
+
+        by_model =
+          Enum.reduce(calls, %{}, fn {model, usage}, by_model ->
+            said = %{"outputTokens" => usage["output_tokens"] || 0}
+            Map.update(by_model, model, said, &add(&1, said))
+          end)
+
+        answered = Event.answered_by(by_model, session.model)
+
+        answered =
+          if match?([_], answered.models), do: Map.delete(answered, :models), else: answered
+
+        sums |> Map.merge(answered) |> Map.new(fn {key, value} -> {to_string(key), value} end)
+
+      _nothing ->
+        %{}
+    end
+  end
+
+  defp add(sums, counts) do
+    for {key, n} when is_number(n) <- counts, reduce: sums do
+      sums -> Map.update(sums, key, n, &(&1 + n))
+    end
   end
 
   defp failure(%{"is_error" => true} = msg, state) do

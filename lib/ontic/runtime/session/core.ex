@@ -2172,7 +2172,13 @@ defmodule Ontic.Runtime.Session.Core do
         acc
     end)
     |> answered_by(usage)
+    |> tier(usage)
   end
+
+  defp tier(acc, %{service_tier: tier}) when is_binary(tier),
+    do: Map.put(acc, "service_tier", tier)
+
+  defp tier(acc, _usage), do: acc
 
   # The turn's `model` keys (Ontic.Sessions.Turn). A name the program
   # confirmed takes the place of one Ontic only asked for, never the reverse.

@@ -251,6 +251,9 @@ decisions:
 - id: ontic.runtime.session.req.turn_model
   priority: must
   statement: "A turn's usage names what answered beside its numbers. `model` is one name: the session's own when it answered, else the one with the most output tokens, and the last one when Codex moves the turn. `models` lists every name when more than one answered. `model_confirmed` is true only when the program named the model: Claude and Grok in the turn's result, Codex for its thread, a switch or a reroute. Otherwise the name is the one Ontic asked for and it is false, as always for Antigravity. A confirmed name takes the place of an asked one, never the reverse. `binary_version` is the program's version in that turn. The session's usage and every total add up the numbers alone, and an earlier turn without these keys reads as before."
+- id: ontic.runtime.session.req.cut_turn_usage
+  priority: must
+  statement: "A Claude turn that ends with no usage, as one that a restart or a crash cut, gets what its transcript holds: the tokens of each model call of the main conversation since the turn began, each call once, and the models that answered. It has no cost, which only a result gives. A transcript that is gone or cannot be read leaves the usage empty and never keeps the turn open. Turns that ended before this was kept stay as they are."
 - id: ontic.runtime.session.req.turn_tools
   priority: must
   statement: "A turn's end writes what each tool did, under the name its calls started with: how many calls ended, failed and were denied, their milliseconds, how often one asked the owner and how long it waited. The wait is not in the call's own time. A call that still runs when the turn ends is not counted. It is one map on the turn's row, written with its usage, and holds counts alone. A turn that a restart cut has none."

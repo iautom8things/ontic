@@ -1822,7 +1822,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
 
       view = page(conn, fn _query -> json end)
       assert has_element?(view, "#remote-session-status", "Crashed")
-      assert has_element?(view, "#remote-session", "12k in, 3k out, $1.24")
+      assert has_element?(view, "#remote-session", "12k in, 3k out, $1.24 API price")
 
       assert has_element?(
                view,
