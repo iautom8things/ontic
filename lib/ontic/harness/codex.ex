@@ -135,6 +135,7 @@ defmodule Ontic.Harness.Codex do
   alias Ontic.Harness.History.Codex, as: History
   alias Ontic.Ops.Disk
   alias Ontic.Runtime.{Launch, Profiles, HookPlan}
+  alias Ontic.Usage.Prices
 
   @pinned "0.174.0"
 
@@ -333,10 +334,11 @@ defmodule Ontic.Harness.Codex do
       error: nil,
       total: nil,
       child_totals: %{},
-      owed: %{},
+      owed: [],
       context: 0,
       answers: nil,
       tier: nil,
+      untold_tier: nil,
       rerouted: nil,
       servers: %{},
       skills: [],
@@ -648,6 +650,8 @@ defmodule Ontic.Harness.Codex do
         model: result["model"] || state.model,
         answers: result["model"],
         tier: result["serviceTier"],
+        # Codex that answers null runs at the normal tier. One that does not say stays untold.
+        untold_tier: if(is_map_key(result, "serviceTier"), do: "standard"),
         phase: :mcp
     }
 
@@ -1692,16 +1696,26 @@ defmodule Ontic.Harness.Codex do
     last = usage["last"] || %{}
     context = tokens(last, "inputTokens") + tokens(last, "outputTokens")
     {owed, state} = owed(state)
+    model = answered_by(state) || state.model
+
+    own =
+      usage
+      |> spent(state.total)
+      |> Map.merge(%{
+        model: model,
+        model_confirmed: answered_by(state) != nil,
+        service_tier: state.tier || state.untold_tier,
+        band: band(model, last)
+      })
 
     event =
       {:usage,
-       usage
-       |> spent(state.total)
-       |> add(owed)
+       [own | owed]
+       |> in_all()
        |> Map.merge(%{
          context_used: context - state.context,
          cost_usd: nil,
-         model: answered_by(state) || state.model,
+         model: model,
          model_confirmed: answered_by(state) != nil,
          service_tier: state.tier,
          binary_version: state.version
@@ -1718,11 +1732,22 @@ defmodule Ontic.Harness.Codex do
     %{
       input: uncached(total) - uncached(before),
       cache_read: tokens(total, "cachedInputTokens") - tokens(before, "cachedInputTokens"),
-      output: tokens(total, "outputTokens") - tokens(before, "outputTokens")
+      cache_write:
+        tokens(total, "cacheWriteInputTokens") - tokens(before, "cacheWriteInputTokens"),
+      output: tokens(total, "outputTokens") - tokens(before, "outputTokens"),
+      thinking: tokens(total, "reasoningOutputTokens") - tokens(before, "reasoningOutputTokens")
     }
   end
 
-  defp add(spent, more), do: Map.merge(spent, more, fn _key, a, b -> a + b end)
+  @counts [:input, :cache_read, :cache_write, :output, :thinking]
+
+  defp in_all(parts) do
+    sums = Map.new(@counts, fn key -> {key, parts |> Enum.map(& &1[key]) |> Enum.sum()} end)
+    Map.put(sums, :parts, parts)
+  end
+
+  # The last call was one request. Its length says at which rate all its tokens count.
+  defp band(model, last), do: Prices.band(model, tokens(last, "inputTokens"))
 
   # A subagent's tokens wait here for the session's own next usage, so they never
   # count as a sign of life of its turn. A thread first seen between turns is an
@@ -1733,15 +1758,29 @@ defmodule Ontic.Harness.Codex do
 
     if before == nil and state.turn == nil,
       do: state,
-      else: %{state | owed: add(spent(usage, before), state.owed)}
+      else: %{state | owed: state.owed ++ [child_part(thread, usage, before, state)]}
+  end
+
+  # A spawn says which model its subagent runs on. Codex names no tier for it, so the part
+  # names none either.
+  defp child_part(thread, usage, before, state) do
+    model = get_in(state.child_models, [thread, :model])
+
+    usage
+    |> spent(before)
+    |> Map.merge(%{
+      model: model,
+      model_confirmed: model != nil,
+      band: band(model, usage["last"] || %{})
+    })
   end
 
   # Only a running turn can take them. One that outlived its turn counts in the next.
-  defp owed(%{turn: nil} = state), do: {%{}, state}
-  defp owed(state), do: {state.owed, %{state | owed: %{}}}
+  defp owed(%{turn: nil} = state), do: {[], state}
+  defp owed(state), do: {state.owed, %{state | owed: []}}
 
-  defp owed_usage(owed) when owed == %{}, do: []
-  defp owed_usage(owed), do: [{:usage, owed}]
+  defp owed_usage([]), do: []
+  defp owed_usage(owed), do: [{:usage, in_all(owed)}]
 
   # The model Codex itself named for the running turn, or nil.
   defp answered_by(%{turn: %{id: id}, rerouted: {id, model}}), do: model
@@ -1750,10 +1789,19 @@ defmodule Ontic.Harness.Codex do
   # Codex counts cached input inside inputTokens; Ontic's input key is the
   # uncached part, as Claude reports it, so input plus cache_read is the
   # whole input for every harness.
-  defp uncached(usage), do: tokens(usage, "inputTokens") - tokens(usage, "cachedInputTokens")
+  #
+  # OpenAI bills each input token as uncached, cached or written to the cache, so what was
+  # written is no part of the uncached input either.
+  defp uncached(usage) do
+    tokens(usage, "inputTokens") - tokens(usage, "cachedInputTokens") -
+      tokens(usage, "cacheWriteInputTokens")
+  end
 
   defp subtract(total, last) do
-    Map.new(~w(inputTokens cachedInputTokens outputTokens), fn key ->
+    keys =
+      ~w(inputTokens cachedInputTokens cacheWriteInputTokens outputTokens reasoningOutputTokens)
+
+    Map.new(keys, fn key ->
       {key, tokens(total, key) - tokens(last, key)}
     end)
   end

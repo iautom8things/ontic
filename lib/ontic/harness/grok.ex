@@ -330,9 +330,20 @@ defmodule Ontic.Harness.Grok do
       "cachedReadTokens" => usage["cachedReadTokens"],
       "cachedWriteTokens" => usage["cacheCreationTokens"],
       "thoughtTokens" => usage["reasoningTokens"],
-      "modelUsage" => usage["modelUsage"]
+      "cost" => cost(usage["costUsdTicks"]),
+      "modelUsage" => models(usage["modelUsage"])
     }
   end
+
+  defp models(%{} = models), do: Map.new(models, fn {name, used} -> {name, usage(used)} end)
+  defp models(_none), do: nil
+
+  # xAI counts a dollar as 10,000,000,000 ticks (docs.x.ai/developers/cost-tracking, read on
+  # January 1, 2027).
+  defp cost(ticks) when is_integer(ticks),
+    do: %{"amount" => ticks / 10_000_000_000, "currency" => "USD"}
+
+  defp cost(_none), do: nil
 
   # Grok counts cached tokens inside inputTokens: its totalTokens is input plus
   # output alone. Ontic's input is the uncached part, as Claude and agy report it.

@@ -131,6 +131,7 @@ defmodule Ontic.Harness.Claude do
   alias Ontic.Harness.History.Claude, as: History
   alias Ontic.Harness.Workflow
   alias Ontic.Runtime.Launch
+  alias Ontic.Usage.Prices
 
   @pinned "2.1.337"
   @stream [
@@ -1645,14 +1646,42 @@ defmodule Ontic.Harness.Claude do
           if is_number(total), do: max(total - state.cost, 0.0)
       end
 
+    parts = parts(msg["model_usage_since_last_result"], u["speed"])
+
+    # `usage` leaves subagents out while the cost has them, so the tokens come from the
+    # models' own counts where Claude gives them.
+    counts =
+      if parts == [],
+        do: tokens(u),
+        else: parts |> Enum.reduce(%{}, &add(&2, &1)) |> Map.delete(:cost_usd)
+
     usage =
-      u
-      |> tokens()
-      |> Map.merge(%{cost_usd: cost, binary_version: state.version})
+      counts
+      |> Map.merge(%{cost_usd: cost, binary_version: state.version, parts: parts})
       |> Map.merge(Event.answered_by(msg["model_usage_since_last_result"], state.model))
 
     {{:usage, usage}, %{state | cost: if(is_number(total), do: total, else: state.cost)}}
   end
+
+  defp parts(%{} = models, speed) do
+    for {name, used} <- Enum.sort(models) do
+      %{
+        model: used["canonicalModel"] || name,
+        model_confirmed: true,
+        service_tier: speed,
+        input: used["inputTokens"],
+        output: used["outputTokens"],
+        cache_read: used["cacheReadInputTokens"],
+        cache_write: used["cacheCreationInputTokens"],
+        cache_write_5m: used["cacheCreationEphemeral5mInputTokens"],
+        cache_write_1h: used["cacheCreationEphemeral1hInputTokens"],
+        thinking: used["thinkingTokens"],
+        cost_usd: used["costUSD"]
+      }
+    end
+  end
+
+  defp parts(_none, _speed), do: []
 
   # `cache_write` is the whole. The other two are its parts by how long the cache
   # lasts, since Claude prices them apart, so no total adds them.
@@ -1665,7 +1694,8 @@ defmodule Ontic.Harness.Claude do
       cache_read: usage["cache_read_input_tokens"],
       cache_write: usage["cache_creation_input_tokens"],
       cache_write_5m: kept["ephemeral_5m_input_tokens"],
-      cache_write_1h: kept["ephemeral_1h_input_tokens"]
+      cache_write_1h: kept["ephemeral_1h_input_tokens"],
+      thinking: get_in(usage, ["output_tokens_details", "thinking_tokens"])
     }
   end
 
@@ -1679,6 +1709,7 @@ defmodule Ontic.Harness.Claude do
     case History.calls_since(session, from) do
       {:ok, [_ | _] = calls} ->
         sums = Enum.reduce(calls, %{}, fn {_model, usage}, sums -> add(sums, tokens(usage)) end)
+        parts = cut_parts(calls)
 
         by_model =
           Enum.reduce(calls, %{}, fn {model, usage}, by_model ->
@@ -1691,11 +1722,33 @@ defmodule Ontic.Harness.Claude do
         answered =
           if match?([_], answered.models), do: Map.delete(answered, :models), else: answered
 
-        sums |> Map.merge(answered) |> Map.new(fn {key, value} -> {to_string(key), value} end)
+        sums
+        |> Map.merge(answered)
+        |> Map.put(:parts, parts)
+        |> Map.new(fn {key, value} -> {to_string(key), value} end)
 
       _nothing ->
         %{}
     end
+  end
+
+  # Each call is one request, so its own length says what it cost.
+  defp cut_parts(calls) do
+    calls
+    |> Enum.group_by(fn {model, usage} -> {model, usage["speed"], band(model, usage)} end)
+    |> Enum.sort()
+    |> Enum.map(fn {{model, speed, band}, calls} ->
+      calls
+      |> Enum.reduce(%{}, fn {_model, usage}, sums -> add(sums, tokens(usage)) end)
+      |> Map.merge(%{model: model, model_confirmed: true, service_tier: speed, band: band})
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
+      |> Map.new(fn {key, value} -> {to_string(key), value} end)
+    end)
+  end
+
+  defp band(model, usage) do
+    %{input: input, cache_read: read, cache_write: write} = tokens(usage)
+    Prices.band(model, (input || 0) + (read || 0) + (write || 0))
   end
 
   defp add(sums, counts) do

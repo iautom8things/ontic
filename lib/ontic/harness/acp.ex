@@ -544,7 +544,9 @@ defmodule Ontic.Harness.ACP do
   defp on_response("session/prompt", _info, %{"result" => result}, state) do
     {closing, state} = close_message(state)
     counted = if state.tokens?, do: %{}, else: tokens(result["usage"])
-    usage = [usage(counted, result["usage"]["modelUsage"], state)]
+    used = result["usage"]["modelUsage"]
+    counted = if counted == %{}, do: counted, else: Map.put(counted, :parts, parts(used))
+    usage = [usage(counted, used, state)]
     stop = if state.cancelling, do: :cancelled, else: stop(result["stopReason"])
     ending = turn_ending(stop, state)
     {jobs, state} = end_jobs(state, stop)
@@ -1873,6 +1875,13 @@ defmodule Ontic.Harness.ACP do
      |> Map.merge(Event.answered_by(used, state.model))
      |> Map.put(:binary_version, state.info["version"])}
   end
+
+  defp parts(%{} = used) do
+    for {model, usage} <- Enum.sort(used),
+        do: Map.merge(tokens(usage), %{model: model, model_confirmed: true})
+  end
+
+  defp parts(_none), do: []
 
   @doc "An ACP usage object's token counts as a `usage` event reads them."
   @spec tokens(map() | nil) :: map()

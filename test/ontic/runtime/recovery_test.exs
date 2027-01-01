@@ -107,6 +107,11 @@ defmodule Ontic.Runtime.RecoveryTest do
       ~s({"type":"assistant","timest)
     ])
 
+    # What its subagent used is in a file beside it.
+    subagent = Path.join(home, "projects/cwd/cut/subagents/agent-1.jsonl")
+    File.mkdir_p!(Path.dirname(subagent))
+    File.write!(subagent, call.("s1", "2026-12-04T09:02:30.000Z", "claude-haiku-5-5", 7))
+
     row = s.pm |> row!(%{}) |> mid_turn!("cut")
     pointer = %{"harness" => "claude", "id" => "cut", "home" => home, "store" => path}
     Repo.update_all(from(s in Session, where: s.id == ^row.id), set: [pointer: pointer])
@@ -114,18 +119,25 @@ defmodule Ontic.Runtime.RecoveryTest do
     assert [{_id, :resumed}] = Recovery.run([Repo.reload!(row)], recorder(), now: @now)
 
     numbers = %{
-      "input" => 4,
-      "output" => 45,
-      "cache_read" => 200,
-      "cache_write" => 60,
-      "cache_write_5m" => 20,
-      "cache_write_1h" => 40
+      "input" => 6,
+      "output" => 52,
+      "cache_read" => 300,
+      "cache_write" => 90,
+      "cache_write_5m" => 30,
+      "cache_write_1h" => 60
     }
 
     turn = Repo.get_by!(Turn, session_id: row.id, seq: 1)
     assert turn.stop_reason == "host_restarted"
 
-    assert turn.usage ==
+    {parts, usage} = Map.pop!(turn.usage, "parts")
+
+    assert [
+             %{"model" => "claude-haiku-5-5", "band" => "short", "output" => 12},
+             %{"model" => "claude-opus-5-5", "output" => 40}
+           ] = parts
+
+    assert usage ==
              Map.merge(numbers, %{
                "model" => "claude-opus-5-5",
                "models" => ["claude-opus-5-5", "claude-haiku-5-5"],
@@ -133,6 +145,13 @@ defmodule Ontic.Runtime.RecoveryTest do
              })
 
     assert Repo.reload!(row).usage == numbers
+
+    # It counts in the quarter it was cut in, and only once.
+    entries = Repo.all(from e in Ontic.Usage.Entry, where: e.session_id == ^row.id)
+    assert entries |> Enum.map(& &1.output) |> Enum.sort() == [12, 40]
+    assert Enum.all?(entries, &(&1.bucket_at == ~U[2026-12-04 09:00:00.000000Z]))
+    assert Enum.sum_by(entries, & &1.turns) == 1
+    assert turn.usage_counted == "live"
   end
 
   @tag spec: "ontic.helpers.restart_ends_helper"

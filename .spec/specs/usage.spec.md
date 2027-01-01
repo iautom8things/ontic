@@ -1,0 +1,44 @@
+# Usage in quarters of an hour
+
+What the sessions of this machine used, kept so that a page can add up a day or a year without reading every turn, and what those tokens cost at public list prices. This spec covers the table and the prices. No page reads them yet.
+
+Every number comes from a turn. A program that says what its tokens cost is taken at its word. For the others Ontic knows the list prices, and where it does not know one exactly it says so and shows none.
+
+```spec-meta
+id: ontic.usage
+kind: module
+status: draft
+summary: "Ontic.Usage.Entries adds each turn to usage_entries as it ends, in the quarter of an hour it ended in, by model, tier and prompt length. Ontic.Usage.Filler counts the turns from before the table once. Ontic.Usage.Prices gives the list price of tokens from priv/pricing.json, or none."
+surface:
+  - lib/ontic/usage/entries.ex
+  - lib/ontic/usage/entry.ex
+  - lib/ontic/usage/filler.ex
+  - lib/ontic/usage/prices.ex
+  - priv/pricing.json
+decisions:
+  - ontic.decision.test_tiers
+```
+
+```spec-requirements
+- id: ontic.usage.entries
+  priority: must
+  statement: "A turn counts when it ends: in one transaction its row gets its usage and the mark `usage_counted`, and `usage_entries` gets its numbers, so a turn counts once or not at all. A row is one session, quarter of an hour (UTC), account, model, tier and prompt length, and its id is a digest of those. A turn that names its parts counts by them, and one turn in all. Tokens whose dollars the program reported never share a row with tokens that have none. `thinking` is a part of `output`, and `cache_write_5m` and `cache_write_1h` are parts of `cache_write`. The table can be made again from the turns, so no trigger of the ledger is on it."
+- id: ontic.usage.parts
+  priority: must
+  statement: "A turn's `parts` tell its use apart by model, tier and prompt length, subagents included, and add up to the turn. Claude gives the counts and the cost of each model with its subagents in the turn's result. Grok gives each model's counts and cost. Codex gives each request's length, its own tier and its subagents' tokens: a subagent's part names the model its spawn said and no tier, since Codex says none. Where a program does not say a part's model, tier or length, the part does not either."
+- id: ontic.usage.filled_once
+  priority: must
+  statement: "Turns that ended before the table was there are counted once by `Ontic.Usage.Filler`, in small steps that begin half a minute after the start. A step marks its turns and writes their rows in one transaction, so a restart, a second step and a turn that ends meanwhile count nothing twice, and the next start goes on with what is left. Their rows say `filled`, name no account, and name a model only where one alone answered or the program gave the price. They keep the faults their turns were counted with. `Entries.unfill!/0` takes them out, to be filled again."
+- id: ontic.usage.prices
+  priority: must
+  statement: "priv/pricing.json holds dollars for a million tokens from each maker's own page, with the page and the day it was read. A price goes by model, tier, prompt length, kind of token and, where a maker announced a change, the day. The effort or release day behind a model's name changes nothing. A model, tier, length or kind of token the file does not have makes the whole price unknown. No price is taken from a model like it. What a program itself reports comes first."
+```
+
+```spec-verification
+- kind: tagged_tests
+  covers:
+    - ontic.usage.entries
+    - ontic.usage.parts
+    - ontic.usage.filled_once
+    - ontic.usage.prices
+```

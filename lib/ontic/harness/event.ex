@@ -100,6 +100,8 @@ defmodule Ontic.Harness.Event do
                optional(:model_confirmed) => boolean(),
                optional(:binary_version) => String.t() | nil,
                optional(:service_tier) => String.t() | nil,
+               # The same numbers told apart by model, tier and prompt length, subagents included.
+               optional(:parts) => [map()],
                optional(atom()) => number() | nil
              }}
           | {:steer_result, %{message_id: String.t(), accepted: boolean()}}

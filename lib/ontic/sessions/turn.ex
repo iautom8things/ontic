@@ -38,6 +38,13 @@ defmodule Ontic.Sessions.Turn do
     * `service_tier` is the tier Codex said it ran at, such as `priority`, whoever
       picked it. A session's own `service_tier` is only what its thread picked.
 
+    * `parts` is there where the program told its use apart by model: a list with the
+      numbers of each `model`, `service_tier` and prompt length (`band`), subagents
+      included. They add up to the turn's own numbers.
+
+  `usage_counted` says how `Ontic.Usage.Entries` counted the turn: `live` as it ended or
+  `filled` from an older one. It is nil on one that it has not counted yet.
+
   Some numbers are parts of another, and no total adds them: `thinking` of `output`,
   `cache_write_5m` and `cache_write_1h` of `cache_write`.
   """
@@ -63,6 +70,7 @@ defmodule Ontic.Sessions.Turn do
     field :plan, {:array, :map}
     field :usage, :map, default: %{}
     field :tools, :map
+    field :usage_counted, :string
     field :cited_refs, {:array, :string}, default: []
     field :uncited, :boolean, default: false
     timestamps()
