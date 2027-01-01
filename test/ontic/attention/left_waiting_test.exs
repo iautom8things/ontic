@@ -263,6 +263,8 @@ defmodule Ontic.Attention.LeftWaitingTest do
     other = start!(c.pm)
     say!(other, "m-2", "!reply #{@reply}\n!hang")
     await_event(other, {:message_done, _})
+    # The owner's message takes the first row off beside the turn.
+    assert eventually(fn -> open_key(key) == [] end)
     :ok = Ontic.Runtime.stop_turn(other)
     await_event(other, {:turn_done, _})
     refute eventually(fn -> open_key(key) != [] end, 500)
