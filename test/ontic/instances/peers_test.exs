@@ -22,6 +22,27 @@ defmodule Ontic.Instances.PeersTest do
 
   defp peer_rows, do: Repo.all(from i in Instance, where: not i.self, order_by: i.name)
 
+  @tag spec: "ontic.platform.peer_registry"
+  test "the terminals here are closed to a linked machine until its entry opens them" do
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.link!("annex")
+    refute Instances.may_terminal_here?("annex")
+    refute Instances.may_terminal_here?("unlisted")
+
+    set = fn value ->
+      change = fn [entry] -> {:ok, [Map.put(entry, "may_terminal_here", value)]} end
+      :ok = Ontic.HostFiles.update_json(Instances.peers_path(), [], change)
+    end
+
+    set.(true)
+    assert Instances.may_terminal_here?("annex")
+    refute Instances.may_terminal_here?("unlisted")
+
+    # A word that is neither closes the whole entry, as with every other switch.
+    set.("yes")
+    refute Instances.may_terminal_here?("annex")
+  end
+
   @tag :tmp_dir
   @tag spec: "ontic.platform.peer_registry"
   test "read_peers validates entries and load_peers reconciles non-self rows and the fleet",

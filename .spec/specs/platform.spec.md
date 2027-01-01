@@ -895,7 +895,9 @@ decisions:
     (ontic.tools.remote_messages) and puts none of its words into a notice
     that wakes an agent (ontic.tools.remote_workers). spillover_here (default
     false) says whether its work may come here by itself
-    (ontic.workers.admission).
+    (ontic.workers.admission). may_terminal_here (default false) says
+    whether the owner on that machine may open and use the terminals here.
+    A save of the link's sheet keeps it.
     Ontic.Instances.may_call_here?/1 reads the file on each use, and
     answers false while the file cannot be read or for a refused entry.
     A missing file is no peers. An entry whose name is not lowercase

@@ -160,6 +160,7 @@ defmodule Ontic.Instances do
           may_start_here: boolean(),
           spillover_here: boolean(),
           accepts_offload: boolean(),
+          may_terminal_here: boolean(),
           whole_machine: boolean(),
           shared_projects: shares()
         }
@@ -184,7 +185,8 @@ defmodule Ontic.Instances do
   `may_call_here` (default true, `may_call_here?/1`), `may_write_here`,
   `may_ask_here` and `may_start_here` (what that machine's agents may do here, each as
   `may_call_here` when missing), `spillover_here` (default false,
-  `spillover_here?/1`), `accepts_offload` (default false, `accepts_offload?/1`), `whole_machine` (default true with both domains and false
+  `spillover_here?/1`), `accepts_offload` (default false, `accepts_offload?/1`),
+  `may_terminal_here` (default false, `may_terminal_here?/1`), `whole_machine` (default true with both domains and false
   with one, `whole_machine?/1`) and `shared_projects` (`messages`, `files` or `full`, read as `messages` when it is
   missing or anything else, `shared_projects/1`). A missing file is no
   peers. An entry with a bad field, a name that repeats, or this machine's
@@ -267,6 +269,8 @@ defmodule Ontic.Instances do
          {:ok, spillover_here} <- flag("spillover_here", Map.get(entry, "spillover_here", false)),
          {:ok, accepts_offload} <-
            flag("accepts_offload", Map.get(entry, "accepts_offload", false)),
+         {:ok, may_terminal_here} <-
+           flag("may_terminal_here", Map.get(entry, "may_terminal_here", false)),
          {:ok, whole_machine} <-
            flag("whole_machine", Map.get(entry, "whole_machine", length(domains) == 2)) do
       {:ok,
@@ -284,6 +288,7 @@ defmodule Ontic.Instances do
          may_start_here: may_start_here,
          spillover_here: spillover_here,
          accepts_offload: accepts_offload,
+         may_terminal_here: may_terminal_here,
          whole_machine: whole_machine,
          shared_projects: shares(entry["shared_projects"])
        }}
@@ -449,6 +454,14 @@ defmodule Ontic.Instances do
   @spec accepts_offload?(String.t()) :: boolean()
   def accepts_offload?(name),
     do: not temporary?() and allows?(name, :accepts_offload, false)
+
+  @doc """
+  Whether the owner on the machine `name` may open and use the terminals here. Only an entry that
+  says `"may_terminal_here": true` lets them, since whoever holds that link's key then types
+  commands here. Nothing but the owner sets it.
+  """
+  @spec may_terminal_here?(String.t()) :: boolean()
+  def may_terminal_here?(name), do: allows?(name, :may_terminal_here, false)
 
   @doc """
   Whether the owner on the machine `name` manages this one from there: its settings, programs,

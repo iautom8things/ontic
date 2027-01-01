@@ -119,7 +119,7 @@ defmodule OnticWeb.PeerUi do
       state = Map.put(there, :signed_in, [get_session(conn, "live_socket_id"), device])
 
       conn
-      |> WebSockAdapter.upgrade(OnticWeb.PeerUi.Socket, state,
+      |> WebSockAdapter.upgrade(OnticWeb.Peer.Relay, state,
         timeout: 90_000,
         max_frame_size: @frame_bytes
       )

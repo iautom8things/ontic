@@ -73,13 +73,22 @@ defmodule Ontic.Fleet.Manager do
     :ok
   end
 
+  @doc "Sends the calling process `:links_changed` when the owner changes, adds or removes a link."
+  @spec subscribe() :: :ok | {:error, term()}
+  def subscribe, do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic())
+
+  defp topic, do: Ontic.Env.test_topic("fleet_links")
+
   @doc """
-  Reads peers.json again, matches the running peers to it when the
+  Tells who follows the links (`subscribe/0`), reads peers.json again, matches the running peers to it when the
   manager runs, and has `name` (every peer when nil) read its key again
   and reconnect now.
   """
   @spec check_now(String.t() | nil) :: :ok
   def check_now(name \\ nil) do
+    # First, since what follows can wait for a machine, and a socket may have to close.
+    :ok = Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), :links_changed)
+
     case Ontic.Instances.load_peers() do
       {:ok, _peers} -> :ok
       {:error, reason} -> Logger.warning("Could not load peers.json: #{reason}")

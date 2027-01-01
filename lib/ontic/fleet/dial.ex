@@ -5,30 +5,46 @@ defmodule Ontic.Fleet.Dial do
   `Mint.WebSocket`.
 
   This machine has no channel of its own to one that only connects here, and what that one's stream
-  carries is no WebSocket. `carries?/1` says so before somebody tries.
+  carries is no WebSocket. `way/1` says so before somebody tries.
   """
   alias Ontic.Fleet.Peer
 
   @piece 64 * 1024
   @dial_ms to_timeout(second: 5)
 
-  @type t :: %{conn: Mint.HTTP.t(), websocket: Mint.WebSocket.t(), ref: Mint.Types.request_ref()}
+  @typedoc "An open WebSocket. `early` holds the bytes of it that came with the answer."
+  @type t :: %{
+          conn: Mint.HTTP.t(),
+          websocket: Mint.WebSocket.t(),
+          ref: Mint.Types.request_ref(),
+          early: binary()
+        }
 
-  @doc "Whether the link to `instance` can carry a WebSocket. One that is away may, once it is back."
-  @spec carries?(String.t()) :: boolean()
-  def carries?(instance) do
+  @doc """
+  How a WebSocket gets to `instance`: `:open`, `:offline` while that machine is away, or `:one_way`
+  when it is here and only connects to this one, so that none will get there.
+  """
+  @spec way(String.t()) :: :open | :offline | :one_way
+  def way(instance) do
     case Peer.rpc(instance) do
-      {:ok, req} -> address(req) != nil
-      {:error, :offline} -> true
+      {:ok, req} -> if address(req), do: :open, else: :one_way
+      {:error, :offline} -> :offline
     end
   end
 
-  @doc "Opens one to `path` on `instance`, or says with which status that machine refused."
+  @doc "Whether the link to `instance` can carry a WebSocket. One that is away may, once it is back."
+  @spec carries?(String.t()) :: boolean()
+  def carries?(instance), do: way(instance) != :one_way
+
+  @doc """
+  Opens one to `path` on `instance`, or says with which status that machine refused, or why there is
+  no way, as `way/1` does.
+  """
   @spec open(String.t(), String.t(), [{String.t(), String.t()}]) ::
-          {:ok, t()} | {:refused, pos_integer()} | :offline
+          {:ok, t()} | {:refused, pos_integer()} | :offline | :one_way
   def open(instance, path, headers \\ []) do
     with {:ok, req} <- Peer.rpc(instance),
-         {address, port} <- address(req),
+         {_, {address, port}} <- {:address, address(req)},
          options = [
            hostname: "127.0.0.1",
            protocols: [:http1],
@@ -39,6 +55,7 @@ defmodule Ontic.Fleet.Dial do
          {:ok, conn, ref} <- Mint.WebSocket.upgrade(:ws, conn, path, headers(req) ++ headers) do
       answer(conn, ref, %{})
     else
+      {:address, nil} -> :one_way
       _offline -> :offline
     end
   end
@@ -69,10 +86,13 @@ defmodule Ontic.Fleet.Dial do
   defp seen({:done, _ref}, seen), do: Map.put(seen, :done, true)
   defp seen({part, _ref, value}, seen), do: Map.put(seen, part, value)
 
-  defp answered(conn, ref, %{done: true, status: status, headers: headers}) do
+  defp answered(conn, ref, %{done: true, status: status, headers: headers} = seen) do
     case Mint.WebSocket.new(conn, ref, status, headers) do
-      {:ok, conn, websocket} -> {:ok, %{conn: conn, websocket: websocket, ref: ref}}
-      {:error, conn, _why} -> closed(conn, {:refused, status})
+      {:ok, conn, websocket} ->
+        {:ok, %{conn: conn, websocket: websocket, ref: ref, early: seen[:data] || ""}}
+
+      {:error, conn, _why} ->
+        closed(conn, {:refused, status})
     end
   end
 

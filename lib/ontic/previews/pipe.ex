@@ -89,6 +89,7 @@ defmodule Ontic.Previews.Pipe do
     case Dial.open(instance, "/peer/v1/operator/threads/#{slug}/preview") do
       {:refused, status} when status in [403, 404] -> :gone
       {:refused, _other} -> :offline
+      :one_way -> :offline
       opened_or_offline -> opened_or_offline
     end
   end
