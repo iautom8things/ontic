@@ -115,7 +115,7 @@ defmodule Ontic.Fleet.Copies.RunnerTest do
         :sys.get_state(@runner)
       end)
 
-    assert log =~ "Could not copy the transcript claude:a of annex: It is gone."
+    assert log =~ "Could not copy the file claude:a of annex: It is gone."
   end
 
   test "twenty that could not be copied end it until the hour" do

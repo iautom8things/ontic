@@ -17,7 +17,7 @@ defmodule Ontic.Fleet.Copies.KeptFile do
   @copies 5
 
   @type contents :: %{
-          harness: String.t(),
+          harness: String.t() | nil,
           domain: :work | :personal,
           name: String.t(),
           folder: String.t(),
@@ -172,9 +172,9 @@ defmodule Ontic.Fleet.Copies.KeptFile do
 
   defp path(machine, kind, key, n), do: Path.join(dir(machine, kind, key), "#{n}.zst")
 
-  # A key has a plain form (`Ontic.Fleet.Copies.Transcripts.parse/1`), and no colon goes into a name.
+  # A key has a plain form (`Ontic.Fleet.Copies.Files.kind/1`), and no colon goes into a name.
   defp dir(machine, kind, key),
-    do: Path.join([Paths.copies_dir(machine), kind | String.split(key, ":")])
+    do: Path.join([Paths.copies_dir(machine) | Enum.dedup([kind | String.split(key, ":")])])
 
   # So that the names of the new pieces outlive a power cut too.
   defp sync_dir!(dir) do
