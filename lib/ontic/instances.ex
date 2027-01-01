@@ -95,9 +95,23 @@ defmodule Ontic.Instances do
   @spec local_domains() :: [:work | :personal]
   def local_domains, do: Config.get(:domains)
 
-  @doc "Whether the owner marked this machine as one they will delete."
+  @doc """
+  Whether the owner marked this machine as one they will delete: with the switch on /instances
+  (`Ontic.Fleet.Copies.switch/2`), and until they used it, as the instance file says.
+  """
   @spec temporary?() :: boolean()
-  def temporary?, do: Config.get(:lifetime) == :temporary
+  def temporary? do
+    case switched_temporary() do
+      nil -> Config.get(:lifetime) == :temporary
+      on? -> on?
+    end
+  end
+
+  # A release eval has no database.
+  defp switched_temporary do
+    if GenServer.whereis(Repo.get_dynamic_repo()),
+      do: Ontic.Settings.Resolve.committed()["temporary"].value
+  end
 
   @doc "Which seed set this host's database runs: `:home`, `:work` or `:starter`."
   @spec seed_set() :: Config.seed_set()

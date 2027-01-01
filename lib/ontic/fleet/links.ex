@@ -27,7 +27,7 @@ defmodule Ontic.Fleet.Links do
 
   @typedoc """
   What the page's form holds. `:key` is blank to keep the one there is. Without
-  `:may_terminal_here` the entry keeps what it says of that.
+  `:may_terminal_here` or `:accepts_offload` the entry keeps what it says of that.
   """
   @type link :: %{
           required(:name) => String.t(),
@@ -39,6 +39,7 @@ defmodule Ontic.Fleet.Links do
           required(:spillover_here) => boolean(),
           required(:whole_machine) => boolean(),
           optional(:may_terminal_here) => boolean(),
+          optional(:accepts_offload) => boolean(),
           required(:shared_projects) => String.t(),
           required(:ssh_target) => String.t(),
           required(:remote_port) => String.t(),
@@ -218,11 +219,13 @@ defmodule Ontic.Fleet.Links do
         do: %{},
         else: %{"ssh_target" => link.ssh_target, "ssh_key_path" => ssh_key_path(link)}
 
-    terminals =
-      for {:may_terminal_here, on?} <- link, into: %{}, do: {"may_terminal_here", on?}
+    shown =
+      link
+      |> Map.take([:may_terminal_here, :accepts_offload])
+      |> Map.new(fn {key, on?} -> {Atom.to_string(key), on?} end)
 
     ssh
-    |> Map.merge(terminals)
+    |> Map.merge(shown)
     |> Map.merge(%{
       "name" => link.name,
       "remote_port" => String.to_integer(link.remote_port),
@@ -345,6 +348,7 @@ defmodule Ontic.Fleet.Links do
       "spillover_here" => "false",
       "whole_machine" => "true",
       "may_terminal_here" => "false",
+      "accepts_offload" => "false",
       "shared_projects" => "messages",
       "ssh_target" => "",
       "remote_port" => "#{@port}",
@@ -375,6 +379,7 @@ defmodule Ontic.Fleet.Links do
           "spillover_here" => to_string(peer[:spillover_here] == true),
           "whole_machine" => to_string(peer[:whole_machine] == true),
           "may_terminal_here" => to_string(peer[:may_terminal_here] == true),
+          "accepts_offload" => to_string(peer[:accepts_offload] == true),
           "shared_projects" => to_string(peer[:shared_projects] || :messages),
           "ssh_target" => peer.ssh_target || "",
           "remote_port" => to_string(peer.remote_port),

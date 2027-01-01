@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.LineRequestTest do
 
   alias Ontic.{FleetStreamAdapter, FleetStub, Instances, TestEnv, ToolsHelpers}
   alias Ontic.Fleet.FactSync.Exchange
-  alias Ontic.Fleet.{Line, LineRequest, Manager, Peer, Remote, Store}
+  alias Ontic.Fleet.{Line, LineRequest, Manager, Peer, Remote, Served, Store}
   alias OnticWeb.{AgentEndpoint, AgentRouter}
   alias OnticWeb.Peer.LineRoutes
 
@@ -170,6 +170,17 @@ defmodule Ontic.Fleet.LineRequestTest do
     Ontic.Stamp.configure(%{"zone" => "Asia/Tokyo", "clock" => "24"})
     assert {200, body} = over_line("/peer/v1/operator/threads/triage-pm")
     assert body =~ "mid-turn on Jan 15 2026 at 21:02" or body =~ "mid-turn on Jan 15 at 21:02"
+  end
+
+  @tag spec: "ontic.platform.copy_switches"
+  test "each side says over the connection too whether it is temporary" do
+    connect!()
+    follow!()
+    :ok = Served.learn_temporary("laptop", ["yes"])
+    :ok = Served.learn_temporary("desk", ["yes"])
+    assert {200, _body} = over_line("/peer/v1/operator/sessions")
+    refute Served.temporary?("laptop")
+    refute Served.temporary?("desk")
   end
 
   test "a picture goes into its file here, whole and as a direct link gives it" do

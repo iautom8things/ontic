@@ -8,8 +8,9 @@ defmodule OnticWeb.TeardownSectionTest do
 
   import Phoenix.LiveViewTest
 
+  alias OnticWeb.FramedPage
   alias Ontic.{ExternalSessions, FleetStub, HostCatalog, Instances, Paths, TestEnv}
-  alias Ontic.Fleet.{Protocol, Store}
+  alias Ontic.Fleet.{Copies, Links, Protocol, Served, Store}
   alias Ontic.Fleet.Copies.{Check, Preparing, Retire}
   alias Ontic.Harness.Antigravity
   alias OnticWeb.LinkedTeardown
@@ -290,6 +291,139 @@ defmodule OnticWeb.TeardownSectionTest do
     assert_receive {:asked, %{"set" => "retire", "accept" => ["m1", "m2"]} = tap}
     refute Map.has_key?(tap, "since")
     assert_receive {:asked, %{"since" => "2027-01-01T18:05:00Z", "accept" => ["m1", "m2"]}}, 3_000
+  end
+
+  describe "the switches" do
+    @describetag spec: "ontic.platform.copy_switches"
+
+    setup do
+      Instances.Config |> TestEnv.put(domains: @both, lifetime: :lasting)
+      :ok
+    end
+
+    test "the owner marks this machine as temporary on its own page, without a restart", %{
+      conn: conn
+    } do
+      {:ok, view, _html} = live(conn, "/instances")
+      render_async(view)
+      refute has_element?(view, "#teardown")
+      assert has_element?(view, "#instance-temporary-switch[aria-checked=false]")
+      view |> element("#instance-temporary-switch") |> render_click()
+      assert Instances.temporary?()
+      assert {"x-ontic-temporary", "yes"} in headers()
+      assert has_element?(view, "#instance-temporary-switch[aria-checked=true]")
+      assert has_element?(view, "#teardown")
+
+      view |> element("#instance-temporary-switch") |> render_click()
+      refute Instances.temporary?()
+      refute has_element?(view, "#teardown")
+    end
+
+    defp headers do
+      FleetStub.use_stub!()
+      File.mkdir_p!(Path.dirname(Instances.peers_path()))
+      entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: @both}
+      File.write!(Instances.peers_path(), Jason.encode!([entry]))
+      File.chmod!(Instances.peers_path(), 0o600)
+      Served.headers("annex")
+    end
+
+    test "a linked machine's frame of this page has no switch, and its event does nothing" do
+      FramedPage.link!()
+      view = FramedPage.open("/instances")
+      render_async(view)
+      refute has_element?(view, "#instance-temporary")
+      render_click(view, "switch-temporary", %{})
+      refute Instances.temporary?()
+    end
+
+    test "what the instance file says counts until the owner uses the switch" do
+      TestEnv.put(Instances.Config, domains: @both, lifetime: :temporary)
+      assert Instances.temporary?()
+      assert :ok = Copies.switch(:owner, false)
+      refute Instances.temporary?()
+      assert {:error, :owner_only} = Copies.switch({:agent, Ecto.UUID.generate()}, true)
+      refute Instances.temporary?()
+    end
+
+    test "it stays temporary while it is prepared or retired, and says which button ends that", %{
+      conn: conn
+    } do
+      assert :ok = Copies.switch(:owner, true)
+      File.mkdir_p!(Paths.state_dir())
+      File.write!(Path.join(Paths.state_dir(), "preparing-for-end"), "")
+
+      assert {:error, "This machine is prepared for teardown." <> _} =
+               Copies.switch(:owner, false)
+
+      :ok = Preparing.retire("studio")
+      {:ok, view, _html} = live(conn, "/instances")
+      html = view |> element("#instance-temporary-switch") |> render_click()
+      assert html =~ "This machine is retired. Tap Keep using it first."
+      assert Instances.temporary?()
+    end
+
+    test "the link to a machine that says it is temporary has the box, off until ticked", %{
+      conn: conn
+    } do
+      linked!(@off)
+
+      File.write!(
+        Instances.peers_path(),
+        Jason.encode!([entry() |> Map.delete("accepts_offload")])
+      )
+
+      refute Instances.accepts_offload?("buildbox")
+
+      sheet = fn ->
+        {:ok, view, _html} = live(conn, "/instances?tab=machines&item=buildbox")
+        render_async(view)
+        render_click(view, "link-machine", %{"name" => "buildbox"})
+        view
+      end
+
+      refute has_element?(sheet.(), "#link-copies")
+      Served.learn_temporary("buildbox", ["yes"])
+      view = sheet.()
+      assert has_element?(view, "#link-accepts-offload:not([checked])")
+      assert has_element?(view, "#link-copies", "GB free here")
+      File.write!(Ontic.Fleet.Peer.key_path("buildbox"), "key")
+
+      view
+      |> form("#link-form", link: %{accepts_offload: "true", enabled: "false"})
+      |> render_change()
+
+      view |> form("#link-form") |> render_submit()
+      refute has_element?(view, "#link-form")
+      assert Instances.accepts_offload?("buildbox")
+      # A form without the box changes nothing of it.
+      :ok = Links.save("buildbox", link())
+      assert Instances.accepts_offload?("buildbox")
+      assert {"x-ontic-keeps-copies", "yes"} in Served.headers("buildbox")
+      :ok = Links.save("buildbox", Map.merge(link(), %{accepts_offload: false}))
+      refute Instances.accepts_offload?("buildbox")
+    end
+
+    defp link do
+      File.write!(Ontic.Fleet.Peer.key_path("buildbox"), "key")
+
+      %{
+        name: "buildbox",
+        enabled: false,
+        may_call_here: true,
+        may_write_here: true,
+        may_ask_here: true,
+        may_start_here: true,
+        spillover_here: false,
+        whole_machine: true,
+        shared_projects: "messages",
+        ssh_target: "me@buildbox",
+        remote_port: "4849",
+        ssh_key_path: "",
+        domains: ["work", "personal"],
+        key: "letmein"
+      }
+    end
   end
 
   test "a machine on an older Ontic is asked to update, and one that stays has none", %{

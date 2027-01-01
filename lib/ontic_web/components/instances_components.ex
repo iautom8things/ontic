@@ -72,6 +72,7 @@ defmodule OnticWeb.InstancesComponents do
   attr :remote_watches, :list, default: []
   attr :weight, :atom, default: nil, doc: "how strong the owner says this machine is"
   attr :terminals?, :boolean, default: false, doc: "whether this machine has terminals"
+  attr :temporary?, :boolean, default: false, doc: "whether the owner will delete this machine"
   attr :item, :string, default: nil
   attr :github, :list, default: [], doc: "the GitHub account of each domain here"
   attr :linking?, :boolean, default: false, doc: "the link sheet is open in the drawer's place"
@@ -94,7 +95,6 @@ defmodule OnticWeb.InstancesComponents do
         peer_updates:
           for(peer <- assigns.peers, status = Remote.updates(peer), do: {peer, status}),
         daemon: daemon(assigns.host, assigns.mcpd),
-        temporary?: Ontic.Instances.temporary?(),
         keeps: Enum.filter(assigns.peers, &Ontic.Instances.accepts_offload?(&1.name)),
         harness_profiles:
           for(
@@ -271,6 +271,20 @@ defmodule OnticWeb.InstancesComponents do
               on={@terminals?}
               label={"Terminals on " <> Paths.this_machine()}
               phx-click="switch-terminals"
+            />
+          </div>
+        </.fact_row>
+        <%!-- A frame on another machine has no switch for what belongs to this one's owner here. --%>
+        <.fact_row :if={not @framed?} id="instance-temporary" label="Temporary">
+          <div class="flex items-center justify-between gap-4">
+            <p id="instance-temporary-says" class="min-w-0 text-meta text-pretty text-graphite">
+              This machine will be deleted one day. A linked machine can keep its copies.
+            </p>
+            <OnticWeb.Components.Controls.switch
+              id="instance-temporary-switch"
+              on={@temporary?}
+              label={Paths.this_machine() <> " is temporary"}
+              phx-click="switch-temporary"
             />
           </div>
         </.fact_row>

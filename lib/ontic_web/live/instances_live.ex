@@ -101,6 +101,7 @@ defmodule OnticWeb.InstancesLive do
         checking: MapSet.new(),
         weight: nil,
         terminals?: Ontic.Terminals.on?(),
+        temporary?: Ontic.Instances.temporary?(),
         outbox: [],
         remote_watches: [],
         domains: nil,
@@ -119,6 +120,7 @@ defmodule OnticWeb.InstancesLive do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Outbox.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, House.topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Terminals.topic())
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Copies.switch_topic())
       Phoenix.PubSub.subscribe(Ontic.PubSub, "workers")
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Env.test_topic(Workers.Server.topic()))
       Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Env.test_topic("flows"))
@@ -442,6 +444,23 @@ defmodule OnticWeb.InstancesLive do
 
   def handle_event("switch-terminals", _params, socket), do: {:noreply, socket}
 
+  # Only the page of this machine has it, and no frame (ontic.platform.copy_switches).
+  def handle_event("switch-temporary", _params, %{assigns: %{framed?: false}} = socket) do
+    case Ontic.Fleet.Copies.switch(@actor, not socket.assigns.temporary?) do
+      :ok ->
+        {:noreply, assign(socket, :temporary?, Ontic.Instances.temporary?())}
+
+      {:error, "" <> _ = words} ->
+        {:noreply, put_flash(socket, :error, words)}
+
+      {:error, reason} ->
+        Logger.warning("Could not switch Temporary: #{inspect(reason)}")
+        {:noreply, put_flash(socket, :error, "Could not save that. Try again.")}
+    end
+  end
+
+  def handle_event("switch-temporary", _params, socket), do: {:noreply, socket}
+
   def handle_event("github-accounts", _params, socket),
     do: {:noreply, assign(socket, github_open?: true, link: nil, problem: nil)}
 
@@ -741,6 +760,9 @@ defmodule OnticWeb.InstancesLive do
   def handle_info({:terminals_switched, on?}, socket),
     do: {:noreply, assign(socket, :terminals?, on?)}
 
+  def handle_info(:temporary_switched, socket),
+    do: {:noreply, assign(socket, :temporary?, Ontic.Instances.temporary?())}
+
   def handle_info({:machine_link, :closed}, %{assigns: %{framed?: true}} = socket),
     do: {:noreply, push_patch(socket, to: tab_path("machines"))}
 
@@ -963,6 +985,7 @@ defmodule OnticWeb.InstancesLive do
           peers={@peers}
           weight={@weight}
           terminals?={@terminals?}
+          temporary?={@temporary?}
           outbox={@outbox}
           remote_watches={@remote_watches}
           item={@item}

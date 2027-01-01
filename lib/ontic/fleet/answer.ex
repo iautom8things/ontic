@@ -23,6 +23,7 @@ defmodule Ontic.Fleet.Answer do
       ontic_answer: fn {req, response} ->
         Served.learn(name, Req.Response.get_header(response, "x-ontic-serves"))
         Served.learn_keeps(name, Req.Response.get_header(response, "x-ontic-keeps-copies"))
+        Served.learn_temporary(name, Req.Response.get_header(response, "x-ontic-temporary"))
         {req, Req.Response.put_private(response, :ontic_answer, {name, req.method != :get})}
       end
     )

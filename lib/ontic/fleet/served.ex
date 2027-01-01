@@ -15,6 +15,7 @@ defmodule Ontic.Fleet.Served do
 
   The header `x-ontic-keeps-copies` goes the same way. It says whether the machine that sends it
   keeps copies for the other one (`Ontic.Fleet.Copies`). One that has said nothing keeps none.
+  `x-ontic-temporary` says whether the machine that sends it is temporary.
 
   A machine that has said nothing of its domains, as an older Ontic does, counts as if its entry were the
   same as the one here. What it says only takes away from what agents get.
@@ -24,6 +25,7 @@ defmodule Ontic.Fleet.Served do
   @table :ontic_fleet_served
   @header "x-ontic-serves"
   @keeps "x-ontic-keeps-copies"
+  @temporary "x-ontic-temporary"
   @domains %{"work" => :work, "personal" => :personal}
 
   @type domain :: :work | :personal
@@ -38,7 +40,8 @@ defmodule Ontic.Fleet.Served do
       domains ->
         [
           {@header, Enum.map_join(domains, ",", &Atom.to_string/1)},
-          {@keeps, if(Instances.accepts_offload?(name), do: "yes", else: "no")}
+          {@keeps, if(Instances.accepts_offload?(name), do: "yes", else: "no")},
+          {@temporary, if(Instances.temporary?(), do: "yes", else: "no")}
         ]
     end
   end
@@ -63,6 +66,20 @@ defmodule Ontic.Fleet.Served do
 
   def learn_keeps(_name, _none), do: :ok
 
+  @doc "Keeps whether the machine `name` said in `values`, its header, that it is temporary."
+  @spec learn_temporary(String.t(), [String.t()]) :: :ok
+  def learn_temporary(name, [word]) when word in ["yes", "no"] do
+    :ets.insert(@table, {{scope(), {:temporary, name}}, word == "yes"})
+    :ok
+  end
+
+  def learn_temporary(_name, _none), do: :ok
+
+  @doc "Whether the machine `name` said last that it is temporary."
+  @spec temporary?(String.t()) :: boolean()
+  def temporary?(name),
+    do: match?([{_key, true}], :ets.lookup(@table, {scope(), {:temporary, name}}))
+
   @doc "Whether the machine `name` said last that it keeps copies for this one."
   @spec keeps_copies?(String.t()) :: boolean()
   def keeps_copies?(name),
@@ -77,6 +94,7 @@ defmodule Ontic.Fleet.Served do
   def forget(name) do
     :ets.delete(@table, {scope(), name})
     :ets.delete(@table, {scope(), {:keeps, name}})
+    :ets.delete(@table, {scope(), {:temporary, name}})
     :ok
   end
 

@@ -17,17 +17,17 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   """
   use OnticWeb, :live_component
 
-  alias Ontic.Fleet.{Links, Store}
+  alias Ontic.Fleet.{Links, Served, Store}
   alias Ontic.Terminals
   alias OnticWeb.Paths
 
   require Logger
 
   @text ~w(name ssh_target remote_port ssh_key_path)
-  @flags ~w(enabled may_call_here spillover_here whole_machine may_terminal_here)
+  @flags ~w(enabled may_call_here spillover_here whole_machine may_terminal_here accepts_offload)
   @acts ~w(write ask start)
   # What a frame comes over: the name and the key of its link, and what lets it in.
-  @way ~w(name may_call_here domains whole_machine)
+  @way ~w(name may_call_here domains whole_machine accepts_offload)
   @shares [
     {"messages", "Threads and messages", nil},
     {"files", "Also changed files and council rooms",
@@ -84,6 +84,11 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
         do: Map.put(link, :may_terminal_here, form["may_terminal_here"] == "true"),
         else: link
 
+    link =
+      if keeps?(socket.assigns),
+        do: Map.put(link, :accepts_offload, form["accepts_offload"] == "true"),
+        else: link
+
     case guarded(fn -> Links.save(socket.assigns.name, link) end) do
       :ok ->
         send(self(), {:machine_link, {:saved, String.trim(link.name)}})
@@ -116,6 +121,13 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     kind, reason ->
       Logger.error("Saving a machine link failed: #{Exception.format_banner(kind, reason)}")
       {:error, %{base: "Ontic could not save the link. Try again."}}
+  end
+
+  # Only on this machine's own page, for one that says it is temporary, or that is ticked already.
+  defp keeps?(%{name: name, form: form}) do
+    is_binary(name) and not Paths.framed?() and not Ontic.Instances.temporary?() and
+      (Served.temporary?(name) or form["accepts_offload"] == "true" or
+         Ontic.Instances.accepts_offload?(name))
   end
 
   # Turning the whole machine away or letting it in answers for its agents too, so
@@ -202,6 +214,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     assigns =
       assign(assigns,
         enabled?: assigns.form["enabled"] == "true",
+        keeps?: keeps?(assigns),
         terminals?: Terminals.on?() and assigns.form["may_call_here"] == "true",
         shares: @shares,
         framed?: Paths.framed?(),
@@ -462,6 +475,19 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
             />
             <p class="text-meta text-pretty text-graphite">
               The owner on {@other} can open and use terminals {@at}. A terminal reaches everything {@account} can, also personal files.
+            </p>
+          </div>
+
+          <div :if={@keeps?} id="link-copies" class="grid grid-cols-1">
+            <.input
+              id="link-accepts-offload"
+              type="checkbox"
+              name="link[accepts_offload]"
+              value={@form["accepts_offload"]}
+              label={"Keep copies of #{@other} here"}
+            />
+            <p class="text-meta text-pretty text-graphite">
+              {@other} is temporary. Ontic copies its conversations, artifacts, attachments and usage to this machine, and always leaves 15&nbsp;GB free here. Off, it copies nothing more, and the copies stay.
             </p>
           </div>
 
