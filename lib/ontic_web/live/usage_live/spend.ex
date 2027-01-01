@@ -57,10 +57,13 @@ defmodule OnticWeb.UsageLive.Spend do
 
   defp text(value), do: if(is_binary(value) and value != "", do: value)
 
-  defp period?(<<_year::binary-size(4), "-", _month::binary-size(2)>> = month),
+  defp period?(period),
+    do: month?(period) or List.keymember?(@longer ++ @clock, period, 0)
+
+  defp month?(<<_year::binary-size(4), "-", _month::binary-size(2)>> = month),
     do: match?({:ok, _}, Date.from_iso8601(month <> "-01"))
 
-  defp period?(period), do: List.keymember?(@longer ++ @clock, period, 0)
+  defp month?(_period), do: false
 
   @doc "The address of Spend with `picks`."
   @spec path(map()) :: String.t()
@@ -248,6 +251,7 @@ defmodule OnticWeb.UsageLive.Spend do
         <.export
           :if={@data && @total.all > 0}
           title={period_name(@picks.period)}
+          summary={if month?(@picks.period), do: "Monthly summary", else: "Summary"}
           file={"spend-" <> @picks.period}
           total={@total}
           tables={tables(@data, @picks.login)}
@@ -583,6 +587,7 @@ defmodule OnticWeb.UsageLive.Spend do
   defp column, do: "@xl:w-24 @xl:shrink-0 @xl:text-right"
 
   attr :title, :string, required: true
+  attr :summary, :string, required: true
   attr :file, :string, required: true
   attr :total, :map, required: true
   attr :tables, :list, required: true
@@ -622,7 +627,7 @@ defmodule OnticWeb.UsageLive.Spend do
         aria-labelledby="spend-export-title"
       >
         <div class="grid min-w-0 gap-3">
-          <h2 id="spend-export-title" class="text-body-sm font-semibold text-ink">Monthly summary</h2>
+          <h2 id="spend-export-title" class="text-body-sm font-semibold text-ink">{@summary}</h2>
           <pre
             id="spend-export-text"
             class="max-h-80 min-w-0 overflow-auto rounded-md border border-line bg-well p-3 font-mono text-caption text-ink-2"
@@ -631,7 +636,7 @@ defmodule OnticWeb.UsageLive.Spend do
           >{@text}</pre>
           <div class="flex flex-wrap gap-2">
             <.button id="spend-copy" type="button" intent={:primary} size="sm" data-copy={@text}>
-              <span data-copy-label>Copy monthly summary</span>
+              <span data-copy-label>Copy {String.downcase(@summary)}</span>
             </.button>
             <.button
               id="spend-csv"

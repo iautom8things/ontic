@@ -125,6 +125,8 @@ defmodule OnticWeb.UsageLive.SpendTest do
     pick(view, "#spend-period-all")
     assert_patch(view, "/usage?tab=spend&period=all&by=tickets")
     assert has_element?(view, "#spend-price", "$94")
+    assert has_element?(view, "#spend-export-title", ~r/^\s*Summary\s*$/)
+    assert has_element?(view, "#spend-copy", "Copy summary")
 
     assert Spend.range("2026-11") ==
              {~U[2026-11-01 00:00:00.000000Z], ~U[2026-12-01 00:00:00.000000Z]}
@@ -205,7 +207,7 @@ defmodule OnticWeb.UsageLive.SpendTest do
              "Pull requests\n   $3.00       75%  harbor/quay #7\n   $1.00       25%  No pull request\n"
 
     assert String.ends_with?(text, "Subscriptions\n   $4.00      100%  Claude, work\n")
-    assert has_element?(view, "#spend-copy [data-copy-label]")
+    assert has_element?(view, "#spend-copy [data-copy-label]", "Copy monthly summary")
     assert attribute(view, "#spend-csv", "download") == "spend-2026-11.csv"
 
     assert ["table,name,tokens,tokens_without_price,api_price_usd,share_percent" | rows] =
