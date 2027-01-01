@@ -1181,11 +1181,12 @@ defmodule OnticWeb.AgentComponents do
           id={@field <> "-picker"}
           label={@list_label}
           for={"#add-" <> @field <> "-item"}
+          anchor={"#add-" <> @field}
           options={@options}
           event={"catalog:" <> @field}
           empty={@none}
           loading="Looking on this machine"
-          class="absolute inset-x-0 top-full"
+          class="pointer-events-none absolute inset-0"
         />
       </form>
       <ul :if={@notes != []} id={"notes-" <> @field} class="mt-2.5 grid gap-1">

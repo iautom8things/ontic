@@ -117,7 +117,9 @@ class Agent(fake_harness.Fake):
             words = "I go on with the load test after the restart, run %s." % self.run_id
             return super().handle(dict(cmd, text="!reply " + words + "\n!tool Bash k6 status\n!tool_done ok\n"
                                        "!reply The first half stands, now the second.\n!tool Bash k6 run load.js\n!hang"))
-        if cmd.get("type") != "prompt" or text.lstrip().startswith("!"):
+        # After a new decision, what Ontic tells a session stands before the message.
+        said = re.sub(r"<ontic-context>.*?</ontic-context>", "", text, flags=re.S)
+        if cmd.get("type") != "prompt" or said.lstrip().startswith("!"):
             return super().handle(cmd)
         if "Think until I say stop" in text:
             self.turn += 1
