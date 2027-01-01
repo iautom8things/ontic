@@ -105,6 +105,8 @@ async (page, {act}) => {
       await tab.waitForTimeout(400)
       if (!phone) await still("opening", before)
       if (stands) want(await tab.evaluate(() => document.getElementById("thread-workbench").contains(document.activeElement)), "the keys stayed in the thread")
+      // On the phone they stand at the end of a long card, which wave70 holds.
+      if (phone) await tab.locator(shown).evaluate(card => card.scrollTo(0, card.scrollHeight))
       const buttons = await tab.locator(shown + " [id$='-controls'] button:visible").evaluateAll(all => all.map(b => {
         const r = b.getBoundingClientRect(), y = r.top + r.height / 2
         return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && b.contains(document.elementFromPoint(r.left + r.width / 2, y))
