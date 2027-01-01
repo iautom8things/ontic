@@ -3962,7 +3962,7 @@ defmodule OnticWeb.ProjectLive do
 
         <.row_menus
           id="projects-menus"
-          rows="[id^=project-row-], [id^=repo-row-], [id^=peer-project-row-]"
+          rows="a[id^=project-row-], [id^=repo-row-], a[id^=peer-project-row-]"
         >
           <section :if={@shown_projects != []} aria-labelledby="projects-h" class="mb-6">
             <h2 id="projects-h" class="mb-2 flex items-center gap-2 px-1 text-body font-semibold">

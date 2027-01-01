@@ -251,14 +251,20 @@ defmodule OnticWeb.RowMenusTest do
       u = System.unique_integer([:positive])
 
       {:ok, project} =
-        Projects.create(:owner, %{name: "Swipe Proj #{u}", slug: "swipe-proj-#{u}", domain: :work})
+        Projects.create(:owner, %{
+          name: "Swipe Proj #{u}",
+          slug: "swipe-proj-#{u}",
+          description: "Tracks daily triage work",
+          domain: :work
+        })
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       row = "project-row-" <> project.slug
 
+      # Scope to the row link so closest() on #project-row-description-<slug> resolves the row link.
       assert has_element?(
                view,
-               "#projects-menus[phx-hook$=RowMenu][data-rows*='[id^=project-row-]'] ##{row}"
+               "#projects-menus[phx-hook$=RowMenu][data-rows*='a[id^=project-row-]'] a##{row} #project-row-description-#{project.slug}"
              )
 
       refute has_element?(view, "#projects-ctx-menu")

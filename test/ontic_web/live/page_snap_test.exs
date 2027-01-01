@@ -180,7 +180,12 @@ defmodule OnticWeb.PageSnapTest do
       {:ok, view, _html} = live(conn, ~p"/schedules")
 
       hook(view, "menu", %{"x" => 900, "y" => 420, "href" => nil})
-      assert has_element?(view, "#page-ctx-menu[data-x='900'][data-y='420']")
+
+      assert has_element?(
+               view,
+               "dialog#page-ctx-top[data-top-layer=page-ctx-menu] #page-ctx-menu[data-x='900'][data-y='420']"
+             )
+
       assert dispatched(view, "#page-ctx-annotate") == [{"ontic:snap", %{"part" => false}}]
       assert dispatched(view, "#page-ctx-part") == [{"ontic:snap", %{"part" => true}}]
       refute has_element?(view, "#page-ctx-link")
