@@ -779,7 +779,7 @@ defmodule OnticWeb.Peer.ReadControllerTest do
         status: :active,
         checks_state: :pending,
         details: %{"times" => %{"running" => "2026-12-30T11:58:00Z", "Tide" => "2026"}},
-        expires_at: ~U[2027-12-30 12:00:00.000000Z],
+        expires_at: ~U[2100-12-30 12:00:00.000000Z],
         last_checked_at: ~U[2026-12-30 12:00:00.000000Z]
       })
 

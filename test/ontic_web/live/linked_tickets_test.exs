@@ -433,7 +433,7 @@ defmodule OnticWeb.LinkedTicketsTest do
 
     # A refusal, and a line that broke in the middle, never read as done.
     view |> element("#show-defer-ticket") |> render_click()
-    until = %{"lifecycle" => %{"until" => "2027-01-05"}}
+    until = %{"lifecycle" => %{"until" => "2100-01-05"}}
     view |> form("#ticket-lifecycle-defer", until) |> render_submit()
     render_async(view)
     assert has_element?(view, "#ticket-write-refused", "cedar says no.")
