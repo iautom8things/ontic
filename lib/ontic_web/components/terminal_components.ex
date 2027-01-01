@@ -25,7 +25,7 @@ defmodule OnticWeb.TerminalComponents do
   import OnticWeb.Components.Surfaces, only: [menu: 1, sheet: 1, open_sheet: 2]
   import OnticWeb.CoreComponents, only: [button: 1, icon: 1]
 
-  alias Ontic.Terminals
+  alias Ontic.{Holds, Terminals}
   alias Ontic.Terminals.Terminal
   alias Phoenix.LiveView.JS
 
@@ -658,6 +658,7 @@ defmodule OnticWeb.TerminalComponents do
     doc: "what became of Open in its app: a terminal's id and how it went"
 
   attr :far, :map, default: nil
+  attr :held, :list, default: [], doc: "the holds on commands here, the oldest first"
   attr :target, :any, required: true
 
   def terminal(assigns) do
@@ -718,8 +719,8 @@ defmodule OnticWeb.TerminalComponents do
       </div>
       <div :if={@here?} id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
       <.width_bar :if={@here?} terminal={@terminal} now={@now} phone={@phone} />
-      <.tray :if={@here?} terminal={@terminal} now={@now} />
-      <.foot :if={@here?} {Map.take(assigns, [:terminal, :now, :agent, :phone, :target])} />
+      <.tray :if={@here?} {Map.take(assigns, [:terminal, :now, :held, :agent])} />
+      <.foot :if={@here?} {Map.take(assigns, [:terminal, :now, :held, :agent, :phone, :target])} />
       <.keys :if={@phone and @here? and is_nil(@terminal.closed_at)} terminal={@terminal} />
     </section>
     """
@@ -1303,6 +1304,7 @@ defmodule OnticWeb.TerminalComponents do
   attr :thread, :string, required: true
   attr :agent, :string, default: nil
   attr :far, :map, default: nil
+  attr :held, :list, default: [], doc: "the holds on commands here, the oldest first"
 
   @doc "A terminal alone: one bar over the screen, and the workbench's foot below it."
   def window(assigns) do
@@ -1344,8 +1346,12 @@ defmodule OnticWeb.TerminalComponents do
       <.no_room :if={@shut?} why={@now.way} far={@far} />
       <div :if={!@shut?} id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
       <.width_bar :if={!@shut?} terminal={@terminal} now={@now} screens={@screens} />
-      <.tray :if={!@shut?} terminal={@terminal} now={@now} screens={@screens} />
-      <.foot :if={!@shut?} terminal={@terminal} now={@now} agent={@agent} screens={@screens} window />
+      <.tray :if={!@shut?} {Map.take(assigns, [:terminal, :now, :held, :agent, :screens])} />
+      <.foot
+        :if={!@shut?}
+        {Map.take(assigns, [:terminal, :now, :held, :agent, :screens])}
+        window
+      />
     </main>
     """
   end
@@ -1354,68 +1360,158 @@ defmodule OnticWeb.TerminalComponents do
 
   attr :terminal, Terminal, required: true
   attr :now, :map, required: true
+  attr :held, :list, default: [], doc: "the holds on commands here (`Ontic.Holds.in_terminal/1`)"
+  attr :agent, :string, default: nil
   attr :screens, :string, default: "#workbench-terminals", doc: "where its screen is"
 
   @doc """
-  A command that waits for the owner, whole and as it is: one an agent proposes, or the code of a
-  message. Nothing runs before they say so.
+  A command that waits for the owner, whole and as it is: one an agent proposes, the code of a
+  message, or one that Ask first holds. Nothing runs before they say so.
   """
-  def tray(assigns) do
+  def tray(%{now: %{staged: %{}, line: true}, terminal: %{closed_at: nil}} = assigns) do
     ~H"""
-    <section
-      :if={@now.staged && is_nil(@terminal.closed_at) && @now.line}
-      id="terminal-tray"
-      aria-labelledby="terminal-tray-title"
-      data-own={@now.staged.own?}
-      class="flex shrink-0 flex-col gap-2 border-t border-line-strong bg-raised px-4 py-3"
+    <.waiting
+      key={@now.staged.id}
+      command={@now.staged.command}
+      strong={@now.staged.why != nil}
+      own={@now.staged.own?}
     >
-      <h3 id="terminal-tray-title" class="text-meta font-semibold text-ink">
+      <:title>
         <span :if={@now.staged.own?}>From the chat</span>
         <OnticWeb.ShellComponents.lamp :if={!@now.staged.own?} kind="turn" variant={:text}>
           {@now.staged.by} staged a command
         </OnticWeb.ShellComponents.lamp>
+      </:title>
+      <:note>
+        {@now.staged.why ||
+          if(@now.staged.own?,
+            do: "Read it first. Nothing runs before you say so.",
+            else: "It cannot press Enter for you."
+          )}
+      </:note>
+      <.button
+        id="terminal-dismiss"
+        type="button"
+        size="sm"
+        phx-click={answer("dismiss", @terminal, @now.staged, @screens)}
+      >
+        {if @now.staged.own?, do: "Cancel", else: "Dismiss"}
+      </.button>
+      <.button
+        id="terminal-run"
+        type="button"
+        intent={if @now.staged.own?, do: :primary, else: :irreversible}
+        size="sm"
+        phx-click={answer("run", @terminal, @now.staged, @screens)}
+      >
+        Run <span aria-hidden="true">↵</span>
+      </.button>
+    </.waiting>
+    """
+  end
+
+  # The same hold stands on Home and in the thread. An answer in one place ends it in all.
+  def tray(%{held: [hold | more], terminal: %{closed_at: nil}} = assigns) do
+    assigns = assign(assigns, hold: hold, more: length(more))
+
+    ~H"""
+    <.waiting key={@hold.id} command={@hold.payload["command"]} held={@hold.ref}>
+      <:title>
+        <OnticWeb.ShellComponents.lamp kind="turn" variant={:text}>
+          {@agent || "An agent"} wants to run this
+        </OnticWeb.ShellComponents.lamp>
+      </:title>
+      <:note>
+        <span :if={@hold.class}>It is {Holds.class_label(@hold.class)}.</span>
+        Ask first holds it. Your yes counts for this one command.
+        <span :if={@more > 0} id="terminal-tray-more">
+          {@more} more {if @more == 1, do: "waits", else: "wait"} after it.
+        </span>
+      </:note>
+      <.button
+        id="terminal-deny"
+        type="button"
+        size="sm"
+        phx-click="deny_hold"
+        phx-value-id={@hold.id}
+      >
+        Deny
+      </.button>
+      <.button
+        id="terminal-allow"
+        type="button"
+        intent={:irreversible}
+        size="sm"
+        phx-click="approve_hold"
+        phx-value-id={@hold.id}
+      >
+        Allow once
+      </.button>
+    </.waiting>
+    """
+  end
+
+  def tray(assigns), do: ~H""
+
+  attr :key, :string, required: true, doc: "what tells it from the one that waits next"
+  attr :command, :string, required: true
+  attr :own, :boolean, default: false, doc: "whether the owner put it there"
+  attr :held, :string, default: nil, doc: "the ref of its hold"
+  attr :strong, :boolean, default: false, doc: "whether the note says why it did not run"
+  slot :title, required: true
+  slot :note, required: true
+  slot :inner_block, required: true
+
+  defp waiting(assigns) do
+    ~H"""
+    <section
+      id="terminal-tray"
+      phx-hook=".Tray"
+      data-key={@key}
+      aria-labelledby="terminal-tray-title"
+      data-own={@own}
+      data-held={@held}
+      class="flex shrink-0 flex-col gap-2 border-t border-line-strong bg-raised px-4 py-3"
+    >
+      <h3 id="terminal-tray-title" class="text-meta font-semibold text-ink">
+        {render_slot(@title)}
       </h3>
       <pre
         id="terminal-tray-command"
         tabindex="0"
         class="max-h-32 overflow-auto rounded-md bg-well px-3 py-2 font-mono text-caption whitespace-pre-wrap wrap-anywhere text-ink"
-      >{@now.staged.command}</pre>
+      >{@command}</pre>
       <div class="flex flex-wrap items-center gap-2">
         <p
           id="terminal-tray-note"
           role="status"
           class={[
-            "min-w-40 flex-1 text-meta text-pretty",
-            if(@now.staged.why, do: "text-ink-2", else: "text-graphite")
+            "text-meta text-pretty",
+            if(@held, do: "basis-full", else: "min-w-40 flex-1"),
+            if(@strong, do: "text-ink-2", else: "text-graphite")
           ]}
         >
-          {@now.staged.why ||
-            if(@now.staged.own?,
-              do: "Read it first. Nothing runs before you say so.",
-              else: "It cannot press Enter for you."
-            )}
+          {render_slot(@note)}
         </p>
-        <span class="ml-auto flex items-center gap-2">
-          <.button
-            id="terminal-dismiss"
-            type="button"
-            size="sm"
-            phx-click={answer("dismiss", @terminal, @now.staged, @screens)}
-          >
-            {if @now.staged.own?, do: "Cancel", else: "Dismiss"}
-          </.button>
-          <.button
-            id="terminal-run"
-            type="button"
-            intent={if @now.staged.own?, do: :primary, else: :irreversible}
-            size="sm"
-            phx-click={answer("run", @terminal, @now.staged, @screens)}
-          >
-            Run <span aria-hidden="true">↵</span>
-          </.button>
-        </span>
+        <span class="ml-auto flex items-center gap-2">{render_slot(@inner_block)}</span>
       </div>
     </section>
+    <%!-- The next one takes the place of one just answered, under a finger that may press twice. --%>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".Tray">
+      export default {
+        mounted() {
+          this.key = this.el.dataset.key
+          this.el.addEventListener("click", e => {
+            if (performance.now() < this.until) { e.preventDefault(); e.stopPropagation() }
+          }, true)
+        },
+        updated() {
+          if (this.key === this.el.dataset.key) return
+          this.key = this.el.dataset.key
+          this.until = performance.now() + 500
+        },
+      }
+    </script>
     """
   end
 
@@ -1491,6 +1587,7 @@ defmodule OnticWeb.TerminalComponents do
   attr :now, :map, required: true
   attr :agent, :string, default: nil
   attr :phone, :boolean, default: false
+  attr :held, :list, default: [], doc: "the holds on commands here"
   attr :screens, :string, default: "#workbench-terminals", doc: "where its screen is"
 
   attr :window, :boolean,
@@ -1501,13 +1598,13 @@ defmodule OnticWeb.TerminalComponents do
 
   @doc "The one state that matters most at the left, and who sees the terminal at the right."
   def foot(assigns) do
-    assigns =
-      assign(assigns, :says, says(assigns.terminal, assigns.now, assigns.agent || "The agent"))
+    now = Map.put(assigns.now, :held?, assigns.held != [])
+    assigns = assign(assigns, :says, says(assigns.terminal, now, assigns.agent || "The agent"))
 
     ~H"""
     <div
       id="terminal-foot"
-      data-quiet={elem(@says, 0) in ["private", "read", "typing", "keyboard"]}
+      data-quiet={elem(@says, 0) in ["private", "read", "typing", "keyboard", "held"]}
       class={[
         "@container flex min-h-10 shrink-0 items-center gap-3 border-t border-line bg-raised px-4 max-desk:min-h-14 max-desk:pb-safe",
         @phone and elem(@says, 0) == "password" and "flex-wrap pt-2"
@@ -1657,6 +1754,9 @@ defmodule OnticWeb.TerminalComponents do
        do:
          {"keyboard",
           if(unsent?, do: "Send or clear your line first", else: "You have the keyboard"), nil}
+
+  # After a yes it runs the command itself, so what hands the keyboard back stands before this.
+  defp says(_terminal, %{held?: true}, agent), do: {"held", "#{agent} waits", nil}
 
   defp says(%{access: :type, tainted_after_auth: false}, _now, agent),
     do: {"typing", "Any key takes over", "#{agent} has the keyboard. Any key of yours takes over"}

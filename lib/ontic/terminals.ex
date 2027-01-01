@@ -209,6 +209,7 @@ defmodule Ontic.Terminals do
     set = [closed_at: DateTime.utc_now(), last_exit_code: code]
     {_count, threads} = Repo.update_all(open, set: set)
     Enum.each(threads, &changed/1)
+    if threads != [], do: Ontic.Holds.end_terminal(id), else: :ok
   end
 
   @doc """

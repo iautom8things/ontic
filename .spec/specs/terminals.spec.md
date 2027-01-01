@@ -130,7 +130,7 @@ decisions:
   statement: "A native app that holds the size of a terminal keeps it, and the page moves sideways under a finger, a wheel or the slider, until they tap Fit here. Else the desktop page whose terminal they were in last decides, 120 ms after its room stopped changing. A phone decides only where nobody else watches, or when they ask for it."
 - id: ontic.terminals.page_foot
   priority: must
-  statement: "The foot says one state, the first of these that holds: the line is gone, a password is asked, a command waits, they or the agent have the keyboard, an agent reads, only they see it. Only the password is orange. Private and Shared stand beside it, and in More on the phone. A line that broke comes back by itself with a new token, for every reason but the end of the program, and after three tries in vain the foot offers Try again."
+  statement: "The foot says one state, the first of these that holds: the line is gone, a password is asked, a command waits, they have the keyboard, a command that Ask first holds keeps the agent waiting, the agent has the keyboard, an agent reads, only they see it. Only the password is orange. Private and Shared stand beside it, and in More on the phone. A line that broke comes back by itself with a new token, for every reason but the end of the program, and after three tries in vain the foot offers Try again."
 - id: ontic.terminals.page_end
   priority: must
   statement: "A terminal they end leaves the list and has no exit code, whatever the backend told of the killed program. When the program ends by itself the last screen stays. After exit 0 the foot offers New terminal and Close, and the row leaves the list once they close it or open the thread again. After a failure it offers Add to message, Run again and Close, and the row stays until one of the last two."
@@ -152,6 +152,9 @@ decisions:
 - id: ontic.terminals.page_waits
   priority: must
   statement: "While a command that an agent proposed waits beside a terminal, its thread ends with a row that has the orange diamond, the terminal's title, the command in one line, where ↵ stands for a line break, and Your call. It opens the terminal with the tray. It goes when the command runs, is dismissed or another takes its place. Code of a message that waits has none, since the owner put it there."
+- id: ontic.terminals.held
+  priority: must
+  statement: "A command that Ask first holds for a terminal is a hold as any other, and it names its terminal (`Ontic.Holds.terminal/1`). Its row in the thread has the terminal's title and the command in mono, where ↵ stands for a line break. A press on it, or on its row under Needs you in the workbench, opens that terminal, and the tray there shows the command they pressed. It says which agent wants to run it, the whole command, why it is held, Deny and Allow once. Where the page cannot show the terminal, the press opens the card of the hold, as for any other. By any other way the oldest comes first, and the tray says how many more there are. For half a second after one took the place of another in the tray its buttons do nothing, so two quick clicks never answer two. A command staged beside the terminal stands before them. An answer in the tray, in the terminal's own window, in the thread or on Home ends it in all of them, and the agent is told where its yes counts. When the terminal ends, its holds are withdrawn and the agent is told that nothing ran. test/browser/phone/wave79_terminal_held.js holds the row and the tray at 1440, 1280 and 390 px."
 - id: ontic.terminals.page_output
   priority: must
   statement: "Add output to message in More, and Add to message after a failure, put a chip over the thread's message field with the terminal's title, how many lines and a Remove button. It holds the last 20 lines that are not empty at the end, at most 8 KB. They go to the agent before the text, as a console block under the terminal's title, also to a linked machine's thread. The field stays free for what they write and takes the keyboard. On the phone the workbench closes, since it lies over the field. test/browser/phone/wave78_terminal_output.js holds it at 1440, 1280 and 390 px."
@@ -185,6 +188,7 @@ decisions:
     - ontic.terminals.page_tray
     - ontic.terminals.page_opened
     - ontic.terminals.page_waits
+    - ontic.terminals.held
     - ontic.terminals.page_output
     - ontic.terminals.page_keyboard
     - ontic.terminals.page_linked

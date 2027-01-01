@@ -45,10 +45,20 @@ defmodule OnticWeb.ThreadPanel do
 
   @lock "ontic:interaction"
 
-  @doc "Opens the workbench on the item `key`, or with nil on what waits."
-  @spec open(String.t() | nil) :: JS.t()
-  def open(key),
-    do: hold() |> JS.push("open_workbench", value: %{id: key}, loading: "#panel-opening")
+  # Before the key of a hold, for the terminal that it is about.
+  @terminal_of "terminal:"
+
+  @doc """
+  Opens the workbench on the item `key`, or with nil on what waits. `terminal?` shows the terminal
+  of a held command with the tray, where the workbench can show it, and else the item.
+  """
+  @spec open(String.t() | nil, boolean()) :: JS.t()
+  def open(key, terminal? \\ false) do
+    id = if terminal?, do: terminal_of(key), else: key
+    hold() |> JS.push("open_workbench", value: %{id: id}, loading: "#panel-opening")
+  end
+
+  defp terminal_of(key), do: @terminal_of <> key
 
   defp close, do: hold() |> JS.push("close_workbench")
 
@@ -353,6 +363,7 @@ defmodule OnticWeb.ThreadPanel do
 
     socket
     |> assign(known: %{}, order: [], earlier: [], earlier?: false, shows: [], file: nil)
+    |> assign(tapped: nil)
     |> update(:opened, fn opened -> Enum.filter(opened, &(&1 in asks)) end)
   end
 
@@ -366,7 +377,24 @@ defmodule OnticWeb.ThreadPanel do
     end
   end
 
+  defp first(@terminal_of <> key, %{assigns: assigns}) do
+    with nil <- LinkedTerminals.far(assigns),
+         %{^key => %{terminal: %{id: id}}} <- assigns.known,
+         true <- Enum.any?(assigns.terminals || [], &(&1.id == id and &1.closed_at == nil)) do
+      {:terminal, id, key}
+    else
+      _not_here -> key
+    end
+  end
+
   defp first(asked, _socket), do: asked
+
+  # The commands of this terminal that Ask first holds: the one whose row they pressed, or they
+  # would allow another than they read, and then the oldest first.
+  defp held(known, %{id: id}, tapped) do
+    holds = for {_key, %{terminal: %{id: ^id}, entry: %{hold: hold}}} <- known, do: hold
+    Enum.sort_by(holds, &{&1.id != tapped, &1.n})
+  end
 
   defp gone(brief),
     do: Map.merge(brief, %{asks?: false, gone?: true, state: "Settled", icon: "hero-check-mini"})
@@ -390,6 +418,9 @@ defmodule OnticWeb.ThreadPanel do
   end
 
   defp show(socket, nil), do: assign(socket, at: nil, wanted: nil)
+
+  defp show(socket, {:terminal, id, key}),
+    do: socket |> assign(wanted: nil) |> ThreadTerminals.open(id, key)
 
   defp show(socket, key) do
     case items(socket.assigns) do
@@ -491,7 +522,8 @@ defmodule OnticWeb.ThreadPanel do
   def handle_event("terminal" <> _ = event, params, socket),
     do: ThreadTerminals.event(event, params, socket)
 
-  def handle_event("show", %{"key" => key}, socket), do: {:noreply, show(socket, key)}
+  def handle_event("show", %{"key" => key}, socket),
+    do: {:noreply, show(socket, first(key, socket))}
 
   # Back from a terminal that stood alone, as on the phone, and else from an item.
   def handle_event("list", _params, %{assigns: %{at: nil, term: "" <> _, phone: true}} = socket),
@@ -1051,6 +1083,7 @@ defmodule OnticWeb.ThreadPanel do
             taint={@terminal.tainted_after_auth and @terminal.id not in @term_taints}
             native={@term_native}
             far={@far}
+            held={held(@known, @terminal, @tapped)}
             target={@myself}
           />
           <div
@@ -1659,7 +1692,7 @@ defmodule OnticWeb.ThreadPanel do
           data-control
           data-item
           phx-click="show"
-          phx-value-key={key}
+          phx-value-key={if @known[key][:terminal], do: terminal_of(key), else: key}
           phx-target={@target}
           aria-current={key == @at && "true"}
           class={[

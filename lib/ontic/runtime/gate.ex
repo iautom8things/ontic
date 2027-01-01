@@ -1277,15 +1277,21 @@ defmodule Ontic.Runtime.Gate do
 
   The command meets the floor a shell call meets. Run free runs what it runs there, and Ask
   first asks for all but a plain read. An approval counts for this session, terminal, folder
-  and command, once.
+  and command, once. A hold names the terminal (`Ontic.Holds.terminal/1`), `title` in words.
   """
-  @spec terminal(map(), String.t(), String.t(), String.t()) ::
+  @spec terminal(map(), String.t(), String.t(), String.t(), String.t()) ::
           {:allow | :deny | :hold, String.t() | nil}
-  def terminal(row, terminal_id, command, cwd) do
+  def terminal(row, terminal_id, command, cwd, title \\ "shell") do
     call = Normalize.call(%{"tool" => "Bash", "command" => command, "cwd" => cwd}, row)
 
     literal? = Terminals.Policy.literal?(command)
-    bound = %{call | tool: "terminal.run", words: [row.session_id, terminal_id, command]}
+
+    bound = %{
+      call
+      | tool: "terminal.run",
+        words: [row.session_id, terminal_id, command],
+        input: %{"terminal" => terminal_id, "title" => title}
+    }
 
     case classify(call, row) do
       {:deny, reason} -> {:deny, reason}

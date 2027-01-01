@@ -302,7 +302,7 @@ defmodule Ontic.Tools.Terminal do
   end
 
   defp execute(terminal, command, facts, args, row, tell) do
-    with {:allow, _hint} <- Gate.terminal(row, terminal.id, command, facts.cwd),
+    with {:allow, _hint} <- Gate.terminal(row, terminal.id, command, facts.cwd, terminal.title),
          :ok <- Hub.agent(terminal.id, {:run, command, facts.cwd}, Gate.run_free?(row), tell) do
       wait = args |> integer("wait_ms") |> within(0, @max_wait, @wait)
       until = System.monotonic_time(:millisecond) + wait

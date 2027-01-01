@@ -182,6 +182,7 @@ defmodule Ontic.PhoneProbes do
           %{id: Ecto.UUID.generate(), session: Ecto.UUID.generate()}
         )
       end,
+      "terminal-holds" => &hold_wave79/0,
       "terminal-tides-end" => fn ->
         Ontic.FakeTerminals.exit_program(ref_wave73("tide server"), 0)
       end,
@@ -2156,6 +2157,33 @@ defmodule Ontic.PhoneProbes do
     thread = :persistent_term.get(:wave73)
     %{id: id} = Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == "checks"))
     Ontic.Terminals.Hub.stage(id, command, "Tide clerk", agent)
+  end
+
+  # Two commands of the thread's agent that Ask first holds in its own terminal.
+  defp hold_wave79 do
+    import Ecto.Query, only: [from: 2]
+    thread = :persistent_term.get(:wave73)
+    {:ok, _thread} = Ontic.Threads.update(thread, %{permission: :ask}, by: :owner)
+    %{id: id} = Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == "tide server"))
+    session = Ontic.Repo.one!(from s in Ontic.Sessions.Session, where: s.thread_id == ^thread.id)
+    row = %{agent_id: session.agent_id, session_id: session.id, project_id: nil, turn: 1}
+
+    for {command, class} <- [
+          {"rm -rf priv/static/tides\nmix quay.tides --month march --piers all", :delete},
+          {"mix quay.tides --check", nil}
+        ] do
+      call = %Ontic.Runtime.Gate.Call{
+        tool: "terminal.run",
+        command: command,
+        cwd: "/tmp",
+        input: %{"terminal" => id, "title" => "tide server"}
+      }
+
+      digest = "wave79-#{System.unique_integer()}"
+      {:ok, _hold} = Ontic.Holds.open_tool(row, call, class, digest)
+    end
+
+    :ok
   end
 
   # What the shell of the first terminal says of its commands (Ontic.Terminals.ShellMarks).
