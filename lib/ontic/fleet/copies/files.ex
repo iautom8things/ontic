@@ -3,12 +3,13 @@ defmodule Ontic.Fleet.Copies.Files do
   The files of this temporary machine, for the one that keeps its copies
   (ontic.platform.copy_files_run). A file goes by its key and never by a path. Each kind of
   file is a module with this behaviour: transcripts, what Claude saved beside one, artifacts, what
-  widgets were drawn from, attachments, and the databases of Antigravity.
+  widgets were drawn from, attachments, the databases of Antigravity, and folders of agents.
   """
   alias Ontic.Fleet.Copies.{
     AntigravityStores,
     ArtifactFiles,
     AttachmentFiles,
+    FolderArchives,
     PartFiles,
     Pieces,
     Receipts,
@@ -25,7 +26,8 @@ defmodule Ontic.Fleet.Copies.Files do
     ArtifactFiles,
     PartFiles,
     AttachmentFiles,
-    AntigravityStores
+    AntigravityStores,
+    FolderArchives
   ]
   # 1 GiB is hashed in a few seconds, and a reader waits 45.
   @most 256

@@ -1076,6 +1076,27 @@ decisions:
     changed for it.
   priority: must
   stability: evolving
+- id: ontic.platform.copy_folders
+  statement: >-
+    The folders in Ontic's state folder where agents keep files (those of threads,
+    helpers and projects, a project's uploads, archive and own ticket board, and chief)
+    are one line of what would be lost, with their number and size, and each with the
+    title of its thread or helper or the name of its project. Only the owner's tap copies them, all
+    or those left ticked, while the machine is prepared. Each goes as one tar archive
+    with all its paths (Ontic.Fleet.Copies.FolderArchives), under folder:ROOT/NAME, in
+    the domain of its project, else of its thread or session, else personal, and a change in the
+    folder makes it again. Left out are folders that a program makes again, such as
+    node_modules, and checkouts with a remote, and the list says how many. Those
+    checkouts stand among what only Git has, as every other one
+    (ontic.platform.copy_commits). A checkout without a remote goes as files, and
+    once its folder is picked only the files say what is missing of it. One whose name no
+    key can hold cannot be picked and is named in a line of its own. One that
+    cannot be packed is would_lose with the reason. The folders are only read, and
+    stopping to prepare puts the archives away. The keeping machine takes them only
+    while it has room, as every other file (ontic.platform.copy_files_run). It
+    was tried with GNU tar. The tar of macOS is tried before a Mac is made temporary.
+  priority: must
+  stability: evolving
 - id: ontic.platform.copy_retire
   statement: >-
     Only the owner retires a temporary machine, and only on the machine that keeps its

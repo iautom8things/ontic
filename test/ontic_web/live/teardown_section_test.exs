@@ -166,6 +166,35 @@ defmodule OnticWeb.TeardownSectionTest do
     assert has_element?(view, "#link-sheet")
   end
 
+  @tag spec: "ontic.platform.copy_folders"
+  test "the folders of agents go with one tap, without those the owner leaves out", %{conn: conn} do
+    folders = ["/srv/state/threads/tides--1", "/srv/state/helpers/moon--2"]
+
+    linked!(%{
+      @off
+      | "state" => "would_lose",
+        "lost" => [
+          line("folder-1", "2 folders where agents keep files of their own, 2.1 GB.", %{
+            "fix" => "copy",
+            "about" => "agents",
+            "names" => folders,
+            "sizes" => [2_000_000_000, 100_000_000],
+            "titles" => ["Order the paint", nil],
+            "note" => "Not copied: 1 folder such as node_modules or _build."
+          })
+        ]
+    })
+
+    view = open!(conn)
+    assert has_element?(view, "#teardown-folder-1-copy", "Copy them to studio")
+    assert has_element?(view, "#teardown-folder-1-names.hidden", "helpers/moon--2, 95\u00A0MB")
+    assert has_element?(view, "#teardown-folder-1-names", "Order the paint, 1.9\u00A0GB")
+    assert has_element?(view, "#teardown-folder-1-note", "Not copied: 1 folder")
+    view |> element("#teardown-folder-1-folder-0") |> render_click()
+    view |> element("#teardown-folder-1-copy", "Copy 1 to studio") |> render_click()
+    assert_receive {:asked, %{"set" => "folders", "names" => ["/srv/state/helpers/moon--2"]}}
+  end
+
   test "it says safe with what the other machine has", %{conn: conn} do
     linked!(%{
       @off

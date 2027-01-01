@@ -7,7 +7,7 @@ defmodule OnticWeb.LinkedTeardown do
   so only a link asks that manages this machine and hides nothing of it
   (`OnticWeb.Peer.Scope.manages_all?/1`).
   """
-  alias Ontic.Fleet.Copies.{Check, OutsideDomain, Preparing, Retire, Teardown}
+  alias Ontic.Fleet.Copies.{Check, Folders, OutsideDomain, Preparing, Retire, Teardown}
   alias Ontic.Fleet.Protocol
   alias Ontic.Fleet.Store
   alias Ontic.Instances
@@ -24,8 +24,11 @@ defmodule OnticWeb.LinkedTeardown do
           id: String.t(),
           words: String.t(),
           names: [String.t()],
+          sizes: [non_neg_integer()],
+          titles: [String.t() | nil],
+          note: String.t() | nil,
           more: non_neg_integer(),
-          fix: :push | :pick | :keep | :open | nil,
+          fix: :push | :pick | :keep | :open | :copy | nil,
           about: String.t() | nil,
           push: :running | String.t() | nil,
           mark: String.t()
@@ -75,6 +78,9 @@ defmodule OnticWeb.LinkedTeardown do
       "id" => id(group),
       "words" => group.words,
       "names" => Enum.take(names, @most_names),
+      "sizes" => sizes(group),
+      "titles" => titles(group),
+      "note" => note(group),
       "more" => max(length(names) - @most_names, 0),
       "fix" => fix(group),
       "about" => about(group),
@@ -96,7 +102,7 @@ defmodule OnticWeb.LinkedTeardown do
     do: "#{kind}-#{:erlang.phash2({kind, about}) |> Integer.to_string(36) |> String.downcase()}"
 
   defp names(%{kind: kind, items: items})
-       when kind in [:branch, :detached, :changes, :unread, :folder],
+       when kind in [:branch, :detached, :changes, :unread, :folder, :folder_name],
        do: Enum.map(items, & &1.name)
 
   # A file by its name, and a conversation by its file's.
@@ -104,7 +110,36 @@ defmodule OnticWeb.LinkedTeardown do
     for %{path: path, key: key} <- items, do: if(path, do: Path.basename(path), else: key)
   end
 
+  # Beside the names, in their order.
+  defp sizes(%{kind: :folder, items: items}),
+    do: items |> Enum.take(@most_names) |> Enum.map(& &1.bytes)
+
+  defp sizes(_group), do: []
+
+  defp titles(%{kind: :folder, items: items}),
+    do: items |> Enum.take(@most_names) |> Enum.map(& &1.title)
+
+  defp titles(_group), do: []
+
+  # Nothing that the copy leaves out goes unsaid.
+  defp note(%{kind: :folder, items: items}) do
+    made = items |> Enum.map(& &1.made) |> Enum.sum()
+    clones = items |> Enum.map(& &1.clones) |> Enum.sum()
+
+    left =
+      if(made > 0, do: [count(made, "folder") <> " such as node_modules or _build"], else: []) ++
+        if clones > 0, do: [count(clones, "checkout") <> ", which Ontic checks as Git"], else: []
+
+    if left != [], do: "Not copied: #{Enum.join(left, ", and ")}."
+  end
+
+  defp note(_group), do: nil
+
+  defp count(1, what), do: "1 #{what}"
+  defp count(n, what), do: "#{n} #{what}s"
+
   defp fix(%{kind: :branch}), do: :push
+  defp fix(%{kind: :folder}), do: :copy
   defp fix(%{kind: :unknown, about: "" <> _}), do: :pick
   defp fix(%{kind: kind}) when kind in [:uncovered, :uncovered_sessions], do: :keep
   defp fix(%{kind: :hold}), do: :open
@@ -171,6 +206,17 @@ defmodule OnticWeb.LinkedTeardown do
 
     if domain && asked? do
       :ok = OutsideDomain.pick!(place, domain)
+      {:ok, answer()}
+    else
+      {:error, %{base: "That changed since. Look at it again."}}
+    end
+  end
+
+  # Only such folders as it names, and the next look leaves them out of that line.
+  defp tap(%{"set" => "folders", "names" => names}) when is_list(names) do
+    if Preparing.on?() do
+      :ok = Folders.pick!(names)
+      :ok = Check.look(DateTime.utc_now())
       {:ok, answer()}
     else
       {:error, %{base: "That changed since. Look at it again."}}
@@ -260,8 +306,11 @@ defmodule OnticWeb.LinkedTeardown do
         id: id,
         words: words,
         names: texts(row["names"]),
+        sizes: for(n <- List.wrap(row["sizes"]), do: number(n)),
+        titles: for(title <- List.wrap(row["titles"]), do: text(title)),
+        note: text(row["note"]),
         more: number(row["more"]),
-        fix: word(row["fix"], [:push, :pick, :keep, :open]),
+        fix: word(row["fix"], [:push, :pick, :keep, :open, :copy]),
         about: text(row["about"]),
         push: if(row["push"] == "running", do: :running, else: text(row["push"])),
         mark: text(row["mark"]) || ""
