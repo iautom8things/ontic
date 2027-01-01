@@ -12,7 +12,9 @@ defmodule OnticWeb.LinkedTerminals do
   import Phoenix.LiveView,
     only: [push_event: 3, connected?: 1, send_update_after: 3, start_async: 3]
 
-  alias Ontic.{Fleet, Terminals}
+  alias Ontic.{Fleet, Holds, Terminals}
+  alias Ontic.Attention.Row
+  alias Ontic.Holds.Hold
   alias Ontic.Terminals.Linked
 
   alias OnticWeb.{
@@ -82,11 +84,11 @@ defmodule OnticWeb.LinkedTerminals do
 
   def there(_left, socket), do: socket
 
-  defp listed(answer, tried?, %{assigns: %{term_wanted: "" <> _ = id}} = socket) do
+  defp listed(answer, tried?, %{assigns: %{term_wanted: {id, tapped}}} = socket) do
     socket = listed(answer, tried?, assign(socket, term_wanted: nil))
 
     case {ThreadTerminals.one(socket, id), answer} do
-      {%{}, _answer} -> ThreadTerminals.open(socket, id)
+      {%{}, _answer} -> ThreadTerminals.open(socket, id, tapped)
       {nil, {:ok, _list}} -> failed(:open, {:error, :no_such_terminal}, socket)
       {nil, no} -> failed(:open, no, socket)
     end
@@ -201,14 +203,56 @@ defmodule OnticWeb.LinkedTerminals do
   defp words(:no_such_terminal, name), do: "That terminal is not on #{name} any more."
   defp words({:refused, words}, _name), do: words
 
+  @doc """
+  Shows a terminal there, also one that this list has not read yet. `tapped` is the hold whose row
+  led here.
+  """
+  def show(socket, id, tapped \\ nil) do
+    socket = ThreadTerminals.open(socket, id, tapped)
+    there? = ThreadTerminals.one(socket, id) != nil
+    wanted = [term_wanted: {id, tapped}, term_asked?: false]
+    socket = if there?, do: socket, else: assign(socket, wanted)
+    if there? and !socket.assigns.term_way, do: socket, else: read(socket)
+  end
+
+  @doc """
+  Whether a tap on the command that `row` holds there can show its terminal `id` with the tray.
+  Where that machine is away, or said nothing of its terminals, the card of the hold opens.
+  """
+  def shows?(%{away: nil, term_way: nil} = panel, id, %Row{} = row) do
+    there? =
+      if panel.terminals in [nil, []],
+        do: id in (panel.term_there || []),
+        else: Enum.any?(panel.terminals, &(&1.id == id and &1.closed_at == nil))
+
+    there? and answers?(row)
+  end
+
+  def shows?(_panel, _id, _row), do: false
+
+  defp answers?(row), do: "approve" in Fleet.Remote.offered(row)
+
+  @doc "The hold of a row there, for the tray. It has no id here, and the row's answers it."
+  def held(%Row{id: id, data: %{hold: hold}}), do: %{hold | id: id}
+
+  @doc "What `instance` holds of commands in its terminal `id`, the oldest first, as rows."
+  def holds(instance, id) do
+    rows =
+      for %Row{data: %{instance: ^instance, down: false, hold: %Hold{} = hold}} = row <-
+            Fleet.Remote.rows(),
+          match?(%{id: ^id}, Holds.terminal(hold)),
+          answers?(row),
+          do: row
+
+    Enum.sort_by(rows, &asked_at(&1.data.hold))
+  end
+
+  @doc "When a hold there was asked, to sort by, since its number stays on that machine."
+  def asked_at(%Hold{inserted_at: at}), do: at && DateTime.to_unix(at, :microsecond)
+
   @doc "An event of the panel that has to ask that machine."
   # A row of the messages names one that this list may not have read yet.
-  def event("terminal", %{"id" => id}, socket) do
-    socket = ThreadTerminals.open(socket, id)
-    there? = ThreadTerminals.one(socket, id) != nil
-    socket = if there?, do: socket, else: assign(socket, term_wanted: id, term_asked?: false)
-    {:noreply, if(there? and !socket.assigns.term_way, do: socket, else: read(socket))}
-  end
+  def event("terminal", %{"id" => id}, socket), do: {:noreply, show(socket, id)}
 
   def event("terminal_new", _params, socket), do: {:noreply, create(socket, nil)}
 
