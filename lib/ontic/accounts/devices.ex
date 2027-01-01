@@ -175,6 +175,10 @@ defmodule Ontic.Accounts.Devices do
     keep(hashes)
   end
 
+  @doc "Whether the device `id` has a sign-in."
+  @spec signed_in?(Ecto.UUID.t()) :: boolean()
+  def signed_in?(id), do: Repo.exists?(from t in UserToken, where: t.device_id == ^id)
+
   @doc "The topic that says `disconnect` when the device `id` is signed out."
   @spec topic(Ecto.UUID.t()) :: String.t()
   def topic(id), do: "devices:" <> id

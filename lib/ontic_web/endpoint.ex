@@ -50,6 +50,11 @@ defmodule OnticWeb.Endpoint do
     ],
     longpoll: false
 
+  # A terminal's bytes, uncompressed for the same reason (OnticWeb.TerminalSocket).
+  socket "/live/terminal", OnticWeb.TerminalSocket,
+    websocket: [compress: false, max_frame_size: 1_048_576],
+    longpoll: false
+
   # Serve at "/" the static files from "priv/static" directory.
   #
   # When code reloading is disabled (e.g., in production),

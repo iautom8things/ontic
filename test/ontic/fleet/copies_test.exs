@@ -10,6 +10,12 @@ defmodule Ontic.Fleet.CopiesTest do
 
   @both [:work, :personal]
 
+  # Its own list of linked machines. Without it the other tests here see them too.
+  setup do
+    FleetStub.use_stub!()
+    :ok
+  end
+
   defp temporary!, do: TestEnv.put(Instances.Config, domains: @both, lifetime: :temporary)
 
   defp accept!(name, accepts \\ true) do
@@ -56,7 +62,6 @@ defmodule Ontic.Fleet.CopiesTest do
 
   test "a request and its answer both say whether the machine keeps copies" do
     Ontic.ToolsHelpers.clean_secrets(%{})
-    FleetStub.use_stub!()
     FleetStub.link!("annex")
     FleetStub.peer!("annex", %{allowed_domains: @both, status: :online})
     accept!("annex")

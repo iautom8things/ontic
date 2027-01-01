@@ -31,6 +31,9 @@ defmodule Ontic.FakeTerminals do
   def exit_program(ref, code \\ 0), do: call(ref, {:stop, {:terminal_exit, code}})
   def lose(ref, reason \\ :lost), do: call(ref, {:stop, {:terminal_gone, reason}})
 
+  @doc "Ends the terminal with no message to the sink."
+  def vanish(ref), do: call(ref, :vanish)
+
   ## The backend
 
   @impl true
@@ -116,6 +119,8 @@ defmodule Ontic.FakeTerminals do
     {:stop, :normal, :ok, state}
   end
 
+  def handle_call(:vanish, _from, state), do: {:stop, :normal, :ok, state}
+
   def handle_call({:open, sink}, _from, state) do
     if state.sink && Process.alive?(state.sink),
       do: {:reply, {:error, :already_open}, state},
@@ -124,7 +129,8 @@ defmodule Ontic.FakeTerminals do
 
   def handle_call({:seed, max_bytes}, _from, %{screen: screen} = state) do
     vt = binary_part(screen, byte_size(screen), -min(byte_size(screen), max_bytes))
-    {:reply, {:ok, %{vt: vt, size: state.facts.size}}, state}
+    tell(state, {:terminal_seed, {:ok, %{vt: vt, size: state.facts.size}}})
+    {:reply, :ok, state}
   end
 
   def handle_call({:input, input}, _from, state),
