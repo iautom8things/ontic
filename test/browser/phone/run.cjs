@@ -18,6 +18,9 @@ const probes = [
 // It fills the lists that other probes read.
 const last = "wave19_rail_split.js"
 probes.sort((a, b) => a.endsWith(last) - b.endsWith(last))
+// ONTIC_PROBE_HALF=1 runs the first half of them and 2 the rest, each in an install of its own.
+const half = process.env.ONTIC_PROBE_HALF, middle = Math.ceil(probes.length / 2)
+if (half) probes.splice(half === "1" ? middle : 0, half === "1" ? probes.length : middle)
 
 // Asks the fixture to change its data, and waits until it has.
 const act = name => new Promise((resolve, reject) => {

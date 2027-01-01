@@ -2,7 +2,8 @@ Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
 
 Ontic.TestTripwire.check!()
 Ontic.TestEnv.init()
-ExUnit.start(timeout: to_timeout(minute: 60))
+# All probes are one test. Who starts them sets how long they may take.
+ExUnit.start(timeout: :infinity)
 
 defmodule Ontic.PhoneProbes do
   # async: false -- the browser and simulated peer share a disposable database and Fleet store
@@ -119,7 +120,11 @@ defmodule Ontic.PhoneProbes do
       "machine-busy-late" => fn -> seed_meters({:since, 37}) end,
       # Two checks look at this crew, and the second one finds it.
       "seed-lineage" => fn -> Agents.get("harbor-crew") || seed_wave39() end,
-      "seed-thread-info" => fn -> seed_wave42(tmp) end,
+      # Two probes look at this thread.
+      "seed-thread-info" => fn ->
+        :persistent_term.get(:thread_info, nil) || seed_wave42(tmp)
+        :persistent_term.put(:thread_info, true)
+      end,
       "watch-fails" => &watch_fails/0,
       "seed-linked-projects" => &seed_wave44/0,
       "seed-linked-menu" => &seed_wave45/0,
@@ -1128,7 +1133,7 @@ defmodule Ontic.PhoneProbes do
   # threads that the upper one scrolls too.
   defp seed_wave19 do
     names =
-      ~w(Almanac Bakery Cedar Dovecote Embers Fernery Greenhouse Harbor Ironwood Juniper Kiln) ++
+      ~w(Almanac Bakery Cypress Dovecote Embers Fernery Greenhouse Hayloft Ironwood Juniper Kiln) ++
         ["Lantern repairs", "Meadow", "Night market"]
 
     for name <- names do
@@ -3266,7 +3271,15 @@ defmodule Ontic.PhoneProbes do
     for {ref, _, _, _} <- asks,
         do: Ontic.Fleet.KeptAnswers.seen("sparebox", "peer-sparebox--decision-" <> ref)
 
-    Store.update("sparebox", fn peer -> put_in(peer.snapshot["waiting"], items) end)
+    # What other probes need there keeps waiting.
+    ids = Enum.map(items, & &1["id"])
+
+    Store.update("sparebox", fn peer ->
+      update_in(peer.snapshot["waiting"], fn waiting ->
+        items ++ Enum.reject(waiting || [], &(&1["id"] in ids))
+      end)
+    end)
+
     changed("sparebox")
   end
 

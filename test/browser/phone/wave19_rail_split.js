@@ -63,7 +63,7 @@ async page => {
     }
     const saved = () => tab.evaluate(() => localStorage.getItem("ontic:rail-projects"))
 
-    await open("/projects/cedar")
+    await open("/projects/cypress")
     const rest = await look()
     await step("rest", async () => {
       near(rest.height, Math.max(Math.min(112, rest.rail * 0.3), rest.rail * 0.2), "The first height")
@@ -74,7 +74,7 @@ async page => {
     })
 
     await step("filter", async () => {
-      const button = tab.locator("#filter-nav-projects-cedar")
+      const button = tab.locator("#filter-nav-projects-cypress")
       await button.scrollIntoViewIfNeeded()
       const at = (await button.boundingBox()).y
       await tab.evaluate(() => { window.tops = [] })
@@ -109,7 +109,7 @@ async page => {
       const both = await look()
       same([both.up > 0, both.down], [true, down.down], "A wheel over the threads")
       // The filter's short list takes nothing from the place the full one had.
-      await tab.locator("#filter-nav-projects-cedar").evaluate(button => button.click())
+      await tab.locator("#filter-nav-projects-cypress").evaluate(button => button.click())
       await tab.locator("#rail-project-filter").waitFor()
       await tab.locator("#rail-project-filter").click()
       await tab.locator("#rail-project-filter").waitFor({state: "detached"})
@@ -119,7 +119,7 @@ async page => {
         const list = document.getElementById("rail-projects-list").getBoundingClientRect()
         links.find(a => { const r = a.getBoundingClientRect(); return r.bottom > list.top && r.top < list.bottom && !a.hasAttribute("aria-current") }).click()
       })
-      await tab.waitForURL(url => url.pathname !== "/projects/cedar")
+      await tab.waitForURL(url => url.pathname !== "/projects/cypress")
       await tab.waitForSelector(".phx-connected #rail-projects-list [data-project]")
       await settle()
       const next = await look()
@@ -231,9 +231,9 @@ async page => {
       await shot("no-match")
       await tab.locator("#rail-projects-clear").click()
       same(await shown(), all, "Clear")
-      await field.fill("harbor")
+      await field.fill("hayloft")
       await tab.keyboard.press("ArrowDown")
-      same(await tab.evaluate(() => document.activeElement.id), "nav-projects-harbor", "Arrow Down")
+      same(await tab.evaluate(() => document.activeElement.id), "nav-projects-hayloft", "Arrow Down")
       await tab.keyboard.press("Escape")
       same([await field.inputValue(), await shown()], ["", all], "The first Escape")
       same(await field.evaluate(el => el === document.activeElement), true, "Focus after the first Escape")
@@ -243,12 +243,12 @@ async page => {
       await tab.keyboard.press("Escape")
       same(await tab.evaluate(() => window.stops), 1, "Escape with the search closed stops the turn")
       await tab.locator("#rail-projects-search").click()
-      await tab.keyboard.type("harb")
+      await tab.keyboard.type("hayl")
       await tab.keyboard.press("Enter")
-      await tab.waitForURL(url => url.pathname === "/projects/harbor")
-      await tab.waitForSelector(".phx-connected #nav-projects-harbor[aria-current=page]")
+      await tab.waitForURL(url => url.pathname === "/projects/hayloft")
+      await tab.waitForSelector(".phx-connected #nav-projects-hayloft[aria-current=page]")
       await settle()
-      same([await field.inputValue(), await shown()], ["harb", ["Harbor"]], "The search on the next page")
+      same([await field.inputValue(), await shown()], ["hayl", ["Hayloft"]], "The search on the next page")
       near((await look()).top, before.top, "Projects after Enter", 0)
       await tab.locator("#rail-projects-close").click()
       same(await shown(), all, "Close")
@@ -265,7 +265,7 @@ async page => {
     // Five machines online and one away, the tallest Projects, the filter's line and the Select
     // bar at once: the machines give way, and the threads keep room for a row.
     await step("crowded", async () => {
-      await open("/projects/cedar")
+      await open("/projects/cypress")
       await tab.locator("#rail-split-handle").focus()
       await tab.keyboard.press("End")
       const top = (await look()).top
@@ -295,7 +295,7 @@ async page => {
       await settle()
       const clear = {machines: 5, machine: true, apart: true, first: true, last: true}
       same(await crowd(), {...clear, only: null}, "Select over the tallest Projects")
-      await tab.locator("#filter-nav-projects-cedar").evaluate(button => button.click())
+      await tab.locator("#filter-nav-projects-cypress").evaluate(button => button.click())
       await tab.locator("#rail-project-filter").waitFor()
       await settle()
       same(await crowd(), {...clear, only: true}, "Select and the filter over the tallest Projects")
@@ -307,7 +307,7 @@ async page => {
     })
 
     await step("menu", async () => {
-      await tab.locator("#nav-projects-harbor").click({button: "right"})
+      await tab.locator("#nav-projects-hayloft").click({button: "right"})
       await tab.locator("#rail-ctx-menu").getByText("Unpin from sidebar").waitFor()
       await shot("menu")
       await tab.keyboard.press("Escape")
@@ -315,7 +315,7 @@ async page => {
 
     await step("light", async () => {
       await tab.evaluate(() => window.dispatchEvent(new CustomEvent("ontic:theme", {detail: {choice: "light"}})))
-      await open("/projects/cedar")
+      await open("/projects/cypress")
       await shot("light")
     })
     await tab.evaluate(() => window.dispatchEvent(new CustomEvent("ontic:theme", {detail: {choice: "system"}})))
