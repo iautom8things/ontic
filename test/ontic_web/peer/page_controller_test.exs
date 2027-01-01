@@ -137,6 +137,89 @@ defmodule OnticWeb.Peer.PageControllerTest do
     assert has_element?(view, "#github-sheet-title", "GitHub accounts on " <> Instances.name())
   end
 
+  describe "the link to the machine that shows the frame" do
+    setup do
+      Ontic.TestEnv.put(Ontic.Terminals, backends: [], on?: true)
+      {:ok, _} = Instances.load_peers()
+      :ok
+    end
+
+    defp instances(query \\ "") do
+      {:ok, view, _html} = live(ask(build_conn(), "/peer/v1/page/instances" <> query))
+      render_async(view)
+      view
+    end
+
+    defp entry(name) do
+      entries = Instances.peers_path() |> File.read!() |> Jason.decode!()
+      Enum.find(entries, &(&1["name"] == name))
+    end
+
+    test "is the one row that stands there, and opens its sheet" do
+      view = instances()
+      assert has_element?(view, "#instance-own-link", "annex")
+      refute has_element?(view, "#link-sheet")
+      view |> element("#instance-own-link-change") |> render_click()
+      assert has_element?(view, "#link-sheet-title", "#{Instances.name()}'s link to annex")
+      refute render(view) =~ "attic"
+
+      # The address opens it too, and names no machine. Another one's name opens nothing else.
+      for query <- ["?link=open", "?link=open&item=attic&name=attic"] do
+        view = instances(query)
+        assert has_element?(view, "#link-sheet-title", "link to annex")
+        refute render(view) =~ "attic"
+      end
+
+      view |> element("#link-close") |> render_click()
+      refute has_element?(view, "#link-sheet")
+      render_hook(view, "link-machine", %{"name" => "attic"})
+      refute has_element?(view, "#link-sheet")
+    end
+
+    test "has the box for terminals and nothing that would cut the way" do
+      view = instances("?link=open")
+      said = view |> element("#link-terminals") |> render()
+      assert said =~ "Allow terminals on #{Instances.name()}"
+      assert said =~ "The owner on annex can open and use terminals on #{Instances.name()}."
+
+      for gone <- ~w(#link-name #link-key #link-may-call-here #link-domains #link-whole-machine
+                     #link-remove #link-allow #link-other-side),
+          do: refute(has_element?(view, gone), gone)
+
+      key = File.read!(Peer.key_path("annex"))
+      attic = entry("attic")
+
+      forged = %{
+        "name" => "attic",
+        "key_token" => "another-key",
+        "may_call_here" => "false",
+        "whole_machine" => "false",
+        "domains" => ["work"]
+      }
+
+      ticked = Map.put(forged, "may_terminal_here", "true")
+      form = element(view, "#link-form")
+      render_change(form, %{"link" => ticked, "_target" => ["link", "may_terminal_here"]})
+      render_submit(form, %{"link" => ticked})
+
+      assert %{
+               "may_terminal_here" => true,
+               "may_call_here" => true,
+               "whole_machine" => true,
+               "allowed_domains" => ["work", "personal"]
+             } = entry("annex")
+
+      assert entry("attic") == attic
+      assert File.read!(Peer.key_path("annex")) == key
+      assert Instances.may_terminal_here?("annex")
+      refute Instances.may_terminal_here?("attic")
+
+      view = instances("?link=open")
+      view |> with_target("[data-phx-component]:has(> #link-sheet)") |> render_hook("remove", %{})
+      assert entry("annex")
+    end
+  end
+
   test "a login with no mark says who sees it, and names no third machine" do
     HostCatalog.put_for_test(%{
       profiles: %{

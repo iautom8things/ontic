@@ -49,6 +49,10 @@ export const inFrame = (prefix, liveSocket, mayLeave) => {
     return to.here ? move(event, to.here, ...more) : tell({leave: to.leave})
   }
 
+  // The same within one page, such as the address after a sheet closed.
+  const patch = liveSocket.historyPatch.bind(liveSocket)
+  liveSocket.historyPatch = (href, ...more) => patch(place(href).here || href, ...more)
+
   window.addEventListener("phx:navigate", tellPlace)
 }
 

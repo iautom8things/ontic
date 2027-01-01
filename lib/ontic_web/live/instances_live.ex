@@ -71,6 +71,7 @@ defmodule OnticWeb.InstancesLive do
     socket =
       assign(socket,
         framed?: Paths.framed?(),
+        asker: socket.assigns[:page_link],
         tab_request: nil,
         tab_failure: nil,
         editing_note: nil,
@@ -134,6 +135,7 @@ defmodule OnticWeb.InstancesLive do
       assign(socket,
         tab: tab,
         item: params["item"],
+        link: link(socket.assigns, params),
         ctx: nil,
         tab_request: nil,
         tab_failure: nil,
@@ -150,6 +152,15 @@ defmodule OnticWeb.InstancesLive do
 
     {:noreply, maybe_load_limits(socket)}
   end
+
+  # In a frame the address says whether the sheet is open, and it is the one of the link to the
+  # machine that shows the frame. No other link opens there.
+  defp link(%{framed?: false, link: link}, _params), do: link
+
+  defp link(%{asker: asker}, %{"link" => "open"}) when is_binary(asker),
+    do: if(Store.get(asker), do: %{name: asker})
+
+  defp link(_framed, _params), do: nil
 
   defp load_tab(%{assigns: %{tab: tab}} = socket) do
     request = {:load_tab, tab, make_ref()}
@@ -435,7 +446,11 @@ defmodule OnticWeb.InstancesLive do
     end
   end
 
-  # The owner's links to other machines (ontic.platform.peer_links).
+  # The owner's links to other machines (ontic.platform.peer_links). A frame has only its own.
+  def handle_event(event, _params, %{assigns: %{framed?: true}} = socket)
+      when event in ["link-machine", "undo-unlink"],
+      do: {:noreply, socket}
+
   def handle_event("link-machine", params, socket),
     do: {:noreply, assign(socket, link: %{name: params["name"]}, problem: nil)}
 
@@ -707,6 +722,9 @@ defmodule OnticWeb.InstancesLive do
      |> put_flash(:info, "The GitHub accounts are saved.")}
   end
 
+  def handle_info({:machine_link, :closed}, %{assigns: %{framed?: true}} = socket),
+    do: {:noreply, push_patch(socket, to: tab_path("machines"))}
+
   def handle_info({:machine_link, :closed}, socket), do: {:noreply, assign(socket, :link, nil)}
 
   # A new link still needs its SSH key let in, so the sheet stays and shows how.
@@ -915,6 +933,7 @@ defmodule OnticWeb.InstancesLive do
         <.machines
           :if={@ready_tab == "machines"}
           framed?={@framed?}
+          asker={@asker}
           instance={@instance}
           local_build={@local_build}
           update={@machine_update}
