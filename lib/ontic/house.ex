@@ -29,18 +29,7 @@ defmodule Ontic.House do
 
   require Logger
 
-  alias Ontic.{
-    Domains,
-    HostCatalog,
-    Instances,
-    JobModel,
-    Ledger,
-    Logins,
-    Projects,
-    Repo,
-    Secrets,
-    Threads
-  }
+  alias Ontic.{Domains, HostCatalog, Instances, JobModels, Projects, Repo, Secrets, Threads}
 
   alias Ontic.Harness.Models.Refresh
   alias Ontic.House.{Run, Runner}
@@ -122,46 +111,16 @@ defmodule Ontic.House do
   @spec setting(Domains.domain()) :: setting()
   def setting(domain) do
     marks = Domains.snapshot(domain)
-    row = Repo.get_by(JobModel, job: :small, domain: domain)
-    saved = if row && row.harness, do: pick_of(row.harness, row.model, row.profile, true)
-    why = saved && why_not(saved, domain, marks)
+    setting = JobModels.saved(:small, domain, marks)
     automatic = automatic(domain, marks)
 
-    %{
-      domain: domain,
-      saved: saved,
-      why: why,
+    Map.merge(setting, %{
       automatic: automatic,
-      now: if(saved && !why, do: saved, else: automatic),
-      from_before?: row != nil and row.from_before
-    }
+      now: if(setting.saved && !setting.why, do: setting.saved, else: automatic)
+    })
   end
-
-  defp pick_of(harness, model, profile, saved?),
-    do: %{harness: harness, model: model, profile: profile, saved?: saved?}
 
   defp login(pick), do: {pick.harness, pick.profile}
-
-  defp why_not(pick, domain, marks) do
-    name = "#{Ontic.Harness.label(pick.harness)} #{Logins.label(login(pick))}"
-
-    cond do
-      off = Instances.Harnesses.refusal(pick.harness) -> off
-      not Domains.enabled?(login(pick)) -> "#{name} is disabled."
-      signed_out?(login(pick)) -> "#{name} is signed out."
-      not offered?(marks, domain, login(pick)) -> "#{name} is not marked #{domain} any more."
-      true -> nil
-    end
-  end
-
-  defp signed_out?({harness, profile}),
-    do: HostCatalog.signed_out?(HostCatalog.snapshot(), harness, profile)
-
-  # A machine with one domain marks no login.
-  defp offered?(marks, domain, login),
-    do:
-      Instances.local_domains() == [domain] or
-        Domains.mapped_domain(marks, login) in [nil, domain]
 
   # Claude Haiku on the login where a new agent of the domain would start, else on another one of
   # Claude, its own domain's first. A starter names nothing until its owner picks.
@@ -169,7 +128,7 @@ defmodule Ontic.House do
     with false <- Instances.starter?(),
          profile when profile != nil <- automatic_profile(domain, marks),
          true <- Domains.serves?(domain, {:claude, profile}) do
-      pick_of(:claude, @default_model, profile, false)
+      %{harness: :claude, model: @default_model, profile: profile, saved?: false}
     else
       _none -> nil
     end
@@ -191,7 +150,7 @@ defmodule Ontic.House do
         for(
           %{harness: :claude, profile: profile} <- choices(marks),
           Domains.automatic?(marks, {:claude, profile}),
-          not signed_out?({:claude, profile}),
+          not HostCatalog.signed_out?(HostCatalog.snapshot(), :claude, profile),
           do: profile
         )
         |> Enum.min_by(rank, fn -> nil end)
@@ -202,7 +161,7 @@ defmodule Ontic.House do
   @spec choices_for(Domains.domain()) :: [map()]
   def choices_for(domain) do
     marks = Domains.snapshot(domain)
-    Enum.filter(choices(marks), &offered?(marks, domain, login(&1)))
+    Enum.filter(choices(marks), &JobModels.offered?(marks, domain, login(&1)))
   end
 
   @doc """
@@ -211,81 +170,25 @@ defmodule Ontic.House do
   """
   @spec choices() :: [map()]
   def choices(domains \\ Domains.snapshot(nil)) do
-    for {harness, profile} <- Refresh.pairs(),
+    JobModels.choices(
+      for(
+        {harness, _profile} = login <- Refresh.pairs(),
         harness in Runner.harnesses(),
-        not Domains.disabled?(domains, {harness, profile}) do
-      domain = Domains.mapped_domain(domains, {harness, profile}) || :work
-      %{harness: harness, profile: profile, domain: domain}
-    end
+        do: login
+      ),
+      domains
+    )
   end
 
-  @doc """
-  Saves what the owner picked as one ledger change: for each domain `{harness, profile, model}`
-  of a login that `choices_for/1` offers, or `:automatic`.
-  """
-  @spec save_picks([
-          {Domains.domain(), :automatic | {atom() | String.t(), String.t(), String.t()}}
-        ]) ::
-          :ok | {:error, String.t()}
-  def save_picks([_ | _] = picks) do
-    checked = for {domain, pick} <- picks, do: {domain, checked(domain, pick)}
-
-    with nil <- Enum.find_value(checked, fn {_, pick} -> with({:ok, _} <- pick, do: nil) end),
-         {:ok, _saved} <-
-           Ledger.transact(:owner, "Set #{Enum.map_join(checked, ", and ", &said/1)}", fn _ ->
-             for {domain, {:ok, attrs}} <- checked, do: write!(domain, attrs)
-             moved_on!()
-             {:ok, :saved}
-           end) do
-      :ok
-    else
-      {:error, why} when is_binary(why) ->
-        {:error, why}
-
-      {:error, reason} ->
-        {:error, "The pick did not save. " <> Ontic.Reason.words(reason, "Saving the pick")}
-    end
-  end
+  @doc "Saves what the owner picked for each domain (`Ontic.JobModels.save/4`)."
+  @spec save_picks([{Domains.domain(), JobModels.wanted()}]) :: :ok | {:error, String.t()}
+  def save_picks(picks), do: JobModels.save(:small, "Ontic's model", picks, &choices_for/1)
 
   @doc "`save_picks/1` of one pick."
   @spec save_pick(Domains.domain(), atom() | String.t(), String.t(), String.t()) ::
           :ok | {:error, String.t()}
   def save_pick(domain, harness, profile, model),
     do: save_picks([{domain, {harness, profile, model}}])
-
-  defp checked(_domain, :automatic), do: {:ok, %{harness: nil, model: nil, profile: nil}}
-
-  defp checked(domain, {harness, profile, model}) do
-    model = if is_binary(model), do: String.trim(model), else: ""
-    wanted = {to_string(harness), profile}
-
-    cond do
-      model == "" ->
-        {:error, "Pick a model."}
-
-      choice = Enum.find(choices_for(domain), &({to_string(&1.harness), &1.profile} == wanted)) ->
-        {:ok, %{harness: choice.harness, model: model, profile: profile}}
-
-      true ->
-        {:error, "That profile is not one Ontic's model can run on here for #{domain}."}
-    end
-  end
-
-  defp said({domain, {:ok, %{harness: nil}}}), do: "Ontic's model for #{domain} to Automatic"
-
-  defp said({domain, {:ok, pick}}),
-    do:
-      "Ontic's model for #{domain} to #{Ontic.Harness.label(pick.harness)} #{pick.model} on #{pick.profile}"
-
-  defp write!(domain, attrs) do
-    (Repo.get_by(JobModel, job: :small, domain: domain) || %JobModel{job: :small, domain: domain})
-    |> Ecto.Changeset.change(attrs)
-    |> Repo.insert_or_update!()
-  end
-
-  # The owner has seen what became of the pick for both domains.
-  defp moved_on!,
-    do: Repo.update_all(from(m in JobModel, where: m.from_before), set: [from_before: false])
 
   # What the thread is set to run on, and what each of its chats ran on.
   defp logins(thread) do

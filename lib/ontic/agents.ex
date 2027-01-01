@@ -26,7 +26,7 @@ defmodule Ontic.Agents do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Autonomy, Domains, Ledger, Pending, Repo}
+  alias Ontic.{Autonomy, Domains, Ledger, Pending, Repo, StartModels}
   alias Ontic.Agents.{Agent, Icon, Rest, Version}
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Harness.Models
@@ -114,6 +114,10 @@ defmodule Ontic.Agents do
         |> Version.changeset(attrs)
         |> validate_template_placeholders(agent_cs)
 
+      # An agent that somebody made chose its login and model with it. Ontic says when it did.
+      follows? = Map.get(attrs, :follows_pick, not StartModels.by_hand?(actor))
+      agent_cs = Ecto.Changeset.change(agent_cs, follows_pick: follows?)
+
       with :ok <- valid(agent_cs),
            :ok <- valid(version_cs),
            do: {:ok, agent_cs, version_cs}
@@ -183,7 +187,8 @@ defmodule Ontic.Agents do
   that names no effort keeps the current effort when the new harness takes
   it and drops it to the harness's default otherwise. A save that changes
   nothing answers `{:error, :no_change}`. Option `:item` settles a pending
-  item in the same change.
+  item in the same change. `by_hand: false` says that Ontic chose the login, as on a retry after a
+  limit, so the agent goes on following the owner's pick for new threads.
   """
   @spec update(Ledger.actor(), Agent.t() | String.t(), map(), pos_integer(), keyword()) ::
           {:ok, result()} | {:error, term()}
@@ -371,6 +376,13 @@ defmodule Ontic.Agents do
   defp write(change, actor, agent, agent_cs, version_cs, changed, restores, opts) do
     before = agent
     version = insert_version!(change, agent, version_cs)
+
+    # Whoever changes what it runs on gives it a runtime of its own (ontic.agents.follows_pick).
+    own? =
+      opts[:by_hand] != false and StartModels.by_hand?(actor) and
+        Enum.any?(StartModels.runtime(), &(&1 in changed))
+
+    agent_cs = if own?, do: Ecto.Changeset.change(agent_cs, follows_pick: false), else: agent_cs
 
     agent =
       agent_cs

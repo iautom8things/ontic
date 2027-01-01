@@ -13,10 +13,20 @@ defmodule OnticWeb.LinkedSettings do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Domains, HostCatalog, House, ImageGen, Instances, Logins, Repo, Settings}
+  alias Ontic.{
+    Domains,
+    HostCatalog,
+    House,
+    ImageGen,
+    Instances,
+    Logins,
+    Repo,
+    Settings,
+    StartModels
+  }
+
   alias Ontic.Domains.AccountMarks
   alias Ontic.Fleet.Store
-  alias Ontic.Harness.Models
   alias Ontic.Instances.Harnesses
   alias Ontic.Ops.Capacity.Weight
   alias Ontic.Sessions.Session
@@ -38,7 +48,6 @@ defmodule OnticWeb.LinkedSettings do
   @harnesses [:claude, :codex, :antigravity, :grok]
   @domains [:work, :personal]
   @weights Enum.map(Weight.all(), &Atom.to_string/1)
-  @no_login %{harness: nil, profile: nil}
   @stale "That changed since. Look at it again."
 
   @type login :: %{
@@ -57,7 +66,7 @@ defmodule OnticWeb.LinkedSettings do
           profile: String.t(),
           account: String.t() | nil,
           domain: :work | :personal,
-          models: [%{id: String.t(), label: String.t()}]
+          models: [%{id: String.t(), label: String.t(), efforts: [String.t()]}]
         }
   @type t :: %{
           limits: %{values: %{String.t() => integer()}, seen: String.t()},
@@ -65,7 +74,7 @@ defmodule OnticWeb.LinkedSettings do
           programs: [%{harness: atom(), on?: boolean(), installed?: boolean(), seen: String.t()}],
           logins: [login()],
           marks?: boolean() | nil,
-          models: %{parts: [map()], choices: map()} | nil,
+          models: [JobModels.row()],
           images: map(),
           weight: %{weight: String.t(), seen: String.t()},
           reach: LinkedReach.t() | nil,
@@ -83,7 +92,7 @@ defmodule OnticWeb.LinkedSettings do
   def answer(only \\ nil, asker \\ nil) do
     domains = Domains.snapshot(nil)
     {limits, _version} = Settings.limits()
-    models = models(domains, only)
+    models = models(:small, domains, only)
 
     %{
       "limits" => seal(%{"values" => limits}),
@@ -93,6 +102,7 @@ defmodule OnticWeb.LinkedSettings do
       "marks" => marks?(only),
       "model" => model(models),
       "models" => models,
+      "start" => models(:start, domains, only),
       "images" => images(domains, only),
       "weight" => seal(%{"weight" => to_string(Weight.saved() || "automatic")}),
       "servers" => LinkedServers.answer(only),
@@ -173,26 +183,39 @@ defmodule OnticWeb.LinkedSettings do
       else: pick |> Map.take([:mode, :harness, :saved?]) |> Map.merge(%{profile: nil, model: nil})
   end
 
-  # The small jobs, a part for each domain that the link serves.
-  defp models(domains, only) do
-    for setting <- House.settings(), only in [nil, setting.domain] do
-      shown = &(&1 && hears?(&1, domains, only))
-      why = if shown.(setting.saved), do: setting.why
+  # What the small jobs and new threads and workers run on, a part for each domain that the link serves.
+  defp models(:small, domains, only),
+    do: job(JobModels.row(:small, served(House.settings(), domains, only), &House.choices_for/1))
+
+  defp models(:start, domains, only) do
+    settings = served(StartModels.settings(), domains, only)
+    job(JobModels.row(:start, settings, &StartModels.choices_for/1, StartModels.counts()))
+  end
+
+  defp served(settings, domains, only) do
+    shown = &(&1 && hears?(&1, domains, only))
+
+    for setting <- settings, only in [nil, setting.domain] do
       saved = if shown.(setting.saved), do: setting.saved
       automatic = if shown.(setting.automatic), do: setting.automatic
-      part = JobModels.part(%{setting | saved: saved, why: why, automatic: automatic})
+      %{setting | saved: saved, why: saved && setting.why, automatic: automatic}
+    end
+  end
 
+  defp job(row) do
+    for part <- row.parts do
       part
       |> Map.take([:domain, :saved, :why, :automatic])
       |> Map.new(fn {key, value} -> {to_string(key), value} end)
       |> seal(%{
         "off" => part.off?,
         "from_before" => part.from_before?,
+        "agents" => part.agents,
         "choices" =>
-          for choice <- one_each(House.choices_for(setting.domain), saved || @no_login) do
-            models = Models.entries(choice.harness, choice.profile)
-            Map.put(choice_json(choice), "models", Enum.map(models, &Map.take(&1, [:id, :label])))
-          end
+          for(
+            choice <- row.choices[part.domain],
+            do: Map.put(choice_json(choice), "models", choice.models)
+          )
       })
     end
   end
@@ -319,7 +342,7 @@ defmodule OnticWeb.LinkedSettings do
 
   # An older Ontic changes the one pick it sees.
   defp set(%{"set" => "model", "seen" => seen, "profile" => _} = params, only) do
-    case models(Domains.snapshot(nil), only) do
+    case models(:small, Domains.snapshot(nil), only) do
       [%{"domain" => domain} | _] ->
         pick =
           params |> Map.take(~w(harness profile model)) |> Map.put("domain", to_string(domain))
@@ -331,8 +354,12 @@ defmodule OnticWeb.LinkedSettings do
     end
   end
 
-  defp set(%{"set" => "models", "picks" => [_ | _] = picks}, only) do
-    parts = models(Domains.snapshot(nil), only)
+  # An older Ontic knows the small jobs alone and does not name them.
+  defp set(%{"set" => "models", "picks" => [_ | _] = picks} = params, only) do
+    {job, module} =
+      if params["job"] == "start", do: {:start, StartModels}, else: {:small, House}
+
+    parts = models(job, Domains.snapshot(nil), only)
 
     picks =
       for %{"seen" => seen} = pick <- picks do
@@ -341,7 +368,7 @@ defmodule OnticWeb.LinkedSettings do
              do: {domain, picked(pick)}
       end
 
-    Enum.find(picks, &match?({:error, _why}, &1)) || saved(House.save_picks(picks))
+    Enum.find(picks, &match?({:error, _why}, &1)) || saved(module.save_picks(picks))
   end
 
   defp set(%{"set" => "images", "seen" => seen, "mode" => mode} = params, only) do
@@ -373,7 +400,7 @@ defmodule OnticWeb.LinkedSettings do
   defp pair(%{"harness" => harness, "profile" => profile}), do: {harness, profile}
 
   defp picked(%{"harness" => "" <> _ = harness, "profile" => "" <> _ = profile} = pick),
-    do: {harness, profile, pick["model"]}
+    do: {harness, profile, pick["model"], pick["effort"]}
 
   defp picked(_automatic), do: :automatic
 
@@ -487,7 +514,12 @@ defmodule OnticWeb.LinkedSettings do
        # An older Ontic does not say.
        marks?: if(is_boolean(body["marks"]), do: body["marks"]),
        # An older Ontic has one pick for both domains.
-       models: if(is_list(body["models"]), do: small_jobs(body["models"])),
+       models:
+         for(
+           {job, parts} <- [start: body["start"], small: body["models"]],
+           is_list(parts),
+           do: job_row(job, parts)
+         ),
        images: %{
          mode: Enum.find(~w(auto custom off), "auto", &(&1 == images["mode"])),
          harness: harness(images),
@@ -510,11 +542,13 @@ defmodule OnticWeb.LinkedSettings do
   defp parsed(_other), do: :error
 
   # As `OnticWeb.JobModels` shows them.
-  defp small_jobs(parts) do
+  defp job_row(job, parts) do
     parts =
       for %{"seen" => seen} = part <- parts, domain = domain(part["domain"]) do
         %{
+          job: job,
           domain: domain,
+          agents: agents(part["agents"]),
           saved: pick(part["saved"]),
           why: word(part["why"]),
           automatic: pick(part["automatic"]),
@@ -525,8 +559,13 @@ defmodule OnticWeb.LinkedSettings do
         }
       end
 
-    %{parts: parts, choices: Map.new(parts, &{&1.domain, &1.choices})}
+    %{job: job, parts: parts, choices: Map.new(parts, &{&1.domain, &1.choices})}
   end
+
+  defp agents(%{"follow" => follow, "own" => own}) when is_integer(follow) and is_integer(own),
+    do: %{follow: follow, own: own}
+
+  defp agents(_none), do: nil
 
   defp pick(%{"profile" => "" <> _ = profile, "model" => "" <> _ = model} = pick) do
     harness = harness(pick)
@@ -536,6 +575,7 @@ defmodule OnticWeb.LinkedSettings do
         harness: harness,
         profile: profile,
         model: model,
+        effort: word(pick["effort"]),
         label: word(pick["label"]) || model,
         account: word(pick["account"])
       }
@@ -546,8 +586,13 @@ defmodule OnticWeb.LinkedSettings do
   defp choices(part) do
     for choice <- List.wrap(part["choices"]), place = place(choice) do
       models =
-        for %{"id" => "" <> _ = id, "label" => "" <> _ = label} <- List.wrap(choice["models"]),
-            do: %{id: id, label: label}
+        for %{"id" => "" <> _ = id, "label" => "" <> _ = label} = model <-
+              List.wrap(choice["models"]),
+            do: %{
+              id: id,
+              label: label,
+              efforts: Enum.filter(List.wrap(model["efforts"]), &is_binary/1)
+            }
 
       Map.put(place, :models, models)
     end

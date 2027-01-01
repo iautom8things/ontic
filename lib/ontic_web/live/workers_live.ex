@@ -55,7 +55,7 @@ defmodule OnticWeb.WorkersLive do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Agents, Flows, Holds, Logins, Projects, Repo, Workers}
+  alias Ontic.{Agents, Flows, Holds, Logins, Projects, Repo, StartModels, Workers}
   alias Ontic.Agents.Presence
   alias Ontic.Agents.Version
   alias Ontic.Bw.Store
@@ -1965,10 +1965,18 @@ defmodule OnticWeb.WorkersLive do
   defp setup_picker(setup, filter) do
     project = setup_project(setup, filter)
     in_use = Repo.all(from v in Version, distinct: true, select: {v.harness, v.profile})
+    domain = if is_struct(project, Projects.Project), do: project.domain, else: project
+    template = StartModels.on(setup.template, StartModels.template(), domain)
+
+    # What a worker starts on here until the owner picks: theirs for this domain, else the template's.
+    setup =
+      if setup.picked?,
+        do: setup,
+        else: %{setup | pick: "#{template.harness}:#{template.profile}"}
 
     rows =
       for row <- Grid.rows(project, in_use) do
-        Map.put(row, :model, model(row.key, setup.template))
+        Map.put(row, :model, model(row.key, template))
       end
 
     pick = default_pick(setup, rows, project)

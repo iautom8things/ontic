@@ -281,21 +281,24 @@ defmodule OnticWeb.LinkedSettingsLive do
   def handle_event(
         "house-" <> event,
         params,
-        %{assigns: %{settings: %{models: %{} = small}}} = socket
+        %{assigns: %{settings: %{models: [_ | _] = jobs}}} = socket
       ) do
     case {event, socket.assigns.model} do
       {"change", _edit} ->
-        {:noreply, assign(socket, model: JobModels.edit(small, params["domain"]))}
+        {:noreply, assign(socket, model: JobModels.edit(jobs, params))}
 
       {"close", _edit} ->
         {:noreply, assign(socket, model: nil)}
 
       {"save", %{} = edit} ->
-        picks = JobModels.picks(edit, small, params["both"] == "true")
-        {:noreply, change(socket, hd(small.parts), %{set: "models", picks: seen(picks, small)})}
+        job = JobModels.job(jobs, edit)
+        picks = edit |> JobModels.picks(job, params["both"] == "true") |> seen(job)
+        set = %{set: "models", job: edit.job, picks: picks}
+        {:noreply, change(socket, hd(job.parts), set)}
 
-      {event, %{} = edit} when event in ~w(automatic profile model) ->
-        {:noreply, assign(socket, model: JobModels.change(edit, small, params))}
+      {event, %{} = edit} when event in ~w(automatic profile model effort) ->
+        job = JobModels.job(jobs, edit)
+        {:noreply, assign(socket, model: JobModels.change(edit, job, params))}
 
       _closed_since ->
         {:noreply, socket}
@@ -375,6 +378,9 @@ defmodule OnticWeb.LinkedSettingsLive do
     do: Enum.find(rows, &(to_string(&1.harness) == harness and &1.profile == profile))
 
   defp choice(_rows, _params), do: nil
+
+  defp caption(:start), do: InstancesComponents.start_caption()
+  defp caption(:small), do: "Names new threads and describes projects."
 
   # Each pick with what this page had of its part.
   defp seen(picks, small) do
@@ -467,13 +473,11 @@ defmodule OnticWeb.LinkedSettingsLive do
                 </p>
               </.settings_section>
               <JobModels.job_models
-                :if={@settings.models}
-                small={
-                  Map.put(@settings.models, :caption, "Names new threads and describes projects.")
-                }
+                :if={@settings.models != []}
+                jobs={Enum.map(@settings.models, &Map.put(&1, :caption, caption(&1.job)))}
                 editing={@model}
               />
-              <p :if={!@settings.models} id="linked-models-older" class="text-meta text-graphite">
+              <p :if={@settings.models == []} id="linked-models-older" class="text-meta text-graphite">
                 Update Ontic on {@machine} to change from here which model names threads.
               </p>
               <.settings_section id="images-h" title="Image generation">

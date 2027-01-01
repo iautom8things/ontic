@@ -3,7 +3,7 @@ defmodule Ontic.HouseDomainsTest do
   # Claude and Codex profiles: each domain's own pick,
   # Automatic, and what a work login may read. Every thread and
   # project is new to this test.
-  use Ontic.DataCase, async: true
+  use Ontic.DataCase, async: true, group: :logins
   use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :domains

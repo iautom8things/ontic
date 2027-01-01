@@ -43,12 +43,12 @@ defmodule OnticWeb.InstancesLive do
     Instances,
     Logins,
     Repo,
+    StartModels,
     Workers
   }
 
   alias Ontic.Fleet.{AgentRpc, Links, Manager, Outbox, Peer, Remote, RemoteNotify, Store}
   alias Ontic.Flows.Run
-  alias Ontic.Harness.Models
   alias Ontic.Instances.Harnesses
   alias Ontic.Mcp.Servers
   alias Ontic.Mcpd.Poller
@@ -565,24 +565,32 @@ defmodule OnticWeb.InstancesLive do
   end
 
   # Ontic's own model (ontic.house.req.settings_card).
-  def handle_event("house-change", %{"domain" => domain}, socket),
-    do: {:noreply, assign(socket, :house_edit, JobModels.edit(socket.assigns.house, domain))}
+  def handle_event("house-change", params, socket),
+    do: {:noreply, assign(socket, :house_edit, JobModels.edit(socket.assigns.house.jobs, params))}
 
   def handle_event("house-close", _params, socket),
     do: {:noreply, assign(socket, :house_edit, nil)}
 
   def handle_event("house-save", params, %{assigns: %{house_edit: %{} = edit}} = socket) do
-    picks =
-      for {domain, pick} <- JobModels.picks(edit, socket.assigns.house, params["both"] == "true"),
-          do: {domain, with(%{} <- pick, do: {pick.harness, pick.profile, pick.model})}
+    job = JobModels.job(socket.assigns.house.jobs, edit)
 
-    case House.save_picks(picks) do
+    picks =
+      for {domain, pick} <- JobModels.picks(edit, job, params["both"] == "true"),
+          do:
+            {domain, with(%{} <- pick, do: {pick.harness, pick.profile, pick.model, pick.effort})}
+
+    {module, name} =
+      if edit.job == :start,
+        do: {StartModels, "new threads and workers"},
+        else: {House, "small jobs"}
+
+    case module.save_picks(picks) do
       :ok ->
         {:noreply,
          socket
          |> assign(:house_edit, nil)
          |> read_house()
-         |> put_flash(:info, "The model for small jobs is saved.")}
+         |> put_flash(:info, "The model for #{name} is saved.")}
 
       {:error, text} ->
         {:noreply, put_flash(socket, :error, text)}
@@ -590,10 +598,10 @@ defmodule OnticWeb.InstancesLive do
   end
 
   def handle_event(event, params, %{assigns: %{house_edit: %{} = edit}} = socket)
-      when event in ~w(house-automatic house-profile house-model),
-      do:
-        {:noreply,
-         assign(socket, :house_edit, JobModels.change(edit, socket.assigns.house, params))}
+      when event in ~w(house-automatic house-profile house-model house-effort) do
+    job = JobModels.job(socket.assigns.house.jobs, edit)
+    {:noreply, assign(socket, :house_edit, JobModels.change(edit, job, params))}
+  end
 
   # A tap on a sheet that closed since.
   def handle_event("house-" <> _event, _params, socket), do: {:noreply, socket}
@@ -846,22 +854,20 @@ defmodule OnticWeb.InstancesLive do
   defp read_house(socket), do: assign(socket, :house, house_data())
 
   defp house_data do
-    {settings, runs_today, last_run} =
-      Ontic.Repo.read_many([&House.settings/0, &House.runs_today/0, &House.last_run/0])
+    {start, agents, small, runs_today, last_run} =
+      Ontic.Repo.read_many([
+        &StartModels.settings/0,
+        &StartModels.counts/0,
+        &House.settings/0,
+        &House.runs_today/0,
+        &House.last_run/0
+      ])
 
     %{
-      parts: Enum.map(settings, &JobModels.part/1),
-      choices:
-        for(
-          %{domain: domain, saved: saved} <- settings,
-          into: %{},
-          do:
-            {domain,
-             domain
-             |> House.choices_for()
-             |> one_each(saved || %{harness: nil, profile: nil})
-             |> Enum.map(&Map.put(&1, :models, Models.entries(&1.harness, &1.profile)))}
-        ),
+      jobs: [
+        JobModels.row(:start, start, &StartModels.choices_for/1, agents),
+        JobModels.row(:small, small, &House.choices_for/1)
+      ],
       runs_today: runs_today,
       last_run: last_run
     }
