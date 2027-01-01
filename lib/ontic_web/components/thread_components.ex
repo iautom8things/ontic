@@ -4184,6 +4184,25 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
+  def entry(%{entry: %{type: :terminal}} = assigns) do
+    ~H"""
+    <div data-entry="terminal" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">
+      <.agent_head
+        :if={@entry.head?}
+        id={@entry.id <> "-head"}
+        thread={@thread}
+        at={@entry.at}
+        answer={@entry[:answer]}
+      />
+      <OnticWeb.TerminalComponents.opened_row
+        id={@entry.id <> "-open"}
+        terminal={@entry.terminal}
+        by={@entry[:answer][:name] || @thread.name}
+      />
+    </div>
+    """
+  end
+
   def entry(%{entry: %{type: :files}} = assigns) do
     ~H"""
     <div data-entry="files" data-head={@entry.head?} class="grid min-w-0 grid-cols-1">

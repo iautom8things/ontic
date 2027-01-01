@@ -33,6 +33,9 @@ defmodule OnticWeb.ThreadLive.Entries do
       file's `path`, `name`, `from` and `to`), `missed` (a line per
       file it could not show), `caption` and `head?`. It holds no file
       text; the page reads the lines where they lie as it draws them.
+    * `:terminal` - the terminal a completed `terminal.open` call opened,
+      `terminal-<call id>`, right where the call ran, in the thread only:
+      `terminal` (its `id` and `title`) and `head?`
     * `:part` - a chart from a completed `thread.show_part` call
     * `:council` - the council a completed `helpers.council` call asked,
       `council-<council id>`, right where the call ran, live and from
@@ -162,7 +165,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   @updates ~w(model effort tokens tool_uses last_action every last_at rounds)a
   @summary_max 240
   # What an agent's head line can stand over.
-  @answers ~w(agent run part images files)a
+  @answers ~w(agent run part images files terminal)a
   @type entry :: map()
 
   @doc """
@@ -1363,7 +1366,10 @@ defmodule OnticWeb.ThreadLive.Entries do
   # thread and in the session reader, which is the only page a helper's
   # files show on.
   defp stored_shown(acc, st, call, at, input) do
-    if shown_kind(call) do
+    kind = shown_kind(call)
+
+    # The session reader has no workbench to open it in.
+    if kind && not (kind == :terminal and st[:session_id] != nil) do
       {entry, upgrades, images} = once(st.images, shown_entry(call, false, at, input))
       acc = Enum.reduce(upgrades, acc, &replace_entry(&2, &1))
 
@@ -2278,12 +2284,22 @@ defmodule OnticWeb.ThreadLive.Entries do
     if Map.get(call, :shown, []) != [] or Map.get(call, :missed, []) != [], do: :files
   end
 
+  defp shown_kind(%{status: :completed, opened: %{}}), do: :terminal
   defp shown_kind(%{status: :completed, part_ref: %{}}), do: :part
 
   defp shown_kind(%{status: :completed, images: [_ | _]} = call),
     do: if(Attachments.inline_images?(call[:tool]), do: :images)
 
   defp shown_kind(_call), do: nil
+
+  defp shown_entry(%{opened: terminal} = call, head?, at, _input),
+    do: %{
+      id: "terminal-" <> call.call_id,
+      type: :terminal,
+      terminal: terminal,
+      head?: head?,
+      at: at
+    }
 
   defp shown_entry(%{part_ref: %{} = ref} = call, head?, at, input) do
     %{

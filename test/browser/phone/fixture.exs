@@ -175,6 +175,16 @@ defmodule Ontic.PhoneProbes do
       end,
       "seed-terminal-code" => &code_wave76/0,
       "terminals-agent" => &agent_wave76/0,
+      "seed-terminal-rows" => &rows_wave77/0,
+      "terminal-proposes" => fn ->
+        stage_wave76(
+          "git add -A\ngit commit -m \"Tide tables for March, read at all fourteen piers\"",
+          %{id: Ecto.UUID.generate(), session: Ecto.UUID.generate()}
+        )
+      end,
+      "terminal-tides-end" => fn ->
+        Ontic.FakeTerminals.exit_program(ref_wave73("tide server"), 0)
+      end,
       "terminal-stages" => fn ->
         stage_wave76(
           "git add -A\ngit commit -m \"Tide tables for March, read at all fourteen piers\""
@@ -2046,10 +2056,7 @@ defmodule Ontic.PhoneProbes do
 
   # A thread whose agent wrote code for a shell, and one where that agent has a terminal of its own.
   defp code_wave76 do
-    TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
-    project = Ontic.Projects.get_by_slug("triage")
-    {:ok, thread} = Ontic.Threads.create(project, %{title: "Check the gauges"}, by: :owner)
-    :persistent_term.put(:wave73, thread)
+    thread = thread_wave76("Check the gauges")
 
     text = """
     The tests need the new gauge. Run them once:
@@ -2072,14 +2079,25 @@ defmodule Ontic.PhoneProbes do
     ```
     """
 
+    talk_wave76(thread, fn at ->
+      [prompt("How do I check it?", at.(1)), said("code", text, at.(2))]
+    end)
+
+    terminals_wave73([])
+  end
+
+  defp thread_wave76(title) do
+    TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
+    project = Ontic.Projects.get_by_slug("triage")
+    {:ok, thread} = Ontic.Threads.create(project, %{title: title}, by: :owner)
+    :persistent_term.put(:wave73, thread)
+    thread
+  end
+
+  # One ended session of the thread, with what `records` gives for the minutes of its turn.
+  defp talk_wave76(thread, records) do
     at = &DateTime.add(DateTime.utc_now(), &1 - 10, :minute)
-
-    records = [
-      prompt("How do I check it?", DateTime.to_iso8601(at.(1))),
-      said("code", text, DateTime.to_iso8601(at.(2)))
-    ]
-
-    {id, pointer} = records |> List.flatten() |> write!()
+    {id, pointer} = (&DateTime.to_iso8601(at.(&1))) |> records.() |> List.flatten() |> write!()
 
     session =
       ToolsHelpers.session!(Agents.get(thread.agent_id), %{
@@ -2103,8 +2121,27 @@ defmodule Ontic.PhoneProbes do
       started_at: at.(1),
       ended_at: at.(2)
     })
+  end
 
-    terminals_wave73([])
+  # A thread whose agent opened a terminal of its own, beside one that the owner shares.
+  defp rows_wave77 do
+    thread = thread_wave76("Serve the tide tables")
+    agent_wave76()
+    %{id: id} = Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == "tide server"))
+    opened = Jason.encode!(%{terminal: %{id: id, title: "tide server", you_may: "type"}})
+    input = %{"title" => "tide server"}
+
+    talk_wave76(thread, fn at ->
+      [
+        prompt("Show me the tables in the browser.", at.(1)),
+        said("m-1", "I start the server in a terminal of its own.", at.(1)),
+        thinks_and_calls("m-1", "A server.", "c-1", "mcp__ontic__terminal_open", input, at.(1)),
+        result("c-1", opened, at.(1)),
+        said("m-2", "Quay runs at http://localhost:4000. Next I commit the tables.", at.(2))
+      ]
+    end)
+
+    :ok
   end
 
   defp agent_wave76 do
@@ -2115,10 +2152,10 @@ defmodule Ontic.PhoneProbes do
     ])
   end
 
-  defp stage_wave76(command) do
+  defp stage_wave76(command, agent \\ nil) do
     thread = :persistent_term.get(:wave73)
     %{id: id} = Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == "checks"))
-    Ontic.Terminals.Hub.stage(id, command, "Tide clerk")
+    Ontic.Terminals.Hub.stage(id, command, "Tide clerk", agent)
   end
 
   # What the shell of the first terminal says of its commands (Ontic.Terminals.ShellMarks).

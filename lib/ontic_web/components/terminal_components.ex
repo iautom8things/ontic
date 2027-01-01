@@ -136,10 +136,10 @@ defmodule OnticWeb.TerminalComponents do
         codes() {
           this.ran = new Map()
           this.code = async e => {
-            const button = e.target.closest?.("#entries :is([data-run-code], [data-ran-code])")
+            const button = e.target.closest?.("#entries :is([data-run-code], [data-ran-code]), [data-open-terminal]")
             if (!button) return
             if ("runCode" in button.dataset) return this.run(button)
-            const {terminal} = this.ran.get(this.whose(button)) || {}
+            const terminal = button.dataset.openTerminal || this.ran.get(this.whose(button))?.terminal
             await this.bench()
             this.pushEventTo(this.el, "terminal", {id: terminal})
           }
@@ -226,6 +226,7 @@ defmodule OnticWeb.TerminalComponents do
           this.away = away
           const {open} = this.el.dataset, listed = JSON.parse(this.el.dataset.listed)
           for (const id of [...this.views.keys()]) if (!listed.includes(id)) this.drop(id)
+          document.dispatchEvent(new Event("ontic:terminals"))
           if (open && !this.out.has(open) && !this.views.has(open)) this.open(open)
           if (open) this.used = [open, ...this.used.filter(id => id !== open && this.views.has(id))]
           for (const id of this.used.splice(phone() ? 2 : 4)) this.drop(id)
@@ -927,6 +928,99 @@ defmodule OnticWeb.TerminalComponents do
         destroyed() { if (this.sent && document.activeElement === document.body) this.tell("focus") },
       }
     </script>
+    """
+  end
+
+  @doc """
+  The place in a thread where an agent opened `terminal`, drawn as the marker of an object is. A
+  tap shows the terminal in the workbench. Once it has left the list there, the row says so.
+  """
+  attr :id, :string, required: true
+  attr :terminal, :map, required: true, doc: "its `id` and `title`"
+  attr :by, :string, required: true, doc: "who opened it"
+
+  def opened_row(assigns) do
+    ~H"""
+    <div id={@id} phx-hook=".OpenedRow">
+      <.marker
+        terminal={@terminal.id}
+        brief={
+          %{
+            asks?: false,
+            icon: "hero-command-line-micro",
+            title: @terminal.title,
+            line: @by <> " opened a terminal",
+            state: ""
+          }
+        }
+      />
+    </div>
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".OpenedRow">
+      // The panel knows which terminals it still shows, and the row stands in a stream.
+      export default {
+        mounted() {
+          this.read = () => {
+            const list = document.querySelector(".o-terminals")?.dataset.listed || "[]"
+            const button = this.el.querySelector("button")
+            const open = JSON.parse(list).includes(button.dataset.openTerminal)
+            button.disabled = !open
+            button.querySelector("[data-state-words]").textContent = open ? "Open" : "ended"
+          }
+          document.addEventListener("ontic:terminals", this.read)
+          this.read()
+        },
+        updated() { this.read() },
+        destroyed() { document.removeEventListener("ontic:terminals", this.read) },
+      }
+    </script>
+    """
+  end
+
+  @doc """
+  The commands that agents proposed and that wait for the owner, at the end of their thread. A tap
+  shows the terminal with the tray. The row goes once the command ran or waits no more.
+  """
+  attr :waits, :list, required: true, doc: "each with the terminal's `id`, its `title`, `command`"
+
+  def waiting_rows(assigns) do
+    ~H"""
+    <div :if={@waits != []} id="terminal-waits" class="grid gap-2 pt-(--o-gap-block)">
+      <.marker
+        :for={wait <- @waits}
+        terminal={wait.id}
+        brief={
+          %{
+            asks?: true,
+            title: wait.title,
+            line: wait.command |> String.split("\n", trim: true) |> Enum.join(" ↵ "),
+            mono?: true,
+            state: "Your call"
+          }
+        }
+      />
+    </div>
+    """
+  end
+
+  attr :terminal, :string, required: true
+  attr :brief, :map, required: true
+
+  defp marker(assigns) do
+    ~H"""
+    <div class={[
+      "h-13 max-w-(--o-layout-object) rounded-obj border bg-raised max-desk:h-(--o-row-lg)",
+      if(@brief.asks?, do: "border-line-strong", else: "border-line")
+    ]}>
+      <button
+        type="button"
+        data-control
+        data-open-terminal={@terminal}
+        aria-controls="thread-workbench"
+        class="flex size-full min-w-0 items-center gap-3 rounded-obj px-3 text-left enabled:cursor-pointer enabled:hover:bg-hover disabled:*:last:hidden"
+      >
+        <OnticWeb.ObjectComponents.brief_words brief={@brief} />
+      </button>
+    </div>
     """
   end
 
