@@ -35,6 +35,8 @@ defmodule Ontic.Updates.Wish do
   hurry: a `build` for its system, or the end of GitHub's `limit`. `first` is this machine,
   asked by another one that waits for it. `tap` is when the owner tapped, where that is not when
   it began, and `now` that they want no wait for quiet. `theirs` is a machine that another one asked.
+  `retry` is the id of the owner's tap on Retry, which goes along with the ask for it, and `retried`
+  are the last ones that another machine sent here.
   """
   @type entry :: %{optional(String.t()) => term()}
 
@@ -95,16 +97,18 @@ defmodule Ontic.Updates.Wish do
 
   @doc """
   The build and the release files that another machine's owner saw, from its request, and
-  whether they want no wait for quiet. Nil when one of them is not what an updater could have said.
+  whether they want no wait for quiet. `retry` is the id of a tap on Retry, or nil. Nil when one of them is not what an updater could have said.
   """
-  @spec read(map()) :: %{version: String.t(), changes: [map()], now: boolean()} | nil
+  @spec read(map()) ::
+          %{version: String.t(), changes: [map()], now: boolean(), retry: String.t() | nil} | nil
   def read(%{"version" => version, "changes" => changes} = params)
       when is_binary(version) and is_list(changes) and length(changes) <= 20 do
     if match?({:ok, _}, Version.parse(version)) and Enum.all?(changes, &change?/1),
       do: %{
         version: version,
         changes: Enum.map(changes, &Map.take(&1, ["commit", "files"])),
-        now: params["now"] == true
+        now: params["now"] == true,
+        retry: with({:ok, id} <- Ecto.UUID.cast(params["retry"]), do: id, else: (_none -> nil))
       }
   end
 
@@ -319,6 +323,17 @@ defmodule Ontic.Updates.Wish do
   @doc "The entry once the owner wants no wait for quiet."
   @spec hurry(entry()) :: entry()
   def hurry(entry), do: Map.put(entry, "now", true)
+
+  @doc "A new entry of a linked machine for a tap on Retry, with an id of its own."
+  @spec retry() :: entry()
+  def retry, do: %{"retry" => Ecto.UUID.generate()}
+
+  @doc "The entry once the tap `id` on Retry came from another machine. It counts once."
+  @spec retried(entry(), String.t() | nil) :: entry()
+  def retried(entry, nil), do: entry
+
+  def retried(entry, id),
+    do: Map.put(entry, "retried", Enum.take(Enum.uniq([id | entry["retried"] || []]), 5))
 
   @doc "The entry of a machine that was asked for the whole update at `now`."
   @spec sent(entry(), DateTime.t()) :: entry()
