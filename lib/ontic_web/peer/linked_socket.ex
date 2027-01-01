@@ -8,7 +8,8 @@ defmodule OnticWeb.Peer.LinkedSocket do
   the request.
 
   It asks at the start, at once when the owner changes a link (`Ontic.Fleet.Manager.subscribe/0`),
-  and every 15 seconds, which finds a file changed by hand. On a no it closes with 4404.
+  and every 15 seconds, which finds a file changed by hand. On a no it closes with 4404 and the
+  reason `not_allowed`.
   """
   @behaviour WebSock
 
@@ -70,7 +71,7 @@ defmodule OnticWeb.Peer.LinkedSocket do
 
   defp check(held), do: if(holds?(held), do: {:ok, held}, else: gone(held))
   defp holds?(held), do: PeerAuth.stands?(held.link) and held.still?.()
-  defp gone(held), do: {:stop, :normal, {@gone, ""}, held}
+  defp gone(held), do: {:stop, :normal, {@gone, "not_allowed"}, held}
 
   # Every answer of a WebSock has its state last.
   defp keep(answer, held) do

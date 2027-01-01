@@ -47,6 +47,14 @@ defmodule OnticWeb.TerminalSocket do
     {:ok, Phoenix.Token.sign(OnticWeb.Endpoint, @salt, claims)}
   end
 
+  @doc """
+  What it starts from for the owner on a linked machine, whose sign-in counts there. There it stands
+  behind `OnticWeb.Peer.LinkedSocket`, which asks whether the link still allows it.
+  """
+  @spec linked(Terminal.t()) :: map()
+  def linked(%Terminal{} = terminal),
+    do: %{claims: {:linked, terminal.thread_id, terminal.id, terminal.domain}, hub: nil}
+
   @impl true
   def child_spec(_opts), do: :ignore
 
@@ -62,18 +70,23 @@ defmodule OnticWeb.TerminalSocket do
 
   # It listens for the sign-out before it asks, so one in between is not missed.
   @impl true
-  def init(%{claims: {device, thread, id, domain}} = state) do
-    Phoenix.PubSub.subscribe(Ontic.PubSub, Devices.topic(device))
-
-    with {:device, true} <- {:device, Devices.signed_in?(device)},
+  def init(%{claims: {who, thread, id, domain}} = state) do
+    with {:device, true} <- {:device, signed_in?(who)},
          %Terminal{thread_id: ^thread, domain: ^domain} <- Terminals.get(id),
          {:ok, hub} <- Hub.join(id) do
       Process.monitor(hub)
       {:ok, %{state | hub: hub}}
     else
       {:device, false} -> close(@refused, state)
-      _gone -> close(@gone, state)
+      _gone -> {:stop, :normal, {@gone, "no_such_terminal"}, state}
     end
+  end
+
+  defp signed_in?(:linked), do: true
+
+  defp signed_in?(device) do
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Devices.topic(device))
+    Devices.signed_in?(device)
   end
 
   @impl true
