@@ -149,9 +149,20 @@ defmodule Ontic.Usage.Entries do
   """
   @spec sums([Ecto.UUID.t()], DateTime.t() | nil) :: [Entry.t()]
   def sums(sessions, since \\ nil) do
-    days = for day <- Prices.changes(), do: DateTime.new!(day, ~T[00:00:00])
     used = from e in Entry, where: one_of(e.session_id, ^sessions)
-    used = if since, do: where(used, [e], e.bucket_at >= ^since), else: used
+    added_up_by_price(if since, do: where(used, [e], e.bucket_at >= ^since), else: used)
+  end
+
+  @doc "What every session used from `from` until `to`, as `sums/2` gives it."
+  @spec sums_between(DateTime.t(), DateTime.t()) :: [Entry.t()]
+  def sums_between(from, to), do: Entry |> between(from, to) |> added_up_by_price()
+
+  @doc "The tokens of an entry, each counted once."
+  @spec tokens(Entry.t()) :: non_neg_integer()
+  def tokens(entry), do: entry.input + entry.cache_read + entry.cache_write + entry.output
+
+  defp added_up_by_price(used) do
+    days = for day <- Prices.changes(), do: DateTime.new!(day, ~T[00:00:00])
 
     for {from, to} <- Enum.zip([nil | days], days ++ [nil]),
         entry <- used |> between(from, to) |> added_up() |> Repo.all(),
@@ -169,6 +180,8 @@ defmodule Ontic.Usage.Entries do
       group_by: [
         e.session_id,
         e.harness,
+        e.profile,
+        e.account_key,
         e.model,
         e.tier,
         e.band,
@@ -181,6 +194,8 @@ defmodule Ontic.Usage.Entries do
       select: %Entry{
         session_id: e.session_id,
         harness: e.harness,
+        profile: e.profile,
+        account_key: e.account_key,
         model: e.model,
         tier: e.tier,
         band: e.band,
