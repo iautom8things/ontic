@@ -7,15 +7,19 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   The shared key is typed here, sent once with Save and never drawn again. Make
   a key makes one in the browser, so it can be copied to the other machine
   before it is saved.
+
+  While no page shows terminals, the sheet has no Allow terminals here, and a save leaves what the
+  link says of it as it is.
   """
   use OnticWeb, :live_component
 
   alias Ontic.Fleet.{Links, Store}
+  alias Ontic.Terminals
 
   require Logger
 
   @text ~w(name ssh_target remote_port ssh_key_path)
-  @flags ~w(enabled may_call_here spillover_here whole_machine)
+  @flags ~w(enabled may_call_here spillover_here whole_machine may_terminal_here)
   @acts ~w(write ask start)
   @shares [
     {"messages", "Threads and messages", nil},
@@ -46,10 +50,10 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   end
 
   def handle_event("save", %{"link" => params}, socket) do
-    # The last change came before this and holds what the agents may do. Save can be
-    # tapped while the boxes still show what turning the machine away took from them.
-    form = merge(socket.assigns.form, params)
-    form = %{form | "agents" => socket.assigns.form["agents"]}
+    # The last change came before this and holds what the agents may do, and the terminals. Save
+    # can be tapped while the boxes still show what turning the machine away took from them.
+    kept = Map.take(socket.assigns.form, ["agents", "may_terminal_here"])
+    form = socket.assigns.form |> merge(params) |> Map.merge(kept)
 
     link = %{
       name: form["name"],
@@ -67,6 +71,11 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
       domains: form["domains"],
       key: text(params["key_token"])
     }
+
+    link =
+      if Terminals.on?(),
+        do: Map.put(link, :may_terminal_here, form["may_terminal_here"] == "true"),
+        else: link
 
     case guarded(fn -> Links.save(socket.assigns.name, link) end) do
       :ok ->
@@ -108,7 +117,9 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   defp follow(%{"may_call_here" => "true"} = form, "may_call_here"),
     do: Map.put(form, "agents", @acts)
 
-  defp follow(form, "may_call_here"), do: Map.put(form, "agents", [])
+  defp follow(form, "may_call_here"),
+    do: Map.merge(form, %{"agents" => [], "may_terminal_here" => "false"})
+
   defp follow(form, _touched), do: form
 
   # A link with both domains manages this machine unless the owner says no, and one that loses
@@ -184,6 +195,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     assigns =
       assign(assigns,
         enabled?: assigns.form["enabled"] == "true",
+        terminals?: Terminals.on?() and assigns.form["may_call_here"] == "true",
         shares: @shares,
         other: if(assigns.form["name"] == "", do: "the other machine", else: assigns.form["name"])
       )
@@ -418,6 +430,19 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
             />
             <p class="text-meta text-pretty text-graphite">
               Its settings, programs, logins and updates, and commands that run here.
+            </p>
+          </div>
+
+          <div :if={@terminals?} id="link-terminals" class="grid grid-cols-1">
+            <.input
+              id="link-may-terminal-here"
+              type="checkbox"
+              name="link[may_terminal_here]"
+              value={@form["may_terminal_here"]}
+              label="Allow terminals here"
+            />
+            <p class="text-meta text-pretty text-graphite">
+              The owner on {@other} can open and use terminals here. A terminal reaches everything your account can, also personal files.
             </p>
           </div>
 
