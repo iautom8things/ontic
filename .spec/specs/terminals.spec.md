@@ -110,19 +110,28 @@ decisions:
   statement: "The workbench lists the terminals of its thread below what waits and above Interactive, each with its title, what it does and what it is for an agent. Without one there is a single row, New terminal. A thread has at most four open ones, named shell, shell 2 and so on. A machine without a terminal program says so in one line."
 - id: ontic.terminals.page_docked
   priority: must
-  statement: "An open terminal stands below the list, which ends with a whole section and has at most 46 percent of the height. Hide the list gives it all of the panel, and on the phone it has that at once. Full screen has the list as its rail, and without the rail the terminals are tabs. Four screens stay in the page on the desk and two on the phone, and each goes on where it was. The colors are the look's, and a change of the look reaches an open screen."
+  statement: "An open terminal stands below the list, which ends with a whole section and has at most 46 percent of the height. Hide the list gives it all of the panel, and on the phone it has that at once. Full screen has the list as its rail, and without the rail the terminals are tabs, each with the icon of its standing. Four screens stay in the page on the desk and two on the phone, and each goes on where it was. The colors are the look's, and a change of the look reaches an open screen."
 - id: ontic.terminals.page_size
   priority: must
-  statement: "A native app that holds the size of a terminal keeps it, and the page moves sideways, until they tap Fit here. Else the desktop page whose terminal they were in last decides, 120 ms after its room stopped changing. A phone decides only where nobody else watches, or when they ask for it."
+  statement: "A native app that holds the size of a terminal keeps it, and the page moves sideways under a finger, a wheel or the slider, until they tap Fit here. Else the desktop page whose terminal they were in last decides, 120 ms after its room stopped changing. A phone decides only where nobody else watches, or when they ask for it."
 - id: ontic.terminals.page_foot
   priority: must
-  statement: "The foot says one state, the first of these that holds: the line is gone, a password is asked, an agent reads, only they see it. Only the password is orange. Private and Shared stand beside it, and in More on the phone."
+  statement: "The foot says one state, the first of these that holds: the line is gone, a password is asked, an agent reads, only they see it. Only the password is orange. Private and Shared stand beside it, and in More on the phone. A line that broke comes back by itself with a new token, for every reason but the end of the program, and after three tries in vain the foot offers Try again."
 - id: ontic.terminals.page_end
   priority: must
-  statement: "When the program ends the last screen stays. After exit 0 the foot offers New terminal and Close, and the row leaves the list once they close it or open the thread again. After a failure it offers Add to message, Run again and Close, and the row stays until one of the last two."
+  statement: "A terminal they end leaves the list and has no exit code, whatever the backend told of the killed program. When the program ends by itself the last screen stays. After exit 0 the foot offers New terminal and Close, and the row leaves the list once they close it or open the thread again. After a failure it offers Add to message, Run again and Close, and the row stays until one of the last two."
 - id: ontic.terminals.page_window
   priority: must
-  statement: "/chat/:slug/terminal/:id shows one terminal of that thread alone, with its machine and its domain over it. While that window is open the workbench of the same browser leaves the screen to it and offers Bring back here. A terminal of another thread has no window under this one."
+  statement: "/chat/:slug/terminal/:id shows one terminal of that thread alone, with its machine and its domain over it and the workbench's foot and width bar below. After the end its foot has no buttons, since those are in the workbench. While that window is open the workbench of the same browser leaves the screen to it and offers Bring back here. A terminal of another thread has no window under this one."
+- id: ontic.terminals.page_native
+  priority: must
+  statement: "More offers Open in and the name of the app where the backend of an open terminal has one (`Ontic.Terminals.native?/1`). The page waits for it without standing still, and then says in a line over the screen that it opened, that the app is not connected to this machine, or that it did not open. The last two offer Try again."
+- id: ontic.terminals.page_keys
+  priority: must
+  statement: "While a terminal has the keyboard its program gets every key, also Escape, Tab, Ctrl+K and the letters that operate the workbench. On a Mac the keys with Cmd stay the page's. Elsewhere Ctrl+Shift with the key of Search opens Search. Cmd+Shift+X, or Ctrl+Shift+X, leaves the terminal and closes nothing (assets/js/terminal_focus.js). test/browser/phone/wave75_terminal_keys.js reads what goes out to the program."
+- id: ontic.terminals.page_phone
+  priority: must
+  statement: "On the phone a bar of eight keys stands right over the keyboard while the terminal has it: Esc, Tab, Ctrl, which holds for one key, the arrows and Paste. Each is 44 px, and a tap leaves the keyboard open. The screen ends at the bar, in full screen too. A finger moves the lines, and a wide screen sideways, never the tabs or the sheet, and a tap takes the keyboard. Printer's quotes and dashes go out as plain ones. A hidden prompt has a password field in the foot, whose text goes out on the terminal's socket and nowhere else. Select text in More shows the last 200 lines as plain text. The same browser check holds it at 390 px."
 ```
 
 ```spec-verification
@@ -135,6 +144,7 @@ decisions:
     - ontic.terminals.page_foot
     - ontic.terminals.page_end
     - ontic.terminals.page_window
+    - ontic.terminals.page_native
     - ontic.terminals.hidden_input
     - ontic.terminals.rows
     - ontic.terminals.hub

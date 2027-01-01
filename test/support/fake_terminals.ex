@@ -26,6 +26,7 @@ defmodule Ontic.FakeTerminals do
   ## What a test does
 
   def print(ref, bytes), do: call(ref, {:print, bytes})
+  @doc "`native:` is what `open_native/1` answers."
   def put_facts(ref, facts), do: call(ref, {:put_facts, Map.new(facts)})
   def inputs(ref), do: call(ref, :inputs)
   def exit_program(ref, code \\ 0), do: call(ref, {:stop, {:terminal_exit, code}})
@@ -85,7 +86,7 @@ defmodule Ontic.FakeTerminals do
   def facts(ref), do: call(ref, :facts)
 
   @impl true
-  def open_native(ref), do: with({:ok, _facts} <- facts(ref), do: :ok)
+  def open_native(ref), do: with({:ok, facts} <- facts(ref), do: Map.get(facts, :native, :ok))
 
   @impl true
   def close(ref) do

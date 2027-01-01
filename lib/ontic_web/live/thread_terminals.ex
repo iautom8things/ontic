@@ -6,6 +6,8 @@ defmodule OnticWeb.ThreadTerminals do
 
   While `Ontic.Terminals.on?/0` is false a thread has none and nothing is read.
   """
+  require Logger
+
   import Phoenix.Component, only: [assign: 2, update: 3]
   import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1, send_update: 2, start_async: 3]
 
@@ -21,7 +23,8 @@ defmodule OnticWeb.ThreadTerminals do
       term_list?: true,
       term_live: %{},
       term_failed: nil,
-      term_taints: []
+      term_taints: [],
+      term_native: nil
     ]
 
   @doc "Tells the panel of a thread page when a terminal of its thread came, ended or was shared."
@@ -62,7 +65,10 @@ defmodule OnticWeb.ThreadTerminals do
     ids = Enum.map(now, & &1.id)
 
     ended =
-      for %{id: id} = terminal <- before || [], id not in ids, kept = ended(terminal), do: kept
+      for %{id: id} <- before || [],
+          id not in ids,
+          row = Ontic.Repo.get(Terminals.Terminal, id),
+          do: row
 
     all = Enum.sort_by(now ++ ended, &{DateTime.to_unix(&1.inserted_at, :microsecond), &1.id})
 
@@ -71,9 +77,6 @@ defmodule OnticWeb.ThreadTerminals do
     |> update(:term, fn at -> if Enum.any?(all, &(&1.id == at)), do: at end)
     |> read_facts(all)
   end
-
-  defp ended(%{closed_at: %{}} = terminal), do: terminal
-  defp ended(%{id: id}), do: Ontic.Repo.get(Terminals.Terminal, id)
 
   defp read_facts(socket, terminals) do
     open = Enum.filter(terminals, &is_nil(&1.closed_at))
@@ -95,6 +98,22 @@ defmodule OnticWeb.ThreadTerminals do
   end
 
   def facts({:exit, _reason}, socket), do: socket
+
+  @doc "What became of opening a terminal in the app of its backend."
+  def native({:ok, {id, :ok}}, socket), do: went(socket, id, :ok)
+  def native({:ok, {id, {:error, :no_app}}}, socket), do: went(socket, id, :no_app)
+
+  def native({:ok, {id, {:error, why}}}, socket) do
+    Logger.warning("A terminal did not open in its app: #{inspect(why)}")
+    went(socket, id, :failed)
+  end
+
+  def native({:exit, _reason}, %{assigns: %{term_native: %{id: id}}} = socket),
+    do: went(socket, id, :failed)
+
+  def native({:exit, _reason}, socket), do: socket
+
+  defp went(socket, id, went), do: assign(socket, term_native: %{id: id, went: went})
 
   @doc "An event of the panel whose name starts with terminal."
   def event("terminal", %{"id" => id}, socket), do: {:noreply, open(socket, id)}
@@ -147,6 +166,22 @@ defmodule OnticWeb.ThreadTerminals do
     end)
   end
 
+  # It asks each app that is open, which can take 5 seconds each.
+  def event("terminal_native", %{"id" => id}, socket) do
+    with_one(socket, id, fn terminal ->
+      if is_nil(terminal.closed_at) and Terminals.native?(terminal) do
+        socket
+        |> assign(term_native: %{id: id, went: :opening})
+        |> start_async(:terminal_native, fn -> {id, Terminals.open_native(terminal)} end)
+      else
+        socket
+      end
+    end)
+  end
+
+  def event("terminal_native_seen", _params, socket),
+    do: {:noreply, assign(socket, term_native: nil)}
+
   def event("terminal_taint_seen", %{"id" => id}, socket),
     do: {:noreply, update(socket, :term_taints, &[id | &1])}
 
@@ -155,6 +190,7 @@ defmodule OnticWeb.ThreadTerminals do
          {:ok, token} <- TerminalSocket.token(socket.assigns.scope, terminal) do
       {:reply, %{token: token}, socket}
     else
+      %{closed_at: %{}} -> {:reply, %{ended: true}, socket}
       _none -> {:reply, %{token: nil}, socket}
     end
   end
@@ -183,6 +219,7 @@ defmodule OnticWeb.ThreadTerminals do
           {"cols", :cols, &is_integer/1},
           {"wider", :wider, &is_boolean/1},
           {"line", :line, &is_boolean/1},
+          {"tired", :tired, &is_boolean/1},
           {"out", :out, &is_boolean/1}
         ],
         {:ok, value} <- [Map.fetch(now, name)],

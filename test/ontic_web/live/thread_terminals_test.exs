@@ -31,9 +31,12 @@ defmodule OnticWeb.ThreadTerminalsTest do
     view
   end
 
+  # A page tells its panel of a change in a message of its own, so it can come a moment later.
+  defp soon(view, selector, text \\ nil),
+    do: Ontic.RuntimeCase.eventually(fn -> has_element?(view, selector, text) end)
+
   defp now(view, id, now),
-    do:
-      view |> element("#workbench-terminals") |> render_hook("terminal_now", %{id: id, now: now})
+    do: view |> element(".o-terminals") |> render_hook("terminal_now", %{id: id, now: now})
 
   @tag spec: "ontic.terminals.page_off"
   test "without the switch a thread shows no terminal and its window shows none", c do
@@ -98,8 +101,56 @@ defmodule OnticWeb.ThreadTerminalsTest do
     assert has_element?(view, "#terminal-says[data-says=read]")
     now(view, terminal.id, %{hidden_input: true})
     assert has_element?(view, "#terminal-says[data-says=password]", "Needs your password")
-    now(view, terminal.id, %{line: false})
-    assert has_element?(view, "#terminal-says[data-says=away]")
+    now(view, terminal.id, %{line: false, tired: false})
+    assert has_element?(view, "#terminal-says[data-says=away]", "Keys do nothing")
+    refute has_element?(view, "#terminal-retry")
+    now(view, terminal.id, %{line: false, tired: true})
+    assert has_element?(view, "#terminal-retry", "Try again")
+    now(view, terminal.id, %{line: true, tired: false})
+    refute has_element?(view, "#terminal-retry")
+  end
+
+  @tag spec: "ontic.terminals.page_native"
+  test "Open in Rex says how it went, and only a backend with an app offers it", c do
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Fake}])
+    terminal = open!(c)
+    view = page!(c)
+    view |> element("#terminal-row-#{terminal.id}") |> render_click()
+    view |> element("#terminal-more-native") |> render_click()
+    render_async(view)
+    assert has_element?(view, "#terminal-native[data-native=ok]", "Opened in Rex")
+    view |> element("#terminal-native-dismiss") |> render_click()
+    refute has_element?(view, "#terminal-native")
+
+    for {answer, words} <- [
+          {{:error, :no_app}, "Open Rex and connect it to this machine first"},
+          {{:error, "no"}, "It did not open in Rex"}
+        ] do
+      Fake.put_facts(terminal.backend_ref, native: answer)
+      view |> element("#terminal-more-native") |> render_click()
+      render_async(view)
+      assert has_element?(view, "#terminal-native", words)
+      assert has_element?(view, "#terminal-native-again")
+    end
+
+    Ontic.TestEnv.put(Ontic.Terminals,
+      on?: true,
+      backends: [{"rex", Ontic.Terminals.Backend.Tmux}]
+    )
+
+    refute Terminals.native?(terminal)
+  end
+
+  @tag spec: "ontic.terminals.page_foot"
+  test "a password they gave shows at once what it changes, until they dismiss it", c do
+    terminal = open!(c)
+    view = page!(c)
+    view |> element("#terminal-row-#{terminal.id}") |> render_click()
+    refute has_element?(view, "#terminal-taint")
+    Terminals.taint(terminal.id)
+    assert soon(view, "#terminal-taint", "You gave a password here")
+    view |> element("#terminal-taint-dismiss") |> render_click()
+    refute has_element?(view, "#terminal-taint")
   end
 
   @tag spec: "ontic.terminals.page_end"
@@ -133,6 +184,27 @@ defmodule OnticWeb.ThreadTerminalsTest do
     now(view, terminal.id, %{out: true})
     assert has_element?(view, "#terminal-out", "open in its own window")
     refute has_element?(view, "#terminal-room")
+  end
+
+  @tag spec: "ontic.terminals.page_window"
+  test "the window has the foot of the workbench, and both follow each other", c do
+    terminal = open!(c)
+    {:ok, window, _html} = live(c.conn, "/chat/#{c.thread.id}/terminal/#{terminal.id}")
+    view = page!(c)
+    view |> element("#terminal-row-#{terminal.id}") |> render_click()
+
+    window |> element("#terminal-access-read") |> render_click()
+    assert soon(view, "#terminal-says[data-says=read]")
+    view |> element("#terminal-access-private") |> render_click()
+    assert soon(window, "#terminal-says[data-says=private]")
+
+    now(window, terminal.id, %{hidden_input: true, owner: "other", cols: 140, wider: true})
+    assert has_element?(window, "#terminal-says[data-says=password]", "Needs your password")
+    assert has_element?(window, "#terminal-width #terminal-sideways")
+
+    Terminals.closed(terminal.id, 2)
+    assert soon(window, "#terminal-says[data-says=ended]", "Exit 2")
+    refute has_element?(window, "#terminal-access")
   end
 
   @tag spec: "ontic.terminals.page_window"

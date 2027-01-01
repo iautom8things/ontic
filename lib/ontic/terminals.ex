@@ -155,8 +155,16 @@ defmodule Ontic.Terminals do
   @spec close(Terminal.t()) :: :ok | {:error, term()}
   def close(%Terminal{} = terminal) do
     with {:ok, backend} <- backend(terminal),
-         :ok <- backend.close(terminal.backend_ref),
-         do: closed(terminal.id, nil)
+         :ok <- backend.close(terminal.backend_ref) do
+      closed(terminal.id, nil)
+
+      # The Hub can hear first that the killed program got a signal. They ended it, so it did not fail.
+      Repo.update_all(from(t in Terminal, where: t.id == ^terminal.id),
+        set: [last_exit_code: nil]
+      )
+
+      changed(terminal.thread_id)
+    end
   end
 
   @doc "Whether the backend of a terminal can show it in an app of its own (`open_native/1`)."
@@ -193,8 +201,11 @@ defmodule Ontic.Terminals do
   """
   @spec taint(Ecto.UUID.t()) :: :ok
   def taint(id) do
-    Repo.update_all(from(t in Terminal, where: t.id == ^id), set: [tainted_after_auth: true])
-    :ok
+    clean =
+      from t in Terminal, where: t.id == ^id and not t.tainted_after_auth, select: t.thread_id
+
+    {_count, threads} = Repo.update_all(clean, set: [tainted_after_auth: true])
+    Enum.each(threads, &changed/1)
   end
 
   @doc "The module of the backend that a terminal runs on."

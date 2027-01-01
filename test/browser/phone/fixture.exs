@@ -161,6 +161,15 @@ defmodule Ontic.PhoneProbes do
       "terminal-no-password" => fn -> password_wave73(false) end,
       "terminal-native" => fn -> native_wave73(true) end,
       "terminal-no-native" => fn -> native_wave73(false) end,
+      # The way to the program breaks once, or stays broken while the program runs.
+      "terminal-cut" => fn -> cut_wave73() end,
+      "terminal-away" => fn ->
+        TestEnv.put(Ontic.Terminals, on?: true, backends: [])
+        cut_wave73()
+      end,
+      "terminal-here" => fn ->
+        TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
+      end,
       "terminal-long" => fn -> long_wave73() end,
       "terminal-fails" => fn -> Ontic.FakeTerminals.exit_program(ref_wave73("checks"), 2) end,
       "terminals-off" => fn -> TestEnv.put(Ontic.Terminals, backends: []) end,
@@ -1996,6 +2005,16 @@ defmodule Ontic.PhoneProbes do
   defp ref_wave73(title) do
     thread = :persistent_term.get(:wave73)
     Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == title)).backend_ref
+  end
+
+  defp cut_wave73 do
+    thread = :persistent_term.get(:wave73)
+
+    for %{id: id} <- Ontic.Terminals.list(thread.id),
+        pid = Ontic.Terminals.Supervisor.whereis(id),
+        do: Process.exit(pid, :kill)
+
+    :ok
   end
 
   defp password_wave73(asks?) do

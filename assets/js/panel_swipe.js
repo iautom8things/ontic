@@ -7,7 +7,7 @@ import {hitText, swallowNextClick} from "@/js/image_gallery.js"
 
 // What moves sideways itself, or is drawn and written on, keeps its own touches. A diff scrolls its
 // lines, and a widget's frame never tells the page of a touch in it.
-const OWN = "input, textarea, select, [contenteditable=true], canvas, iframe, .o-chart, [role=slider], [role=separator], #diff-sheet"
+const OWN = "input, textarea, select, [contenteditable=true], canvas, iframe, .o-chart, [role=slider], [role=separator], #diff-sheet, .o-terminal, .o-terminal-keys"
 const TEXT_BLOCK = "pre, code, .md-prose, [data-exact-words], [data-agent-words]"
 const PANEL = "#thread-workbench, .o-inspector"
 const BAR = ".o-panel-bar"

@@ -568,6 +568,7 @@ defmodule OnticWeb.Components.Surfaces do
     </section>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Overlay">
       import {actionOf, keyOf} from "@/js/shortcuts.js"
+      import {terminalHas} from "@/js/terminal_focus.js"
       // The one hook behind every sheet, menu and combobox (Surfaces.sheet/1,
       // menu/1, combobox/1). A combobox keeps focus in its field (the
       // trigger): it takes no focus on open, Escape in that field closes
@@ -825,6 +826,7 @@ defmodule OnticWeb.Components.Surfaces do
       // palette whatever holds the keyboard, and Escape closes the palette
       // before a picker or an expanded widget sees it.
       window.addEventListener("keydown", e => {
+        if (terminalHas(e)) return
         if (palette && actionOf(keyOf(e)) === "search") {
           e.preventDefault()
           e.stopImmediatePropagation()
@@ -1855,7 +1857,7 @@ defmodule OnticWeb.Components.Surfaces do
           const panel = this.sheetPanel()
           if (!panel || (!isCtx && !panel.classList.contains("o-sheet"))) return
           const activeViewport = () => isCtx ? ctxSheet() : phone()
-          const SKIP = "[data-sheet-grab], [data-gallery], #about-body, [data-zoomed='true'], .o-slide, input, textarea, select, [contenteditable], canvas, iframe, [role=slider], [role=separator]"
+          const SKIP = "[data-sheet-grab], [data-gallery], #about-body, [data-zoomed='true'], .o-slide, input, textarea, select, [contenteditable], canvas, iframe, [role=slider], [role=separator], .o-terminal, .o-terminal-keys"
           const findScroller = target => {
             for (let el = target; el && el !== panel; el = el.parentElement) {
               if (el.scrollHeight > el.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) return el

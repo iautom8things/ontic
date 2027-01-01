@@ -5173,6 +5173,23 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* The keys a phone's keyboard lacks stand right over it while the terminal has it. They take the
+   place of a foot that says nothing new. */
+.o-terminal-keys {
+  display: none;
+  touch-action: none;
+}
+
+:root[data-keyboard-open] #workbench-body:has(.o-terminal:focus-within) {
+  .o-terminal-keys {
+    display: flex;
+  }
+
+  #terminal-foot[data-quiet] {
+    display: none;
+  }
+}
+
 /* The screens of a thread's terminals, laid over the room their panel leaves for the open one
    (OnticWeb.TerminalComponents.screens/1). The others wait out of sight and go on. */
 .o-terminals {
@@ -5186,6 +5203,8 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   overflow: hidden;
   background: var(--o-shelf);
   pointer-events: auto;
+  /* A finger moves the lines (assets/js/terminal.js), not the sheet they stand in. */
+  touch-action: none;
 
   &[data-parked] {
     visibility: hidden;
