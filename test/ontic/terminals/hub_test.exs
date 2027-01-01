@@ -284,6 +284,16 @@ defmodule Ontic.Terminals.HubTest do
     Fake.put_facts(c.ref, canonical?: true, echo?: false)
     send(hub, :look)
     got(hub)
+    # A plain answer to a program under sudo is no secret.
+    Fake.put_facts(c.ref, foreground: "sudo", echo?: true)
+    send(hub, :look)
+    Hub.input(hub, {:bytes, "y"})
+    send(hub, :look)
+    got(hub)
+    refute tainted?.()
+    Fake.put_facts(c.ref, echo?: false)
+    send(hub, :look)
+    got(hub)
     # The prompt alone closes nothing.
     refute tainted?.()
     Hub.input(hub, {:bytes, "s"})

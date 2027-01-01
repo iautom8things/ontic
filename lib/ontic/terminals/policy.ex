@@ -7,7 +7,8 @@ defmodule Ontic.Terminals.Policy do
   The walls:
 
     * A terminal the owner opened is private. The agent hears only that there is none.
-    * At a hidden prompt nothing is read and nothing is typed.
+    * At a hidden prompt nothing is read and nothing is typed. While a program that asks for
+      secrets is in front, nothing is typed, also when its output can be read.
     * Where a secret was typed, the agent reads and never types again.
   """
 
@@ -18,12 +19,15 @@ defmodule Ontic.Terminals.Policy do
   @typedoc "`:propose` says that the command waits beside the terminal until the owner runs it."
   @type verdict :: :allow | :propose | {:deny, String.t()}
 
-  # Programs that ask for a secret. Some draw their own prompt, which no line mode shows.
+  # Programs that ask for a secret. Some draw their own prompt in a raw terminal, as a shell's
+  # line editor does, so only an echo that is on says that no prompt of theirs is hidden. A
+  # sudo that gives its program a pty of its own has the echo off until that program ends.
   @secret_prompts ~w(sudo su doas passwd login pinentry pinentry-curses pinentry-tty pinentry-mac
                      ssh-add ssh-askpass kinit)
 
   @none "There is no such terminal."
   @hidden "The terminal waits for a password or another secret, so you can neither read it nor type there. The owner has to answer."
+  @secret_program "A program that asks for passwords is in front, so you can read and not type. Wait until it ends."
   @tainted "A password was typed in this terminal, so you can only read it. Open one of your own with terminal_open."
   @read_only "You can read this terminal and propose a command with terminal_run, and not type there."
   @busy "A program runs in the terminal, or its shell is not at its prompt. Read it, or wait until the program ends."
@@ -45,6 +49,10 @@ defmodule Ontic.Terminals.Policy do
   defp type(:run, :read, _facts, _run_free?), do: :propose
   defp type({:send, _keys}, :read, _facts, _run_free?), do: {:deny, @read_only}
 
+  defp type({:send, _keys}, :type, %{foreground: program}, _run_free?)
+       when program in @secret_prompts,
+       do: {:deny, @secret_program}
+
   # What a program in front would do with the line, no gate can tell.
   defp type(:run, :type, facts, _run_free?),
     do: if(facts.idle_shell? == true, do: :allow, else: {:deny, @busy})
@@ -55,10 +63,15 @@ defmodule Ontic.Terminals.Policy do
       else: {:deny, @recall}
   end
 
-  @doc "Whether what is typed now may be a secret, by the line mode or by the program in front."
+  @doc """
+  Whether what is typed now may be a secret: by the line mode, or because a program that asks
+  for secrets is in front and the echo is not known to be on.
+  """
   @spec hidden?(Backend.facts()) :: boolean()
-  def hidden?(facts),
-    do: Backend.hidden_input?(facts) or facts.foreground in @secret_prompts
+  def hidden?(facts) do
+    Backend.hidden_input?(facts) or
+      (facts.foreground in @secret_prompts and facts.echo? != true)
+  end
 
   @doc """
   Whether `command` is one a shell runs as the gate reads it. A control character can be a key of

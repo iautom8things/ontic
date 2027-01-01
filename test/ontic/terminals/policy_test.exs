@@ -64,6 +64,17 @@ defmodule Ontic.Terminals.PolicyTest do
   end
 
   @tag spec: "ontic.terminals.policy"
+  test "what a program under sudo prints can be read while the echo is on, and nothing is typed" do
+    for run_free? <- [true, false] do
+      sudo = &[facts: [foreground: "sudo", idle_shell?: false, echo?: &1], run_free?: run_free?]
+      assert decide(:read, :type, sudo.(true)) == :allow
+      assert denied?(decide({:send, [:y, :enter]}, :type, sudo.(true)))
+      assert denied?(decide(:run, :type, sudo.(true)))
+      for echo <- [false, :unknown], do: assert(denied?(decide(:read, :type, sudo.(echo))))
+    end
+  end
+
+  @tag spec: "ontic.terminals.policy"
   test "a shared terminal takes proposals, and one of the agent's own takes commands at its prompt" do
     assert decide(:read, :read) == :allow
     assert decide(:run, :read) == :propose
