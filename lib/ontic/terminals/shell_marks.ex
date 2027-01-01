@@ -52,7 +52,18 @@ defmodule Ontic.Terminals.ShellMarks do
           [{String.t(), String.t()}]
   def env(shell, id, os_env \\ System.get_env()) do
     on? = Keyword.get(Ontic.Env.get(__MODULE__, []), :on?, true)
-    if on? and shell != nil, do: hook(Path.basename(shell), id, os_env), else: []
+    if on? and shell != nil, do: shell |> Path.basename() |> there(id, os_env), else: []
+  end
+
+  # With a folder that lacks its file, zsh would read none of the owner's own.
+  @files %{"zsh" => ".zshenv", "fish" => "fish/vendor_conf.d/ontic.fish"}
+
+  defp there(shell, id, os_env) do
+    file = @files[shell]
+
+    if file == nil or File.regular?(Path.join(folder(shell), file)),
+      do: hook(shell, id, os_env),
+      else: []
   end
 
   defp hook("bash", id, _os_env) do
