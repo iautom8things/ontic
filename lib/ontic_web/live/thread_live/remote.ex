@@ -173,7 +173,8 @@ defmodule OnticWeb.ThreadLive.Remote do
     RemoteWorkers,
     SentCalls,
     TakenBack,
-    Thread
+    Thread,
+    WentOn
   }
 
   alias OnticWeb.Peer.Scope
@@ -3330,6 +3331,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     |> put_title()
     |> put_limits()
     |> refresh_worker()
+    |> follow_move(socket)
   end
 
   # What came with it: the session just ended early, or a new one took its turn over.
@@ -4601,6 +4603,18 @@ defmodule OnticWeb.ThreadLive.Remote do
     {domain, id}
   end
 
+  # The page goes along when its thread goes on on another machine.
+  defp follow_move(%{assigns: %{remote: %{thread: thread, key: key}}} = socket, before) do
+    slug = "peer:" <> key
+
+    stays? =
+      Enum.any?([:image_drafts, :chips], &(Map.get(socket.assigns[&1] || %{}, slug, []) != []))
+
+    away = &(&1[:record] && &1.record[:away])
+    was = away.(before.assigns.remote.thread)
+    WentOn.follow(socket, was, away.(thread), stays?, &send_message(&1, &3, &2, []))
+  end
+
   @doc "Sends the owner's message with its files `refs`, or keeps it for a machine out of reach."
   @spec send_message(Phoenix.LiveView.Socket.t(), String.t(), String.t(), [map()]) ::
           Phoenix.LiveView.Socket.t()
@@ -4610,6 +4624,10 @@ defmodule OnticWeb.ThreadLive.Remote do
     cond do
       String.trim(text) == "" and refs == [] ->
         socket
+
+      # On its way to another machine: what they send now goes to the thread there.
+      refs == [] and WentOn.between?(remote.thread[:record] && remote.thread.record[:away]) ->
+        WentOn.hold(socket, mid, text)
 
       # Files take their time, so they go as a message this machine keeps until that
       # one has it all. So does one behind a message that has no answer yet, or it could
@@ -5766,6 +5784,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
     do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}
+
+  def handle_event("go_on_here", _params, socket),
+    do: {:noreply, assign(socket, go_on_here: socket.assigns.remote.thread.record.away["move"])}
 
   def handle_event("place_stay", _params, socket), do: {:noreply, act(socket, "place_stay")}
 
@@ -8205,10 +8226,18 @@ defmodule OnticWeb.ThreadLive.Remote do
               name={@voice.name}
               machine={@remote.thread.rests}
             />
+            <WentOn.line
+              :if={
+                (@remote.loaded or @remote.offline) and !@remote.closed and
+                  WentOn.line?(@remote.thread[:record], @running, assigns[:go_on_here])
+              }
+              record={@remote.thread.record}
+            />
             <.composer
               :if={
                 (@remote.loaded or @remote.offline) and !@remote.closed and !@remote.thread[:rests] and
-                  !@remote.thread[:reads_only?]
+                  !@remote.thread[:reads_only?] and
+                  !WentOn.line?(@remote.thread[:record], @running, assigns[:go_on_here])
               }
               slug={"peer:" <> @remote.key}
               running={@running}

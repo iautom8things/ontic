@@ -144,6 +144,9 @@ defmodule Ontic.PhoneProbes do
       "seed-pictures" => &seed_wave58/0,
       "seed-skyline" => &seed_wave57/0,
       "seed-move-there" => &seed_wave60/0,
+      "seed-move-follows" => &seed_wave65/0,
+      "crane-leaves" => &crane_leaves/0,
+      "crane-arrives" => &crane_arrives/0,
       "seed-skyline-project" => &seed_wave57_project/0,
       "seed-wakes" => &seed_wave61/0,
       "look-tokyo-night" => fn ->
@@ -2246,6 +2249,44 @@ defmodule Ontic.PhoneProbes do
   # A thread in Cedar, which sparebox has too. One linked machine has other projects only, one is
   # linked for personal things, and one is away.
   @crane_thread "01a2cd00-0000-7000-8000-000000000059"
+  @crane_there "01a2cd00-0000-7000-8000-000000000065"
+  # The thread that Check the crane goes on as on sparebox.
+  defp seed_wave65 do
+    seed_wave60()
+    project = Ontic.Projects.get_by_slug("cedar", as: :owner)
+
+    {:ok, thread} =
+      Ontic.Threads.create(
+        project,
+        %{title: "Check the crane", harness: :claude, profile: "work", model: "opus"},
+        by: :owner,
+        bind: %{id: @crane_there}
+      )
+
+    ToolsHelpers.session!(Agents.get(thread.agent_id), %{
+      thread_id: thread.id,
+      project_id: project.id,
+      status: :ended,
+      end_reason: :idle,
+      harness_session_id: Ecto.UUID.generate()
+    })
+  end
+
+  # The two ends of its move, as `Ontic.Jobs.ThreadAway` runs them.
+  defp crane_leaves do
+    {:ok, thread} =
+      Ontic.Threads.get(@crane_thread) |> Ecto.Changeset.change(away: nil) |> Ontic.Repo.update()
+
+    to = %{move: Ecto.UUID.generate(version: 7), instance: "sparebox", project: "Cedar"}
+    {:ok, thread} = Ontic.Threads.Away.leave(thread, to)
+    {:ok, %{"title" => _}} = Ontic.Threads.Away.pack(thread, to.move)
+  end
+
+  defp crane_arrives do
+    thread = Ontic.Threads.get(@crane_thread)
+    {:ok, _} = Ontic.Threads.Away.gone(thread, thread.away["move"], "crane-moved")
+  end
+
   defp seed_wave60 do
     seed_wave44()
     project = Ontic.Projects.get_by_slug("cedar", as: :owner)
@@ -4080,6 +4121,12 @@ defmodule Ontic.PhoneProbes do
           with %Ontic.Threads.Thread{away: away} <- answer, do: %{"record" => %{"away" => away}}
 
         Req.Test.json(conn, answer)
+
+      %{method: "POST", path_info: ~w(peer v1 operator threads crane-moved send)} = conn ->
+        Req.Test.json(conn, %{"state" => "queued"})
+
+      %{path_info: ~w(peer v1 operator threads crane-moved) ++ rest} = conn ->
+        far_station(conn, rest, @crane_there)
 
       %{path_info: ~w(peer v1 operator threads crane-far) ++ rest} = conn ->
         far_station(conn, rest, @crane_thread)

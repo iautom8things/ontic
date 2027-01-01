@@ -11174,6 +11174,19 @@ defmodule OnticWeb.ThreadComponents do
               this.draft.handoff = Date.now()
               this.save()
             })
+            // The thread went on on another machine and the page opens it there. What was sent on
+            // the way goes out from the new field, and what stands in this one goes along.
+            this.handleEvent("composer:carry", ({to, sent}) => {
+              const ids = sent.map(({message_id}) => message_id)
+              const typed = ids.includes(this.draft.id) ? "" : this.input.value
+              for (const id of ids) this.finish(id)
+              this.dropRecoveries(({id}) => ids.includes(id))
+              const key = "ontic:draft:" + to, text = sent.map(one => one.text).join("\n\n")
+              if (text) keepDraft(key, {id: newId(), text, handoff: Date.now(), after: typed})
+              else if (typed.trim()) keepDraft(key, {id: newId(), text: typed})
+              else return
+              this.clear()
+            })
             // A message of a thread the page left went to its session after all.
             this.handleEvent("draft:sent", ({thread, message_id}) => {
               if (thread === this.thread) return this.accept(message_id)
@@ -11673,14 +11686,20 @@ defmodule OnticWeb.ThreadComponents do
             else dropDraft(this.key())
           },
           take() {
-            const at = this.draft.handoff
+            const {handoff: at, after} = this.draft
             if (!at) return
             delete this.draft.handoff
+            delete this.draft.after
             this.save()
             if (this.el.dataset.inThread !== "true" || Date.now() - at >= HANDOFF) return
             const thread = this.thread
             cancelAnimationFrame(this.taking)
-            this.taking = requestAnimationFrame(() => { if (this.thread === thread) this.send() })
+            this.taking = requestAnimationFrame(() => {
+              if (this.thread !== thread) return
+              this.send()
+              // What they typed behind it waits in the field.
+              if (after?.trim()) this.prefill([this.input.value, after].filter(Boolean).join("\n\n"), false, false)
+            })
           },
           destroyed() {
             this.entries.disconnect()

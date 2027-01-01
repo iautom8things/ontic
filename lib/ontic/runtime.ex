@@ -1773,8 +1773,8 @@ defmodule Ontic.Runtime do
             {fn _domain, _now -> {opts[:context], []} end, nil}
 
           true ->
-            Context.prepare(
-              agent,
+            agent
+            |> Context.prepare(
               project,
               now,
               [
@@ -1785,6 +1785,7 @@ defmodule Ontic.Runtime do
               ] ++
                 worktree_context(bound)
             )
+            |> on_new_machine(moved, plan.previous)
         end
 
       {:ok,
@@ -1866,7 +1867,7 @@ defmodule Ontic.Runtime do
       [
         "## This thread moved",
         "#{Ontic.Identity.display_name()} moved this thread. The conversation so far is complete and goes on here.",
-        path != old.cwd && "You now work in #{path}. " <> old_files(old),
+        new_place(path, old),
         if(project,
           do: "The thread is now in the project #{project.name}.",
           else: "The thread is in no project."
@@ -1882,19 +1883,37 @@ defmodule Ontic.Runtime do
     headed_context(agent, project, version, plan.domain, now, thread, lines, opts)
   end
 
-  defp old_files(old) do
+  # The conversation is full of the old machine, so the new one comes first.
+  defp new_place(path, old) do
     case Ontic.Threads.Away.from(old) do
       nil ->
-        "Files you know from #{old.cwd} are still there and did not move."
+        path != old.cwd &&
+          "You now work in #{path}. Files you know from #{old.cwd} are still there and did not move."
 
       from ->
-        "You are on another machine: #{Ontic.Instances.name()}. Files you know from #{old.cwd} are on #{from} and did not come along."
+        "You now run on the machine #{Ontic.Instances.name()}, no longer on #{from}. You work in #{path}. Files you know from #{old.cwd} are on #{from} and did not come along."
     end
   end
 
   defp takeover_context(agent, project, version, domain, now, bound, opts) do
     lines = takeover_orientation_lines(agent, project, version, opts[:thread_id])
     headed_context(agent, project, version, domain, now, bound, lines, opts)
+  end
+
+  # A summary that came from another machine still speaks of that one.
+  defp on_new_machine({render, handoff}, %Thread{} = thread, old) do
+    if Ontic.Threads.Away.from(old),
+      do: {headed(render, ["## This thread moved", new_place(Place.path(thread), old)]), handoff},
+      else: {render, handoff}
+  end
+
+  defp on_new_machine(prepared, _not_moved, _old), do: prepared
+
+  defp headed(render, header) do
+    fn domain, at ->
+      {block, pins} = render.(domain, at)
+      {inject_takeover_header(block, header), pins}
+    end
   end
 
   defp headed_context(agent, project, version, domain, now, bound, header, opts) do
@@ -1911,10 +1930,7 @@ defmodule Ontic.Runtime do
         ] ++ worktree_context(bound)
       )
 
-    fn current_domain, at ->
-      {base_block, pins} = base_render.(current_domain, at)
-      {inject_takeover_header(base_block, header), pins}
-    end
+    headed(base_render, header)
   end
 
   defp takeover_orientation_lines(agent, project, version, thread_id) do

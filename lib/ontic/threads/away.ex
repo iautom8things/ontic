@@ -61,6 +61,9 @@ defmodule Ontic.Threads.Away do
       moving?(thread) ->
         {:error, "This thread is moving to #{thread.away["instance"]} already."}
 
+      match?(%{"state" => "gone", "instance" => ^instance}, thread.away) ->
+        {:error, "It runs on #{instance} now."}
+
       thread.worktree_state == :pending ->
         {:error, "Its worktree is still being made. Try again when it is ready."}
 

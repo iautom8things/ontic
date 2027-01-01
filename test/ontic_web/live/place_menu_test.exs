@@ -13,7 +13,7 @@ defmodule OnticWeb.PlaceMenuTest do
 
   alias Ontic.{FakeHarness, FleetStub, Projects, Runtime, Threads, ToolsHelpers}
   alias Ontic.Fleet.Store
-  alias Ontic.Threads.Place
+  alias Ontic.Threads.{Away, Place}
 
   setup :register_and_log_in_owner
 
@@ -401,17 +401,13 @@ defmodule OnticWeb.PlaceMenuTest do
     assert has_element?(view, "#place-note", "The whole conversation comes along.")
     assert Threads.get(thread.id).away == nil
 
-    # A second move is refused, and the refusal goes once the first one is over.
+    # A second move is refused, and the page goes along with the first one.
     leave = %{move: Ontic.Jobs.ThreadAway.id(), instance: "annex", project: nil}
     {:ok, left} = Ontic.Threads.Away.leave(Threads.get(thread.id), leave)
     view |> element("#place-move") |> render_click()
     assert has_element?(view, "#place-refused", "This thread is moving to annex already.")
     {:ok, _} = Ontic.Threads.Away.gone(left, leave.move, leave.move)
-    assert eventually(fn -> not has_element?(view, "#place-refused") end)
-
-    assert eventually(fn ->
-             has_element?(view, "#place-gone[href='/instances/annex/chat/#{leave.move}']")
-           end)
+    assert_redirect(view, "/instances/annex/chat/#{leave.move}")
   end
 
   @tag spec: "ontic.web.threads.req.place_button"
@@ -462,6 +458,124 @@ defmodule OnticWeb.PlaceMenuTest do
       end)
 
     assert_received {:thread_tucked, _id}
-    assert has_element?(view, "#place-gone[href='/instances/annex/chat/#{leave.move}']")
+    assert_redirect(view, "/instances/annex/chat/#{leave.move}")
+  end
+
+  describe "a thread that goes on on another machine" do
+    @describetag spec: "ontic.web.threads.req.went_on"
+
+    setup %{thread: thread} do
+      FleetStub.use_stub!()
+      machine!("annex", [], %{allowed_domains: [:work, :personal]})
+      id = start!(thread, "hello")
+      await_status(id, :idle)
+      leave = %{move: Ontic.Jobs.ThreadAway.id(), instance: "annex", project: nil}
+      {:ok, left} = Away.leave(Threads.get(thread.id), leave)
+      %{left: left, move: leave.move, there: "/instances/annex/chat/" <> leave.move}
+    end
+
+    defp say(view, text, mid),
+      do: render_hook(view, "send", %{"text" => text, "message_id" => mid})
+
+    test "takes the page along, with what was sent on the way", %{
+      conn: conn,
+      thread: thread,
+      left: left,
+      move: move,
+      there: there
+    } do
+      view = page(conn, thread)
+      {:ok, %{"session" => _}} = Away.pack(left, move)
+      assert eventually(fn -> has_element?(view, "#composer-place-line", "Moving to") end)
+
+      say(view, "Hi", "m-hi")
+      say(view, "Where do you run?", "m-where")
+      # The same one again, as the browser sends it after a reconnect.
+      say(view, "Where do you run?", "m-where")
+      sessions = Ontic.Repo.aggregate(Ontic.Sessions.Session, :count)
+
+      {:ok, _} = Away.gone(Threads.get(thread.id), move, move)
+      field = "peer:" <> Ontic.Fleet.Remote.key("annex", move)
+
+      assert_push_event(view, "composer:carry", %{
+        to: ^field,
+        sent: [%{text: "Hi"}, %{text: "Where do you run?"}]
+      })
+
+      assert_redirect(view, there)
+      assert Ontic.Repo.aggregate(Ontic.Sessions.Session, :count) == sessions
+    end
+
+    @tag spec: "ontic.runtime.session.req.thread_away"
+    test "shows the conversation from the other machine before anything runs here", %{conn: conn} do
+      id = Ecto.UUID.generate()
+      at = "2026-12-09T09:00:00Z"
+
+      said = [
+        Ontic.ClaudeTranscript.prompt("The word is zebra", at),
+        Ontic.ClaudeTranscript.said("msg-1", "I will remember zebra", at)
+      ]
+
+      path = Path.join(Ontic.TestTmp.dir!("conversation"), "file")
+      File.write!(path, Enum.map_join(said, "", &(Jason.encode!(&1) <> "\n")))
+
+      session = %{"harness" => "claude", "id" => id, "cwd" => "/there", "file" => id <> ".jsonl"}
+      pack = %{"title" => "Zebra", "harness" => "claude", "model" => "opus", "session" => session}
+      {:ok, thread} = Away.arrive(Ontic.Jobs.ThreadAway.id(), pack, nil, path, "annex")
+
+      # What Claude's own reader finds in the file that came along.
+      pointer = Place.last(thread).pointer
+      {:ok, messages} = Ontic.Harness.History.Claude.read(pointer)
+      config = Ontic.Env.get(FakeHarness, [])
+      ToolsHelpers.put_env(FakeHarness, Keyword.put(config, :histories, %{id => messages}))
+
+      view = page(conn, thread)
+      assert has_element?(view, "#entries", "The word is zebra")
+      assert has_element?(view, "#entries", "I will remember zebra")
+    end
+
+    test "gives the message to the thread here when the move fails", %{
+      conn: conn,
+      thread: thread,
+      left: left,
+      move: move
+    } do
+      view = page(conn, thread)
+      {:ok, _pack} = Away.pack(left, move)
+      assert eventually(fn -> has_element?(view, "#composer-place-line", "Moving to") end)
+      say(view, "Hi", "m-hi")
+      {:ok, _} = Away.failed(Threads.get(thread.id), move, "annex did not answer.")
+
+      assert eventually(fn -> has_element?(view, "#entries", "Hi") end, 5_000)
+      assert has_element?(view, "#composer-place-line", "annex did not answer.")
+    end
+
+    test "leaves a line in place of the field, and is not moved there twice", %{
+      conn: conn,
+      thread: thread,
+      left: left,
+      move: move,
+      there: there
+    } do
+      {:ok, _pack} = Away.pack(left, move)
+      {:ok, gone} = Away.gone(Threads.get(thread.id), move, move)
+
+      view = page(conn, thread)
+      assert has_element?(view, "#went-on", "This thread went on in no project on annex.")
+      assert has_element?(view, "#went-on-open[href='#{there}']")
+      refute has_element?(view, "#composer-input")
+
+      view |> element("#went-on-here") |> render_click()
+      refute has_element?(view, "#went-on")
+      assert has_element?(view, "#composer-input")
+
+      open(view)
+      assert has_element?(view, "#place-machine-annex[disabled]")
+      assert has_element?(view, "#place-why-annex", "It runs on annex now.")
+      assert has_element?(view, "#place-open-annex[href='#{there}']")
+
+      again = %{move: Ontic.Jobs.ThreadAway.id(), instance: "annex", project: nil}
+      assert Away.leave(gone, again) == {:error, "It runs on annex now."}
+    end
   end
 end

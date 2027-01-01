@@ -446,6 +446,35 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#place-stop-now")
   end
 
+  @tag spec: "ontic.web.threads.req.went_on"
+  test "when a linked thread moves here the page opens it here, with what was sent on the way", %{
+    conn: conn
+  } do
+    annex_thread!(fn _act -> %{} end)
+    {view, stream} = open!(conn, "/instances/annex/chat/" <> @thread_id)
+    new = Ecto.UUID.generate()
+    here = Ontic.Instances.name()
+    away = %{"move" => new, "instance" => here, "project" => "Triage", "at" => DateTime.utc_now()}
+
+    thread = fn away ->
+      %{
+        "slug" => @thread_id,
+        "kind" => "chat",
+        "name" => "Fix the tunnel",
+        "record" => %{"id" => @thread_id, "title" => "Fix the tunnel", "away" => away}
+      }
+    end
+
+    emit(stream, "thread", thread.(Map.put(away, "state", "moving")))
+    assert has_element?(view, "#composer-place-line", "Moving to Triage on #{here}.")
+    render_hook(view, "send", %{"text" => "Where do you run?", "message_id" => "m-where"})
+    refute has_element?(view, "#entries", "Where do you run?")
+
+    emit(stream, "thread", thread.(Map.merge(away, %{"state" => "gone", "slug" => new})))
+    assert_push_event(view, "composer:carry", %{to: ^new, sent: [%{text: "Where do you run?"}]})
+    assert_redirect(view, "/chat/" <> new)
+  end
+
   @tag spec: "ontic.web.threads.req.thread_acts"
   test "Stop and send, the queue's keys and Retry go to annex, and End says it stops the watches",
        %{
