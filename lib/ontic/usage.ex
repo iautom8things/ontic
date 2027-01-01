@@ -211,6 +211,45 @@ defmodule Ontic.Usage do
     end
   end
 
+  @doc """
+  The dollars a login's extra use cost this month, or nil when it does not say them. Extra use
+  that is off or that was never bought is 0. Codex counts credits, whose price it does not say,
+  so only none of them is an amount.
+  """
+  @spec extra_usd(profile_windows()) :: float() | nil
+  def extra_usd(%{harness: harness, error: nil} = profile) when harness in [:claude, :codex] do
+    case {harness, credits(profile)} do
+      {_harness, [%{detail: detail, state: state}]} -> usd(detail, state)
+      {:codex, []} -> if no_balance?(profile), do: 0.0
+      _not_said -> nil
+    end
+  end
+
+  def extra_usd(_says_nothing), do: nil
+
+  defp usd(detail, state) do
+    case Regex.run(~r{(?:^|; )(\$?)([\d,.]+|-)/}, detail) do
+      [_, "$", amount] -> amount(amount)
+      [_, "", "-"] -> if state == :inactive or detail =~ "balance empty", do: 0.0
+      [_, "", amount] -> if amount(amount) == 0.0, do: 0.0
+      nil -> nil
+    end
+  end
+
+  defp amount(text) do
+    case text |> String.replace(",", "") |> Float.parse() do
+      {usd, ""} -> usd
+      _no_number -> nil
+    end
+  end
+
+  # agent-usage lists credits that were bought apart from the monthly ones.
+  defp no_balance?(profile) do
+    profile.extra
+    |> Enum.filter(&(String.downcase(&1.limit) == "credits"))
+    |> Enum.all?(&(&1.detail |> String.replace_prefix("balance ", "") |> amount() == 0.0))
+  end
+
   defp with_note(words, nil), do: words
   defp with_note(words, note), do: words <> " · " <> note
 

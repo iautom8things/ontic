@@ -32,6 +32,38 @@ defmodule Ontic.UsageTest do
   end
 
   @tag spec: "ontic.harness.claude.req.usage_windows"
+  @tag spec: "ontic.billing.readings"
+  test "extra use is dollars only where the program says dollars or none" do
+    extra = fn harness, rows ->
+      extra =
+        for {limit, state, detail} <- rows, do: %{limit: limit, state: state, detail: detail}
+
+      Usage.extra_usd(%{harness: harness, error: nil, windows: [], extra: extra})
+    end
+
+    for {harness, state, detail, usd} <- [
+          {:claude, :ok, "$1,079.85/$2,000.00", 1079.85},
+          {:claude, :blocked, "credit balance empty; $79.85/$2,000.00 of cap used", 79.85},
+          {:claude, :blocked, "$5.00/$50.00; org_level_disabled", 5.0},
+          {:claude, :inactive, "$0.00/$50.00", 0.0},
+          {:claude, :inactive, "-/-", 0.0},
+          {:claude, :blocked, "credit balance empty; -/- of cap used", 0.0},
+          {:claude, :ok, "-/$50.00", nil},
+          {:claude, :ok, "€5.00/€50.00", nil},
+          {:codex, :ok, "0/1,200 credits", 0.0},
+          {:codex, :ok, "300/1,200 credits", nil}
+        ] do
+      assert {detail, extra.(harness, [{"extra credits", state, detail}])} == {detail, usd}
+    end
+
+    assert extra.(:claude, []) == nil
+    assert extra.(:codex, []) == 0.0
+    assert extra.(:codex, [{"credits", :ok, "balance 0"}]) == 0.0
+    assert extra.(:codex, [{"credits", :ok, "balance 12.5"}]) == nil
+    assert extra.(:antigravity, []) == nil
+    assert extra.(:grok, []) == nil
+  end
+
   test "visible limits hide idle extras without discarding readings or credits" do
     bin = Path.expand("../support/bin/agent-usage", __DIR__)
     file = Path.expand("../fixtures/claude/usage_secondary.json", __DIR__)

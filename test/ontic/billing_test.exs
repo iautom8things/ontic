@@ -127,10 +127,11 @@ defmodule Ontic.BillingTest do
     used = &used!(&1, ~U[2027-03-05 00:00:00.000000Z], [account_key: nil] ++ Map.to_list(login))
     entry = used.(50.0)
 
-    assert {:error, :open} = Billing.close(@march, ~U[2027-03-31 23:59:59Z])
-    assert :ok = Billing.close(@march, @after_march)
+    assert :ok = Billing.close_due(~U[2027-03-31 23:59:59Z])
+    refute Repo.get_by(Period, plan_id: plan.id)
+    assert :ok = Billing.close_due(@after_march)
     used.(950.0)
-    assert :ok = Billing.close(@march, @after_march)
+    assert :ok = Billing.close_due(@after_march)
 
     bill = Billing.month(@march, @after_march)
     assert %{state: :final, sum: %{source: :unknown, list: 50.0}} = row(bill, plan)
@@ -144,6 +145,70 @@ defmodule Ontic.BillingTest do
     bill = Billing.month(@march, @after_march)
     assert %{state: :final, sum: %{source: :entered, extra: 5.0, rate: 0.5}} = row(bill, plan)
     assert Billing.cost(bill, entry) == {:ok, 25.0}
+  end
+
+  @tag spec: "ontic.billing.closing"
+  test "every month that is over closes once, from the first price on" do
+    plan = plan!(%{}, [{~D[2027-01-01], 20.0}], [])
+    plan!(%{last_month: ~D[2027-01-01]}, [{~D[2027-01-01], 9.0}], [])
+    closed = from p in Period, where: p.plan_id == ^plan.id, order_by: p.month
+
+    assert :ok = Billing.close_due(@after_march)
+
+    assert [~D[2027-01-01], ~D[2027-02-01], ~D[2027-03-01]] =
+             Repo.all(select(closed, [p], p.month))
+
+    assert Repo.aggregate(Period, :count) == 4
+
+    assert :ok = Billing.close_due(~U[2027-04-09 00:00:00.000000Z])
+
+    assert [@after_march] =
+             Repo.all(closed |> exclude(:order_by) |> select([p], p.closed_at) |> distinct(true))
+  end
+
+  @tag spec: "ontic.billing.ended"
+  test "a plan with a closed month ends, and one without is deleted" do
+    login = %{harness: "claude", account_key: "a"}
+    plan = plan!(%{}, [{@march, 20.0}], [login])
+    Billing.close_due(@after_march)
+
+    assert Billing.remove(plan, @after_march) == :ended
+    assert %{state: :final} = row(Billing.month(@march, @after_march), plan)
+    assert row(Billing.month(~D[2027-04-01], @after_march), plan)
+
+    used!(5.0, ~U[2027-05-02 00:00:00.000000Z])
+    may = Billing.month(~D[2027-05-01], ~U[2027-05-03 00:00:00.000000Z])
+    assert %{rows: [], no_plan: %{list: 5.0}} = may
+
+    assert Billing.remove(plan!(%{}, [], []), @after_march) == :deleted
+  end
+
+  @tag spec: "ontic.billing.readings"
+  test "a reading is kept once for each account, and only when it is newer" do
+    profile = fn name, key, at, detail ->
+      week = %{window: "7d", limit: "default", state: :ok, used: 40, detail: ""}
+      credit = %{window: "monthly", limit: "extra credits", state: :ok, used: 1, detail: detail}
+      base = %{harness: :claude, error: nil, fetched_at: at, windows: [week], extra: [credit]}
+      Map.merge(base, %{profile: name, key: key})
+    end
+
+    record = fn profiles ->
+      :ok = Billing.record([%{harness: :claude, error: nil, profiles: profiles}])
+
+      Repo.all(
+        from r in Reading, order_by: [r.read_at, r.extra_usd], select: {r.profile, r.extra_usd}
+      )
+    end
+
+    at = ~U[2027-03-05 10:00:00Z]
+    first = profile.("work", "a", at, "$4.50/$50.00")
+    assert record.([first, %{first | profile: "default"}]) == [{"work", 4.5}]
+    assert record.([first, %{first | fetched_at: DateTime.add(at, -60)}]) == [{"work", 4.5}]
+
+    later = profile.("work", "a", DateTime.add(at, 3600), "$6.00/$50.00")
+    failed = %{later | key: "b", error: "No limits reported"}
+    assert record.([later, failed]) == [{"work", 4.5}, {"work", 6.0}]
+    assert [%{week_percent: 40.0}, _] = Repo.all(Reading)
   end
 
   @tag spec: "ontic.billing.rows"

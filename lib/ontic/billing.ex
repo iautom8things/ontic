@@ -12,6 +12,7 @@ defmodule Ontic.Billing do
   alias Ontic.Billing.{Month, Period, Plan, Reading}
   alias Ontic.Repo
   alias Ontic.Sessions.Turn
+  alias Ontic.Usage
   alias Ontic.Usage.{Entries, Entry}
 
   @typedoc """
@@ -40,6 +41,7 @@ defmodule Ontic.Billing do
     month = Date.beginning_of_month(date)
     {from, to} = span = span(month)
     plans = Repo.all(from p in Plan, order_by: [p.name, p.id], preload: [:prices, :logins])
+    plans = Enum.filter(plans, &counts?(&1, month))
     periods = Map.new(Repo.all(from p in Period, where: p.month == ^month), &{&1.plan_id, &1})
     logins = for plan <- plans, login <- plan.logins, into: %{}, do: {who(login), plan.id}
 
@@ -68,35 +70,119 @@ defmodule Ontic.Billing do
   end
 
   @doc """
-  Keeps the numbers of the month that `date` is in, for good, for each plan that has none kept
-  yet. Later use and readings no longer change them, but an amount the owner enters still counts.
+  Keeps what each login of `measured` (`Ontic.Logins.windows/1`) said, each account once and only
+  when it is newer than what is kept.
   """
-  @spec close(Date.t(), DateTime.t()) :: :ok | {:error, :open}
-  def close(date, now \\ DateTime.utc_now()) do
-    bill = month(date, now)
-    {_from, to} = span(bill.month)
-
-    if DateTime.before?(now, to) do
-      {:error, :open}
-    else
-      for %{state: :over, plan: plan, facts: facts} <- bill.rows do
-        kept = [
-          closed_at: now,
-          fee_usd: facts.fee,
-          extra_usd: facts.extra && facts.extra.usd,
-          outside_usd: facts.extra && facts.extra.outside,
-          list_usd: facts.list
-        ]
-
-        Repo.insert!(struct!(Period, [plan_id: plan.id, month: bill.month] ++ kept),
-          conflict_target: [:plan_id, :month],
-          on_conflict: [set: kept]
-        )
-      end
-
-      :ok
-    end
+  @spec record([map()]) :: :ok
+  def record(measured) do
+    for(
+      %{profiles: profiles} <- measured,
+      %{error: nil} = profile <- profiles,
+      do: reading(profile)
+    )
+    |> Enum.filter(&(&1.read_at && (&1.extra_usd || &1.week_percent)))
+    |> Enum.uniq_by(&who/1)
+    |> Enum.reject(&kept?/1)
+    |> Enum.each(&Repo.insert!/1)
   end
+
+  defp reading(profile) do
+    %Reading{
+      harness: to_string(profile.harness),
+      account_key: profile[:key],
+      profile: profile.profile,
+      read_at: profile.fetched_at && DateTime.add(profile.fetched_at, 0, :microsecond),
+      extra_usd: Usage.extra_usd(profile),
+      week_percent:
+        Enum.find_value(profile.windows, &(&1.window == "7d" && &1.used && &1.used / 1))
+    }
+  end
+
+  defp kept?(%Reading{account_key: key} = new) do
+    same = from r in Reading, where: r.harness == ^new.harness and r.read_at >= ^new.read_at
+
+    Repo.exists?(
+      if key,
+        do: where(same, [r], r.account_key == ^key),
+        else: where(same, [r], is_nil(r.account_key) and r.profile == ^new.profile)
+    )
+  end
+
+  @doc """
+  Keeps the numbers of every month that is over, for good, for each plan that has none kept yet.
+  Later use and readings no longer change them, but an amount the owner enters still counts.
+  """
+  @spec close_due(DateTime.t()) :: :ok
+  def close_due(now \\ DateTime.utc_now()) do
+    running = now |> DateTime.to_date() |> Date.beginning_of_month()
+    closed = from p in Period, where: not is_nil(p.closed_at), select: {p.plan_id, p.month}
+    closed = MapSet.new(Repo.all(closed))
+
+    due =
+      for plan <- Repo.all(from p in Plan, preload: :prices),
+          month <- months(first_month(plan), running),
+          Date.before?(month, running) and counts?(plan, month),
+          {plan.id, month} not in closed,
+          do: {month, plan.id}
+
+    for {month, ids} <- Enum.group_by(due, &elem(&1, 0), &elem(&1, 1)),
+        row <- month(month, now).rows,
+        row.plan.id in ids,
+        do: close!(row, month, now)
+
+    :ok
+  end
+
+  defp first_month(%{prices: []} = plan),
+    do: plan.inserted_at |> DateTime.to_date() |> Date.beginning_of_month()
+
+  defp first_month(plan), do: plan.prices |> Enum.map(& &1.from_month) |> Enum.min(Date)
+
+  defp months(from, to) do
+    from
+    |> Stream.iterate(&Date.shift(&1, month: 1))
+    |> Enum.take_while(&(not Date.after?(&1, to)))
+  end
+
+  defp close!(%{plan: plan, facts: facts}, month, now) do
+    kept = [
+      closed_at: now,
+      fee_usd: facts.fee,
+      extra_usd: facts.extra && facts.extra.usd,
+      outside_usd: facts.extra && facts.extra.outside,
+      list_usd: facts.list,
+      updated_at: now
+    ]
+
+    Repo.insert!(struct!(Period, [plan_id: plan.id, month: month] ++ kept),
+      conflict_target: [:plan_id, :month],
+      on_conflict: [set: kept]
+    )
+  end
+
+  @doc """
+  Takes `plan` away. One with a month that is closed or has an entered amount ends with the
+  month of `now` instead, so its months stay.
+  """
+  @spec remove(Plan.t(), DateTime.t()) :: :ended | :deleted
+  def remove(%Plan{} = plan, now \\ DateTime.utc_now()) do
+    {:ok, done} =
+      Repo.transaction(fn ->
+        if Repo.exists?(from p in Period, where: p.plan_id == ^plan.id) do
+          month = now |> DateTime.to_date() |> Date.beginning_of_month()
+          plan |> Ecto.Changeset.change(last_month: month) |> Repo.update!()
+          :ended
+        else
+          Repo.delete!(plan)
+          :deleted
+        end
+      end)
+
+    done
+  end
+
+  defp counts?(%{last_month: nil}, _month), do: true
+  defp counts?(%{last_month: last}, month), do: not Date.after?(month, last)
 
   defp row(plan, %Period{closed_at: %DateTime{}} = kept, entries, _read, _span, _now) do
     extra = kept.extra_usd && %{usd: kept.extra_usd, outside: kept.outside_usd}

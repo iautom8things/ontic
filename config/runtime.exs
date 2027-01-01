@@ -443,6 +443,7 @@ if config_env() == :prod do
              {"40 4 * * *", Ontic.Jobs.WorktreeSweep},
              {"5,35 5,6 * * *", Ontic.Jobs.HistoryLists},
              {"15,45 5,6 * * *", Ontic.Jobs.DatabaseShrink},
+             {"55 * * * *", Ontic.Jobs.BillingRead},
              {"20,50 * * * *", Ontic.Jobs.WorktreeSweep, args: %{only: "merged"}},
              {"*/15 * * * *", Ontic.Jobs.WorktreeSweep, args: %{only: "trash"}}
            ],
