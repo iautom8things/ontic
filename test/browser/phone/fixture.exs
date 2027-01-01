@@ -4546,6 +4546,14 @@ defmodule Ontic.PhoneProbes do
         File.write!(requests, "send #{drawn} #{inspect(text)}\n", [:append])
         Req.Test.json(conn, %{"outcome" => "ok"})
 
+      %{request_path: "/peer/v1/operator/search"} = conn ->
+        none = %{"agents" => [], "tickets" => [], "facts" => [], "sessions" => []}
+        Req.Test.json(conn, none)
+
+      # What this stand-in does not have, a raise here would end the page that asked.
+      %{method: "GET"} = conn ->
+        Plug.Conn.send_resp(conn, 404, "")
+
       conn ->
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         decision = Jason.decode!(body)["decision"]

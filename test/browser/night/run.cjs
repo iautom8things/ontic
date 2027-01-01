@@ -1258,6 +1258,8 @@ const checks = [
       await page.locator(item).click()
     }
     await pick("#artifacts-toggle")
+    await page.locator("#artifacts-empty", {hasText: "Nothing made in this thread yet."}).waitFor()
+    await page.locator("#artifacts-find").click()
     await page.locator("#artifacts-filter-all").waitFor()
     await pick("#diff-drawer-toggle")
     await page.locator("#diff-drawer").getByText("valve.md").first().click()
@@ -3005,7 +3007,7 @@ const checks = [
       await page.locator("#thread-more-activity").click()
     } else await page.locator("#inspector-toggle").click()
     await page.locator("[data-value=ledger]").first().click()
-    const deny = page.locator("#inspector-ledger [id^=ledger-hold-deny-]")
+    const deny = page.locator("#inspector-ledger [id^=ledger-hold-card-]", {hasText: "rm -rf /srv/paint"}).locator("[id^=ledger-hold-deny-]")
     await deny.first().waitFor()
     await wait(400)
     await shot("ledger")
@@ -3127,14 +3129,12 @@ const checks = [
     await other({stuck: title})
     await go(size === "phone" ? "/threads" : "/")
     const row = page.locator(".o-triage-row:visible", {has: page.locator("a[data-presence=stuck]", {hasText: title})}).first()
+    const retry = row.getByRole("button", {name: "Retry: " + title})
     // Those that stopped for one reason can stand folded under one line.
-    const unfold = async () => {
-      const fold = page.locator("[data-failures] [aria-expanded=false][aria-controls$=-rows]:visible")
-      await row.or(fold).first().waitFor()
-      if (await fold.count()) await fold.first().click()
-      await row.getByRole("button", {name: "Retry: " + title}).waitFor()
-    }
-    await unfold()
+    const fold = page.locator("[data-failures] [aria-expanded=false][aria-controls$=-rows]:visible")
+    await row.or(fold).first().waitFor()
+    if (await fold.count()) await fold.first().click()
+    await retry.waitFor()
     await page.screenshot({path: path.join(proof, size + "-linked-retry.png")})
     await open(title)
     const button = page.locator("[data-entry=object]").getByRole("button", {name: "Ask Operator"})
@@ -3146,8 +3146,8 @@ const checks = [
     await page.getByText(title + "'s turn that ended early").first().waitFor()
     await page.screenshot({path: path.join(proof, size + "-linked-operator.png")})
     await go(size === "phone" ? "/threads" : "/")
-    await unfold()
-    await row.getByRole("button", {name: "Retry: " + title}).click()
+    // What they unfolded stands open when they come back.
+    await retry.click()
     // The thread runs on its work login, so Retry stays there.
     await page.getByText("Running it again on Claude, work, on buildbox.").first().waitFor()
   }})),
@@ -4321,232 +4321,6 @@ const checks = [
     await until(() => why.count(), "The sender does not hear that its message reached nobody", 30000)
     await page.screenshot({path: path.join(proof, "messages-across.png")})
   }},
-  // It narrows the link for good, so nothing comes after it.
-  {name: "one personal project is shared over a link for work", async run({page, ask, other, open, go, there}) {
-    const picture = async name => {
-      for (const [size, width, height] of [["desk", 1440, 900], ["phone", 390, 844]]) {
-        await page.setViewportSize({width, height})
-        await wait(400)
-        await page.screenshot({path: path.join(proof, "shared-" + name + "-" + size + ".png")})
-      }
-      await page.setViewportSize({width: 1440, height: 900})
-    }
-    const hidden = async where => must(!/quillfeather/i.test(await page.content()), "The closed project shows on " + where)
-    const {lead} = await other({private: true})
-    await other({link: ["work"]})
-    await ask({link: ["work"], host: true})
-    await go("/projects")
-    await wait(4000)
-    must(!/larkspur/i.test(await page.content()), "The project shows before it is shared")
-
-    await other({share: true})
-    const row = page.locator("#peer-project-row-buildbox--larkspur")
-    await row.waitFor({timeout: 20000})
-    await hidden("Projects")
-    await picture("projects")
-    await page.setViewportSize({width: 390, height: 844})
-    await go("/threads")
-    await page.locator("[data-thread-row]", {hasText: "Larkspur lead"}).first().scrollIntoViewIfNeeded()
-    await page.screenshot({path: path.join(proof, "shared-sidebar-phone.png")})
-    await page.setViewportSize({width: 1440, height: 900})
-    await go("/instances/buildbox/projects/larkspur")
-    await page.locator("#remote-open-lead", {hasText: "Larkspur lead"}).waitFor()
-    await hidden("the project's page")
-    await picture("project")
-
-    await open("Fix duplicate invoice emails")
-    await page.locator("[data-entry]", {hasText: "matches the bank file"}).last().locator("p").first().click({button: "right"})
-    await page.click("#msg-ctx-forward")
-    const target = page.locator("[id^=forward-target-peer-buildbox]", {hasText: "Larkspur lead"})
-    await target.waitFor()
-    await hidden("Send to another agent")
-    await page.locator("#forward-message-form input").first().fill("larkspur")
-    await target.waitFor()
-    const cut = await page.locator("[id^=forward-target-] [data-label]").evaluateAll(names =>
-      names.filter(name => name.scrollWidth > name.clientWidth).map(name => name.innerText))
-    must(!cut.length, "Send to another agent cuts " + cut.join(" and "))
-    await picture("send-to")
-    await page.locator("#forward-message-form input").first().fill("")
-    await page.locator("#forward-target-chief-of-staff").waitFor()
-    await page.screenshot({path: path.join(proof, "shared-send-to-all.png")})
-    await target.click()
-    await page.locator("#forward-message-form").getByRole("button", {name: /^Open/}).click()
-    await page.waitForURL(url => url.pathname.endsWith("/instances/buildbox/chat/" + lead))
-    await page.locator("#composer-chips [data-chip=quote]").waitFor()
-    await page.locator("#composer-input").fill("Does this change your plan?")
-    await wait(800)
-    await picture("thread")
-    await page.click("#composer-send")
-    await page.locator("#entries").getByText("Does this change your plan?").waitFor()
-    await page.locator("#entries").getByText("The lock wait went from").last().waitFor({timeout: 20000})
-    must(await page.locator("#thread-rename, #inspector-toggle, #permission-switch").count() === 0,
-      "The page draws a control that the other machine refuses")
-    await hidden("the lead's thread")
-    await picture("answer")
-
-    // What the lead asks waits here too, in its thread, on Home and in the sheet of its row.
-    const {hold: hedge} = await other({ask: "Larkspur lead", question: "Trim the hedge in May?"})
-    const {hold: push} = await other({hold: "Larkspur lead", command: "git push --force origin beds"})
-    const {hold: kept} = await other({ask: "Quillfeather lead", question: "Move Quillfeather?"})
-    const status = async hold => (await other({holds: true})).holds[hold]
-    const asked = page.locator("#remote-holds")
-    await asked.getByText("Trim the hedge in May?").first().waitFor({timeout: 20000})
-    await asked.getByText("git push --force origin beds").first().waitFor()
-    await picture("questions")
-    // Each is one line here, and its card opens in the workbench.
-    await asked.locator("[data-marker]", {hasText: "Trim the hedge in May?"}).locator("button").click()
-    await page.locator("#thread-workbench[data-state=open] .o-workbench-item:not([hidden])", {hasText: "Trim the hedge in May?"})
-      .getByRole("button", {name: "One day", exact: true}).click()
-    await until(async () => await status(hedge) === "approved", "The answer in the thread did not arrive", 10000)
-    const thread = page.url()
-    await go("/")
-    await page.locator("#main").getByText("git push --force origin beds").first().waitFor()
-    await hidden("Home")
-    await picture("home")
-    await page.setViewportSize({width: 390, height: 844})
-    await go("/threads")
-    await page.locator(".o-triage-row:visible", {hasText: "Larkspur lead"}).locator("[title^='Act on']").first().click()
-    await page.locator("#shell-quick-act-sheet").getByRole("button", {name: "Deny"}).first().click()
-    await until(async () => await status(push) === "denied", "Deny in the sheet did not arrive", 10000)
-    // The sheet steps back in history as it closes, and that step would stop the next page.
-    await page.locator("#shell-quick-act-sheet").waitFor({state: "hidden"})
-    await page.waitForFunction(() => !history.state?.onticSheet)
-    await page.setViewportSize({width: 1440, height: 900})
-    must(await status(kept) === "pending", "The closed project's question was answered")
-    await page.goto(thread)
-    await page.locator("#composer-input").waitFor()
-    await until(async () => !/Waiting on you/.test(await page.locator("#thread-header").innerText()), "The answered thread still waits", 10000)
-
-    // The owner's annotated page goes there from another page, and shows on both machines. The
-    // agent of these checks keeps no history, so both have the thread open.
-    const lead_page = "/instances/buildbox/chat/" + lead
-    const over = await (await page.context().browser().newContext({viewport: {width: 1440, height: 900}})).newPage()
-    await signIn(over, there)
-    await over.goto(there + "/chat/" + lead)
-    await over.locator("#composer-input").waitFor()
-    const drawn = async (at, words) => {
-      await at.keyboard.press("ControlOrMeta+Shift+s")
-      const canvas = at.locator("[data-annotate-canvas]")
-      await until(() => canvas.evaluate(el => el.width > 400 && el.getContext("2d").getImageData(el.width / 2, el.height / 2, 1, 1).data[3] > 0).catch(() => false), "No picture")
-      await at.locator("#annotator textarea").fill(words)
-    }
-    const toLead = async at => {
-      await at.locator("#annotator-destination-button").click()
-      await at.getByRole("menuitemradio", {name: "Another thread"}).or(at.getByRole("option", {name: "Another thread"})).first().click()
-      const row = at.locator("[id^=annotator-target-peer-buildbox]", {hasText: "Larkspur lead"})
-      await row.waitFor()
-      must(!/quillfeather/i.test(await at.content()), "The closed project shows on Another thread")
-      await row.click()
-    }
-    const pictures = (at, n) => until(() => at.locator("#entries img").evaluateAll((all, n) =>
-      all.filter(img => img.complete && img.naturalWidth > 100).length >= n, n), "The thread shows fewer than " + n + " pictures on " + new URL(at.url()).pathname, 20000)
-    const field = async (at, words) => {
-      await at.locator("#composer-shelf img").first().waitFor()
-      await until(async () => (await at.locator("#composer-input").inputValue()).includes(words), "The comment is lost")
-    }
-    const tab = await page.context().newPage()
-    await tab.goto(new URL("/schedules", page.url()).href)
-    await tab.locator(".phx-connected").first().waitFor()
-    await drawn(tab, "Which bed gets the roses?")
-    await toLead(tab)
-    await tab.screenshot({path: path.join(proof, "shared-annotate-desk.png")})
-    await tab.setViewportSize({width: 390, height: 844})
-    await wait(400)
-    await tab.screenshot({path: path.join(proof, "shared-annotate-phone.png")})
-    await tab.setViewportSize({width: 1440, height: 900})
-    await tab.locator("#annotator-send").click()
-    await tab.getByText("Sent to buildbox.").waitFor()
-    await pictures(page, 1)
-    await pictures(over, 1)
-    await picture("annotated")
-    await over.screenshot({path: path.join(proof, "shared-annotated-there-desk.png")})
-    // Add to message takes it to the thread's field here, and it goes when they send.
-    await drawn(tab, "And the tulips?")
-    await toLead(tab)
-    await tab.locator("#annotator-attach").click()
-    await tab.waitForURL(url => url.pathname === lead_page)
-    await field(tab, "tulips")
-    await tab.close()
-    // On the thread's own page it joins the field there.
-    await drawn(page, "Later, maybe.")
-    await page.locator("#annotator-attach").click()
-    await field(page, "Later")
-    await picture("message-field")
-    await page.click("#composer-send")
-    await pictures(page, 2)
-    await pictures(over, 2)
-    await over.context().close()
-
-    // Agents write to each other over the same link.
-    const title = "Checkout on narrow screens"
-    const url = page.url()
-    const write = (from, name, to, text) =>
-      from({say: name, text: "!ontic messages_send " + JSON.stringify({to, text})})
-    await open(title, {bare: true})
-    // The lead goes by its id, its project and its name. A closed one is nobody.
-    for (const [to, answer] of [[lead, "The beds are planned."], ["larkspur", "The seeds are here."], ["Larkspur lead", "The hedge is cut."]]) {
-      await write(ask, title, "buildbox/" + to, "Reply with: " + answer)
-      await page.locator("[data-sender=peer]", {hasText: answer}).waitFor({timeout: 30000})
-    }
-    for (const to of ["quillfeather", "Quillfeather lead", "nobody-here"]) {
-      await write(ask, title, "buildbox/" + to, "Are you there?")
-      await page.locator("#entries").getByText("No agent or session goes by " + to + ".").first().waitFor({timeout: 30000})
-    }
-    const mine = await ask({lead: "payments-api"})
-    await go("/chat/" + mine.to)
-    await write(other, "Larkspur lead", "laptop/payments-api", "The order goes out on Friday.")
-    await page.locator("[data-sender=peer]", {hasText: "The order goes out on Friday."}).waitFor({timeout: 30000})
-
-    // The link gets the changed files and the council rooms too, and no way to the members' threads.
-    const {thread: beds} = await other({rooms: "A pump for the beds"})
-    await page.goto(new URL("/instances/buildbox/chat/" + beds, page.url()).href)
-    await page.locator("#composer-input").waitFor()
-    await page.locator("#entries").getByText("I asked three of them.").first().waitFor()
-    must(!await page.locator("[data-entry=council], [data-entry=run] [id$=-diff]").count(), "A link for messages shows a council or a diff")
-    await other({link: ["work"], shares: "files"})
-    await page.reload()
-    const council = page.locator("[data-entry=council]")
-    await council.getByText("2 of 3 answered").waitFor()
-    await picture("rooms")
-    await council.getByText("Council on which pump to buy").click()
-    const room = page.locator("#council-room")
-    await room.locator("article strong", {hasText: "small"}).waitFor()
-    must(!await room.getByText("Open thread").count(), "A member's thread is offered, and is refused")
-    await picture("council")
-    await room.locator("#room-close").click()
-    await room.waitFor({state: "detached"})
-    const wrote = page.locator("[data-entry=run] [id$=-diff]").last()
-    await wrote.getByText("plan.md").waitFor()
-    await wrote.click()
-    await page.locator("#diff-drawer").getByText("plan.md").first().click()
-    await page.locator("#diff-drawer").getByText("Roses by the wall.").first().waitFor()
-    await picture("diff")
-    await other({link: ["work"]})
-    await council.waitFor({state: "detached", timeout: 40000})
-    must(!await page.locator("[data-entry=run] [id$=-diff]").count(), "The diff stays after the link lost it")
-
-    await page.goto(url)
-    await page.locator("#composer-input").waitFor()
-    await other({share: false})
-    await page.locator("#remote-closed").waitFor({timeout: 20000})
-    must(await page.locator("#composer").count() === 0, "A closed thread still takes a message")
-    await go("/projects")
-    await until(async () => !/larkspur/i.test(await page.content()), "The closed project stays on Projects", 10000)
-
-    await signIn(page, there)
-    await page.goto(there + "/projects/larkspur")
-    await page.locator("#project-autonomy-linked_messages").click()
-    await page.locator("#project-autonomy-linked_messages[aria-checked=true]").scrollIntoViewIfNeeded()
-    await picture("switch")
-    await page.goto(there + "/instances?item=laptop")
-    await page.locator("#peer-sheet-link").click()
-    await page.locator("#link-shared-files").scrollIntoViewIfNeeded()
-    await page.locator("#link-shared-files").click()
-    await page.locator("#link-shared-files :checked").waitFor()
-    await picture("link")
-    await page.locator("#link-save").click()
-    await page.locator("#link-sheet").waitFor({state: "hidden"})
-  }},
   {name: "the Board of a project on a linked machine opens in the frame", async run({page, other, ask, go}) {
     await other({boards: ["orchard", "garden"]})
     await ask({boards: ["garden"]})
@@ -4737,6 +4511,234 @@ const checks = [
       await page.screenshot({path: path.join(proof, "woken-" + round + ".png")})
     }
     must(!wrong.length, "The line they pressed moved, " + wrong.join(", "))
+  }},
+  // It narrows the link for good. After it come only the restarts, which a link for work is enough for.
+  {name: "one personal project is shared over a link for work", async run({page, ask, other, open, go, there}) {
+    const picture = async name => {
+      for (const [size, width, height] of [["desk", 1440, 900], ["phone", 390, 844]]) {
+        await page.setViewportSize({width, height})
+        await wait(400)
+        await page.screenshot({path: path.join(proof, "shared-" + name + "-" + size + ".png")})
+      }
+      await page.setViewportSize({width: 1440, height: 900})
+    }
+    const hidden = async where => must(!/quillfeather/i.test(await page.content()), "The closed project shows on " + where)
+    const {lead} = await other({private: true})
+    await other({link: ["work"]})
+    await ask({link: ["work"], host: true})
+    await go("/projects")
+    await wait(4000)
+    must(!/larkspur/i.test(await page.content()), "The project shows before it is shared")
+
+    await other({share: true})
+    const row = page.locator("#peer-project-row-buildbox--larkspur")
+    await row.waitFor({timeout: 20000})
+    await hidden("Projects")
+    await picture("projects")
+    await page.setViewportSize({width: 390, height: 844})
+    await go("/threads")
+    await page.locator("[data-thread-row]", {hasText: "Larkspur lead"}).first().scrollIntoViewIfNeeded()
+    await page.screenshot({path: path.join(proof, "shared-sidebar-phone.png")})
+    await page.setViewportSize({width: 1440, height: 900})
+    await go("/instances/buildbox/projects/larkspur")
+    await page.locator("#remote-open-lead", {hasText: "Larkspur lead"}).waitFor()
+    await hidden("the project's page")
+    await picture("project")
+
+    await open("Fix duplicate invoice emails")
+    await page.locator("[data-entry]", {hasText: "matches the bank file"}).last().locator("p").first().click({button: "right"})
+    await page.click("#msg-ctx-forward")
+    const target = page.locator("[id^=forward-target-peer-buildbox]", {hasText: "Larkspur lead"})
+    await target.waitFor()
+    await hidden("Send to another agent")
+    await page.locator("#forward-message-form input").first().fill("larkspur")
+    const listed = page.locator("#forward-message-targets [role=option]")
+    await until(async () => (await listed.allInnerTexts()).every(name => /larkspur/i.test(name)), "The list does not filter")
+    await target.waitFor()
+    const cut = await page.locator("[id^=forward-target-] [data-label]").evaluateAll(names =>
+      names.filter(name => name.scrollWidth > name.clientWidth).map(name => name.innerText))
+    must(!cut.length, "Send to another agent cuts " + cut.join(" and "))
+    await picture("send-to")
+    await page.locator("#forward-message-form input").first().fill("")
+    await page.locator("#forward-target-chief-of-staff").waitFor()
+    await page.screenshot({path: path.join(proof, "shared-send-to-all.png")})
+    await target.click()
+    await page.locator("#forward-message-form").getByRole("button", {name: /^Open/}).click()
+    await page.waitForURL(url => url.pathname.endsWith("/instances/buildbox/chat/" + lead))
+    await page.locator("#composer-chips [data-chip=quote]").waitFor()
+    await page.locator("#composer-input").fill("Does this change your plan?")
+    await wait(800)
+    await picture("thread")
+    await page.click("#composer-send")
+    await page.locator("#entries").getByText("Does this change your plan?").waitFor()
+    await page.locator("#entries").getByText("The lock wait went from").last().waitFor({timeout: 20000})
+    must(await page.locator("#thread-rename, #inspector-toggle, #permission-switch").count() === 0,
+      "The page draws a control that the other machine refuses")
+    await hidden("the lead's thread")
+    await picture("answer")
+
+    // What the lead asks waits here too, in its thread, on Home and in the sheet of its row.
+    const {hold: hedge} = await other({ask: "Larkspur lead", question: "Trim the hedge in May?"})
+    const {hold: push} = await other({hold: "Larkspur lead", command: "git push --force origin beds"})
+    const {hold: kept} = await other({ask: "Quillfeather lead", question: "Move Quillfeather?"})
+    const status = async hold => (await other({holds: true})).holds[hold]
+    const asked = page.locator("#remote-holds")
+    await asked.getByText("Trim the hedge in May?").first().waitFor({timeout: 20000})
+    await asked.getByText("git push --force origin beds").first().waitFor()
+    await picture("questions")
+    // Each is one line here, and its card opens in the workbench.
+    await asked.locator("[data-marker]", {hasText: "Trim the hedge in May?"}).locator("button").click()
+    await page.locator("#thread-workbench[data-state=open] .o-workbench-item:not([hidden])", {hasText: "Trim the hedge in May?"})
+      .getByRole("button", {name: "One day", exact: true}).click()
+    await until(async () => await status(hedge) === "approved", "The answer in the thread did not arrive", 10000)
+    const thread = page.url()
+    await go("/")
+    await page.locator("#main").getByText("git push --force origin beds").first().waitFor()
+    await hidden("Home")
+    await picture("home")
+    await page.setViewportSize({width: 390, height: 844})
+    await go("/threads")
+    await page.locator(".o-triage-row:visible", {hasText: "Larkspur lead"}).locator("[title^='Act on']").first().click()
+    await page.locator("#shell-quick-act-sheet").getByRole("button", {name: "Deny"}).first().click()
+    await until(async () => await status(push) === "denied", "Deny in the sheet did not arrive", 10000)
+    // The sheet steps back in history as it closes, and that step would stop the next page.
+    await page.locator("#shell-quick-act-sheet").waitFor({state: "hidden"})
+    await page.waitForFunction(() => !history.state?.onticSheet)
+    await page.setViewportSize({width: 1440, height: 900})
+    must(await status(kept) === "pending", "The closed project's question was answered")
+    await page.goto(thread)
+    await page.locator("#composer-input").waitFor()
+    await until(async () => !/Waiting on you/.test(await page.locator("#thread-header").innerText()), "The answered thread still waits", 10000)
+
+    // The owner's annotated page goes there from another page, and shows on both machines. The
+    // agent of these checks keeps no history, so both have the thread open.
+    const lead_page = "/instances/buildbox/chat/" + lead
+    const over = await (await page.context().browser().newContext({viewport: {width: 1440, height: 900}})).newPage()
+    await signIn(over, there)
+    await over.goto(there + "/chat/" + lead)
+    await over.locator("#composer-input").waitFor()
+    const drawn = async (at, words) => {
+      await at.keyboard.press("ControlOrMeta+Shift+s")
+      const canvas = at.locator("[data-annotate-canvas]")
+      await until(() => canvas.evaluate(el => el.width > 400 && el.getContext("2d").getImageData(el.width / 2, el.height / 2, 1, 1).data[3] > 0).catch(() => false), "No picture")
+      await at.locator("#annotator textarea").fill(words)
+    }
+    const toLead = async at => {
+      await at.locator("#annotator-destination-button").click()
+      await at.getByRole("menuitemradio", {name: "Another thread"}).or(at.getByRole("option", {name: "Another thread"})).first().click()
+      const row = at.locator("[id^=annotator-target-peer-buildbox]", {hasText: "Larkspur lead"})
+      await row.waitFor()
+      must(!/quillfeather/i.test(await at.content()), "The closed project shows on Another thread")
+      await row.click()
+    }
+    const pictures = (at, n) => until(() => at.locator("#entries img").evaluateAll((all, n) =>
+      all.filter(img => img.complete && img.naturalWidth > 100).length >= n, n), "The thread shows fewer than " + n + " pictures on " + new URL(at.url()).pathname, 20000)
+    const field = async (at, words) => {
+      await at.locator("#composer-shelf img").first().waitFor()
+      await until(async () => (await at.locator("#composer-input").inputValue()).includes(words), "The comment is lost")
+    }
+    const tab = await page.context().newPage()
+    await tab.goto(new URL("/schedules", page.url()).href)
+    await tab.locator(".phx-connected").first().waitFor()
+    await drawn(tab, "Which bed gets the roses?")
+    await toLead(tab)
+    await tab.screenshot({path: path.join(proof, "shared-annotate-desk.png")})
+    await tab.setViewportSize({width: 390, height: 844})
+    await wait(400)
+    await tab.screenshot({path: path.join(proof, "shared-annotate-phone.png")})
+    await tab.setViewportSize({width: 1440, height: 900})
+    await tab.locator("#annotator-send").click()
+    await tab.getByText("Sent to buildbox.").waitFor()
+    await pictures(page, 1)
+    await pictures(over, 1)
+    await picture("annotated")
+    await over.screenshot({path: path.join(proof, "shared-annotated-there-desk.png")})
+    // Add to message takes it to the thread's field here, and it goes when they send.
+    await drawn(tab, "And the tulips?")
+    await toLead(tab)
+    await tab.locator("#annotator-attach").click()
+    await tab.waitForURL(url => url.pathname === lead_page)
+    await field(tab, "tulips")
+    await tab.close()
+    // On the thread's own page it joins the field there.
+    await drawn(page, "Later, maybe.")
+    await page.locator("#annotator-attach").click()
+    await field(page, "Later")
+    await picture("message-field")
+    await page.click("#composer-send")
+    await pictures(page, 2)
+    await pictures(over, 2)
+    await over.context().close()
+
+    // Agents write to each other over the same link.
+    const title = "Checkout on narrow screens"
+    const url = page.url()
+    const write = (from, name, to, text) =>
+      from({say: name, text: "!ontic messages_send " + JSON.stringify({to, text})})
+    await open(title, {bare: true})
+    // The lead goes by its id, its project and its name. A closed one is nobody.
+    for (const [to, answer] of [[lead, "The beds are planned."], ["larkspur", "The seeds are here."], ["Larkspur lead", "The hedge is cut."]]) {
+      await write(ask, title, "buildbox/" + to, "Reply with: " + answer)
+      await page.locator("[data-sender=peer]", {hasText: answer}).waitFor({timeout: 30000})
+    }
+    for (const to of ["quillfeather", "Quillfeather lead", "nobody-here"]) {
+      await write(ask, title, "buildbox/" + to, "Are you there?")
+      await page.locator("#entries").getByText("No agent or session goes by " + to + ".").first().waitFor({timeout: 30000})
+    }
+    const mine = await ask({lead: "payments-api"})
+    await go("/chat/" + mine.to)
+    await write(other, "Larkspur lead", "laptop/payments-api", "The order goes out on Friday.")
+    await page.locator("[data-sender=peer]", {hasText: "The order goes out on Friday."}).waitFor({timeout: 30000})
+
+    // The link gets the changed files and the council rooms too, and no way to the members' threads.
+    const {thread: beds} = await other({rooms: "A pump for the beds"})
+    await page.goto(new URL("/instances/buildbox/chat/" + beds, page.url()).href)
+    await page.locator("#composer-input").waitFor()
+    await page.locator("#entries").getByText("I asked three of them.").first().waitFor()
+    must(!await page.locator("[data-entry=council], [data-entry=run] [id$=-diff]").count(), "A link for messages shows a council or a diff")
+    await other({link: ["work"], shares: "files"})
+    await page.reload()
+    const council = page.locator("[data-entry=council]")
+    await council.getByText("2 of 3 answered").waitFor()
+    await picture("rooms")
+    await council.getByText("Council on which pump to buy").click()
+    const room = page.locator("#council-room")
+    await room.locator("article strong", {hasText: "small"}).waitFor()
+    must(!await room.getByText("Open thread").count(), "A member's thread is offered, and is refused")
+    await picture("council")
+    await room.locator("#room-close").click()
+    await room.waitFor({state: "detached"})
+    const wrote = page.locator("[data-entry=run] [id$=-diff]").last()
+    await wrote.getByText("plan.md").waitFor()
+    await wrote.click()
+    await page.locator("#diff-drawer").getByText("plan.md").first().click()
+    await page.locator("#diff-drawer").getByText("Roses by the wall.").first().waitFor()
+    await picture("diff")
+    await other({link: ["work"]})
+    await council.waitFor({state: "detached", timeout: 40000})
+    must(!await page.locator("[data-entry=run] [id$=-diff]").count(), "The diff stays after the link lost it")
+
+    await page.goto(url)
+    await page.locator("#composer-input").waitFor()
+    await other({share: false})
+    await page.locator("#remote-closed").waitFor({timeout: 20000})
+    must(await page.locator("#composer").count() === 0, "A closed thread still takes a message")
+    await go("/projects")
+    await until(async () => !/larkspur/i.test(await page.content()), "The closed project stays on Projects", 10000)
+
+    await signIn(page, there)
+    await page.goto(there + "/projects/larkspur")
+    await page.locator("#project-autonomy-linked_messages").click()
+    await page.locator("#project-autonomy-linked_messages[aria-checked=true]").scrollIntoViewIfNeeded()
+    await picture("switch")
+    await page.goto(there + "/instances?item=laptop")
+    await page.locator("#peer-sheet-link").click()
+    await page.locator("#link-shared-files").scrollIntoViewIfNeeded()
+    await page.locator("#link-shared-files").click()
+    await page.locator("#link-shared-files :checked").waitFor()
+    await picture("link")
+    await page.locator("#link-save").click()
+    await page.locator("#link-sheet").waitFor({state: "hidden"})
   }},
   // The last ones, since a restart also stops what the other checks left running. After the first
   // the page is back before its session is, and that one answers nobody for longer than a page waits.
