@@ -22,13 +22,17 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
     TestEnv
   }
 
-  alias Ontic.Fleet.Copies.{Check, Preparing, Receipts, Teardown}
+  alias Ontic.Fleet.Copies.{Check, Own, Preparing, Receipts, Teardown}
+  alias Ontic.Evals.{Experiment, Suite, Trial}
+  alias Ontic.Events.{Source, Subscription, Wish}
   alias Ontic.Fleet.{FactSync, Outbox, Served, Store}
   alias Ontic.Harness.Antigravity
   alias Ontic.Repos.Catalog
   alias Ontic.Runtime.Inbox
+  alias Ontic.Schedules.Schedule
   alias Ontic.Sessions.Turn
   alias Ontic.Usage.ForLink
+  alias Ontic.Watches.Watch
   alias Ontic.Workers.Worker
   alias OnticWeb.LinkedTeardown
 
@@ -72,6 +76,7 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
     %{check: id} = Check.wanted("annex")
     :ok = Check.answer("annex", id, [], %{after: nil, done?: true})
     :ok = Check.used("annex", :skipped)
+    :ok = Check.has("annex", Own.here(@both))
     records!()
   end
 
@@ -99,6 +104,179 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
 
     Served.learn_keeps("annex", ["no"])
     assert %{state: :safe, to: []} = Teardown.status()
+  end
+
+  @tag spec: "ontic.platform.copy_live"
+  test "timers, routines and subscriptions that still run would end, and finished ones do not count",
+       %{s: s} do
+    session = session!(s.pm, %{status: :idle, turn: 0})
+    now = DateTime.utc_now()
+    watch = %Watch{kind: :timer, target_type: :agent, target_id: s.pm.id, domain: :work}
+
+    for {label, status} <- [{"Look at the crane", :active}, {"Old", :done}] do
+      Repo.insert!(%{
+        watch
+        | label: label,
+          status: status,
+          next_run_at: now,
+          created_by_session_id: session.id
+      })
+    end
+
+    for {name, on?} <- [{"Morning round", true}, {"Paused round", false}] do
+      Repo.insert!(%Schedule{
+        name: name,
+        prompt: "Look",
+        agent_id: s.pm.id,
+        domain: :work,
+        cron: "0 9 * * *",
+        enabled: on?,
+        next_run_at: now
+      })
+    end
+
+    source =
+      Repo.insert!(%Source{provider: "slack", workspace: "northwind", login: "a", domain: :work})
+
+    for status <- [:active, :ended] do
+      Repo.insert!(%Subscription{
+        source_id: source.id,
+        target_type: :agent,
+        target_id: s.pm.id,
+        filter: %{},
+        status: status
+      })
+    end
+
+    Repo.insert!(%Wish{
+      source_id: source.id,
+      machine: "attic",
+      wish: "w1",
+      asked_at: now,
+      filter: %{},
+      status: :active
+    })
+
+    prepared!()
+    assert %{state: :would_lose, lost: lost} = Teardown.status()
+
+    assert Enum.map(lost, & &1.words) == [
+             "1 timer or watch that still runs here: Look at the crane.",
+             "1 routine that only this machine runs: Morning round.",
+             "1 subscription to events that ends here: slack northwind.",
+             "1 subscription of other machines that this one reads with its login: slack northwind for attic."
+           ]
+
+    # The owner agrees to each name.
+    assert [%{"names" => ["Look at the crane"]} | _] = LinkedTeardown.answer()["lost"]
+  end
+
+  @tag spec: "ontic.platform.copy_live"
+  test "a project, agent or eval suite that no other machine has would be lost", %{s: s} do
+    u = System.unique_integer([:positive])
+
+    {:ok, project} =
+      Ontic.Projects.create(:owner, %{name: "Birch", slug: "birch-#{u}", domain: :work})
+
+    agent = fn name, project_id ->
+      {:ok, _made} =
+        Ontic.Agents.create(:owner, %{
+          slug: "#{String.downcase(name)}-#{u}",
+          name: name,
+          kind: :chat,
+          project_id: project_id,
+          harness: :claude,
+          model: "opus",
+          profile: "work",
+          permission: :ask
+        })
+    end
+
+    agent.("Painter", nil)
+    agent.("Helper", project.id)
+    suite = Repo.insert!(%Suite{name: "crane", folder: "/srv/crane", digest: "d-#{u}"})
+
+    task =
+      Repo.insert!(%Ontic.Evals.Task{
+        suite_id: suite.id,
+        name: "lift",
+        role: :known_same,
+        path: "a",
+        digest: "d"
+      })
+
+    experiment =
+      Repo.insert!(%Experiment{
+        task_id: task.id,
+        main_check: "a",
+        title: "Lift it",
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        agent_id: s.pm.id
+      })
+
+    side =
+      Repo.insert!(%Ontic.Evals.Side{
+        experiment_id: experiment.id,
+        name: :today,
+        text_path: "a",
+        text_digest: "d",
+        launch_digest: "d"
+      })
+
+    prepared!()
+    none = %{"projects" => [], "agents" => [], "suites" => []}
+    :ok = Check.has("annex", none)
+    words = fn -> Enum.map(Teardown.status().lost, & &1.words) end
+
+    assert words.() == [
+             "1 project that only this machine has, with the agents and their instructions: Birch.",
+             "1 agent that only this machine has, with the instructions: Painter."
+           ]
+
+    Repo.insert!(%Trial{
+      pair: 1,
+      experiment_id: experiment.id,
+      task_id: task.id,
+      side_id: side.id,
+      status: :ended
+    })
+
+    assert List.last(words.()) =~ "1 eval suite with results that only this machine has: crane."
+
+    :ok = Check.has("annex", Own.here(@both))
+    assert %{state: :safe, lost: []} = Teardown.status()
+
+    # Of one that Ontic set up or that leads a project, another text counts only when the owner
+    # wrote it.
+    lead = Ontic.Agents.get("helper-#{u}")
+    {:ok, _led} = Ontic.Projects.update(:owner, project, %{lead_agent_id: lead.id})
+    there = Own.here(@both)
+    slugs = ["painter-#{u}", "worker", lead.slug]
+    there = Enum.reduce(slugs, there, &put_in(&2, ["instructions", &1], "another"))
+    :ok = Check.has("annex", there)
+    assert words.() == ["1 agent whose instructions differ here: Painter."]
+    {:ok, _edited} = Ontic.Agents.update(:owner, lead, %{instructions: "Keep it short."}, 1)
+    assert [both] = words.()
+    assert both =~ "2 agents whose instructions differ here"
+    assert both =~ lead.name
+  end
+
+  @tag spec: "ontic.platform.copy_live"
+  test "it waits for the other machine to say what it has" do
+    prepare!()
+    %{check: id} = Check.wanted("annex")
+    :ok = Check.answer("annex", id, [], %{after: nil, done?: true})
+    :ok = Check.used("annex", :skipped)
+    records!()
+
+    assert %{state: :copying, lost: [], waits: [%{kind: :untold, words: words}]} =
+             Teardown.status()
+
+    assert words == "annex has yet to say which projects and agents it has."
+    :ok = Check.has("annex", Own.here(@both))
+    assert %{state: :safe} = Teardown.status()
   end
 
   test "a thread whose record is not there yet keeps the machine at copying" do
@@ -287,6 +465,7 @@ defmodule Ontic.Fleet.Copies.TeardownTest do
     prepare!()
     %{check: id} = Check.wanted("annex")
     :ok = Check.answer("annex", id, [], %{after: nil, done?: true})
+    :ok = Check.has("annex", Own.here(@both))
     assert %{state: :copying, waits: [%{kind: :usage, about: "annex"}]} = Teardown.status()
     Store.update("annex", &%{&1 | status: :offline, last_seen_at: DateTime.utc_now()})
     assert %{waits: [%{kind: :away, words: "annex is away. Last heard" <> _}]} = Teardown.status()

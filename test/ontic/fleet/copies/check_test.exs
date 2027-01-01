@@ -151,6 +151,9 @@ defmodule Ontic.Fleet.Copies.CheckTest do
     assert bytes == byte_size(text)
     assert %{state: :safe, lost: [], left: %{files: 0, records: 0}, read: read} = settled()
     assert read == %{done: bytes, bytes: bytes}
+    # It said over the link which agents it has, in the domains of the link.
+    assert %{"annex" => %{"agents" => agents, "projects" => _, "suites" => _}} = status().has
+    assert "triage-pm" in agents
     assert copy(key) == text
 
     File.write!(path, "more", [:append])

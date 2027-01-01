@@ -111,6 +111,7 @@ surface:
   - lib/ontic/fleet/copies/session_record.ex
   - lib/ontic/fleet/copies/hold_record.ex
   - lib/ontic/fleet/copies/artifact_record.ex
+  - lib/ontic/fleet/copies/own.ex
   - lib/ontic/fleet/copies/checkpoint_record.ex
   - lib/ontic/fleet/copies/worker_record.ex
   - lib/ontic/fleet/copies/swarm_record.ex
@@ -1094,6 +1095,24 @@ decisions:
     A machine that keeps copies and is away is named with when it was last heard.
     Else it is safe. gone counts files that were deleted before they could be
     copied, and they prevent nothing. It only reads.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_live
+  statement: >-
+    Before a temporary machine ends, Ontic.Fleet.Copies.Own names what nobody copies and
+    the owner has to move or let go, each kind as one line with a count and names. What
+    still runs: timers and watches that are active or paused, routines that are on,
+    subscriptions to events that did not end, and those of other machines that this one
+    reads with its login. What only it has: projects by slug or
+    repository, agents by slug outside such a project, and eval suites with a trial that
+    ended by the digest of their folder. A machine that keeps copies says with each run
+    which of these it has, in the domains of its link, and until all did the verdict is
+    copying. What Ontic sets up by itself on each machine does not count, and nothing that
+    ended, so a fresh machine is safe. An agent that is on both is
+    named when the digest of its instructions is another one on each. One that Ontic set up
+    or that leads a project has a text from Ontic, which another version can have changed, so
+    it is named only when the owner changed its instructions after it was made. The page
+    says when it is safe that settings, layout and read marks are not kept.
   priority: must
   stability: evolving
 - id: ontic.platform.copy_commits
