@@ -41,8 +41,13 @@ defmodule OnticWeb.ThreadTerminals do
         term_runs: %{}
       ] ++ LinkedTerminals.none()
 
-  @doc "Tells the panel of a thread page when a terminal of its thread came, ended or was shared."
+  @doc """
+  Tells the panel of a thread page when a terminal of its thread came, ended or was shared. The
+  panel tells the page in turn which commands of agents wait beside them.
+  """
   def attach(socket) do
+    socket = assign(socket, terminal_waits: nil)
+
     if Terminals.on?() and connected?(socket) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
       attach_hook(socket, :terminals, :handle_info, &told/2)
@@ -66,7 +71,14 @@ defmodule OnticWeb.ThreadTerminals do
     {:halt, socket}
   end
 
+  defp told({:terminals_wait, id, waits}, socket),
+    do: {:halt, assign(socket, terminal_waits: {id, waits})}
+
   defp told(_message, socket), do: {:cont, socket}
+
+  @doc "Of `waits`, what the page last heard, the commands that wait in the thread it shows now."
+  def waits({id, waits}, %{record: %{id: id}}), do: waits
+  def waits(_waits, _thread), do: []
 
   @doc "Reads the terminals of the thread the panel shows. `anew?` when it is another thread."
   def read(socket, anew?) do
@@ -95,26 +107,41 @@ defmodule OnticWeb.ThreadTerminals do
     socket
     |> assign(terminals: all)
     |> update(:term, fn at -> if Enum.any?(all, &(&1.id == at)), do: at end)
-    |> read_facts(all)
+    |> read_facts(all, thread_id)
   end
 
-  defp read_facts(socket, terminals) do
+  defp read_facts(socket, terminals, thread_id) do
     open = Enum.filter(terminals, &is_nil(&1.closed_at))
 
-    if open == [] or not connected?(socket),
-      do: socket,
-      else: start_async(socket, :terminal_facts, fn -> for(t <- open, do: {t.id, idle?(t)}) end)
-  end
-
-  defp idle?(terminal) do
-    case Terminals.facts(terminal) do
-      {:ok, %{idle_shell?: idle?}} when is_boolean(idle?) -> idle?
-      _unknown -> nil
+    if connected?(socket) do
+      start_async(socket, :terminal_facts, fn ->
+        {thread_id, for(t <- open, do: {t, around(t)})}
+      end)
+    else
+      socket
     end
   end
 
-  def facts({:ok, idles}, socket) do
-    Enum.reduce(idles, socket, fn {id, idle?}, socket -> say(socket, id, %{idle?: idle?}) end)
+  # A browser that shows the terminal hears from its Hub, so the Hub's word counts before a look.
+  defp around(terminal) do
+    around = Hub.around(terminal.id)
+
+    case if(around.idle == nil, do: Terminals.facts(terminal)) do
+      {:ok, %{idle_shell?: idle?}} when is_boolean(idle?) -> %{around | idle: idle?}
+      _known_or_unknown -> around
+    end
+  end
+
+  def facts({:ok, {thread_id, read}}, socket) do
+    waits =
+      for {%{id: id, title: title}, %{proposal: %{command: command}}} <- read,
+          do: %{id: id, title: title, command: command}
+
+    send(self(), {:terminals_wait, thread_id, waits})
+
+    Enum.reduce(read, socket, fn {%{id: id}, %{idle: idle?}}, socket ->
+      say(socket, id, %{idle?: idle?})
+    end)
   end
 
   def facts({:exit, _reason}, socket), do: socket

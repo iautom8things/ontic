@@ -2164,7 +2164,10 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  @doc "What a marker and a row of the workbench's list hold: a tile, two lines, the state."
+  @doc """
+  What a marker and a row of the workbench's list hold: a tile, two lines, the state. With
+  `mono?` in the brief its second line is a command.
+  """
   attr :brief, :map, required: true
 
   def brief_words(assigns) do
@@ -2185,7 +2188,12 @@ defmodule OnticWeb.ObjectComponents do
     </span>
     <span class="grid min-w-0 flex-1">
       <span class="truncate text-body-sm leading-body-sm font-semibold text-ink">{@brief.title}</span>
-      <span :if={@brief.line} class="truncate text-meta text-graphite">{@brief.line}</span>
+      <span
+        :if={@brief.line}
+        class={["truncate text-meta text-graphite", @brief[:mono?] && "font-mono"]}
+      >
+        {@brief.line}
+      </span>
     </span>
     <span
       data-state-words={if @brief.asks?, do: "asks", else: "done"}

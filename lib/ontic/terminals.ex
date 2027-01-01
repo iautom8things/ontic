@@ -96,7 +96,9 @@ defmodule Ontic.Terminals do
     with {:ok, backend} <- backend(terminal), do: backend.facts(terminal.backend_ref)
   end
 
-  defp changed(thread_id),
+  @doc "Says that a terminal of the thread came, ended or was shared, or what waits beside one."
+  @spec changed(Ecto.UUID.t()) :: :ok | {:error, term()}
+  def changed(thread_id),
     do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:terminals_changed, thread_id})
 
   @doc "The open terminal `id`, or nil."

@@ -248,6 +248,28 @@ defmodule OnticWeb.ThreadTerminalsTest do
     refute {:paste, "rm -rf ~/quay"} in Fake.inputs(terminal.backend_ref)
   end
 
+  @tag spec: "ontic.terminals.page_waits"
+  test "a command that an agent proposed stands at the end of its thread until they decide", c do
+    terminal = open!(c, %{origin: :run_in_terminal, title: "checks"})
+    agent = %{id: "agent-1", session: "session-1"}
+    view = page!(c)
+    {:ok, _id} = Terminals.Hub.stage(terminal.id, "make", "From the chat")
+    {:ok, id} = Terminals.Hub.stage(terminal.id, "git add -A\ngit commit", "Triage PM", agent)
+    row = "#terminal-waits [data-open-terminal='#{terminal.id}']"
+    assert soon(view, row, "git add -A ↵ git commit")
+    assert has_element?(view, row, "Your call")
+    assert has_element?(page!(c), row, "checks")
+
+    {:ok, hub} = Terminals.Hub.join(terminal.id)
+    Terminals.Hub.answer(hub, id, :dismiss)
+    assert eventually(fn -> not has_element?(view, "#terminal-waits") end)
+
+    {:ok, _id} = Terminals.Hub.stage(terminal.id, "make", "Triage PM", agent)
+    assert soon(view, row, "make")
+    {:ok, _id} = Terminals.Hub.stage(terminal.id, "make tides", "From the chat")
+    assert eventually(fn -> not has_element?(view, "#terminal-waits") end)
+  end
+
   @tag spec: "ontic.terminals.page_tray"
   test "a staged command shows whole with its reason, and whose it is", c do
     terminal = open!(c)

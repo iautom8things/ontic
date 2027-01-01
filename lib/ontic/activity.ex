@@ -1736,7 +1736,7 @@ defmodule Ontic.Activity do
 
   # What thread.show_file showed: each file's real path, how it reads to
   # the owner and the lines shown (`shown`), and a line per file it could not
-  # show (`missed`).
+  # show (`missed`). Of terminal.open, the terminal (`opened`).
   defp shown(%{tool: "thread.show_file"}, %{} = json) do
     files =
       for %{"path" => "/" <> _ = path, "name" => name, "lines" => lines}
@@ -1746,6 +1746,10 @@ defmodule Ontic.Activity do
 
     %{shown: files, missed: Enum.filter(List.wrap(json["errors"]), &is_binary/1)}
   end
+
+  defp shown(%{tool: "terminal.open"}, %{"terminal" => %{"id" => id, "title" => title}})
+       when is_binary(id) and is_binary(title),
+       do: %{opened: %{id: id, title: title}}
 
   defp shown(_call, _json), do: %{}
 

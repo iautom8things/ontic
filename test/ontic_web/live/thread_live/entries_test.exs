@@ -589,6 +589,24 @@ defmodule OnticWeb.ThreadLive.EntriesTest do
     ]
   end
 
+  @tag spec: "ontic.terminals.page_opened"
+  test "a terminal the agent opened stands where its call ran, live and from storage" do
+    output = ~s({"terminal": {"id": "t-1", "title": "tide server", "you_may": "type"}})
+    input = %{"title" => "tide server"}
+
+    turn =
+      [stamp(1, {:turn_started, %{turn: 1, by: :owner}})] ++
+        say(2, "m-1", "I start the server.") ++
+        run(4, "c-open", "mcp__ontic__terminal.open", input, output) ++
+        [stamp(8, {:turn_done, %{stop: "end_turn"}})]
+
+    {_state, live} = fold(turn)
+    assert Enum.map(live, & &1.id) == ~w(msg-m-1 terminal-c-open run-c-open)
+
+    assert %{type: :terminal, terminal: %{id: "t-1", title: "tide server"}} =
+             Enum.find(live, &(&1.id == "terminal-c-open"))
+  end
+
   @tag spec: "ontic.web.threads.req.shown_files"
   test "a shown file stands where its call ran, at once, live and from storage, and the run still counts the call" do
     {open, live_so_far} = shown_turn(true) |> Enum.take(5) |> fold()

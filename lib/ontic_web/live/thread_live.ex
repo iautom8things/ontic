@@ -606,7 +606,7 @@ defmodule OnticWeb.ThreadLive do
   defp from_here(%{answer: _} = entry, _socket), do: entry
 
   defp from_here(%{type: type} = entry, %{assigns: %{thread: %{} = thread} = assigns})
-       when type in [:agent, :run, :part, :images, :files] do
+       when type in [:agent, :run, :part, :images, :files, :terminal] do
     harness =
       case assigns do
         %{session_id: id, session: %{id: id, harness: harness}} -> harness
@@ -12803,6 +12803,9 @@ defmodule OnticWeb.ThreadLive do
               >
                 <.pinned_item item={@item} thread={@thread} />
               </div>
+              <OnticWeb.TerminalComponents.waiting_rows waits={
+                OnticWeb.ThreadTerminals.waits(@terminal_waits, @thread)
+              } />
               <div id="thread-pending" phx-update="ignore"></div>
               <.decision_receipt
                 :if={@decision_receipt}

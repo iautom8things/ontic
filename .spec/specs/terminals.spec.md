@@ -145,6 +145,12 @@ decisions:
 - id: ontic.terminals.page_tray
   priority: must
   statement: "A command that waits stands whole and as it is between the screen and the foot, with who it is from, Run, and Dismiss or Cancel. One an agent proposes is marked as waiting for the owner and never takes the keyboard. Where it cannot run now the reason stands in its place and it goes on waiting. A terminal's own window has the same."
+- id: ontic.terminals.page_opened
+  priority: must
+  statement: "Where an agent's terminal.open ran, the thread has a row with the terminal's title and who opened it, live and from storage. The whole row is a button that shows the terminal in the workbench, also its last screen after the program ended. Once the terminal has left the list, the row says ended and does nothing. The session reader and a linked machine's thread have no such row. test/browser/phone/wave77_terminal_rows.js holds both rows at 1440, 1280 and 390 px."
+- id: ontic.terminals.page_waits
+  priority: must
+  statement: "While a command that an agent proposed waits beside a terminal, its thread ends with a row that has the orange diamond, the terminal's title, the command in one line, where ↵ stands for a line break, and Your call. It opens the terminal with the tray. It goes when the command runs, is dismissed or another takes its place. Code of a message that waits has none, since the owner put it there."
 - id: ontic.terminals.page_keyboard
   priority: must
   statement: "A terminal an agent opened says Agent typing until they type there. Then it is paused, says that they have the keyboard and offers Hand back. That waits while something of theirs stands at the prompt, and the foot says so. Keys they type to a program do not count, and a program that starts or ends forgets them. On the phone Take over does it without a key. Once a password was typed there, agents only read it."
@@ -173,6 +179,8 @@ decisions:
     - ontic.terminals.page_native
     - ontic.terminals.page_chat
     - ontic.terminals.page_tray
+    - ontic.terminals.page_opened
+    - ontic.terminals.page_waits
     - ontic.terminals.page_keyboard
     - ontic.terminals.page_linked
     - ontic.terminals.hidden_input

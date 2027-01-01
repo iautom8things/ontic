@@ -187,6 +187,14 @@ defmodule Ontic.Terminals.Hub do
   @spec ended_command(Ecto.UUID.t(), String.t()) :: String.t() | nil
   def ended_command(id, run), do: ask_running(id, {:ended_command, run})
 
+  @doc """
+  What a page that lists terminal `id` needs of its Hub: the `proposal` of an agent's that waits,
+  and `idle` as its viewers heard it last, nil without one. It starts no Hub, since nothing waits
+  where none runs.
+  """
+  @spec around(Ecto.UUID.t()) :: %{proposal: %{command: String.t()} | nil, idle: boolean() | nil}
+  def around(id), do: ask_running(id, :around) || %{proposal: nil, idle: nil}
+
   @doc "The owner's answer to the proposed command `staged`. One that waits no more does nothing."
   @spec answer(pid(), String.t(), :run | :dismiss) :: :ok
   def answer(hub, staged, answer), do: GenServer.cast(hub, {:answer, staged, answer})
@@ -329,6 +337,12 @@ defmodule Ontic.Terminals.Hub do
 
   def handle_call({:ended_command, run}, _from, state),
     do: {:reply, state.ended_commands[run], state}
+
+  def handle_call(:around, _from, %{staged: staged} = state) do
+    idle = if state.viewers != %{} and state.state, do: state.state.idle
+    waits = if staged && proposal(state, staged.id), do: staged
+    {:reply, %{proposal: waits, idle: idle}, state}
+  end
 
   def handle_call({:run, command}, _from, state) do
     id = Ecto.UUID.generate()
@@ -532,6 +546,7 @@ defmodule Ontic.Terminals.Hub do
 
   defp stage_now(state, staged) do
     tell_all(state, {:staged, staged})
+    Terminals.changed(state.thread_id)
     %{state | staged: staged}
   end
 
@@ -812,6 +827,7 @@ defmodule Ontic.Terminals.Hub do
 
   defp stop(state, why) do
     state = flush(state)
+    if state.staged, do: Terminals.changed(state.thread_id)
     tell_all(state, {:closed, why})
     {:stop, :normal, state}
   end
