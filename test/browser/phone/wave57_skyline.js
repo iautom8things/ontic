@@ -34,10 +34,10 @@ async (page, {act}) => {
             const name = row.querySelector(".o-row-name") || row.querySelector("[data-name]")
             const box = name?.getBoundingClientRect(), end = row.getBoundingClientRect().right
             // What the picture may not lie on: the words of its line, and the row's counts and marks.
-            const marks = "[data-meta] *, [data-stamp], [data-word], [data-instance], [data-tone], [data-tokens], [data-guarded], [data-unread], [data-harness-slot], [data-row-main] [data-name] > *, .o-row-active span, .o-row-count button, .o-row-actions button .hero, .o-row-actions button > span"
+            const marks = "[data-meta] *, [data-stamp], [data-word], [data-instance], [data-tone], [data-tokens], [data-guarded], [data-unread], [data-harness-slot], [data-name] > :not(.o-name-flow), .o-name-flow > *, .o-row-active span, .o-row-count button, .o-row-actions button .hero, .o-row-actions button > span"
             // The marks behind a name of three lines are cut off with its end, which draws them again.
             const cut = el => el.closest(".o-name-mark")?.closest(".o-name-marked").querySelector(".o-name-end").offsetHeight > 0
-            const boxes = [...row.parentElement.querySelectorAll(marks)].filter(el => el.checkVisibility() && !cut(el)).map(el => [el, el.getBoundingClientRect()]).filter(([el, r]) => {
+            const boxes = [...row.parentElement.querySelectorAll(marks)].filter(el => el.checkVisibility() && !cut(el)).flatMap(el => [...el.getClientRects()].map(r => [el, r])).filter(([el, r]) => {
               // Words for a screen reader alone lie in a box of one pixel.
               for (let up = el; up && up !== row.parentElement; up = up.parentElement) if (up.getBoundingClientRect().width <= 1 && getComputedStyle(up).display !== "contents") return false
               return r.width > 1

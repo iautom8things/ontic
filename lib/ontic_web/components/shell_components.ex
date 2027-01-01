@@ -419,16 +419,18 @@ defmodule OnticWeb.ShellComponents do
           class="o-row-name flex min-w-0 flex-wrap items-baseline gap-x-1.5 overflow-hidden text-body-sm leading-meta [&:has([data-draft])]:flex-nowrap"
           data-name
         >
-          <.name_of
-            name={row_name(@row)}
-            pin?={@pin?}
-            guards={@guards}
-            guard={@row[:guard]}
-            class="max-w-full text-body-sm leading-meta font-semibold"
-            title={@row[:ref] && @title}
-          />
-          <span :if={@ref && !@working?} class="shrink-0 font-mono text-caption text-graphite">
-            {@ref}
+          <span class="o-name-flow">
+            <.name_of
+              name={row_name(@row)}
+              pin?={@pin?}
+              guards={@guards}
+              guard={@row[:guard]}
+              class="max-w-full text-body-sm leading-meta font-semibold"
+              title={@row[:ref] && @title}
+            />
+            <span :if={@ref && !@working?} class="shrink-0 font-mono text-caption text-graphite">
+              {@ref}
+            </span>
           </span>
         </span>
         <.act_room row={@row} />
