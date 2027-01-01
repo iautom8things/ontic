@@ -25,6 +25,10 @@ defmodule Ontic.Terminals.Supervisor do
     end
   end
 
+  @doc "The Hub of the terminal `id` when one runs, or nil."
+  @spec whereis(Ecto.UUID.t()) :: pid() | nil
+  def whereis(id), do: GenServer.whereis({:via, Registry, {@registry, id}})
+
   # A test's own settings and database follow its callers.
   defp callers, do: Ontic.Env.test_callers()
 

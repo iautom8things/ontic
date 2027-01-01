@@ -113,7 +113,7 @@ defmodule Ontic.Terminals.HubTest do
     {:ok, hub} = Hub.join(c.terminal.id)
 
     assert [{:seed_start, {80, 24}}, {:output, "before"}, :seed_end, {:state, state}] = got(hub)
-    assert state == %{access: :private, foreground: "sh", hidden_input: false}
+    assert state == %{access: :private, foreground: "sh", hidden_input: false, viewers: 1}
 
     Fake.print(c.ref, "one")
     assert output(got(hub)) == "one"

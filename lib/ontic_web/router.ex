@@ -146,6 +146,7 @@ defmodule OnticWeb.Router do
     live_session :preview,
       on_mount: [{OnticWeb.UserAuth, :require_authenticated}, OnticWeb.Live.Diagnose] do
       live "/chat/:slug/preview", PreviewLive, :show
+      live "/chat/:slug/terminal/:id", TerminalLive, :show
       live "/instances/:instance/chat/:slug/preview", PreviewLive, :show
     end
 

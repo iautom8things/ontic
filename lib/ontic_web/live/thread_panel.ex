@@ -39,7 +39,8 @@ defmodule OnticWeb.ThreadPanel do
   alias Ontic.Holds.Hold
   alias OnticWeb.Components.CardChat
 
-  alias OnticWeb.{HostMeters, PartComponents, ThreadComponents, ThreadInfo, ThreadLineage}
+  alias OnticWeb.{HostMeters, PartComponents, TerminalComponents, ThreadComponents}
+  alias OnticWeb.{ThreadInfo, ThreadLineage, ThreadTerminals}
   alias OnticWeb.ThreadLive.Answered
 
   @lock "ontic:interaction"
@@ -180,7 +181,8 @@ defmodule OnticWeb.ThreadPanel do
   @impl Phoenix.LiveComponent
   def mount(socket) do
     {:ok,
-     assign(socket,
+     socket
+     |> assign(
        open: false,
        under: false,
        phone: false,
@@ -216,11 +218,16 @@ defmodule OnticWeb.ThreadPanel do
        focus: :all,
        native: [],
        info: nil,
-       away: nil
-     )}
+       away: nil,
+       scope: nil
+     )
+     |> assign(ThreadTerminals.none())}
   end
 
   @impl Phoenix.LiveComponent
+  def update(%{terminals_changed: true}, socket),
+    do: {:ok, if(socket.assigns.terminals, do: ThreadTerminals.read(socket, false), else: socket)}
+
   # Closed, it keeps all it shows.
   def update(%{open: false} = assigns, socket),
     do:
@@ -258,6 +265,13 @@ defmodule OnticWeb.ThreadPanel do
       |> assign(Map.delete(assigns, :briefs))
       |> assign(known: Map.merge(Map.new(gone), now), view: view)
       |> put_order(briefs)
+
+    other? = socket.assigns.owner != before.owner
+
+    socket =
+      if other? or socket.assigns.terminals == nil,
+        do: ThreadTerminals.read(socket, other?),
+        else: socket
 
     socket =
       if (turned? and (view == :decisions or socket.assigns.phone)) or
@@ -420,6 +434,9 @@ defmodule OnticWeb.ThreadPanel do
 
   def handle_async(:file, _left, socket), do: {:noreply, socket}
 
+  def handle_async(:terminal_facts, read, socket),
+    do: {:noreply, ThreadTerminals.facts(read, socket)}
+
   def handle_async(:past, {:ok, {owner, from, read}}, %{assigns: %{owner: owner}} = socket) do
     past = socket.assigns.past
 
@@ -452,7 +469,18 @@ defmodule OnticWeb.ThreadPanel do
   end
 
   @impl Phoenix.LiveComponent
+  def handle_event("terminal" <> _ = event, params, socket),
+    do: ThreadTerminals.event(event, params, socket)
+
   def handle_event("show", %{"key" => key}, socket), do: {:noreply, show(socket, key)}
+
+  # Back from a terminal that stood alone, as on the phone, and else from an item.
+  def handle_event("list", _params, %{assigns: %{at: nil, term: "" <> _, phone: true}} = socket),
+    do: {:noreply, assign(socket, term: nil)}
+
+  def handle_event("list", _params, %{assigns: %{at: nil, term: "" <> _}} = socket),
+    do: {:noreply, assign(socket, term_list?: true)}
+
   def handle_event("list", _params, socket), do: {:noreply, show(socket, nil)}
 
   def handle_event("more_past", _params, %{assigns: %{past: %{state: state} = past}} = socket)
@@ -466,7 +494,11 @@ defmodule OnticWeb.ThreadPanel do
     do: {:noreply, assign(socket, seen?: on?)}
 
   # From the list full screen starts on an item, so it is no wide page with a few rows.
-  def handle_event("full", _params, %{assigns: %{full?: false, at: nil} = now} = socket) do
+  def handle_event(
+        "full",
+        _params,
+        %{assigns: %{full?: false, at: nil, term: nil} = now} = socket
+      ) do
     socket = assign(socket, full?: true)
 
     key =
@@ -509,6 +541,20 @@ defmodule OnticWeb.ThreadPanel do
         else: Enum.find([done], asks, &(at in &1))
 
     brief = known[at]
+    terminals = assigns.terminals || []
+
+    term =
+      if brief == nil and assigns.view == :work,
+        do: Enum.find(terminals, &(&1.id == assigns.term))
+
+    term_place =
+      cond do
+        term == nil -> nil
+        assigns.full? -> :full
+        assigns.phone or not assigns.term_list? -> :alone
+        true -> :split
+      end
+
     place = Enum.find_index(rows, &(&1 == at))
     waits = waiting_keys(assigns)
 
@@ -520,7 +566,11 @@ defmodule OnticWeb.ThreadPanel do
         work?: assigns.view == :work,
         asked?: assigns.open and Enum.any?(asks, &known[&1].asks?),
         brief: brief,
-        list?: brief == nil or assigns.full?,
+        list?: (brief == nil and term_place != :alone) or assigns.full?,
+        terminal: term,
+        term_place: term_place,
+        term_now: term && TerminalComponents.now(assigns.term_live, term),
+        term_at: if(term_place in [:alone, :full], do: term.id),
         widget: if(brief[:part] == :widget, do: brief.entry),
         rows: rows,
         place: place,
@@ -599,12 +649,20 @@ defmodule OnticWeb.ThreadPanel do
           data-under={@under}
           data-place={@owner}
           data-full={@full? && !@under}
-          data-at={@at}
+          data-at={@at || @term_at}
+          data-split={@term_place == :split}
           data-waits={Jason.encode!(@waits)}
           class="relative flex min-h-0 flex-1 flex-col"
         >
           <%!-- First, so nothing that comes or goes ever moves it: a frame that moves loads again. --%>
           <PartComponents.workbench_frames entry={@widget} owner={@owner} />
+          <TerminalComponents.screens
+            :if={@terminals}
+            open={@terminal && @terminal.id}
+            listed={Enum.map(@terminals, & &1.id)}
+            thread={@owner}
+            target={@myself}
+          />
           <.phone_tabs
             id="workbench-panel-tabs"
             tab={to_string(@view)}
@@ -617,15 +675,15 @@ defmodule OnticWeb.ThreadPanel do
           />
           <header
             :if={@turn}
-            data-sheet-step={@brief != nil}
+            data-sheet-step={@brief != nil or @term_at != nil}
             class={[
               "flex shrink-0 items-center gap-1 border-line px-3 desk:pl-4",
-              (@brief || @full?) &&
+              (@brief || @full? || @term_at) &&
                 "min-h-(--o-hit) border-b desk:min-h-(--o-sp-12) desk:bg-tray"
             ]}
           >
             <.icon_button
-              :if={@brief && @full?}
+              :if={(@brief || @terminal) && @full?}
               id="workbench-rail-toggle"
               icon="hero-bars-3-center-left"
               label="List of items"
@@ -634,7 +692,7 @@ defmodule OnticWeb.ThreadPanel do
               class="o-workbench-rail-toggle -ml-2"
             />
             <.button
-              :if={@brief}
+              :if={@brief || @term_place == :alone}
               id="workbench-back"
               data-sheet-back
               data-escape={!@full?}
@@ -655,11 +713,28 @@ defmodule OnticWeb.ThreadPanel do
               class={[
                 "min-w-0 truncate text-body font-semibold text-ink",
                 @brief && @full? && "max-desk:sr-only",
-                !@full? && "sr-only"
+                !@full? && @term_place != :alone && "sr-only",
+                @term_place == :full && "o-terminal-title"
               ]}
             >
-              {if @full? && @agent, do: "#{@agent} · #{title(@view)}", else: title(@view)}
+              {cond do
+                @term_at -> @terminal.title
+                @full? && @agent -> "#{@agent} · #{title(@view)}"
+                true -> title(@view)
+              end}
             </h2>
+            <TerminalComponents.strip
+              :if={@term_place == :full}
+              terminal={@terminal}
+              terminals={@terminals}
+              target={@myself}
+            />
+            <TerminalComponents.standing
+              :if={@term_place == :full}
+              terminal={@terminal}
+              live={@term_now}
+              class="ml-1"
+            />
             <%!-- But for full screen the tab row has it. --%>
             <span id="workbench-count" class={["ml-1 flex items-center", !@full? && "hidden"]}>
               <OnticWeb.ShellComponents.badge :if={@waits != []}>
@@ -709,6 +784,35 @@ defmodule OnticWeb.ThreadPanel do
                 phx-target={@myself}
               />
             </span>
+            <span
+              :if={@term_place == :full && length(@terminals) > 1}
+              class="o-terminal-pager flex shrink-0 items-center"
+            >
+              <.terminal_step
+                id="workbench-before"
+                by={-1}
+                {step(@terminals, @terminal)}
+                target={@myself}
+              />
+              <span id="terminal-place" class="text-meta text-graphite tabular-nums">
+                {Enum.find_index(@terminals, &(&1.id == @terminal.id)) + 1} / {length(@terminals)}
+              </span>
+              <.terminal_step
+                id="workbench-after"
+                by={1}
+                {step(@terminals, @terminal)}
+                target={@myself}
+              />
+            </span>
+            <TerminalComponents.acts
+              :if={@term_place == :full}
+              terminal={@terminal}
+              terminals={@terminals}
+              place={:full}
+              agent={@agent}
+              phone={@phone}
+              target={@myself}
+            />
             <span class={["flex items-center gap-1", !@full? && "o-panel-acts"]}>
               <.cards_button
                 :if={!@full?}
@@ -829,6 +933,15 @@ defmodule OnticWeb.ThreadPanel do
               at={@at}
               target={@myself}
             />
+            <TerminalComponents.section
+              :if={@work? and @list? and @terminals not in [nil, []]}
+              terminals={@terminals}
+              live={@term_live}
+              at={@term}
+              full={@full?}
+              failed={@term_failed}
+              target={@myself}
+            />
             <div :if={@work? and @shows != [] and @list?} id="workbench-shows">
               <h3 class="flex min-h-(--o-hit) items-center text-meta font-semibold text-ink-2 desk:min-h-(--o-row)">
                 Interactive
@@ -841,6 +954,11 @@ defmodule OnticWeb.ThreadPanel do
                 target={@myself}
               />
             </div>
+            <TerminalComponents.new_row
+              :if={@work? and @list? and @terminals == []}
+              failed={@term_failed}
+              target={@myself}
+            />
             <%!-- They stay while an item or the decisions are open, so the way back finds them. --%>
             <div class="contents" hidden={!@work?}>
               <.live_component
@@ -886,6 +1004,17 @@ defmodule OnticWeb.ThreadPanel do
             </div>
           </div>
 
+          <TerminalComponents.terminal
+            :if={@terminal}
+            terminal={@terminal}
+            terminals={@terminals}
+            live={@term_live}
+            place={@term_place}
+            agent={@agent}
+            phone={@phone}
+            taint={@terminal.tainted_after_auth and @terminal.id not in @term_taints}
+            target={@myself}
+          />
           <div
             :if={@brief}
             id="workbench-meta"
@@ -1503,6 +1632,38 @@ defmodule OnticWeb.ThreadPanel do
       </li>
     </ul>
     """
+  end
+
+  attr :id, :string, required: true
+  attr :by, :integer, required: true
+  attr :before, :string, default: nil
+  attr :next, :string, default: nil
+  attr :target, :any, required: true
+
+  defp terminal_step(assigns) do
+    assigns = assign(assigns, :to, if(assigns.by < 0, do: assigns.before, else: assigns.next))
+
+    ~H"""
+    <.icon_button
+      id={@id}
+      icon={if @by < 0, do: "hero-chevron-left-mini", else: "hero-chevron-right-mini"}
+      label={if @by < 0, do: "Previous terminal", else: "Next terminal"}
+      size="sm"
+      disabled={!@to}
+      phx-click="terminal"
+      phx-value-id={@to}
+      phx-target={@target}
+    />
+    """
+  end
+
+  defp step(terminals, %{id: id}) do
+    at = Enum.find_index(terminals, &(&1.id == id))
+
+    %{
+      before: if(at > 0, do: Enum.at(terminals, at - 1).id),
+      next: if(after_it = Enum.at(terminals, at + 1), do: after_it.id)
+    }
   end
 
   # The machine the thread runs on.

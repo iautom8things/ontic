@@ -2,7 +2,7 @@
 
 A thread can hold terminals that go on when Ontic restarts. A program beside Ontic, the backend, keeps the shell and its screen. Ontic keeps who may see it and what an agent may do there.
 
-Rex and tmux are the backends. No page or tool opens a terminal yet, so nothing starts.
+Rex and tmux are the backends. No page shows terminals until `on?` is set, so nothing starts.
 
 ```spec-meta
 id: ontic.terminals
@@ -29,6 +29,10 @@ surface:
   - lib/ontic/terminals/input_chunker.ex
   - lib/ontic/terminals.ex
   - lib/ontic_web/terminal_socket.ex
+  - lib/ontic_web/live/thread_terminals.ex
+  - lib/ontic_web/live/terminal_live.ex
+  - lib/ontic_web/components/terminal_components.ex
+  - assets/js/terminal.js
 decisions:
   - ontic.decision.test_tiers
 ```
@@ -45,7 +49,7 @@ decisions:
   statement: "A row in terminals names the thread, the project, the domain, the backend and its ref. Who opened the terminal alone decides what an agent may do there first: nothing in one the owner opened, read and propose in one that a command in the chat opened, and type only in one an agent opened. The table stays out of the history, and a terminal leaves with its thread. A program that ended closes its row with its exit code. When the backend says that the terminal is gone, as after an end that nobody watched, the row closes without a code. One whose backend is away keeps its row, since it may still run."
 - id: ontic.terminals.hub
   priority: must
-  statement: "One Hub follows a terminal for all who watch it. It starts with the first viewer, and nothing starts as Ontic boots. It ends 60 seconds after the last viewer left, and the program runs on. A viewer gets the screen and then what follows it, nothing twice and nothing left out. One seed serves all who wait for one. The first output after a pause goes out at once, and what follows within 8 ms together, or as soon as it is 64 KiB. Viewers hear when the access, the program in front or a hidden prompt changed."
+  statement: "One Hub follows a terminal for all who watch it. It starts with the first viewer, and nothing starts as Ontic boots. It ends 60 seconds after the last viewer left, and the program runs on. A viewer gets the screen and then what follows it, nothing twice and nothing left out. One seed serves all who wait for one. The first output after a pause goes out at once, and what follows within 8 ms together, or as soon as it is 64 KiB. Viewers hear when the access, the program in front, a hidden prompt or the number of viewers changed."
 - id: ontic.terminals.credit
   priority: must
   statement: "A viewer that has 512 KiB it has not drawn gets nothing more until it has drawn all of it, and then a new seed of at most 256 KiB. One that has not caught up after 10 seconds is let go. Neither holds up the program or another viewer."
@@ -85,12 +89,39 @@ decisions:
 - id: ontic.terminals.tmux_hidden_input
   priority: must
   statement: "`canonical?` and `echo?` are what stty says of the terminal's tty, and :unknown when it says nothing. A shell is idle when it stands in the foreground of its own terminal with its line editor on."
+- id: ontic.terminals.page_off
+  priority: must
+  statement: "Until `on?` is set for Ontic.Terminals no page shows, names or reads a terminal, and the address of a terminal's window shows none. xterm.js stands in a script of its own that comes with the first terminal somebody opens."
+- id: ontic.terminals.page_list
+  priority: must
+  statement: "The workbench lists the terminals of its thread below what waits and above Interactive, each with its title, what it does and what it is for an agent. Without one there is a single row, New terminal. A thread has at most four open ones, named shell, shell 2 and so on. A machine without a terminal program says so in one line."
+- id: ontic.terminals.page_docked
+  priority: must
+  statement: "An open terminal stands below the list, which ends with a whole section and has at most 46 percent of the height. Hide the list gives it all of the panel, and on the phone it has that at once. Full screen has the list as its rail, and without the rail the terminals are tabs. Four screens stay in the page on the desk and two on the phone, and each goes on where it was. The colors are the look's, and a change of the look reaches an open screen."
+- id: ontic.terminals.page_size
+  priority: must
+  statement: "A native app that holds the size of a terminal keeps it, and the page moves sideways, until they tap Fit here. Else the desktop page whose terminal they were in last decides, 120 ms after its room stopped changing. A phone decides only where nobody else watches, or when they ask for it."
+- id: ontic.terminals.page_foot
+  priority: must
+  statement: "The foot says one state, the first of these that holds: the line is gone, a password is asked, an agent reads, only they see it. Only the password is orange. Private and Shared stand beside it, and in More on the phone."
+- id: ontic.terminals.page_end
+  priority: must
+  statement: "When the program ends the last screen stays. After exit 0 the foot offers New terminal and Close, and the row leaves the list once they close it or open the thread again. After a failure it offers Add to message, Run again and Close, and the row stays until one of the last two."
+- id: ontic.terminals.page_window
+  priority: must
+  statement: "/chat/:slug/terminal/:id shows one terminal of that thread alone, with its machine and its domain over it. While that window is open the workbench of the same browser leaves the screen to it and offers Bring back here. A terminal of another thread has no window under this one."
 ```
 
 ```spec-verification
 - kind: tagged_tests
   covers:
     - ontic.terminals.contract
+    - ontic.terminals.page_off
+    - ontic.terminals.page_list
+    - ontic.terminals.page_docked
+    - ontic.terminals.page_foot
+    - ontic.terminals.page_end
+    - ontic.terminals.page_window
     - ontic.terminals.hidden_input
     - ontic.terminals.rows
     - ontic.terminals.hub
