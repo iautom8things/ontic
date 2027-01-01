@@ -503,22 +503,35 @@ defmodule OnticWeb.InstancesComponents do
       open={@open != nil and retired?(@open, @retired)}
     >
       <ul class={["divide-y divide-line", section_class()]}>
-        <li :for={machine <- @retired} id={"retired-" <> machine.name} class="min-w-0">
+        <li
+          :for={machine <- @retired}
+          id={"retired-" <> machine.name}
+          class="flex min-w-0 items-center pr-2"
+        >
           <.link
             :if={Enum.any?(@peers, &(&1.name == machine.name))}
             patch={tab_path("machines", machine.name)}
             id={"retired-" <> machine.name <> "-open"}
-            class="group flex min-h-(--o-row-lg) min-w-0 items-center gap-3 px-4 py-2.5 hover:bg-hover"
+            class="group flex min-h-(--o-row-lg) min-w-0 flex-1 items-center gap-3 px-4 py-2.5 hover:bg-hover"
           >
             <.retired_line machine={machine} />
-            <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
           </.link>
           <div
             :if={not Enum.any?(@peers, &(&1.name == machine.name))}
-            class="flex min-h-(--o-row-lg) min-w-0 items-center gap-3 px-4 py-2.5"
+            class="flex min-h-(--o-row-lg) min-w-0 flex-1 items-center gap-3 px-4 py-2.5"
           >
             <.retired_line machine={machine} />
           </div>
+          <.button
+            id={"retired-" <> machine.name <> "-usage"}
+            intent={:tertiary}
+            size="sm"
+            class="shrink-0"
+            aria-label={"See usage of " <> machine.name}
+            navigate="/usage?tab=spend&by=machines&period=all"
+          >
+            See usage
+          </.button>
         </li>
       </ul>
     </OnticWeb.Components.Controls.fold>
