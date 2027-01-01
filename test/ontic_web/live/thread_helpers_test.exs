@@ -329,12 +329,15 @@ defmodule OnticWeb.ThreadHelpersTest do
     pm = start!(s.pm)
     await_event(pm, {:session_started, _})
 
+    # The turn runs until the page has shown it.
+    seen = Path.join(Ontic.TestTmp.dir!("helper-seen"), "seen")
+
     file =
       replay!([
         %{event: "thinking_delta", message_id: "h1", text: "Checking the source."},
         %{event: "text_delta", message_id: "h1", text: "Checking the three claims now."},
         %{event: "message_done", message_id: "h1"},
-        %{sleep: 3000}
+        %{until: seen}
       ])
 
     {:ok, %{session_id: hid}} = ask(pm, %{"brief" => "!replay " <> file, "harness" => "claude"})
@@ -368,6 +371,8 @@ defmodule OnticWeb.ThreadHelpersTest do
     view
     |> element("#composer")
     |> render_hook("send", %{"text" => "!reply Steered.", "message_id" => "m-steer"})
+
+    File.touch!(seen)
 
     assert eventually(
              fn ->
