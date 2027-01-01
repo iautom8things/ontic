@@ -221,6 +221,14 @@ defmodule Ontic.Paths do
     end
   end
 
+  @doc "The files this machine keeps for the temporary machine `name` (ontic.platform.copy_transcripts)."
+  @spec copies_dir(String.t()) :: Path.t()
+  def copies_dir(name) do
+    if is_binary(name) and Regex.match?(@slug, name),
+      do: Path.join([state_dir(), "copies", name]),
+      else: raise(ArgumentError, "not a machine: #{inspect(name)}")
+  end
+
   @doc "Documents shared by the agents of a project."
   @spec shared_dir(String.t()) :: Path.t()
   def shared_dir(slug), do: Path.join(workdir(slug), "shared")
