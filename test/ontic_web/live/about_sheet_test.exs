@@ -367,4 +367,45 @@ defmodule OnticWeb.AboutSheetTest do
     refute has_element?(view, card <> "-about-0 img")
     assert has_element?(view, card, "Should home.png go in?")
   end
+
+  @tag spec: "ontic.attention.question_shows"
+  test "multi-image decision cards show a 1 / N gallery indicator and step across images",
+       %{conn: conn, ctx: ctx, cwd: cwd} do
+    for name <- ["first.png", "second.png", "third.png"] do
+      File.write!(Path.join(cwd, name), @png)
+    end
+
+    {:ok, %{hold: ref}} =
+      Tools.call(ctx, "decisions.ask", %{
+        "topic" => "Pick layout",
+        "question" => "Which screenshot looks right?",
+        "options" => [%{"label" => "Option A"}, %{"label" => "Option B"}],
+        "about" => ["first.png", "second.png", "third.png"]
+      })
+
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
+    card = open_item(view, "#decision-ask-" <> ref)
+
+    view |> element(card <> "-about-0") |> render_click()
+    assert has_element?(view, "#about-sheet.overscroll-x-contain")
+    assert has_element?(view, "#about-body[phx-hook='OnticWeb.AboutSheet.AboutGallery']")
+    assert has_element?(view, "#about-place", "1 / 3")
+    assert has_element?(view, "#about-before[disabled]")
+    refute has_element?(view, "#about-next[disabled]")
+
+    view |> element("#about-next") |> render_click()
+    assert has_element?(view, "#about-name", "second.png")
+    assert has_element?(view, "#about-place", "2 / 3")
+    refute has_element?(view, "#about-before[disabled]")
+    refute has_element?(view, "#about-next[disabled]")
+
+    view |> element("#about-next") |> render_click()
+    assert has_element?(view, "#about-name", "third.png")
+    assert has_element?(view, "#about-place", "3 / 3")
+    assert has_element?(view, "#about-next[disabled]")
+
+    view |> element("#about-before") |> render_click()
+    assert has_element?(view, "#about-name", "second.png")
+    assert has_element?(view, "#about-place", "2 / 3")
+  end
 end

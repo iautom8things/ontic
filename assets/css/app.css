@@ -4431,6 +4431,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     inset-block: var(--o-sp-3);
     inset-inline-end: calc(var(--o-sp-3) + var(--o-wb-both));
     inline-size: var(--o-wb-width);
+    overscroll-behavior-x: contain;
     border: 1px solid var(--o-line-strong);
     border-radius: var(--o-radius-xl);
     box-shadow: var(--o-shadow-raise);
@@ -4459,6 +4460,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     inset-block: var(--o-sp-3);
     inset-inline-end: calc(var(--o-sp-3) + var(--o-side-end, 0px));
     inline-size: var(--o-wb-width);
+    overscroll-behavior-x: contain;
     border: 1px solid var(--o-line-strong);
     border-radius: var(--o-radius-xl);
     box-shadow: var(--o-shadow-raise);
@@ -5443,6 +5445,31 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
 .o-viewer-image {
   width: auto;
+}
+
+/* Pointer/mouse drag state for image galleries and desktop panel tab drags. */
+[data-dragging="true"],
+[data-panel-dragging="true"] {
+  cursor: grabbing;
+  user-select: none;
+}
+
+[data-dragging="true"] .o-viewer-image {
+  cursor: grabbing;
+}
+
+/* Keep horizontal gallery swipes in our viewer (not Mobile Safari's swipe-back) at 1x zoom;
+   restore full 2D native panning once zoomed in, and keep wide tables/code scrollable. */
+#about-body,
+[id^="about-pan-"]:not([data-zoomed="true"]),
+[id^="lightbox-"][id$="-pan"]:not([data-zoomed="true"]) {
+  touch-action: pan-y pinch-zoom;
+}
+
+[id^="about-pan-"][data-zoomed="true"],
+[id^="lightbox-"][id$="-pan"][data-zoomed="true"],
+#about-body :is(pre, .md-table) {
+  touch-action: auto;
 }
 
 /* Where something of a linked machine will stand, at the size it will have, and the picture that

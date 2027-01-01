@@ -676,6 +676,7 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert overlay =~ ~s|this.el.classList.add("o-drawer-closing")|
     assert overlay =~ ~s|closest?.("[data-overlay-close]")|
     assert overlay =~ ~s|getPropertyValue("--o-dur-press")|
+    assert overlay =~ ~s|open.slice(at + 1).some(above =>|
 
     css = File.read!(@app_css)
     assert css =~ ".o-sheet[data-anchor] {\n    z-index: 45;"

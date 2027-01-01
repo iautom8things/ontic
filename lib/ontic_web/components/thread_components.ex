@@ -4392,10 +4392,14 @@ defmodule OnticWeb.ThreadComponents do
   attr :align_end, :boolean, default: false
 
   def image_list(assigns) do
+    {raster_pos, raster_count} = raster_positions(assigns.images)
+    assigns = assign(assigns, raster_pos: raster_pos, raster_count: raster_count)
+
     ~H"""
     <div
       :if={@images != []}
       id={@id}
+      data-image-gallery
       class={["flex w-full min-w-0 flex-wrap items-start gap-2", @align_end && "justify-end"]}
     >
       <.image_thumbnail
@@ -4403,15 +4407,37 @@ defmodule OnticWeb.ThreadComponents do
         id={"#{@id}-#{n}"}
         image={image}
         label={About.picture_name(image.name, n + 1, length(@images))}
+        gallery_index={Map.get(@raster_pos, n, 0)}
+        gallery_count={@raster_count}
       />
     </div>
     """
+  end
+
+  defp raster_image?(%{mime: "image/svg+xml"}), do: false
+  defp raster_image?(%{mime: "image/" <> _}), do: true
+  defp raster_image?(_other), do: false
+
+  defp raster_positions(images) do
+    raster =
+      images
+      |> Enum.with_index()
+      |> Enum.filter(fn {image, _n} -> raster_image?(image) end)
+
+    pos =
+      raster
+      |> Enum.with_index()
+      |> Map.new(fn {{_image, n}, index} -> {n, index} end)
+
+    {pos, length(raster)}
   end
 
   attr :id, :string, required: true
   attr :image, :map, required: true
   attr :draft, :boolean, default: false
   attr :label, :string, default: nil, doc: "what it reads as, when that is not its file name"
+  attr :gallery_index, :integer, default: 0
+  attr :gallery_count, :integer, default: 1
 
   defp image_thumbnail(%{image: %{mime: "image/svg+xml"}} = assigns) do
     ~H"""
@@ -4456,14 +4482,39 @@ defmodule OnticWeb.ThreadComponents do
         trigger={"#" <> @id <> "-open"}
         focus={"#" <> @id <> "-close"}
         pad={false}
-        class="max-h-dvh gap-2 px-4 pb-safe-sheet desk:p-4 desk:inset-0! desk:m-auto desk:h-fit desk:w-fit! desk:max-w-full desk:rounded-xl"
+        class="max-h-dvh gap-2 overscroll-x-contain px-4 pb-safe-sheet desk:p-4 desk:inset-0! desk:m-auto desk:h-fit desk:w-fit! desk:max-w-full desk:rounded-xl"
       >
-        <div class="flex shrink-0 items-center gap-2">
-          <p class="min-w-0 flex-1 truncate text-body-sm font-semibold">{@label}</p>
+        <div class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 desk:flex-nowrap">
+          <p id={@id <> "-label"} class="min-w-0 flex-1 truncate text-body-sm font-semibold">
+            {@label}
+          </p>
           <.button id={@id <> "-reset"} type="button" size="sm" intent={:tertiary} hidden>
             Reset
           </.button>
           <.image_actions id={@id} src={@url} name={@image.name} />
+          <div
+            id={@id <> "-nav"}
+            hidden={@gallery_count <= 1}
+            class="flex shrink-0 items-center gap-1 max-desk:order-last max-desk:basis-full max-desk:justify-center max-desk:gap-3"
+          >
+            <.icon_button
+              id={@id <> "-prev"}
+              icon="hero-chevron-left-mini"
+              label="Previous"
+              size="sm"
+              disabled={@gallery_index <= 0}
+            />
+            <span id={@id <> "-place"} class="text-meta text-graphite tabular-nums">
+              {if @gallery_count > 1, do: "#{@gallery_index + 1} / #{@gallery_count}"}
+            </span>
+            <.icon_button
+              id={@id <> "-next"}
+              icon="hero-chevron-right-mini"
+              label="Next"
+              size="sm"
+              disabled={@gallery_index >= @gallery_count - 1}
+            />
+          </div>
           <.icon_button
             id={@id <> "-close"}
             icon="hero-x-mark"
@@ -4475,8 +4526,12 @@ defmodule OnticWeb.ThreadComponents do
         <div
           id={@id <> "-pan"}
           phx-hook=".ImageZoom"
+          data-gallery
           data-image={@url}
           data-image-name={@image.name}
+          data-linked={@linked}
+          data-width={@image.width}
+          data-height={@image.height}
           class="relative mx-auto min-h-0 max-w-full touch-manipulation overflow-auto overscroll-contain"
         >
           <img
@@ -4498,77 +4553,12 @@ defmodule OnticWeb.ThreadComponents do
           </p>
         </div>
         <script :type={Phoenix.LiveView.ColocatedHook} name=".ImageZoom">
+          import {attachImageViewer} from "@/js/image_gallery.js"
+
           export default {
-            mounted() {
-              const image = this.el.firstElementChild
-              const sheet = this.el.closest(".o-sheet")
-              const reset = document.getElementById(sheet.id + "-reset")
-              let scale = 1, base = null, pinch = null
-              const resetView = () => {
-                this.tap = null
-                scale = 1
-                base = null
-                reset.hidden = true
-                this.el.style.removeProperty("width")
-                this.el.style.removeProperty("height")
-                for (const key of ["width", "max-width", "max-block-size", "cursor"]) image.style.removeProperty(key)
-              }
-              const apply = (next, cx, cy) => {
-                const clamped = Math.min(4, Math.max(1, next))
-                if (clamped <= 1.05) return resetView()
-                const prev = scale
-                if (!base) {
-                  const box = image.getBoundingClientRect()
-                  base = {w: box.width, h: box.height}
-                  this.el.style.width = base.w + "px"
-                  this.el.style.height = base.h + "px"
-                  image.style.maxBlockSize = "none"
-                  image.style.maxWidth = "none"
-                  image.style.cursor = "zoom-out"
-                }
-                scale = clamped
-                const rect = this.el.getBoundingClientRect()
-                const px = this.el.scrollLeft + (cx - rect.left)
-                const py = this.el.scrollTop + (cy - rect.top)
-                image.style.width = Math.round(base.w * scale) + "px"
-                reset.hidden = false
-                const ratio = scale / prev
-                this.el.scrollLeft = px * ratio - (cx - rect.left)
-                this.el.scrollTop = py * ratio - (cy - rect.top)
-              }
-              const fit = () => {
-                pinch = null
-                resetView()
-              }
-              reset.addEventListener("click", fit)
-              this.watch = new MutationObserver(() => { if (sheet.dataset.state !== "open") fit() })
-              this.watch.observe(sheet, {attributes: true, attributeFilter: ["data-state"]})
-              image.addEventListener("click", e => {
-                const {clientX: x, clientY: y, timeStamp: at} = e
-                const last = this.tap
-                this.tap = {x, y, at}
-                if (!last || at - last.at > 350 || Math.hypot(last.x - x, last.y - y) > 28) return
-                this.tap = null
-                if (!reset.hidden) return fit()
-                apply(3, x, y)
-              })
-              const span = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)
-              this.el.addEventListener("gesturestart", e => e.preventDefault(), {passive: false})
-              this.el.addEventListener("gesturechange", e => e.preventDefault(), {passive: false})
-              this.el.addEventListener("touchmove", e => {
-                if (e.touches.length !== 2) return
-                e.preventDefault()
-                const d = Math.max(1, span(e.touches))
-                if (!pinch) { pinch = {d, s: scale}; return }
-                const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2
-                const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2
-                apply(pinch.s * (d / pinch.d), cx, cy)
-              }, {passive: false})
-              const endPinch = e => { if (e.touches.length < 2) pinch = null }
-              this.el.addEventListener("touchend", endPinch)
-              this.el.addEventListener("touchcancel", endPinch)
-            },
-            destroyed() { this.watch.disconnect() }
+            mounted() { this.viewer = attachImageViewer(this.el) },
+            updated() { this.viewer?.sync() },
+            destroyed() { this.viewer?.destroy() }
           }
         </script>
       </.sheet>
@@ -4607,6 +4597,13 @@ defmodule OnticWeb.ThreadComponents do
       aria-label={"Open #{@label}"}
       aria-haspopup="dialog"
       phx-click={open_image(@id, @url)}
+      data-lightbox-open={@id}
+      data-gallery-src={@url}
+      data-gallery-name={@image.name}
+      data-gallery-label={@label}
+      data-gallery-linked={@linked}
+      data-gallery-width={@image.width}
+      data-gallery-height={@image.height}
       data-picture={!@draft && @url}
       data-image={@url}
       data-image-name={@image.name}
@@ -10791,11 +10788,13 @@ defmodule OnticWeb.ThreadComponents do
           <ul
             :if={@image_upload && (@images != [] || @image_upload.entries != [])}
             id="composer-images"
+            data-image-gallery
             class="contents"
             aria-label="Attached images"
           >
+            <% {draft_pos, draft_count} = raster_positions(@images) %>
             <li
-              :for={image <- @images}
+              :for={{image, n} <- Enum.with_index(@images)}
               id={"draft-" <> image.id}
               data-draft-image
               class="flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-edge bg-raised p-1.5"
@@ -10805,6 +10804,8 @@ defmodule OnticWeb.ThreadComponents do
                 id={"draft-#{image.id}"}
                 image={image}
                 draft
+                gallery_index={Map.get(draft_pos, n, 0)}
+                gallery_count={draft_count}
               />
               <.icon :if={image.mime == "image/svg+xml"} name="hero-document" class="size-5 shrink-0" />
               <div data-words class="grid min-w-0 gap-0.5">
