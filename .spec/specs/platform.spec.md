@@ -558,8 +558,8 @@ decisions:
     that a session other than a background reader's got. 14 days after a backfill ended it
     shortens the list of each done archive chunk to its first item, which names its file. What
     is open, paused or refused stays, and so do an agent's messages, a swarm's messages, the
-    inbox of a session and the last row that says on which machine a worker is. After a
-    failed backup it deletes nothing.
+    inbox of a session and the last row that says on which machine a worker is, which a later
+    start that never ran there does not replace. After a failed backup it deletes nothing.
   priority: must
   stability: evolving
 - id: ontic.platform.sqlite_restore

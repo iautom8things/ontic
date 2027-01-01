@@ -304,7 +304,9 @@ defmodule Ontic.Fleet.RemoteNotify do
 
   @doc """
   The rows that wait for nothing and did not change since `before`. The last one of a
-  conversation for a worker stays: it says on which machine that worker is.
+  conversation for a worker stays: it says on which machine that worker is, and what the
+  conversation used is asked there (`Ontic.Threads.Lineage.family/2`). A later start that never
+  ran there says neither, so it takes the place of none.
   """
   @spec over_before(DateTime.t()) :: Ecto.Query.t()
   def over_before(before) do
@@ -314,7 +316,8 @@ defmodule Ontic.Fleet.RemoteNotify do
         where:
           l.starter_session_id == parent_as(:watch).starter_session_id or
             l.starter_thread_id == parent_as(:watch).starter_thread_id,
-        where: l.inserted_at > parent_as(:watch).inserted_at
+        where: l.inserted_at > parent_as(:watch).inserted_at,
+        where: is_nil(l.last_state) or l.last_state not in ["lost", "replaced"]
 
     from w in __MODULE__,
       as: :watch,
