@@ -2687,6 +2687,7 @@ defmodule OnticWeb.Peer.OperatorController do
       # The thread's own card answers it (ontic.web.threads.req.linked_move).
       "in_thread" => item.kind == :thread_move,
       "waits" => LeftWaiting.item?(item),
+      "stays" => kind == :note and Attention.stays?(item),
       "more" => if(LeftWaiting.item?(item), do: item.refs["more"]),
       "sources" => sources_json(item),
       "conflict" => conflict_json(item),

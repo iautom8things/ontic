@@ -458,7 +458,7 @@ defmodule OnticWeb.FleetViewsTest do
     do: view |> element("#waiting-row-peer-annex--item-#{id}-open") |> render_click()
 
   @tag spec: ["ontic.attention.remote_home_actions", "ontic.attention.index_primary_actions"]
-  test "a peer's handover row opens its object in place, and says where its step is done",
+  test "a peer's handover step that takes no answer from here says where it is done",
        %{conn: conn} do
     handover = %{
       "id" => "item-hv1",
@@ -480,23 +480,19 @@ defmodule OnticWeb.FleetViewsTest do
 
     {:ok, view, _html} = live(conn, "/")
 
-    row = "#waiting-row-peer-annex--item-hv1"
+    # No answer to it goes there, so it stands on the line of its machine and counts nowhere.
+    line = "#waiting-there-annex"
     object = "#object-peer-annex--item-hv1"
+    refute has_element?(view, "#waiting-row-peer-annex--item-hv1")
     refute has_element?(view, "#{object}-open")
+    assert has_element?(view, line <> "-line", "1 to answer on annex")
+    assert has_element?(view, line <> "-open", "Open annex")
 
     assert has_element?(
              view,
-             "#{row}[data-open=true] #{object}-where",
+             "#{line} #{object}-where",
              "on this project's Handover tab on annex."
            )
-
-    # Folded, its title opens it again in its row.
-    view |> element("#{row} [data-row-toggle]") |> render_click()
-    assert has_element?(view, "#{row}[data-open=false] button#{row}-open")
-    refute has_element?(view, object)
-
-    view |> element("#{row}-open") |> render_click()
-    assert has_element?(view, "#{row}[data-open=true] #{object}-where")
   end
 
   @tag spec: ["ontic.attention.remote_approvals", "ontic.attention.cross_domain_object"]

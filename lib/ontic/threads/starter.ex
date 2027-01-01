@@ -11,7 +11,7 @@ defmodule Ontic.Threads.Starter do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Instances, Repo, ThreadGroups}
+  alias Ontic.{Instances, PrWatcher, Repo, ThreadGroups, Workers}
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
@@ -50,6 +50,26 @@ defmodule Ontic.Threads.Starter do
   @spec opened_from(Thread.t()) :: String.t() | nil
   def opened_from(%{parent_thread_id: id}) when is_binary(id), do: "thread:" <> id
   def opened_from(%{opener: opener}), do: opener
+
+  @doc """
+  The newest session of the conversation here that an agent started `session` from, or nil when
+  the owner started it or the agent is on another machine.
+  """
+  @spec session_of(Session.t()) :: String.t() | nil
+  def session_of(%Session{kind: :worker, ticket_ref: ref}),
+    do: ref |> Workers.get() |> Workers.starter_session()
+
+  def session_of(%Session{thread_id: id}) when is_binary(id) do
+    with %Thread{started_by: :agent} = thread <- Repo.get(Thread, id),
+         do: thread |> opened_from() |> newest()
+  end
+
+  def session_of(_session), do: nil
+
+  defp newest("thread:" <> id), do: PrWatcher.newest_session({:thread, id})
+  defp newest("worker:" <> ref), do: PrWatcher.newest_session({:worker, ref})
+  defp newest("chat:" <> id), do: PrWatcher.newest_session({:agent, id})
+  defp newest(_elsewhere), do: nil
 
   # A key from another machine can name a conversation of this one, when a thread moves back.
   defp place(key, machine) when is_binary(key) do

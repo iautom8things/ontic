@@ -56,6 +56,7 @@ defmodule Ontic.Threads.Move do
     with {:thread, %Thread{} = thread} <- {:thread, thread},
          {:free, %Thread{project_id: nil, worktree_state: nil}} <- {:free, thread},
          {:agent, %Agent{project_id: nil}} <- {:agent, Agents.get(thread.agent_id)},
+         {:asked, false} <- {:asked, stayed?(thread.id)},
          {:project, %Project{} = project} <-
            {:project, is_binary(slug) && Projects.get_by_slug(slug, as: :owner)} do
       reason = reason |> to_string() |> String.trim() |> String.slice(0, @reason_max)
@@ -90,10 +91,24 @@ defmodule Ontic.Threads.Move do
       {:agent, _} ->
         {:error, "Only a chat with no project can move into one."}
 
+      {:asked, _} ->
+        {:error,
+         "#{Ontic.Identity.display_name()} chose that this thread stays where it is. Do not ask again."}
+
       {:project, _} ->
         {:error,
          "No project has the slug #{slug}. Ask #{Ontic.Identity.display_name()} which one they mean."}
     end
+  end
+
+  # Stay is the answer for good.
+  defp stayed?(thread_id) do
+    Repo.exists?(
+      from i in Item,
+        where:
+          i.kind == ^@kind and i.status == :settled and i.receipt == ^@stayed and
+            fragment("?->>'thread_id' = ?", i.refs, ^thread_id)
+    )
   end
 
   @doc "The open proposals for thread `thread_id`, newest first."

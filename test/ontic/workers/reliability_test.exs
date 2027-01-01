@@ -94,7 +94,7 @@ defmodule Ontic.Workers.ReliabilityTest do
     assert item.summary =~ "could not be told"
 
     assert %{kind: :note} =
-             Enum.find(Ontic.Attention.state(fleet: false).rows, &(&1.data[:item] == item))
+             Enum.find(Ontic.Attention.state(fleet: false).notes, &(&1.data[:item] == item))
   end
 
   test "F8b: archived starter thread routes workers.notify to active project lead PM", %{

@@ -667,6 +667,9 @@ defmodule OnticWeb.RailTriage do
       {_action, nil} -> {:error, "That thread is gone."}
       {:dismiss, record} -> dismiss_chat(record)
       {:retry, record} -> retry_chat(record, session || true)
+      # It never started, so it does not read as stuck.
+      {:try_again, nil} -> retry_worker(slug, nil)
+      {:try_again, record} -> retry_chat(record, nil)
       {:settle, record} -> settle(record)
       {:unsettle, record} -> undone(unsettle(record))
       {:wake, record} -> undone(wake(record))

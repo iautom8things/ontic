@@ -234,12 +234,14 @@ defmodule Ontic.Attention.LoudExceptionsAndGuardsTest do
           :stuck_session,
           :paused_watch,
           :failed_routine,
-          :errored_pr_watch,
           :pm_proposal,
           :failed_commitment
         ] do
       assert MapSet.member?(row_kinds, kind), "expected #{kind} in state.rows"
     end
+
+    # Nothing on Home repairs a watch, so it only tells of it.
+    assert Enum.any?(state.notes, &(&1.kind == :errored_pr_watch))
 
     # Ack settles stuck_session cleanly.
     stuck_row = Enum.find(state.stuck_sessions, &(&1.data.session.id == crashed.id))

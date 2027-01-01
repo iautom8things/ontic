@@ -166,11 +166,10 @@ defmodule Ontic.AttentionTest do
       assert compact == %{state | agents: []}
       assert %DateTime{} = checked_at = state.sources.mcpd.checked_at
       assert Attention.check_times(DateTime.add(state.at, 30)).mcpd == checked_at
-      # A labeled ticket asks nothing they can answer in place, so it counts nowhere.
-      assert state.count == 4
-
-      assert Enum.sort(kinds(state)) ==
-               Enum.sort([:card, :draft, :note, :quota])
+      # A note and a labeled ticket ask nothing they can answer in place, so they count nowhere.
+      assert state.count == 3
+      assert Enum.sort(kinds(state)) == Enum.sort([:card, :draft, :quota])
+      assert [%Row{kind: :note}] = state.notes
 
       assert Enum.sort(for r <- state.flagged, do: r.data.ticket.id) == ["bw-2x8", "bw-4c1"]
 

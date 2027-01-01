@@ -266,7 +266,7 @@ defmodule Ontic.PrWatcherTest do
 
   @tag spec: "ontic.workers.pr_watch"
   test "GitHub's not found pauses a watch, an SSO refusal errors it, and a 500 leaves it active" do
-    worker!("bw-9k1")
+    session = worker!("bw-9k1")
     watch = opened!("bw-9k1")
     now = DateTime.utc_now()
 
@@ -286,6 +286,15 @@ defmodule Ontic.PrWatcherTest do
     assert %{status: :paused, checks_count: 2, error: "GitHub can't find this PR" <> _} =
              Repo.reload!(watch)
 
+    # Its agent can look into that, so it hears it, and Home does not.
+    assert [%{text: text}] =
+             Enum.filter(Inbox.waiting(session.id), &(&1.message_id =~ "pr-refused-"))
+
+    assert text =~ "octocat/ontic#2141"
+    assert text =~ "GitHub can't find this PR"
+    state = Attention.state(cards: [], agents: false, fleet: false)
+    refute Enum.any?(state.rows ++ state.notes, &(&1.kind == :errored_pr_watch))
+
     worker!("bw-7q2")
     other = opened!("bw-7q2")
 
@@ -297,6 +306,10 @@ defmodule Ontic.PrWatcherTest do
 
     assert Poller.run(@account, now) == %{checked: 1, woke: 0}
     assert %{status: :errored, error: "GitHub refused this account" <> _} = Repo.reload!(other)
+
+    # No agent can sign in again, so that one waits on the owner.
+    state = Attention.state(cards: [], agents: false, fleet: false)
+    assert [_row] = Enum.filter(state.rows, &(&1.kind == :errored_pr_watch))
   end
 
   @tag spec: "ontic.workers.pr_watch"

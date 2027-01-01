@@ -107,7 +107,7 @@ defmodule OnticWeb.HomeFocusAgentsTest do
   defp report!(summary) do
     {:ok, {_change, item}} =
       Ledger.transact({:system, :test}, "Raised a report", fn _change ->
-        {:ok, Repo.insert!(%Item{kind: :report, summary: summary, refs: %{}})}
+        {:ok, Repo.insert!(%Item{kind: :agent_changed, summary: summary, refs: %{}})}
       end)
 
     item

@@ -23,9 +23,11 @@ defmodule Ontic.Runtime.Recovery.Report do
 
   alias Ontic.{Attention, Ledger, Pending, Repo, Runtime, Stamp}
   alias Ontic.Agents.Presence
+  alias Ontic.Holds.Notify
   alias Ontic.Ops.Health
-  alias Ontic.Runtime.Recovery
+  alias Ontic.Runtime.{Inbox, Recovery}
   alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Threads.Starter
 
   @file_name "recovery.json"
   @settle_ms 15_000
@@ -188,11 +190,53 @@ defmodule Ontic.Runtime.Recovery.Report do
   @spec tell() :: :ok
   def tell do
     record = read()
-    stopped = for {_row, :stopped, last} <- states(record), do: last.id
-    left = Enum.take(Enum.uniq(stopped ++ record["left"]), @most_left)
+    stopped = for {_row, :stopped, last} <- states(record), do: last
+    left = Enum.take(Enum.uniq(Enum.map(stopped, & &1.id) ++ record["left"]), @most_left)
     write(%{read() | "told" => true, "left" => left})
     settle_reports()
+
+    for %{end_reason: :error} = session <- Enum.take(stopped, @most_left),
+        do: tell_starter(session)
+
     Attention.broadcast()
+  end
+
+  # Ontic could not start it, and the agent that started it can. Home shows the owner's own ones.
+  defp tell_starter(session) do
+    with false <- MapSet.member?(told([session.id]), session.id),
+         "" <> starter <- Starter.session_of(session),
+         do:
+           Notify.deliver_or_enqueue(
+             starter,
+             stands_still(session),
+             "recovery",
+             told_id(session.id)
+           )
+  end
+
+  # copy: agent
+  defp stands_still(%Session{kind: :worker, ticket_ref: ref} = session) do
+    "The worker #{ref}, which you started, did not go on after Ontic started again. " <>
+      "#{why(session.id)} Start it again with `workers_start` if its work is still needed."
+  end
+
+  defp stands_still(session) do
+    "The thread #{session.thread_id}, which you started, did not go on after Ontic started again. " <>
+      "#{why(session.id)} Write in it with `messages_send` if its work is still needed."
+  end
+
+  defp told_id(id), do: "stands-still-" <> id
+
+  @doc "Which of the sessions `ids` the agent that started them was told of."
+  @spec told([String.t()]) :: MapSet.t(String.t())
+  def told([]), do: MapSet.new()
+
+  def told(ids) do
+    asked = Map.new(ids, &{told_id(&1), &1})
+
+    from(r in Inbox.Row, where: r.message_id in ^Map.keys(asked), select: r.message_id)
+    |> Repo.all()
+    |> MapSet.new(&asked[&1])
   end
 
   # An older Ontic opened one report per restart, which nothing took away again.

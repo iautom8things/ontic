@@ -7342,7 +7342,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   hold reads "The bw-ev4 worker" and a project thread's its PM's name.
   """
   @spec holds(Attention.t() | nil, map()) :: [Row.t()]
-  def holds(%{rows: rows, snoozed: snoozed} = attention, %{instance: instance} = remote) do
+  def holds(%{snoozed: snoozed} = attention, %{instance: instance} = remote) do
     of_thread = fn rows ->
       for %Row{source: :peer, kind: kind, data: %{instance: ^instance} = data} = row <- rows,
           kind in @inline,
@@ -7352,7 +7352,7 @@ defmodule OnticWeb.ThreadLive.Remote do
     end
 
     RemoteHolds.merged(
-      of_thread.(rows ++ snoozed ++ attention.answered),
+      of_thread.(Attention.asking(attention) ++ snoozed ++ attention.answered),
       remote |> Map.get(:answered, %{}) |> Map.values() |> of_thread.(),
       for({_id, entry} <- Map.get(remote, :held, %{}), do: entry.sent)
     )
@@ -7362,10 +7362,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # What the workers that this thread started ask. An older Ontic does not say who started a
   # worker, so there this is empty. It reads the page's own rows alone, as `derive/3` needs.
-  defp delegated(%{rows: rows}, %{instance: instance, slug: "" <> _ = slug, offline: false}) do
+  defp delegated(%Attention{} = state, %{instance: instance, slug: "" <> _ = slug, offline: false}) do
     for %Row{source: :peer, data: %{instance: ^instance, under: ^slug, hold: %Ontic.Holds.Hold{}}} =
-          row <-
-          rows,
+          row <- Attention.asking(state),
         not row.data.down,
         do: row
   end
@@ -7375,11 +7374,11 @@ defmodule OnticWeb.ThreadLive.Remote do
   # How each of that machine's waiting holds is answered in Ledger, by the hold's ref: its row,
   # what names it to the answer dialog, whether its buttons are off, and why its machine did not
   # take the answer. One that was just answered is :answered until that machine reads Ledger again.
-  defp answers(%{rows: rows, snoozed: snoozed, answered: answered} = attention, remote) do
+  defp answers(%{snoozed: snoozed, answered: answered} = attention, remote) do
     %{instance: instance, decisions: decisions} = remote
 
     waiting =
-      for {kind, rows} <- [{"snoozed:", snoozed}, {"item:", rows}],
+      for {kind, rows} <- [{"snoozed:", snoozed}, {"item:", Attention.asking(attention)}],
           %Row{source: :peer, id: id, data: %{instance: ^instance, hold: %{ref: ref}}} = row <-
             rows,
           into: %{} do
@@ -7435,9 +7434,9 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp receipt(_kind, _decision), do: nil
 
   # An ask to move this thread, whose card stands among the messages.
-  defp move_asked?(%{rows: rows}, %{instance: instance, slug: slug}) do
+  defp move_asked?(%Attention{} = state, %{instance: instance, slug: slug}) do
     Enum.any?(
-      rows,
+      Attention.asking(state),
       &match?(
         %Row{
           kind: :note,

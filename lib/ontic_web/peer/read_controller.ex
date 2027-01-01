@@ -280,8 +280,8 @@ defmodule OnticWeb.Peer.ReadController do
         manages? \\ nil
       ) do
     attention = Attention.state(now: now, fleet: false, open_threads: true)
-    # A flagged ticket travels with what waits, so an older release still shows it.
-    rows = for row <- attention.rows ++ attention.flagged, local?(row), do: row
+    # A flagged ticket and a note travel with what waits, so an older release still shows them.
+    rows = for row <- attention.rows ++ attention.notes ++ attention.flagged, local?(row), do: row
     away = attention.snoozed
     answered = attention.answered
     views = Workers.list(nil, now)
@@ -1085,6 +1085,7 @@ defmodule OnticWeb.Peer.ReadController do
       "snoozed_until" => snoozed_until(row),
       "answer" => answer(row),
       "answer_at" => answer_at(row),
+      "quiet" => Ontic.Attention.note?(row),
       "resting" => match?(%{hold: %{resting: true}}, row.data),
       "mark" => pick_json(row.who[:pick]),
       "detail" => detail,

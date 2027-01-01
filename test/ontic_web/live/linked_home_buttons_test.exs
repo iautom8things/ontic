@@ -100,7 +100,7 @@ defmodule OnticWeb.LinkedHomeButtonsTest do
     # A machine that is only read takes no act.
     Ontic.Fleet.Store.update("annex", &Map.put(&1, :line, true))
     {:ok, view, _html} = live(conn, "/")
-    assert has_element?(view, "#waiting-row-peer-annex--stuck-s-9")
+    assert has_element?(view, "#waiting-there-annex #object-peer-annex--stuck-s-9")
     refute has_element?(view, "[id$=stuck-s-9-start]")
     refute has_element?(view, "button", "Start it again")
   end
@@ -274,23 +274,31 @@ defmodule OnticWeb.LinkedHomeButtonsTest do
         Map.merge(waits("note", %{}), %{"action" => "got_it", "at" => DateTime.to_iso8601(old)})
 
       stuck = waits("stuck_session", %{"error" => "It stopped."})
-      takes!([note, stuck, report("item-old", old), report("item-new", DateTime.utc_now())])
+      older = report("item-older", old)
+
+      takes!([
+        note,
+        stuck,
+        older,
+        report("item-old", old),
+        report("item-new", DateTime.utc_now())
+      ])
 
       {:ok, view, _html} = live(conn, "/")
       assert has_element?(view, "#att-batch-stale", "Clear 2 stale")
       refute has_element?(view, "#batch-stale-older")
       view |> element("#att-batch-stale") |> render_click()
       render_async(view)
-      assert_receive {:sent, "item-note", "clear", nil}
+      assert_receive {:sent, "item-older", "clear", nil}
       assert_receive {:sent, "item-old", "clear", nil}
+      refute_received {:sent, "item-note", _decision, _change}
       refute_received {:sent, "item-new", _decision, _change}
       assert has_element?(view, "#att-toast-text", "Cleared 2 stale items.")
 
       {:ok, view, _html} = live(conn, "/")
-      view |> element("#att-batch-ack", "Mark 2 handled") |> render_click()
+      view |> element("#object-peer-annex--item-note-settle", "Got it") |> render_click()
       render_async(view)
       assert_receive {:sent, "item-note", "settle", nil}
-      assert_receive {:sent, "item-stuck_session", "mark_handled", nil}
     end
 
     test "a machine that can't clear old items yet is named, and its rows are not counted",

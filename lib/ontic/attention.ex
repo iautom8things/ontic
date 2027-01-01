@@ -17,6 +17,10 @@ defmodule Ontic.Attention do
   pending item and the mcpd card raised for it are one row. Unread Slack
   messages wait in Slack and are never a row. The count is the number of rows.
 
+  What only tells something is no row of the index either and counts nowhere. It stands in
+  `notes` (ontic.attention.notes_line). A question of a linked machine that takes no answer
+  from here stands in `elsewhere`, and that machine counts it.
+
   A labeled ticket asks nothing the owner can answer in place, so it is no row
   of the index and counts nowhere. It stands in `flagged`, a quiet list of its
   own (ontic.attention.flagged_list). One they settled stays out while its
@@ -86,6 +90,8 @@ defmodule Ontic.Attention do
   @actor :owner
 
   defstruct rows: [],
+            notes: [],
+            elsewhere: [],
             flagged: [],
             snoozed: [],
             answered: [],
@@ -98,6 +104,8 @@ defmodule Ontic.Attention do
 
   @type t :: %__MODULE__{
           rows: [Row.t()],
+          notes: [Row.t()],
+          elsewhere: [Row.t()],
           flagged: [Row.t()],
           snoozed: [Row.t()],
           answered: [Row.t()],
@@ -249,8 +257,13 @@ defmodule Ontic.Attention do
       ])
       |> sort()
 
+    {notes, rows} = Enum.split_with(rows, &note?/1)
+    {elsewhere, rows} = Enum.split_with(rows, &elsewhere?/1)
+
     base = %__MODULE__{
       rows: rows,
+      notes: notes,
+      elsewhere: elsewhere,
       flagged: flagged |> without_cards(linked ++ linked_away ++ linked_answered) |> sort(),
       snoozed: sort(away ++ linked_away),
       # Decisions they answered seconds ago and can still take back. They count nowhere.
@@ -295,6 +308,43 @@ defmodule Ontic.Attention do
     |> Enum.reject(&(&1.kind in [:update_approval, :update_failed]))
     |> Shared.once(sources.bw.items, acks)
   end
+
+  @doc """
+  Whether `row` tells something and asks nothing (ontic.attention.notes_line). It stands on one
+  quiet line and counts nowhere. Low disk and a result that reached nobody stay in the index.
+  """
+  @spec note?(Row.t()) :: boolean()
+  def note?(%Row{kind: :note, source: :peer, data: %{meta: meta}}),
+    do: not (meta[:stays?] == true or meta[:in_thread?] == true)
+
+  def note?(%Row{kind: :note, data: %{item: item}} = row),
+    do: not (stays?(item) or item.kind == :thread_move or LeftWaiting.row?(row))
+
+  def note?(%Row{kind: :command_result, source: :peer, data: data}),
+    do: not match?(%{tell: "failed"}, data[:said])
+
+  def note?(%Row{kind: :command_result, data: %{run: run}}), do: run.tell != "failed"
+
+  def note?(%Row{kind: :errored_pr_watch, data: data}),
+    do: not Ontic.PrWatcher.account_refused?(data[:error])
+
+  def note?(%Row{kind: :stuck_session, source: :peer, data: data}),
+    do: not (data.reads_only? or Remote.startable?(data))
+
+  def note?(_row), do: false
+
+  @doc "Whether the note `item` stays in the index, since only the owner can end what it tells."
+  @spec stays?(Item.t()) :: boolean()
+  def stays?(%Item{refs: refs}), do: refs["about"] == "low_disk"
+
+  @doc "Every row that asks for something, here or only on its own machine."
+  @spec asking(t()) :: [Row.t()]
+  def asking(%__MODULE__{rows: rows, elsewhere: elsewhere}), do: rows ++ elsewhere
+
+  # A question of a linked machine that takes no answer from here. That machine counts it.
+  defp elsewhere?(%Row{source: :peer, data: %{unsent?: true}}), do: false
+  defp elsewhere?(%Row{source: :peer} = row), do: Remote.offered(row) == []
+  defp elsewhere?(_row), do: false
 
   @doc """
   Whether the owner can act on `row` now, so that it counts. One of a linked machine that is out
@@ -707,10 +757,13 @@ defmodule Ontic.Attention do
     end
   end
 
-  @doc "The row with `id`, a flagged ticket's too, or nil."
+  @doc "The row with `id`, in the index or on one of the quiet lines under it, or nil."
   @spec row(t() | nil, String.t()) :: Row.t() | nil
-  def row(%__MODULE__{rows: rows, flagged: flagged}, id),
-    do: Enum.find(rows, &(&1.id == id)) || Enum.find(flagged, &(&1.id == id))
+  def row(%__MODULE__{} = state, id) do
+    Enum.find_value([state.rows, state.notes, state.elsewhere, state.flagged], fn rows ->
+      Enum.find(rows, &(&1.id == id))
+    end)
+  end
 
   def row(nil, _id), do: nil
 
@@ -734,8 +787,8 @@ defmodule Ontic.Attention do
   (ontic.web.shell.req.attention_flow).
   """
   @spec thread_places(t()) :: %{String.t() => non_neg_integer()}
-  def thread_places(%__MODULE__{rows: rows}) do
-    for {row, place} <- Enum.with_index(rows),
+  def thread_places(%__MODULE__{} = state) do
+    for {row, place} <- state |> asking() |> Enum.with_index(),
         path = asking_thread(row),
         reduce: %{},
         do: (places -> Map.put_new(places, path, place))
@@ -1270,9 +1323,8 @@ defmodule Ontic.Attention do
           check = Ontic.Canary.Card.check(item)
           %{group: :decide, kind: :note, action: :got_it, data: %{item: item, check: check}}
 
-        # Its thread answers a move, so Home only opens it.
         :thread_move ->
-          %{group: :decide, kind: :note}
+          %{group: :decide, kind: :note, data: %{item: item, refusal: move_refusal(item)}}
 
         _note ->
           %{group: :decide, kind: :note, action: :got_it}
@@ -1280,6 +1332,14 @@ defmodule Ontic.Attention do
 
     struct!(Row, Map.merge(base, fields))
   end
+
+  # Why the login of the thread may not run the project. The card in the thread offers others.
+  defp move_refusal(%Item{refs: %{"thread_id" => id}}) do
+    with %Threads.Thread{} = thread <- Threads.get(id),
+         do: Ontic.Domains.refusal({thread.harness, thread.profile})
+  end
+
+  defp move_refusal(_item), do: nil
 
   # The title of the thread that left something waiting, by item. An agent's own chat has none.
   defp said_in(items) do
@@ -1888,9 +1948,12 @@ defmodule Ontic.Attention do
 
   defp stuck_session_rows(sessions, who, names, threads, handled) do
     workers = stopped_workers(sessions)
+    told = Report.told(for %Session{end_reason: :error, id: id} <- sessions, do: id)
 
     for session <- sessions,
         not MapSet.member?(handled, QuotaAck.turn_key(session.id)),
+        # The agent that started it knows, and can start it again.
+        not MapSet.member?(told, session.id),
         agent = names[session.agent_id],
         worker <- [workers[session.ticket_ref]],
         session.kind == :chat or on_it?(worker) do
@@ -1910,6 +1973,8 @@ defmodule Ontic.Attention do
           agent: agent,
           error: Report.why(session.id) || stopped_why(session.end_reason),
           start?: session.end_reason in Presence.stuck_ends(),
+          # It did not start after a restart, so a tap tries that once more.
+          again?: session.end_reason == :error,
           path: path
         }
       }
@@ -2101,7 +2166,9 @@ defmodule Ontic.Attention do
   end
 
   defp errored_pr_watch_rows(watches, names, _picks) do
-    for watch <- watches do
+    told = Ontic.PrWatcher.told_refusals(watches)
+
+    for watch <- watches, watch.id not in told do
       error =
         watch.error ||
           if(watch.status == :paused, do: "PR watch paused", else: "PR watch errored")
@@ -2682,8 +2749,9 @@ defmodule Ontic.Attention do
   end
 
   @doc "What a linked machine is asked to do with `row` when one button answers all."
-  @spec linked_decision(:thumbs_up | :ack | :stale, Row.t()) :: String.t()
+  @spec linked_decision(:thumbs_up | :ack | :notes | :stale, Row.t()) :: String.t()
   def linked_decision(:thumbs_up, _row), do: "thumbs_up"
+  def linked_decision(:notes, row), do: linked_decision(:ack, row)
   def linked_decision(:ack, %Row{kind: :note}), do: "settle"
   def linked_decision(:ack, _row), do: "mark_handled"
   def linked_decision(:stale, _row), do: "clear"

@@ -339,7 +339,7 @@ defmodule Ontic.Workers.TruthChecksTest do
     assert report.summary =~ "“#{node.name}” (#{rule}) was added."
 
     row =
-      Enum.find(Ontic.Attention.state().rows, &(&1.data[:item] && &1.data.item.id == report.id))
+      Enum.find(Ontic.Attention.state().notes, &(&1.data[:item] && &1.data.item.id == report.id))
 
     assert row.title == report.summary
 

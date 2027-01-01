@@ -270,7 +270,11 @@ defmodule OnticWeb.DomainFocusTest do
            summary: summary,
            project_id: project && project.id,
            agent_id: pm.id,
-           refs: if(session_id, do: %{"session_id" => session_id}, else: %{})
+           refs:
+             Map.reject(
+               %{"session_id" => session_id, "fact_ids" => [Ecto.UUID.generate()]},
+               &(elem(&1, 1) == nil)
+             )
          })}
       end)
 

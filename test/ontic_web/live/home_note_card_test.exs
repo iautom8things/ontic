@@ -72,35 +72,78 @@ defmodule OnticWeb.HomeNoteCardTest do
   end
 
   @tag spec: "ontic.attention.index_primary_actions"
-  test "a note starts open, and folded it keeps Got it, on its row and in its menu", %{conn: conn} do
+  @tag spec: "ontic.attention.notes_line"
+  test "notes stand on one line that counts nowhere, each with Got it", %{conn: conn} do
     notes = [
       item!(:unguarded_session, "Bash ran unguarded"),
-      item!(:report, "The disk is nearly full", %{"about" => "low_disk"}),
       item!(:message_loop, "Two agents answer each other")
     ]
 
-    move = item!(:thread_move, "Move this thread", %{"thread_id" => Ecto.UUID.generate()})
+    state = Ontic.Attention.state(agents: false)
+    ids = for note <- notes, do: "item-" <> note.id
+    assert ids == Enum.map(state.notes, & &1.id)
+    refute Enum.any?(state.rows, &(&1.id in ids))
+    assert state.count == length(state.rows)
     view = home(conn)
+    assert has_element?(view, "#home-count", "#{state.count}")
+    assert has_element?(view, "#waiting-notes:not([open]) #waiting-notes-line", "2 notes")
 
     for note <- notes do
-      row = "item-" <> note.id
-      assert has_element?(view, "#waiting-row-#{row}[data-open=true]")
-      fold(view, row)
-      assert has_element?(view, "#waiting-row-#{row}[data-open=false]")
-      assert "Got it" in menu(view, row)
-      refute "Check again" in menu(view, row)
-      view |> element("#waiting-row-#{row}-settle", "Got it") |> render_click()
+      refute has_element?(view, "#waiting-row-item-" <> note.id)
+      view |> element("#object-item-#{note.id}-settle", "Got it") |> render_click()
       assert Pending.get(note.id).status == :settled
     end
 
-    # A move is answered in its thread.
-    fold(view, "item-" <> move.id)
-    refute "Got it" in menu(view, "item-" <> move.id)
-    refute has_element?(view, "#waiting-row-item-#{move.id}-settle")
+    refute has_element?(view, "#waiting-notes")
   end
 
   @tag spec: "ontic.attention.index_primary_actions"
-  test "a linked machine's note folds to Got it too, and has no Check again", %{conn: conn} do
+  @tag spec: "ontic.attention.notes_line"
+  test "low disk stays in the list, and folded it keeps Got it, on its row and in its menu",
+       %{conn: conn} do
+    note = item!(:report, "The disk is nearly full", %{"about" => "low_disk"})
+    view = home(conn)
+    row = "item-" <> note.id
+    assert has_element?(view, "#waiting-row-#{row}[data-open=true]", "Delete what you no longer")
+    fold(view, row)
+    assert has_element?(view, "#waiting-row-#{row}[data-open=false]")
+    assert "Got it" in menu(view, row)
+    view |> element("#waiting-row-#{row}-settle", "Got it") |> render_click()
+    assert Pending.get(note.id).status == :settled
+  end
+
+  @tag spec: "ontic.attention.notes_line"
+  test "an ask to move a thread is answered on its row, and Stay is for good", %{conn: conn} do
+    plain = Ontic.Agents.get("plain")
+    {:ok, project} = Ontic.Projects.create(:owner, %{name: "Shed", slug: "shed", domain: :work})
+
+    [moves, stays] =
+      for title <- ["Harbor lights", "Night import"] do
+        {:ok, thread} = Ontic.Threads.create_standalone(%{title: title}, by: :owner)
+        actor = {:agent, plain.id, ToolsHelpers.session!(plain, %{thread_id: thread.id}).id, 1}
+        {:ok, item} = Ontic.Threads.Move.propose(actor, thread, "shed", "It is about the shed.")
+        {thread, item}
+      end
+
+    view = home(conn)
+    object = fn {_thread, item} -> "#object-item-" <> item.id end
+    assert has_element?(view, object.(moves) <> "-reason", "It is about the shed.")
+    view |> element(object.(moves) <> "-move", "Move") |> render_click()
+    assert Ontic.Threads.get(elem(moves, 0).id).project_id == project.id
+
+    view |> element(object.(stays) <> "-stay", "Stay") |> render_click()
+    {thread, item} = stays
+    assert Pending.get(item.id).status == :settled
+    assert Ontic.Threads.get(thread.id).project_id == nil
+    actor = {:agent, plain.id, ToolsHelpers.session!(plain, %{thread_id: thread.id}).id, 1}
+    assert {:error, text} = Ontic.Threads.Move.propose(actor, thread, "shed", "Again.")
+    assert text =~ "Do not ask again."
+  end
+
+  @tag spec: "ontic.attention.index_primary_actions"
+  test "a linked machine's note stands on the line too, with Got it and no Check again", %{
+    conn: conn
+  } do
     FleetStub.use_stub!()
     test = self()
 
@@ -128,14 +171,9 @@ defmodule OnticWeb.HomeNoteCardTest do
 
     view = home(conn)
     row = "peer-annex--item-1"
-    assert has_element?(view, "#waiting-row-#{row}[data-open=true]")
+    refute has_element?(view, "#waiting-row-" <> row)
     refute has_element?(view, "#object-#{row}-check")
-    fold(view, row)
-    items = menu(view, row)
-    assert "Got it" in items
-    refute "Check again" in items
-
-    view |> element("#waiting-row-#{row}-settle", "Got it") |> render_click()
+    view |> element("#waiting-notes #object-#{row}-settle", "Got it") |> render_click()
     assert_receive {:asked, "settle"}, 2_000
   end
 
@@ -254,10 +292,7 @@ defmodule OnticWeb.HomeNoteCardTest do
     button = "#object-#{row}-check"
     [view, other] = [home(conn), home(conn)]
 
-    # From the menu of the folded card, which opens it.
-    fold(view, row)
-    assert ["Got it", "Check again"] -- menu(view, row) == []
-    render_click(view, "att_check", %{"row" => row})
+    view |> element(button) |> render_click()
     assert_receive {:checking, check}, 2_000
 
     for page <- [view, other],
@@ -265,8 +300,6 @@ defmodule OnticWeb.HomeNoteCardTest do
           assert(
             eventually(fn -> has_element?(page, button <> "[disabled]", "Checking") end, 2_000)
           )
-
-    refute "Check again" in menu(view, row)
 
     # A second tap starts no second check.
     render_click(other, "att_check", %{"row" => row})
@@ -297,6 +330,6 @@ defmodule OnticWeb.HomeNoteCardTest do
 
     assert eventually(fn -> Pending.get(item.id).status == :settled end, 2_000)
     assert Pending.get(item.id).receipt == "Codex works again."
-    assert eventually(fn -> not has_element?(other, "#waiting-row-" <> row) end, 2_000)
+    assert eventually(fn -> not has_element?(other, "#object-" <> row) end, 2_000)
   end
 end
