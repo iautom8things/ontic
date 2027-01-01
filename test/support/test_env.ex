@@ -89,6 +89,18 @@ defmodule Ontic.TestEnv do
     :ok
   end
 
+  @doc "As `put/2`, for the process `owner` and what it calls, in a test marked async."
+  def put_for(owner, key, value) when is_pid(owner) do
+    ensure_table()
+    :ets.insert(@table, {{:env, owner, key}, {:value, value}})
+
+    ExUnit.Callbacks.on_exit(fn ->
+      if :ets.whereis(@table) != :undefined, do: :ets.delete(@table, {:env, owner, key})
+    end)
+
+    :ok
+  end
+
   @doc "Hides `:ontic` key `key` for the calling test process and its `$callers` descendants."
   def delete(key) do
     ensure_table()

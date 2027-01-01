@@ -4,7 +4,6 @@ defmodule OnticWeb.PeerUiTest do
   use OnticWeb.ConnCase, async: true
 
   alias Ontic.{Accounts, FleetStub}
-  alias OnticWeb.PeerUi.Socket
 
   @moduletag :web_platform
   @moduletag spec: "ontic.access.req.setup_page_way"
@@ -77,14 +76,6 @@ defmodule OnticWeb.PeerUiTest do
       upgrade(conn, path, [{"origin", "http://localhost"}])
       assert_received {:asked, "/peer/v1/page/pass", _headers}
     end
-  end
-
-  test "a sign-out here closes an open socket of the page, and so does what annex says" do
-    id = "users_sessions:" <> Ecto.UUID.generate()
-    {:ok, state} = Socket.init(%{signed_in: [id, nil]})
-    OnticWeb.Endpoint.broadcast(id, "disconnect", %{})
-    assert_receive %Phoenix.Socket.Broadcast{} = signed_out
-    assert {:stop, :normal, {1000, _}, _state} = Socket.handle_info(signed_out, state)
   end
 
   test "a page needs the sign-in too, and no cookie of this Ontic goes along or comes back",

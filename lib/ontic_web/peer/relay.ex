@@ -1,11 +1,19 @@
-defmodule OnticWeb.PeerUi.Socket do
+defmodule OnticWeb.Peer.Relay do
   @moduledoc """
-  One socket of a setup page of a linked machine (`OnticWeb.PeerUi`). It hands each frame on before
-  it reads the next, so a slow link slows the browser and fills no memory.
+  One WebSocket of the owner's browser, carried on to a linked machine over the WebSocket that
+  `Ontic.Fleet.Dial` opened there. Text and binary frames go both ways as they came, and it knows
+  nothing of what they say.
 
-  It closes with the code that the other machine sent, and with 1012 when the way there broke. On
-  1000 LiveView loads the page again, and what the owner typed would be lost. A sign-out here closes
-  it too, since that machine does not know who is signed in.
+  It hands each frame on before it reads the next, so a slow side slows the other one and fills no
+  memory.
+
+  It closes with the code that the other machine sent, after the frames that came before it, and
+  with 1012 when the way there broke. On 1000 LiveView loads its page again, and what the owner
+  typed would be lost. A sign-out here closes it too, since that machine does not know who is signed
+  in. Whether the link still allows it is asked there (`OnticWeb.Peer.LinkedSocket`).
+
+  Its state is what `Ontic.Fleet.Dial.open/3` gave, with the topics that say that the sign-in ended
+  in `signed_in`.
   """
   @behaviour WebSock
 
@@ -17,7 +25,7 @@ defmodule OnticWeb.PeerUi.Socket do
   @impl WebSock
   def init(state) do
     for id <- state.signed_in, id != nil, do: OnticWeb.Endpoint.subscribe(id)
-    {:ok, state}
+    take(state, [{:data, state.ref, state.early}], [])
   end
 
   @impl WebSock
@@ -53,17 +61,14 @@ defmodule OnticWeb.PeerUi.Socket do
     case Mint.WebSocket.decode(state.websocket, data) do
       {:ok, websocket, new} ->
         state = %{state | websocket: websocket}
+        {before, rest} = Enum.split_while(new, &(not match?({:close, _code, _why}, &1)))
 
-        case Enum.find(new, &match?({:close, _code, _why}, &1)) do
-          {:close, code, _why} ->
-            {:stop, :normal, {code || @broken, ""}, state}
+        frames =
+          frames ++ for({kind, _} = frame when kind in [:text, :binary] <- before, do: frame)
 
-          nil ->
-            take(
-              state,
-              parts,
-              frames ++ for({kind, _} = frame when kind in [:text, :binary] <- new, do: frame)
-            )
+        case rest do
+          [] -> take(state, parts, frames)
+          [{:close, code, _why} | _] -> {:stop, :normal, {code || @broken, ""}, frames, state}
         end
 
       {:error, _websocket, _why} ->

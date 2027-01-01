@@ -38,7 +38,7 @@ defmodule OnticWeb.Peer.ThreadTabsController do
   use OnticWeb, :controller
 
   alias OnticWeb.MemoryFacts
-  alias OnticWeb.Peer.{PreviewSocket, ReadController, Scope}
+  alias OnticWeb.Peer.{LinkedSocket, PreviewSocket, ReadController, Scope}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.{RemoteCouncil, RemoteFact, RemotePreview, RemoteSwarm}
   alias OnticWeb.ThreadLive.{RemoteTabs, Thread}
@@ -121,8 +121,11 @@ defmodule OnticWeb.Peer.ThreadTabsController do
       with {:port, port} when port != nil <- {:port, RemotePreview.port(thread, only)},
            :ok <- WebSockAdapter.UpgradeValidation.validate_upgrade(conn) do
         link = %{assigns: Map.take(conn.assigns, ~w(opened peer_domains peer_name peer_shares)a)}
-        state = %{port: port, still?: fn -> still?(link, slug, only) end}
-        conn |> WebSockAdapter.upgrade(PreviewSocket, state, timeout: :infinity) |> halt()
+        still? = fn -> still?(link, slug, only) end
+
+        conn
+        |> LinkedSocket.upgrade(PreviewSocket, %{port: port}, still?, timeout: :infinity)
+        |> halt()
       else
         {:port, nil} -> refuse(conn, 404, "This thread has no preview.")
         {:error, _words} -> refuse(conn, 400, "This address takes a WebSocket.")

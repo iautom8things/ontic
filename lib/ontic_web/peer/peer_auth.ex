@@ -53,7 +53,7 @@ defmodule OnticWeb.Peer.PeerAuth do
   defp check(conn, allow) do
     with {:ok, name} <- peer_name(conn),
          {:ok, presented} <- bearer(conn),
-         {:ok, scope} <- scope(name, presented),
+         {:ok, scope} <- scope(name, digest(presented)),
          {:ok, own, shares} <- domains(name, scope) do
       # From here on that machine is who it says it is.
       :ok = Served.learn(name, get_req_header(conn, "x-ontic-serves"))
@@ -90,6 +90,46 @@ defmodule OnticWeb.Peer.PeerAuth do
       :unreadable -> refuse(conn, 503, "This machine cannot read which domains your link has")
     end
   end
+
+  @typedoc "The link a request came over, as it was then. It holds a digest of the key and no key."
+  @type link :: %{
+          name: String.t(),
+          scope: :operator | :agent_work | :agent_personal,
+          domains: [:work | :personal],
+          shares: Ontic.Instances.shares(),
+          digest: binary()
+        }
+
+  @doc "The link of `conn`, which passed this plug, to ask `stands?/1` about later."
+  @spec link(Plug.Conn.t()) :: link()
+  def link(%{assigns: assigns} = conn) do
+    {:ok, presented} = bearer(conn)
+
+    %{
+      name: assigns.peer_name,
+      scope: assigns.peer_scope,
+      domains: assigns.peer_domains,
+      shares: assigns.peer_shares,
+      digest: digest(presented)
+    }
+  end
+
+  @doc """
+  Whether `link` is still as it was: its machine may call here, its key is the one in the file, and
+  its domains and what it gets of shared projects are the same. Reads the files each time.
+  """
+  @spec stands?(link()) :: boolean()
+  def stands?(%{name: name, scope: scope, domains: domains, shares: shares} = link) do
+    with {:ok, ^scope} <- scope(name, link.digest),
+         {:ok, own, ^shares} <- domains(name, scope),
+         ^domains <- reached(scope, name, own) do
+      true
+    else
+      _changed -> false
+    end
+  end
+
+  defp digest(key), do: :crypto.hash(:sha256, key)
 
   # The owner's pages there see what the entry here allows. Agents get the domains that both
   # machines give the link (ontic.domains.req.uneven_link).
@@ -143,7 +183,7 @@ defmodule OnticWeb.Peer.PeerAuth do
     matches =
       for scope <- @scopes,
           {:ok, key} <- [read_key(name, scope)],
-          Plug.Crypto.secure_compare(presented, key),
+          Plug.Crypto.secure_compare(presented, digest(key)),
           do: scope
 
     may_call? = Ontic.Instances.may_call_here?(name)
