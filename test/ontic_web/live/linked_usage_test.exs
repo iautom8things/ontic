@@ -180,7 +180,7 @@ defmodule OnticWeb.LinkedUsageTest do
     # A cost nobody reported is not zero: the total says that it leaves it out. What the
     # link does not serve is not counted.
     assert has_element?(view, @pre <> "-total-cost", "$2.50")
-    assert has_element?(view, @pre <> "-total-cost dt", "Reported cost")
+    assert has_element?(view, @pre <> "-total-cost dt", "Reported API price")
     assert has_element?(view, @pre <> "-total-tokens", "1000")
     refute has_element?(view, @part, "diary")
     assert has_element?(view, @pre <> "-details-toggle[aria-expanded=false]")
