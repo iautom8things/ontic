@@ -11,9 +11,10 @@ defmodule Ontic.Fleet.Line do
   with it what it wants to hear (`Ontic.Events.Linked`). An agent's call becomes one
   through `question/3`. The owner's /tickets asks for the tickets itself
   (`Ontic.Fleet.Tickets`), Cmd+K for what was said (`Ontic.Fleet.Remote.search_messages/4`),
-  and no agent's call does. The machine that answers
-  checks the question as its own agent routes would, since none of its keys was shown: the
-  link is on, agents of the asking machine may ask here, and the link serves the domain.
+  a card what the machine says of itself (`Ontic.Fleet.Asked`), and no agent's call does. The
+  machine that answers checks the question as its own agent routes would, since none of its keys
+  was shown: the link is on, agents of the asking machine may ask here, and the link serves the
+  domain.
 
   The reader of a stream says which kinds it answers (`?asks=`). An older Ontic says none,
   so it is never asked and nobody waits for it. The reader also names its Operator
@@ -31,7 +32,7 @@ defmodule Ontic.Fleet.Line do
   alias Ontic.Memory.Linked
   alias Ontic.Tools.{Conversations, ForLink, Status}
   alias Ontic.Workers
-  alias OnticWeb.Peer.{AgentMay, WorkerStatus}
+  alias OnticWeb.Peer.{AgentMay, Brief, WorkerStatus}
 
   @registry Ontic.Runtime.Registry
   @tickets Bw.Linked.kinds()
@@ -44,7 +45,7 @@ defmodule Ontic.Fleet.Line do
   }
   # An older Ontic asks these of a machine that keeps a login. They are refused.
   @keeping ~w(events-offer events-page events-ready)
-  @kinds ~w(threads session worker-status recall swarm events events-check events-read messages) ++
+  @kinds ~w(machine threads session worker-status recall swarm events events-check events-read messages) ++
            @keeping ++
            Map.keys(@status) ++ @tickets ++ Map.keys(@reads)
   @max_question 16 * 1024
@@ -321,6 +322,9 @@ defmodule Ontic.Fleet.Line do
       do: Conversations.read_session(id, domain == :work),
       else: {:error, "No session has the id #{id}."}
   end
+
+  defp read("machine", peer, domain, _params),
+    do: {:ok, Brief.answer(domains(peer, "machine"), domain)}
 
   defp read("recall", peer, domain, params), do: {:ok, Linked.answer(peer, domain, params)}
   defp read("events", _peer, domain, _params), do: {:ok, Events.tell_logins(domain)}

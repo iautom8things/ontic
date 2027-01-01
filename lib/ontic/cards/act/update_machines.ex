@@ -85,9 +85,10 @@ defmodule Ontic.Cards.Act.UpdateMachines do
          []}
 
       far ->
-        callers = Callers.list()
+        peers = Callers.peers()
+        callers = Callers.list(peers)
 
-        with nil <- Enum.find_value(far, &cannot(&1, known)),
+        with nil <- Enum.find_value(far, &cannot(&1, known, peers)),
              {:ok, there} <- takers(callers, names) do
           newest = [state.version | Enum.map(callers, & &1.newest)]
 
@@ -106,16 +107,22 @@ defmodule Ontic.Cards.Act.UpdateMachines do
     end
   end
 
-  defp cannot(name, known) do
-    peer = is_binary(name) && Store.get(name)
+  defp cannot(name, known, peers) do
+    peer = is_binary(name) && (Enum.find(peers, &(&1.name == name)) || Store.get(name))
 
     cond do
       peer in [nil, false] and name != Instances.name() ->
         all = Enum.uniq(known ++ Enum.map(Store.list(), & &1.name))
         "#{name}: no such machine. There are #{Enum.join(all, ", ")}."
 
+      peer && peer[:refused] ->
+        peer.refused
+
       peer && Remote.down?(peer) ->
         "#{name} cannot be reached now. Try again once it is back."
+
+      peer && peer[:snapshot] == %{} ->
+        "#{name} needs a newer Ontic for that. Update it there first."
 
       peer == nil or Remote.updates(peer) == nil ->
         "#{name} has no updater that Ontic could ask."

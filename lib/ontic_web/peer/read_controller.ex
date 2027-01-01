@@ -535,7 +535,7 @@ defmodule OnticWeb.Peer.ReadController do
         # Also when there is none, so that a reader knows this Ontic has pins.
         "lead_pin" => LeadPin.wire(project, domains)
       }
-      |> Map.merge(repository_json(repositories[project.id]))
+      |> Map.merge(Repository.wire(repositories[project.id]))
       |> Map.merge(opened_json(project))
     end
   end
@@ -779,11 +779,6 @@ defmodule OnticWeb.Peer.ReadController do
     |> Map.merge(row)
     |> Map.put("whole", true)
   end
-
-  # Neither field when another project here stands for the same repository.
-  defp repository_json({:ok, key}), do: %{"repo" => key}
-  defp repository_json(:none), do: %{"no_repo" => true}
-  defp repository_json(:unknown), do: %{}
 
   defp scanned?(host, error_key), do: host.checked_at != nil and Map.get(host, error_key) == nil
 
