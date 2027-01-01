@@ -296,6 +296,7 @@ defmodule Ontic.Repo.ImportPostgres do
   defp kind("bool", "BOOL"), do: :bool
   defp kind("bytea", "BLOB"), do: :bytes
   defp kind("int" <> _, "INTEGER"), do: :integer
+  defp kind("float8", "REAL"), do: :float
   defp kind(type, "TEXT") when type in ["text", "varchar"], do: :text
   defp kind("uuid", "TEXT"), do: :uuid
   defp kind("timestamp", "TEXT"), do: :time
@@ -510,7 +511,7 @@ defmodule Ontic.Repo.ImportPostgres do
     do: "#{table} has more rows in #{if theirs, do: "Postgres", else: "SQLite"}"
 
   defp expected(:bool, sql), do: "#{sql}::int"
-  defp expected(:integer, sql), do: sql
+  defp expected(kind, sql) when kind in [:integer, :float], do: sql
   defp expected(:bytes, sql), do: "encode(#{sql}, 'hex')"
   defp expected(:time, sql), do: ~s|to_char(#{sql}, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')|
   defp expected(kind, sql) when kind in [:maps, :list], do: "to_jsonb(#{sql})::text"
@@ -518,6 +519,7 @@ defmodule Ontic.Repo.ImportPostgres do
   defp expected(_kind, sql), do: "#{sql}::text"
 
   defp stored(kind, sql) when kind in [:bool, :integer], do: of_type(sql, "integer", sql)
+  defp stored(:float, sql), do: of_type(sql, "real", sql)
   defp stored(:bytes, sql), do: of_type(sql, "blob", "lower(hex(#{sql}))")
   defp stored(_kind, sql), do: of_type(sql, "text", sql)
 
@@ -554,7 +556,9 @@ defmodule Ontic.Repo.ImportPostgres do
     end
   end
 
-  defp found(kind, value) when kind in [:text, :uuid, :time, :bool, :integer, :bytes], do: value
+  defp found(kind, value) when kind in [:text, :uuid, :time, :bool, :integer, :float, :bytes],
+    do: value
+
   defp found(_json, value), do: json(value)
 
   defp json(text) do
