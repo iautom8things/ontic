@@ -675,7 +675,9 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert overlay =~ ~s|const zoomed = !!viewport && viewport.scale > 1.05|
 
     assert overlay =~
-             ~s|if (unzoomed && unzoomed.innerWidth === window.innerWidth) return unzoomed|
+             ~s|if (unzoomed && unzoomed.docW === docW) return unzoomed|
+
+    assert overlay =~ ~s|const layoutH = docH >= 80 ? docH : fallbackH|
 
     assert overlay =~
              ~s|const trackViewport = () => { if ((window.visualViewport?.scale ?? 1) <= 1.05) metrics() }|

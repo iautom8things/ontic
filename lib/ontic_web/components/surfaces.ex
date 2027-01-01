@@ -608,20 +608,25 @@ defmodule OnticWeb.Components.Surfaces do
       const ctxSheet = () => phone() || (coarse() && window.innerHeight < 500)
       // Preserve the last unzoomed viewport metrics while pinch-zoomed so open sheets
       // neither shrink nor jump during two-finger zoom, and sheets opened while zoomed size cleanly.
+      // Compare layout clientWidth rather than window.innerWidth because iOS Safari shrinks
+      // innerWidth and innerHeight with visualViewport.scale during pinch zoom.
       let unzoomed = null
       const metrics = () => {
         const viewport = window.visualViewport
         const live = !!viewport && viewport.height >= 80
         const zoomed = !!viewport && viewport.scale > 1.05
-        const fallbackH = window.innerHeight >= 80 ? window.innerHeight : (document.documentElement.clientHeight || 0)
+        const docW = document.documentElement.clientWidth || 0
+        const docH = document.documentElement.clientHeight || 0
+        const fallbackH = window.innerHeight >= 80 ? window.innerHeight : docH
         if (!zoomed) {
           const height = live ? viewport.height : fallbackH
           const offsetTop = live ? viewport.offsetTop : 0
-          unzoomed = {height, offsetTop, innerHeight: window.innerHeight, innerWidth: window.innerWidth, live}
+          unzoomed = {height, offsetTop, innerHeight: window.innerHeight, docW, live}
           return unzoomed
         }
-        if (unzoomed && unzoomed.innerWidth === window.innerWidth) return unzoomed
-        return {height: fallbackH, offsetTop: 0, innerHeight: window.innerHeight, innerWidth: window.innerWidth, live: false}
+        if (unzoomed && unzoomed.docW === docW) return unzoomed
+        const layoutH = docH >= 80 ? docH : fallbackH
+        return {height: layoutH, offsetTop: 0, innerHeight: layoutH, docW, live: false}
       }
       const vh = () => metrics().height
       metrics()
