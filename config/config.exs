@@ -68,7 +68,8 @@ config :ontic, :start_background, true
 config :ontic, Ontic.Fleet.FactSync, on: true
 
 # What keeps terminals, the first one that is there (Ontic.Terminals).
-config :ontic, Ontic.Terminals, backends: [{"rex", Ontic.Terminals.Backend.Rex}]
+config :ontic, Ontic.Terminals,
+  backends: [{"rex", Ontic.Terminals.Backend.Rex}, {"tmux", Ontic.Terminals.Backend.Tmux}]
 
 # Claude sessions run in Code Mode: the model batches tool calls into one
 # script, so a chat takes fewer round trips and keeps outputs out of its
