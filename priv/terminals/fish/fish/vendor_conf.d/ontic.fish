@@ -1,9 +1,14 @@
-# Ontic puts this folder before the others of XDG_DATA_DIRS. First that goes back to what it was.
+# Ontic puts this folder before the others of XDG_DATA_DIRS. First it leaves no trace of that.
 if set -q __ontic_xdg
-    if test -n "$__ontic_xdg"
-        set -gx XDG_DATA_DIRS $__ontic_xdg
-    else
+    set -l ours (string replace -r '/vendor_conf\.d/[^/]*$' '' -- (status filename))
+    set -l others (string replace -- (string replace -r '/fish$' '' -- $ours): '' "$XDG_DATA_DIRS")
+    if test -z "$__ontic_xdg" -a "$others" = /usr/local/share:/usr/share
         set -eg XDG_DATA_DIRS
+    else
+        set -gx XDG_DATA_DIRS $others
+    end
+    for list in __fish_vendor_{completions,conf,functions}dirs fish_{complete,function}_path
+        set -q $list; and set -g $list (string match -v -- "$ours/*" $$list)
     end
     set -eg __ontic_xdg
 end

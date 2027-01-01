@@ -27,14 +27,17 @@ defmodule Ontic.Host.TerminalCodesHostTest do
       home = Ontic.TestTmp.dir!("home")
       File.write!(Path.join(home, ".zshrc"), "precmd() { : }\n")
       File.write!(Path.join(home, ".bash_profile"), "PROMPT_COMMAND=\"$PROMPT_COMMAND; :\"\n")
-      before = Map.new(~w(SHELL HOME), &{&1, System.get_env(&1)})
-      System.put_env(%{"SHELL" => unquote(path), "HOME" => home})
+      before = %{"SHELL" => System.get_env("SHELL")}
+      System.put_env("SHELL", unquote(path))
 
       on_exit(fn ->
         Tmux.Server.run(["kill-server"])
         System.put_env(before)
       end)
 
+      # The home of the terminals alone.
+      :ok = Tmux.Server.start()
+      {:ok, _} = Tmux.Server.run(["set-environment", "-g", "HOME", home])
       Ontic.TestEnv.put(Terminals, backends: [{"tmux", Tmux}])
       {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Codes"}, by: :owner)
 
