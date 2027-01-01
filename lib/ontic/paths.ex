@@ -229,6 +229,13 @@ defmodule Ontic.Paths do
       else: raise(ArgumentError, "not a machine: #{inspect(name)}")
   end
 
+  @doc "What the widgets and charts of a session were drawn from (`Ontic.Artifacts.KeptInputs`)."
+  @spec part_inputs_dir(String.t()) :: Path.t()
+  def part_inputs_dir(session) do
+    {:ok, session} = Ecto.UUID.cast(session)
+    Path.join([state_dir(), "parts", session])
+  end
+
   @doc "Documents shared by the agents of a project."
   @spec shared_dir(String.t()) :: Path.t()
   def shared_dir(slug), do: Path.join(workdir(slug), "shared")

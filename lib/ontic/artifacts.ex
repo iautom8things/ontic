@@ -32,7 +32,7 @@ defmodule Ontic.Artifacts do
   alias Ontic.{Activity, Attachments, Harness, Repo, Spaces}
   alias Ontic.Agents
   alias Ontic.Agents.{Agent, Icon, Version}
-  alias Ontic.Artifacts.{Cache, Capture, Exoterm, Versions}
+  alias Ontic.Artifacts.{Cache, Capture, Exoterm, KeptInputs, Versions}
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Ontology.{Fact, Node}
   alias Ontic.Artifacts.Membership
@@ -1225,7 +1225,7 @@ defmodule Ontic.Artifacts do
           {:ok, %{kind: :part, entry: %{ref: %{id: ref, source: source}, input: input}}}
 
         _emptied ->
-          from_file(row, source, Harness.label(session.harness))
+          emptied(row, source, KeptInputs.read(id, call_id), Harness.label(session.harness))
       end
     else
       nil -> {:error, "Ontic no longer has the session that drew this."}
@@ -1260,17 +1260,20 @@ defmodule Ontic.Artifacts do
 
   def preview(_row, _stored_call), do: {:ok, %{kind: :none}}
 
-  # Antigravity empties the older calls of a long conversation. The file a widget was drawn from
-  # is often still there, and its SHA-256 tells whether it changed since. A chart's file holds
-  # its rows alone, so it does not say how to draw them.
-  defp from_file(%{provider: "widget", part_ref: ref} = row, %{path: path} = source, program) do
-    spec = %{"title" => row[:title] || row[:name] || "Widget", "path" => path}
-    input = %{"kind" => "html", "spec" => spec}
+  # Antigravity empties the older calls of a long conversation. Ontic keeps what they
+  # held (`KeptInputs`). Of a widget from before it did, the file it was drawn from is often
+  # still there, and its SHA-256 tells whether it changed since. A chart's file holds its rows
+  # alone, so it does not say how to draw them.
+  defp emptied(%{provider: "widget", part_ref: ref} = row, %{path: path} = source, kept, program) do
+    title = row[:title] || row[:name] || "Widget"
+    input = kept || %{"kind" => "html", "spec" => %{"title" => title, "path" => path}}
 
     case Ontic.Parts.validate(input, Map.to_list(source)) do
       {:ok, part} ->
         # The call said whether it wears Ontic's look. Its use of the look's colors says so too.
-        themed? = part.html =~ ~r/var\(\s*--o-(?!safe-)/
+        themed? =
+          if kept, do: part.inherit_theme, else: part.html =~ ~r/var\(\s*--o-(?!safe-)/
+
         input = put_in(input, ["spec", "inherit_theme"], themed?)
         part = %{part | inherit_theme: themed?}
 
@@ -1295,8 +1298,11 @@ defmodule Ontic.Artifacts do
     end
   end
 
-  defp from_file(_row, _source, program),
+  defp emptied(_row, _source, nil, program),
     do: {:error, "#{program} no longer keeps what this was drawn from."}
+
+  defp emptied(%{part_ref: ref}, source, kept, _program),
+    do: {:ok, %{kind: :part, entry: %{ref: %{id: ref, source: source}, input: kept}}}
 
   @doc """
   The widget or chart the thread of `session` showed as `ref`: its input and the options
