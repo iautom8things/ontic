@@ -13,7 +13,8 @@ defmodule Ontic.House do
     * The domain guard (ontic.house.req.domain_guard): the owner's saved pick
       reads threads and projects of both domains. Until they save one, a
       default on a work profile leaves personal ones alone while this
-      machine has another login.
+      machine has another login. A personal thread that ran on work logins
+      only is named and described all the same, since they read it before.
     * Who wrote a title or description decides whether Ontic may rewrite
       it (ontic.house.req.sources): only what Ontic or a first message
       wrote.
@@ -183,6 +184,20 @@ defmodule Ontic.House do
   def serves?(pick, domain),
     do: Domains.serves?(domain, {pick.harness, pick.profile})
 
+  @doc """
+  `serves?/2` for text of `domain` that the logins `readers` read before, as
+  `{harness, profile}`: those of a session, or of a thread's chats. When all are marked work,
+  a default on a work login may read it too, since that tells work nothing new.
+  """
+  @spec serves?(pick(), Domains.domain(), [Domains.profile()]) :: boolean()
+  def serves?(pick, domain, readers),
+    do:
+      serves?(pick, domain) or (readers != [] and runs?(pick) and work?([login(pick) | readers]))
+
+  defp runs?(pick), do: pick.profile != nil and Domains.refusal(login(pick)) == nil
+  defp login(pick), do: {pick.harness, pick.profile}
+  defp work?(logins), do: not Enum.any?(logins, &Domains.default?(:personal, &1))
+
   @doc "The line the settings card shows when the pick's profile is off, else nil."
   @spec note(pick()) :: String.t() | nil
   def note(pick), do: note(pick, Domains.snapshot(nil))
@@ -199,6 +214,19 @@ defmodule Ontic.House do
       true ->
         nil
     end
+  end
+
+  # What the thread is set to run on, and what each of its chats ran on.
+  defp logins(thread) do
+    ran =
+      Repo.all(
+        from s in Session,
+          where: s.thread_id == ^thread.id and s.kind == :chat,
+          distinct: true,
+          select: {s.harness, s.profile}
+      )
+
+    [{thread.harness, thread.profile} | ran]
   end
 
   ## Substantive messages
@@ -551,7 +579,7 @@ defmodule Ontic.House do
       pick.profile == nil ->
         {:error, "Ontic's model has no profile on this machine. Pick one under Instances."}
 
-      not serves?(pick, Threads.domain(thread)) ->
+      not serves?(pick, Threads.domain(thread), logins(thread)) ->
         {:error,
          "Pick a profile for Ontic's model in Settings, Profiles and models, to name this one."}
 
@@ -579,7 +607,7 @@ defmodule Ontic.House do
     pick = pick()
     domain = Threads.domain(thread)
 
-    with {:serves, true} <- {:serves, serves?(pick, domain)},
+    with {:serves, true} <- {:serves, serves?(pick, domain, logins(thread))},
          {:ok, input} <-
            if(token, do: sealed(token, thread.id, domain), else: thread_input(thread, what)) do
       run(pick, task, thread.id, system(what), input, fn answer ->
@@ -588,9 +616,14 @@ defmodule Ontic.House do
         end
       end)
     else
-      {:serves, false} -> skip(task, thread, "its profile does not read #{domain} threads")
-      :skip -> skip(task, thread, "there is nothing to read yet")
-      :gone -> skip(task, thread, "its message is too old or from another domain")
+      {:serves, false} ->
+        skip(task, thread, "its default login does not read this #{domain} thread")
+
+      :skip ->
+        skip(task, thread, "there is nothing to read yet")
+
+      :gone ->
+        skip(task, thread, "its message is too old or from another domain")
     end
   end
 
