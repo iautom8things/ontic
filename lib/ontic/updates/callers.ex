@@ -3,11 +3,12 @@ defmodule Ontic.Updates.Callers do
   The machines that only connect to this one, for an update that a card offers here
   (`Ontic.Cards.Act.UpdateMachines`).
 
-  This machine cannot ask them for anything. But one of them may reach all that the card names,
-  this machine among them, and its own Update does the rest. Each one says in its snapshot which
-  machines it updates (`Ontic.Updates.Everywhere.here/0`).
+  This machine cannot have them do anything. But one of them may reach all that the card names,
+  this machine among them, and its own Update does the rest. Each one says in its snapshot,
+  or when it is asked (`Ontic.Fleet.Asked`), which machines it updates
+  (`Ontic.Updates.Everywhere.here/0`).
   """
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Asked, Line, Remote, Store}
   alias Ontic.Instances
   alias Ontic.Updates.{FleetPicture, Updater}
 
@@ -19,14 +20,22 @@ defmodule Ontic.Updates.Callers do
           reaches: [Ecto.UUID.t()] | nil
         }
 
+  @doc "What each of them says now. One that lets no snapshot be read is asked, all at once."
+  @spec peers() :: [map()]
+  def peers do
+    Store.list()
+    |> Enum.filter(&Instances.connects?/1)
+    |> Task.async_stream(&Asked.peer(&1, hd(&1.allowed_domains)), timeout: :infinity)
+    |> Enum.map(fn {:ok, peer} -> peer end)
+  end
+
   @doc """
-  Those that are online and have an updater. `files?` says that release files wait there for the
-  owner, and `reaches` is nil from an older Ontic, which does not say.
+  Those of `peers/0` that are online and have an updater. `files?` says that release files wait
+  there for the owner, and `reaches` is nil from an older Ontic, which does not say.
   """
-  @spec list() :: [caller()]
-  def list do
-    for peer <- Store.list(),
-        Instances.connects?(peer),
+  @spec list([map()]) :: [caller()]
+  def list(peers) do
+    for peer <- peers,
         not Remote.down?(peer),
         status = Remote.updates(peer) do
       %{
@@ -54,6 +63,11 @@ defmodule Ontic.Updates.Callers do
   def id(name) do
     if name == Instances.name(),
       do: Instances.local!().id,
-      else: with(%{snapshot: %{"instance_id" => id}} <- Store.get(name), do: id, else: (_ -> nil))
+      else:
+        with(
+          %{snapshot: %{"instance_id" => id}} <- Store.get(name),
+          do: id,
+          else: (_unread -> Line.id(name))
+        )
   end
 end

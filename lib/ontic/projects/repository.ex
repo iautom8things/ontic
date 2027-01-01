@@ -45,6 +45,15 @@ defmodule Ontic.Projects.Repository do
     end)
   end
 
+  @doc """
+  How a linked machine reads it, in the fields of the project. Neither field when another project
+  here stands for the same repository.
+  """
+  @spec wire(t()) :: map()
+  def wire({:ok, key}), do: %{"repo" => key}
+  def wire(:none), do: %{"no_repo" => true}
+  def wire(:unknown), do: %{}
+
   @doc "Whether `key` names a repository every machine can share, not a folder of this one."
   @spec shared?(String.t() | nil) :: boolean()
   def shared?(key), do: is_binary(key) and key =~ @key
