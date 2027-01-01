@@ -138,6 +138,8 @@ defmodule Ontic.PhoneProbes do
       "seed-inputs-alone" => fn -> seed_wave55(true, false) end,
       "seed-inputs-handover" => fn -> seed_wave55(false, true) end,
       "seed-repos-there" => &seed_wave56/0,
+      "seed-kept-answers" => &seed_wave70/0,
+      "kept-answer-too-late" => &too_late_wave70/0,
       "sparebox-away" => fn -> reach("sparebox", :offline) end,
       "sparebox-back" => fn -> reach("sparebox", :online) end,
       "lineage-turn" => &turn_wave39/0,
@@ -3224,6 +3226,64 @@ defmodule Ontic.PhoneProbes do
   defp there(version) do
     Store.update("sparebox", &put_in(&1.snapshot["updates"], runs(version)))
     changed("sparebox")
+  end
+
+  # Two open decisions of a linked thread, which the owner answers while sparebox is out of reach.
+  defp seed_wave70 do
+    Agents.get("invoice-desk") || seed_wave52()
+
+    asks = [
+      {"h-7001", "Old invoices", "Keep the invoices from before 2020, or delete them?",
+       ["Keep them", "Delete them"]},
+      {"h-7002", "Reminder day", "On which day do reminders go out?", ["Monday", "Thursday"]}
+    ]
+
+    items =
+      for {ref, topic, question, options} <- asks do
+        payload = %{"topic" => topic, "question" => question, "options" => options}
+
+        detail = %{
+          "hold" => %{
+            "ref" => ref,
+            "kind" => "decision_ask",
+            "payload" => payload,
+            "inserted_at" => DateTime.to_iso8601(DateTime.utc_now())
+          }
+        }
+
+        %{
+          "id" => "decision-" <> ref,
+          "kind" => "decision_ask",
+          "group" => "decide",
+          "title" => topic,
+          "who" => "Invoice desk",
+          "thread" => "invoice-far",
+          "detail" => detail,
+          "digest" => Ontic.Fleet.Remote.digest(detail)
+        }
+      end
+
+    for {ref, _, _, _} <- asks,
+        do: Ontic.Fleet.KeptAnswers.seen("sparebox", "peer-sparebox--decision-" <> ref)
+
+    Store.update("sparebox", fn peer -> put_in(peer.snapshot["waiting"], items) end)
+    changed("sparebox")
+  end
+
+  # What the job writes when somebody settled the first card there before the answer arrived.
+  defp too_late_wave70 do
+    late = %{
+      "state" => "over",
+      "why" =>
+        "It was settled on sparebox before. They chose Delete them. Your answer was not sent."
+    }
+
+    Store.update("sparebox", fn peer ->
+      update_in(peer.kept_answers["peer-sparebox--decision-h-7001"], &Map.merge(&1, late))
+    end)
+
+    reach("sparebox", :online)
+    Ontic.Attention.broadcast()
   end
 
   defp reach(name, status) do

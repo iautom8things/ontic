@@ -298,18 +298,19 @@ defmodule OnticWeb.LinkedQuestionsTest do
   end
 
   test "an answer the other machine did not take stays on the page and says why", %{conn: conn} do
-    annex!([item("decision_ask")], &Req.Test.transport_error(&1, :timeout))
+    # A decision waits here for its machine (ontic.attention.kept_answers). A routine does not.
+    annex!([item("routine_proposal")], &Req.Test.transport_error(&1, :timeout))
     {:ok, view, _html} = live(conn, @path)
-    card = "#object-peer-annex--decision-ask-h-31"
+    card = "#object-peer-annex--routine-proposal-h-33"
     opened = open_item(view, card)
-    view |> element(opened <> "-opt-0") |> render_click()
+    view |> element(opened <> "-approve") |> render_click()
     render_async(view)
     assert has_element?(view, opened <> "-note", "annex did not answer.")
-    assert has_element?(view, opened <> "-opt-0:not([disabled])")
+    assert has_element?(view, opened <> "-approve:not([disabled])")
 
     Store.update("annex", &%{&1 | status: :offline})
     {:ok, home, _html} = live(conn, "/")
-    assert has_element?(home, card <> "-opt-0[disabled]")
+    assert has_element?(home, card <> "-approve[disabled]")
     assert has_element?(home, card <> "-note", "once annex answers")
   end
 

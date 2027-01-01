@@ -31,7 +31,7 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.{Attachments, Attention, Holds, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.CommandRoutines.{Routine, Run}
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{KeptAnswers, Remote}
   alias Ontic.Attention.{Commands, LeftWaiting, Row}
   alias Ontic.Holds.{About, Hold, Words}
   alias Ontic.Mcpd.Cards
@@ -526,6 +526,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :prefix, :string, default: ""
   attr :link, :string, default: nil, doc: "the thread it came from, on Home"
   attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
+  attr :away, :boolean, default: false, doc: "its machine is away, and an answer waits for it"
   attr :remote, :string, default: nil, doc: "the row id of a peer's hold, whose answer goes there"
   attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
   attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
@@ -582,6 +583,18 @@ defmodule OnticWeb.ObjectComponents do
         </:lamp>
       </.tray>
       <%= cond do %>
+        <% @pending? and Hold.answered?(@hold) -> %>
+          <div class="grid grid-cols-1 gap-3 px-4 py-3.5">
+            <.question_asked id={@id} who={@who} hold={@hold} />
+            <.agent_words
+              :for={{q, i} <- @questions}
+              id={"#{@id}-q-#{i}-text"}
+              text={About.words(q["question"], @hold) || ""}
+              from={@hold.instance}
+              class="text-body font-semibold text-ink"
+            />
+            <.answer_kept id={@id <> "-answered"} answer={@hold.answer} undo={%{row: @remote}} />
+          </div>
         <% @pending? -> %>
           <.form
             for={@form}
@@ -596,13 +609,14 @@ defmodule OnticWeb.ObjectComponents do
             <input :if={!@remote} type="hidden" name="hold" value={@hold.id} />
             <input :if={@remote} type="hidden" name="row" value={@remote} />
             <.question_asked id={@id} who={@who} hold={@hold} />
+            <ThreadTrustComponents.act_refused id={@id} hold={@hold} />
             <.about_tiles
               id={@id}
               hold={@hold}
               remote={@remote}
               instance={@instance}
               thread={@thread}
-              down={@down}
+              down={@down or @away}
             />
             <%!-- What they typed stays while the page around it changes. --%>
             <div id={@id <> "-fields"} phx-update="ignore" class="grid min-w-0 grid-cols-1 gap-3">
@@ -708,7 +722,7 @@ defmodule OnticWeb.ObjectComponents do
                 intent={:tertiary}
                 phx-target={@events_to}
                 {click(@remote, "dismiss", %{"phx-click" => "dismiss_question", "phx-value-hold" => @hold.id})}
-                disabled={@down}
+                disabled={@down or @away}
                 class={[
                   "min-w-0 desk:-ml-3.5",
                   if(@open, do: "max-desk:order-last desk:mr-auto", else: "max-desk:flex-1")
@@ -2187,6 +2201,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :prefix, :string, default: ""
   attr :pinned, :boolean, default: false, doc: "its choices stand outside the card"
   attr :down, :boolean, default: false, doc: "its machine is out of reach, so its buttons are off"
+  attr :away, :boolean, default: false, doc: "its machine is away, and an answer waits for it"
   attr :remote, :string, default: nil, doc: "the row id of a peer's hold, whose answer goes there"
   attr :instance, :string, default: nil, doc: "the machine it waits on, tagged in its tray"
   attr :thread, :map, default: nil, doc: "the thread it came from, by name and path"
@@ -2218,6 +2233,7 @@ defmodule OnticWeb.ObjectComponents do
         pending?: hold.status == :pending,
         answered?: Hold.answered?(hold),
         asks?: Hold.asking?(hold),
+        unread?: assigns.down or assigns.away,
         id: assigns.prefix <> "decision-ask-" <> hold.ref,
         topic: topic,
         question: non_empty_text(payload["question"] || payload[:question]),
@@ -2300,6 +2316,7 @@ defmodule OnticWeb.ObjectComponents do
             hold={@hold}
             options={@options}
             down={@down}
+            away={@away}
             remote={@remote}
             note={@note}
             events_to={@events_to}
@@ -2319,7 +2336,7 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  @prompt ~w(id hold question impact folds? recommendation remote instance thread down)a
+  @prompt ~w(id hold question impact folds? recommendation remote instance thread unread?)a
 
   defp prompt(assigns), do: Map.take(assigns, @prompt)
 
@@ -2332,7 +2349,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :remote, :string, required: true
   attr :instance, :string, required: true
   attr :thread, :map, required: true
-  attr :down, :boolean, required: true
+  attr :unread?, :boolean, required: true, doc: "its machine is away, so what it is about is too"
 
   # What the agent asked, the same while it waits and once it is settled.
   defp decision_prompt(assigns) do
@@ -2353,7 +2370,7 @@ defmodule OnticWeb.ObjectComponents do
       remote={@remote}
       instance={@instance}
       thread={@thread}
-      down={@down}
+      down={@unread?}
     />
     <div :if={@impact}>
       <.agent_words
@@ -2524,6 +2541,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :events_to, :any, required: true
   attr :thread, :map, default: nil
   attr :pinned, :boolean, default: false
+  attr :away, :boolean, default: false, doc: "an answer waits here for its machine"
   slot :inner_block
 
   defp decision_choices(assigns) do
@@ -2575,7 +2593,7 @@ defmodule OnticWeb.ObjectComponents do
         phx-value-id={@hold.id}
         phx-value-row={@remote}
         phx-value-choice={opt.label}
-        disabled={@down}
+        disabled={@down or (@away and KeptAnswers.acts?(@hold, opt.label))}
         class={
           if @pinned,
             do: "max-w-full grow whitespace-normal",
@@ -2605,7 +2623,11 @@ defmodule OnticWeb.ObjectComponents do
     """
   end
 
-  defp dismiss(assigns), do: Map.take(assigns, [:id, :hold, :down, :remote, :events_to])
+  defp dismiss(assigns) do
+    assigns
+    |> Map.take([:id, :hold, :remote, :events_to])
+    |> Map.put(:down, assigns.down or assigns.away)
+  end
 
   attr :id, :string, required: true
   attr :hold, Hold, required: true
@@ -2692,9 +2714,11 @@ defmodule OnticWeb.ObjectComponents do
     >
       <.spinner :if={@doing} />
       <.icon :if={!@doing} name="hero-check-circle-mini" class="size-4.5 shrink-0 text-icon" />
-      <span class="min-w-0 flex-1 wrap-anywhere">{@doing || chose(@answer)}</span>
+      <span class="min-w-0 flex-1 wrap-anywhere">
+        {@doing || chose(@answer) <> goes_out(@answer)}
+      </span>
       <.button
-        :if={!@doing}
+        :if={!@doing and @answer["tried"] != true}
         id={@id <> "-undo"}
         type="button"
         intent={:recovery}
@@ -2702,7 +2726,7 @@ defmodule OnticWeb.ObjectComponents do
         phx-value-id={@undo[:id]}
         phx-value-row={@undo[:row]}
       >
-        Undo
+        {undo_word(@answer)}
       </.button>
     </div>
     """
@@ -2711,7 +2735,23 @@ defmodule OnticWeb.ObjectComponents do
   @doc "What a card says of the answer it was given: what they chose, or what Ontic does on it now."
   @spec kept_words(Hold.t()) :: String.t()
   def kept_words(%Hold{answer: answer} = hold),
-    do: doing(hold, decision_options(hold)) || chose(answer)
+    do: doing(hold, decision_options(hold)) || chose(answer) <> goes_out(answer)
+
+  @doc "What a page says once it kept `answer` for its machine (ontic.attention.kept_answers)."
+  @spec waits_words(map()) :: String.t()
+  def waits_words(answer), do: chose(answer) <> goes_out(answer)
+
+  # An answer that waits for its machine says so.
+  defp goes_out(%{"for" => name, "tried" => true}),
+    do: " It may have arrived. Ontic looks when #{name} is back."
+
+  defp goes_out(%{"for" => name}), do: " It goes out when #{name} is back."
+  defp goes_out(_answer), do: ""
+
+  @doc "The button that takes `answer` back: for a few seconds, or as long as it waits."
+  @spec undo_word(map()) :: String.t()
+  def undo_word(%{"for" => _name}), do: "Take back"
+  def undo_word(_answer), do: "Undo"
 
   defp doing(%Hold{answer: %{"acts" => true, "choice" => choice}}, options) do
     Enum.find_value(options, &(&1.label == choice && &1.act && &1.act.doing <> "."))
@@ -3935,6 +3975,7 @@ defmodule OnticWeb.ObjectComponents do
       row={@row}
       name={@name}
       down={@down}
+      keeps
       fold={@fold}
       project={@project}
       combine={@detail[:combine]}
@@ -5771,6 +5812,7 @@ defmodule OnticWeb.ObjectComponents do
     doc: "what its ids start with where the page may draw it too"
 
   attr :pinned, :boolean, default: false, doc: "a decision's choices stand outside the card"
+  attr :keeps, :boolean, default: false, doc: "an answer waits here while its machine is away"
   attr :combine, :string, default: nil, doc: "a conflict's text while Combine is open"
   attr :detail, :map, default: %{}, doc: "a quota turn's logins (`ThreadLive.Home.detail/1`)"
 
@@ -5787,6 +5829,55 @@ defmodule OnticWeb.ObjectComponents do
 
     ~H"""
     <div class="o-reads-only contents" data-choices={@choices?}>{remote_object(assigns)}</div>
+    """
+  end
+
+  # Their answer was not used, since the card was settled before it came.
+  def remote_object(%{row: %Row{data: %{unsent?: true, hold: %Hold{} = hold}} = row} = assigns) do
+    %{"why" => why, "said" => said} = hold.answer
+
+    assigns =
+      assign(remote_assigns(assigns),
+        id: assigns.within <> "object-" <> row.id,
+        title: hold.payload["topic"] || row.title,
+        why: why,
+        said: chose(said),
+        note: if(said["own"] != true, do: said["note"]),
+        pick: row.who[:pick]
+      )
+
+    ~H"""
+    <section
+      id={@id}
+      data-pill={@title}
+      class="max-w-(--o-layout-object) overflow-hidden rounded-obj border border-line-strong bg-raised shadow-raise"
+    >
+      <.tray id={@id <> "-tray"} pick={@pick} fold={@fold && @row.id} whole>
+        <span class="wrap-anywhere">{@title}</span>
+        <:lamp>
+          <.peer_place id={@id} instance={@instance} thread={@row.data[:thread]} />
+          <.lamp kind="turn" id={@id <> "-lamp"}>Not sent</.lamp>
+        </:lamp>
+      </.tray>
+      <div class="grid grid-cols-1 gap-3 px-4 py-3.5">
+        <p id={@id <> "-why"} class="text-body text-ink wrap-anywhere">{@why}</p>
+        <div id={@id <> "-said"} class="grid gap-1 text-meta text-ink-2">
+          <p class="wrap-anywhere">{@said}</p>
+          <p :if={@note} class="whitespace-pre-line wrap-anywhere">{@note}</p>
+        </div>
+        <div class="flex justify-end">
+          <.button
+            id={@id <> "-seen"}
+            type="button"
+            phx-click="shell_answer_seen"
+            phx-value-row={@row.id}
+            class="max-desk:w-full"
+          >
+            Got it
+          </.button>
+        </div>
+      </div>
+    </section>
     """
   end
 
@@ -5867,6 +5958,7 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <.question_object
       chat={@chat}
+      away={@away?}
       hold={@row.data.hold}
       who={@row.who[:name] || "An agent"}
       pick={@row.who[:pick]}
@@ -5879,7 +5971,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
-      snooze={SnoozeMenu.token(@row)}
+      snooze={if(!@away?, do: SnoozeMenu.token(@row))}
     />
     """
   end
@@ -5890,6 +5982,7 @@ defmodule OnticWeb.ObjectComponents do
     ~H"""
     <.decision_ask_object
       chat={@chat}
+      away={@away?}
       pinned={@pinned}
       takes_words={@row.data[:own_words?] == true}
       hold={@row.data.hold}
@@ -5904,7 +5997,7 @@ defmodule OnticWeb.ObjectComponents do
       note={@note}
       events_to={@events_to}
       fold={@fold && @row.id}
-      snooze={SnoozeMenu.token(@row)}
+      snooze={if(!@away?, do: SnoozeMenu.token(@row))}
     />
     """
   end
@@ -6696,9 +6789,13 @@ defmodule OnticWeb.ObjectComponents do
   defp remote_assigns(%{row: %Row{kind: kind, data: data}, down: down} = assigns) do
     mcpd_off? = kind in [:card, :draft] and not data.mcpd?
     no_approve? = mcpd_off? and is_map(data[:signoff])
+    # Its machine is away, and an answer waits here for it.
+    away? = assigns[:keeps] == true and data.down and KeptAnswers.keeps?(assigns.row)
+    down = down and not away?
 
     assign(assigns,
       instance: data.instance,
+      away?: away?,
       prefix: assigns.within <> "object-peer-" <> data.instance <> "--",
       no_approve?: no_approve?,
       off?:
@@ -6717,6 +6814,9 @@ defmodule OnticWeb.ObjectComponents do
 
           is_binary(assigns.decision) ->
             assigns.decision
+
+          away? ->
+            "#{data.instance} is out of reach. Your answer goes out when it is back."
 
           down ->
             "You can act on this once #{data.instance} answers."

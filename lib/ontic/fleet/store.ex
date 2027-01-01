@@ -60,7 +60,7 @@ defmodule Ontic.Fleet.Store do
 
   # What a peer's process learns while it runs. Reloading peers.json keeps it.
   @live [:status, :snapshot, :error, :failed_at, :database_gone, :database_hand] ++
-          [:put_away, :refused_update]
+          [:put_away, :refused_update, :kept_answers]
 
   @doc false
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -360,7 +360,7 @@ defmodule Ontic.Fleet.Store do
   @impl GenServer
   def handle_continue(:load, state) do
     case Ontic.Instances.load_peers() do
-      {:ok, _peers} -> :ok
+      {:ok, _peers} -> Ontic.Fleet.KeptAnswers.load()
       {:error, reason} -> Logger.warning("Could not load peers.json: #{reason}")
     end
 
