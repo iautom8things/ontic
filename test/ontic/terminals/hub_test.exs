@@ -329,8 +329,8 @@ defmodule Ontic.Terminals.HubTest do
   @tag spec: "ontic.terminals.keyboard"
   test "a staged command runs only at an idle prompt, and waits with a reason otherwise", c do
     {:ok, hub} = Hub.join(c.terminal.id)
-    :ok = Hub.stage(c.terminal.id, "mix test", "Triage")
-    assert_receive {:terminal, {:staged, %{id: id, why: nil}}}
+    {:ok, id} = Hub.stage(c.terminal.id, "mix test", "Triage")
+    assert_receive {:terminal, {:staged, %{id: ^id, why: nil}}}
 
     for facts <- [
           # An editor, then a password prompt, then sudo with its echo off.
@@ -374,5 +374,153 @@ defmodule Ontic.Terminals.HubTest do
     send(hub, :look)
     got(hub)
     assert Repo.get!(Terminal, c.terminal.id).tainted_after_auth
+  end
+
+  # What a shell with the hook prints around a command.
+  defp starts(c), do: Fake.print(c.ref, "\e]133;C;aid=#{c.terminal.id}\a")
+  defp ends(c, code), do: Fake.print(c.ref, "\e]133;D;#{code};aid=#{c.terminal.id}\a")
+
+  defp look(hub) do
+    send(hub, :look)
+    got(hub)
+  end
+
+  defp follow!(c) do
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+    {:ok, hub} = Hub.join(c.terminal.id)
+    got(hub)
+    hub
+  end
+
+  @tag spec: "ontic.terminals.codes"
+  test "a command of Ontic tells its code and its time, and no mark is shown", c do
+    hub = follow!(c)
+    {:ok, run} = Hub.run(c.terminal.id, "mix test")
+    assert {:paste, "mix test"} in Fake.inputs(c.ref)
+    starts(c)
+    Fake.print(c.ref, "1 failure\r\n\e]133;D;9;aid=another\a")
+    ends(c, 2)
+    {thread, terminal} = {c.thread.id, c.terminal.id}
+
+    assert_receive {:terminal_ran, ^thread, %{terminal: ^terminal, run: ^run, code: 2, ms: ms}}
+    assert ms in 0..5_000
+    assert output(flush(hub)) == "1 failure\r\n\e]133;D;9;aid=another\a"
+
+    # One that the owner types next tells nothing.
+    Hub.input(hub, {:bytes, "ls\r"})
+    starts(c)
+    ends(c, 0)
+    look(hub)
+    look(hub)
+    refute_received {:terminal_ran, _, _}
+  end
+
+  @tag spec: "ontic.terminals.codes"
+  test "a staged command tells its end under the id it was staged with", c do
+    hub = follow!(c)
+    {:ok, id} = Hub.stage(c.terminal.id, "make", "From the chat")
+    Hub.answer(hub, id, :run)
+    got(hub)
+    starts(c)
+    ends(c, 0)
+    assert_receive {:terminal_ran, _, %{run: ^id, code: 0}}
+  end
+
+  @tag spec: "ontic.terminals.codes"
+  test "without marks the time comes alone, at the second look at an idle prompt", c do
+    hub = follow!(c)
+    {:ok, run} = Hub.run(c.terminal.id, "sleep 1")
+    Fake.put_facts(c.ref, idle_shell?: false, foreground: "sleep")
+    look(hub)
+    look(hub)
+    refute_received {:terminal_ran, _, _}
+    Fake.put_facts(c.ref, idle_shell?: true, foreground: "sh")
+    look(hub)
+    refute_received {:terminal_ran, _, _}
+    look(hub)
+    assert_received {:terminal_ran, _, %{run: ^run, code: nil}}
+  end
+
+  @tag spec: "ontic.terminals.codes"
+  test "a shell that sent marks before is not done until this command has one", c do
+    hub = follow!(c)
+    starts(c)
+    ends(c, 0)
+    {:ok, _run} = Hub.run(c.terminal.id, "make")
+    for _ <- 1..3, do: look(hub)
+    refute_received {:terminal_ran, _, _}
+    starts(c)
+    ends(c, 1)
+    assert_receive {:terminal_ran, _, %{code: 1}}
+
+    # One with a mistake in it never starts, and its code is not taken for another's.
+    {:ok, _run} = Hub.run(c.terminal.id, "if")
+    ends(c, 2)
+    look(hub)
+    look(hub)
+    assert_received {:terminal_ran, _, %{code: nil}}
+  end
+
+  @tag spec: "ontic.terminals.codes"
+  test "an Enter of the owner right before takes no code for ours", c do
+    hub = follow!(c)
+    Hub.input(hub, {:bytes, "false\r"})
+    {:ok, run} = Hub.run(c.terminal.id, "true")
+    starts(c)
+    ends(c, 1)
+    starts(c)
+    ends(c, 0)
+    look(hub)
+    look(hub)
+    assert_received {:terminal_ran, _, %{run: ^run, code: nil}}
+  end
+
+  @tag spec: "ontic.terminals.codes"
+  test "several lines tell the code of the last one", c do
+    hub = follow!(c)
+    {:ok, _run} = Hub.run(c.terminal.id, "false\ntrue")
+    starts(c)
+    ends(c, 1)
+    starts(c)
+    ends(c, 0)
+    look(hub)
+    refute_received {:terminal_ran, _, _}
+    look(hub)
+    assert_received {:terminal_ran, _, %{code: 0}}
+
+    {:ok, _run} = Hub.run(c.terminal.id, "false\ntrue")
+    starts(c)
+    Hub.input(hub, {:bytes, "ls\r"})
+    ends(c, 0)
+    look(hub)
+    look(hub)
+    assert_received {:terminal_ran, _, %{code: nil}}
+  end
+
+  @tag spec: "ontic.terminals.codes"
+  test "a command waits for a shell that comes up, and never for a hidden prompt", c do
+    follow!(c)
+    Fake.put_facts(c.ref, idle_shell?: false)
+    run = Task.async(fn -> Hub.run(c.terminal.id, "make") end)
+    assert nil == Task.yield(run, 60)
+    assert Fake.inputs(c.ref) == []
+    Fake.put_facts(c.ref, idle_shell?: true)
+    assert {:ok, _run} = Task.await(run)
+    Fake.put_facts(c.ref, canonical?: true, echo?: false)
+    assert {:error, "A program runs in the terminal" <> _} = Hub.run(c.terminal.id, "make")
+  end
+
+  @tag spec: "ontic.terminals.codes"
+  test "the Hub stays for a command that nobody watches", c do
+    Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+    {:ok, _run} = Hub.run(c.terminal.id, "make")
+    hub = Ontic.Terminals.Supervisor.whereis(c.terminal.id)
+    send(hub, :idle)
+    starts(c)
+    ends(c, 0)
+    assert_receive {:terminal_ran, _, %{code: 0}}
+    down = Process.monitor(hub)
+    send(hub, :idle)
+    assert_receive {:DOWN, ^down, _, _, :normal}
   end
 end

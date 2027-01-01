@@ -165,7 +165,7 @@ defmodule OnticWeb.TerminalSocketTest do
 
   test "a proposed command waits on the page, and its answer runs it", c do
     browser = seeded(c)
-    :ok = Ontic.Terminals.Hub.stage(c.terminal.id, "mix test", "Triage")
+    {:ok, _id} = Ontic.Terminals.Hub.stage(c.terminal.id, "mix test", "Triage")
 
     {%{"type" => "staged", "staged" => %{"id" => id, "command" => "mix test", "by" => "Triage"}},
      browser} = next(browser)

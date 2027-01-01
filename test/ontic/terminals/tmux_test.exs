@@ -5,6 +5,7 @@ defmodule Ontic.Terminals.TmuxTest do
 
   alias Ontic.Terminals.Backend.Tmux
   alias Ontic.Terminals.Backend.Tmux.{Conn, Screen, Server, Stream}
+  alias Ontic.Terminals.ShellMarks
 
   @moduletag :runtime
 
@@ -133,6 +134,19 @@ defmodule Ontic.Terminals.TmuxTest do
     assert "/a/##(touch b)" in args
     assert ["/usr/bin/env" | _] = Enum.drop_while(args, &(&1 != "/usr/bin/env"))
     assert ~w(-w -t =ontic_k: window-size manual) == Enum.take(args, -5)
+  end
+
+  @tag spec: "ontic.terminals.codes"
+  test "the owner's shell starts with the hook, and with no shell before it" do
+    spec = %{idempotency_key: "k", cwd: "/", launch: :shell, size: {90, 20}}
+    args = Tmux.new_session_args("ontic_k", spec)
+
+    if shell = ShellMarks.shell() do
+      assert [_env, "-u", "TMUX" | rest] = Enum.drop_while(args, &(&1 != "/usr/bin/env"))
+      assert [^shell, "-l", ";" | _] = Enum.drop(rest, 6)
+      env = Map.new(Server.environment())
+      for {name, value} <- ShellMarks.env(shell, "k", env), do: assert("#{name}=#{value}" in args)
+    end
   end
 
   @tag spec: "ontic.terminals.tmux"

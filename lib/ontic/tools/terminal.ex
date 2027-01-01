@@ -253,7 +253,7 @@ defmodule Ontic.Tools.Terminal do
 
   defp propose(terminal, command, ctx) do
     case Hub.stage(terminal.id, command, ctx.agent.name) do
-      :ok ->
+      {:ok, _id} ->
         {:ok,
          %{
            terminal: terminal.id,
@@ -271,34 +271,44 @@ defmodule Ontic.Tools.Terminal do
     do: {:error, "The terminal does not say in which folder its shell stands, so nothing ran."}
 
   defp execute(terminal, command, facts, args, row) do
-    with {:allow, _hint} <- Gate.terminal(row, terminal.id, command, facts.cwd),
-         :ok <- Hub.agent(terminal.id, {:run, command, facts.cwd}, Gate.run_free?(row)) do
-      wait = args |> integer("wait_ms") |> within(0, @max_wait, @wait)
+    tell = Process.alias()
+    answer = execute(terminal, command, facts, args, row, tell)
+    # What comes after this call gave up waiting goes nowhere.
+    Process.unalias(tell)
+    answer
+  end
 
-      ended(
-        await(terminal, System.monotonic_time(:millisecond) + wait, false),
-        terminal,
-        args,
-        row
-      )
+  defp execute(terminal, command, facts, args, row, tell) do
+    with {:allow, _hint} <- Gate.terminal(row, terminal.id, command, facts.cwd),
+         :ok <- Hub.agent(terminal.id, {:run, command, facts.cwd}, Gate.run_free?(row), tell) do
+      wait = args |> integer("wait_ms") |> within(0, @max_wait, @wait)
+      until = System.monotonic_time(:millisecond) + wait
+      ended(await(terminal, until, false, tell), terminal, args, row)
     else
       {held_or_denied, why} when held_or_denied in [:hold, :deny] -> {:error, why}
       error -> said(error)
     end
   end
 
-  # The prompt has to be there twice in a row: right after Enter the shell still looks idle.
-  defp await(terminal, until, idle?) do
-    Process.sleep(@look_every)
+  # The Hub says when a shell with marks is done, and with which code. Without them the prompt has to
+  # be there twice in a row: right after Enter the shell still looks idle.
+  defp await(terminal, until, idle?, tell) do
+    receive do
+      {^tell, {:ran, code}} -> {:finished, code}
+    after
+      @look_every -> look(terminal, until, idle?, tell)
+    end
+  end
 
+  defp look(terminal, until, idle?, tell) do
     case Terminals.facts(terminal) do
       {:ok, facts} ->
         cond do
           Policy.hidden?(facts) -> :hidden
           facts.alive? == false -> :closed
-          facts.idle_shell? == true and idle? -> :finished
+          facts.idle_shell? == true and idle? -> {:finished, nil}
           System.monotonic_time(:millisecond) >= until -> :runs
-          true -> await(terminal, until, facts.idle_shell? == true)
+          true -> await(terminal, until, facts.idle_shell? == true, tell)
         end
 
       {:error, :gone} ->
@@ -325,17 +335,20 @@ defmodule Ontic.Tools.Terminal do
        %{terminal: terminal.id, finished: true, message: "The terminal ended with the command."}}
 
   defp ended(how, terminal, args, row) do
+    answer = Map.merge(%{terminal: terminal.id, finished: how != :runs}, exit_code(how))
+
     with {:ok, text} <- read(terminal, Map.put(args, "lines", @max_lines), row) do
-      {:ok, %{terminal: terminal.id, finished: how == :finished, untrusted_terminal_output: text}}
+      {:ok, Map.put(answer, :untrusted_terminal_output, text)}
     else
       # It ran, whatever became of the reading.
       error ->
         {:error, why} = said(error)
-
-        {:ok,
-         %{terminal: terminal.id, finished: how == :finished, message: "The command ran. " <> why}}
+        {:ok, Map.put(answer, :message, "The command ran. " <> why)}
     end
   end
+
+  defp exit_code({:finished, code}) when code != nil, do: %{exit_code: code}
+  defp exit_code(_not_known), do: %{}
 
   ## Reading
 

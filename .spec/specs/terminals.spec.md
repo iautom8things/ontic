@@ -27,6 +27,7 @@ surface:
   - lib/ontic/terminals/supervisor.ex
   - lib/ontic/terminals/hub.ex
   - lib/ontic/terminals/query_filter.ex
+  - lib/ontic/terminals/shell_marks.ex
   - lib/ontic/terminals/input_chunker.ex
   - lib/ontic/terminals.ex
   - lib/ontic_web/terminal_socket.ex
@@ -90,6 +91,9 @@ decisions:
 - id: ontic.terminals.tools
   priority: must
   statement: "`Ontic.Tools.Terminal` has six tools: list, open, run, read, send and close. They are no family of `Ontic.Tools` yet, so no agent has one. An agent reaches the terminals of its own thread, in work no personal one, and a private one is answered as one that is not there. It opens a terminal only inside the folders it works in, while the thread has fewer than four, and closes only what an agent opened. `run` clears the line at the prompt, types the command and waits up to 60 seconds for the prompt. In a shared terminal it stages the command, which runs only when the owner says so. `send` takes keys of a fixed list. What is read is at most 200 lines and 16,000 characters. It is screened for secrets before it is cut, not shown when the screen gives no verdict, marked as untrusted, and no line of it can begin like a message of Ontic's."
+- id: ontic.terminals.codes
+  priority: must
+  statement: "A command that Ontic runs in a terminal, for the owner or for an agent, is followed to its end, and then {:terminal_ran, thread_id, %{terminal, run, code, ms}} goes to Terminals.topic/0. The code comes only from marks that the shell prints itself, OSC 133 C and D with the id of the terminal, which no screen shows. The Hub takes them out, so they reach no page, no seed and no agent. `ShellMarks.env/3` brings the hook into the owner's bash, zsh or fish by variables alone. No file of theirs is written, and the variables are gone once the shell is up. Beside that shell without the hook nothing else differs: no variable, option, function, alias or hook of theirs, whatever their files set. Of several lines the last one counts. Without a code it is nil and never 0: in bash older than 4.4, which macOS has, where the owner's files replace PROMPT_COMMAND or PS0 or empty precmd_functions, where bash replaces PROMPT_COMMAND its children also see the variables, in any other shell, and when the owner pressed Enter within a second before. The end is then the second look in a row at an idle prompt. Nothing is told while a shell in the shell, or ssh, stands in front. tmux starts the shell that SHELL names and Rex the one of the account. A ZDOTDIR or XDG_DATA_DIRS that only the Rex server has in its environment is lost in its terminals. `on?: false` for ShellMarks leaves the hook out. Not yet seen: macOS, a Rex that restores its terminals after a restart, and fish through Rex."
 - id: ontic.terminals.keyboard
   priority: must
   statement: "The Hub types for an agent, and asks the policy and the folder once more in the same step. In a terminal an agent opened, what the owner types takes the keyboard, and the agent types nothing until they give it back or nobody watched for a minute. An Enter of theirs within a second of the agent's typing takes the keyboard and is not passed on. Viewers hear who has the keyboard and which command is staged. When the owner says run, a staged command runs only if the shell stands idle at its prompt at that moment and no prompt is hidden. Otherwise it stays staged and viewers hear why. A staged command keeps its Hub alive and does not outlive a restart of Ontic."
@@ -98,7 +102,7 @@ decisions:
   statement: "With tmux 3.2 or newer, each terminal is one session, named after its idempotency key, and a control client on pipes follows it. A seed is the scrollback that fits, the screen with its colors, the screen below a full-screen program, the modes tmux knows, the cursor and the start of a cut escape sequence. Typed bytes arrive unchanged. A paste holds no escape character, and tmux brackets it when the program asked for that. Ontic alone decides the size. When the program ends, the sink gets the whole screen once more and then the exit code, or 128 and the number of the signal. The name of a folder is never read as a tmux format."
 - id: ontic.terminals.tmux_apart
   priority: must
-  statement: "An installation has a tmux server of its own, named after its state folder and without a configuration file, so neither the owner's tmux nor another Ontic shares it. Only `Server.start/0` starts it: on Linux as a service of the user's systemd, so the terminals go on when Ontic's own service stops. Where there is none, the backend does not claim `:persistent`. The server ends with its last terminal. It and every terminal start with the environment of a command routine, and no other variable of Ontic's."
+  statement: "An installation has a tmux server of its own, named after its state folder and without a configuration file, so neither the owner's tmux nor another Ontic shares it. Only `Server.start/0` starts it: on Linux as a service of the user's systemd, so the terminals go on when Ontic's own service stops. Where there is none, the backend does not claim `:persistent`. The server ends with its last terminal. It and every terminal start with the environment of a command routine, and no other variable of Ontic's but those of the hook for exit codes."
 - id: ontic.terminals.tmux_hidden_input
   priority: must
   statement: "`canonical?` and `echo?` are what stty says of the terminal's tty, and :unknown when it says nothing. A shell is idle when it stands in the foreground of its own terminal with its line editor on."
@@ -162,6 +166,7 @@ decisions:
     - ontic.terminals.socket
     - ontic.terminals.tools
     - ontic.terminals.keyboard
+    - ontic.terminals.codes
     - ontic.terminals.policy
     - ontic.terminals.policy_gate
     - ontic.terminals.taint

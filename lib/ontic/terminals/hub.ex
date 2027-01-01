@@ -27,6 +27,14 @@ defmodule Ontic.Terminals.Hub do
   for the screen they saw before. What an agent wants is checked here once more, in the process
   that types it, so no key and no prompt comes between the check and the typing.
 
+  ## Commands of Ontic
+
+  A command that the owner runs from a page (`run/2`, `answer/3`) or an agent runs is followed to its
+  end. `{:terminal_ran, thread_id, %{terminal: id, run: run, code: code, ms: ms}}` then goes to
+  `Ontic.Terminals.topic/0`. The code comes from the marks of the shell alone
+  (`Ontic.Terminals.ShellMarks`). It is nil when there are none, or when it could belong to
+  something the owner typed. The end is then the second look in a row at an idle prompt.
+
   ## Output
 
   The first output after a pause goes out at once, so a typed letter shows without delay. What
@@ -40,7 +48,7 @@ defmodule Ontic.Terminals.Hub do
   use GenServer, restart: :temporary
 
   alias Ontic.Terminals
-  alias Ontic.Terminals.{Backend, InputChunker, Policy, QueryFilter}
+  alias Ontic.Terminals.{Backend, InputChunker, Policy, QueryFilter, ShellMarks}
 
   @type state :: %{
           access: :private | :read | :type,
@@ -60,6 +68,13 @@ defmodule Ontic.Terminals.Hub do
   @look_old_ms 500
   @last_word_ms 1_000
   @late_enter_ms 1_000
+  # A new shell takes a moment until it stands at its prompt.
+  @prompt_ms 2_000
+  @prompt_every 50
+  # So long the first mark of a command can take in a shell that sent marks before.
+  @mark_ms 5_000
+  # A command right after an Enter of the owner could take the code of theirs.
+  @own_enter_ms 1_000
   @not_idle "A program runs in the terminal. Run it once the prompt is back."
   # What a terminal says by itself when its window gets or loses the focus.
   @not_typed [{:bytes, "\e[I"}, {:bytes, "\e[O"}]
@@ -97,14 +112,44 @@ defmodule Ontic.Terminals.Hub do
 
   @doc """
   Types for an agent: a command, which runs in the folder `cwd`, or keys. Answers why not when a
-  wall stands in between (`Ontic.Terminals.Policy`) or the owner has the keyboard.
+  wall stands in between (`Ontic.Terminals.Policy`) or the owner has the keyboard. `tell` gets
+  `{tell, {:ran, code}}` when the command has ended.
   """
-  @spec agent(Ecto.UUID.t(), {:run, String.t(), String.t()} | {:send, [Backend.key()]}, boolean()) ::
-          :ok | {:error, String.t() | :gone | :unavailable}
-  def agent(id, act, run_free?), do: ask(id, {:agent, act, run_free?})
+  @spec agent(
+          Ecto.UUID.t(),
+          {:run, String.t(), String.t()} | {:send, [Backend.key()]},
+          boolean(),
+          reference() | nil
+        ) :: :ok | {:error, String.t() | :gone | :unavailable}
+  def agent(id, act, run_free?, tell \\ nil), do: ask(id, {:agent, act, run_free?, tell})
 
-  @doc "Puts the command an agent proposes beside the terminal, in place of one that waits there."
-  @spec stage(Ecto.UUID.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  @doc """
+  Runs a command of the owner at the idle prompt, for which it waits up to 2 seconds. The id it
+  answers is the `run` of the message about its end.
+  """
+  @spec run(Ecto.UUID.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def run(id, command), do: run(id, command, now() + @prompt_ms)
+
+  defp run(id, command, until) do
+    case ask(id, {:run, command}) do
+      :busy ->
+        if now() < until do
+          Process.sleep(@prompt_every)
+          run(id, command, until)
+        else
+          {:error, @not_idle}
+        end
+
+      answer ->
+        answer
+    end
+  end
+
+  @doc """
+  Puts a proposed command beside the terminal, in place of one that waits there. Its id is also the
+  `run` of the message about its end, once the owner ran it.
+  """
+  @spec stage(Ecto.UUID.t(), String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
   def stage(id, command, by), do: ask(id, {:stage, command, by})
 
   @doc "The owner's answer to the proposed command `staged`. One that waits no more does nothing."
@@ -138,10 +183,18 @@ defmodule Ontic.Terminals.Hub do
       {:ok,
        %{
          id: terminal.id,
+         thread_id: terminal.thread_id,
          ref: terminal.backend_ref,
          backend: backend,
          conn: conn,
          filter: QueryFilter.new(),
+         # The start of a mark, whether this shell sends any, the command that runs, when output
+         # came last and when the owner last pressed Enter.
+         held: "",
+         marks?: false,
+         run: nil,
+         output_at: nil,
+         enter_at: nil,
          # Output that waits for the next flush, and whether one is due.
          waiting: [],
          waiting_bytes: 0,
@@ -178,14 +231,22 @@ defmodule Ontic.Terminals.Hub do
     {:reply, :ok, ask_seed(put_in(%{state | idle: nil}.viewers[viewer], joined))}
   end
 
-  def handle_call({:agent, act, run_free?}, _from, state) do
+  def handle_call({:agent, act, run_free?, tell}, _from, state) do
     with false <- state.owner?,
          %{} = terminal <- Terminals.get(state.id),
          {:ok, facts} <- state.backend.facts(state.ref),
          :allow <- Policy.decide(act_kind(act), terminal, facts, run_free?),
          :ok <- same_folder(act, facts),
          :ok <- type(act, state) do
-      {:reply, :ok, look_soon(%{state | agent_at: now()})}
+      state = %{state | agent_at: now()}
+
+      state =
+        case act do
+          {:run, command, _cwd} -> follow(state, Ecto.UUID.generate(), command, tell)
+          _keys -> state
+        end
+
+      {:reply, :ok, look_soon(state)}
     else
       true -> {:reply, {:error, @owner_types}, state}
       nil -> {:reply, {:error, :gone}, state}
@@ -197,7 +258,17 @@ defmodule Ontic.Terminals.Hub do
 
   def handle_call({:stage, command, by}, _from, state) do
     id = Ecto.UUID.generate()
-    {:reply, :ok, stage_now(state, %{id: id, command: command, by: by, why: nil})}
+    {:reply, {:ok, id}, stage_now(state, %{id: id, command: command, by: by, why: nil})}
+  end
+
+  def handle_call({:run, command}, _from, state) do
+    id = Ecto.UUID.generate()
+
+    case run_now(state, id, command) do
+      {:ok, state} -> {:reply, {:ok, id}, state}
+      :busy -> {:reply, :busy, state}
+      :no -> {:reply, {:error, @not_idle}, state}
+    end
   end
 
   @impl true
@@ -227,14 +298,9 @@ defmodule Ontic.Terminals.Hub do
   def handle_cast({:answer, id, :dismiss}, %{staged: %{id: id}} = state),
     do: {:noreply, stage_now(state, nil)}
 
-  # The screen can have changed since the owner saw it. At a hidden prompt the command would be
-  # the password, and in an editor it would land in the file.
   def handle_cast({:answer, id, :run}, %{staged: %{id: id} = staged} = state) do
-    with {:ok, %{idle_shell?: true} = facts} <- state.backend.facts(state.ref),
-         false <- Policy.hidden?(facts),
-         :ok <- type({:run, staged.command, nil}, state) do
-      {:noreply, state |> stage_now(nil) |> look_soon()}
-    else
+    case run_now(state, id, staged.command) do
+      {:ok, state} -> {:noreply, stage_now(state, nil)}
       _not_at_its_prompt -> {:noreply, stage_now(state, %{staged | why: @not_idle})}
     end
   end
@@ -278,7 +344,7 @@ defmodule Ontic.Terminals.Hub do
 
   def handle_info({:terminal_exit, code}, state) do
     Terminals.closed(state.id, code)
-    stop(state, :exited)
+    state |> ended(nil) |> stop(:exited)
   end
 
   # The program may still run, so its row stays open.
@@ -307,9 +373,10 @@ defmodule Ontic.Terminals.Hub do
   def handle_info({:DOWN, _monitor, :process, viewer, _why}, state),
     do: {:noreply, leave(state, viewer)}
 
-  # A proposed command waits here, so this waits with it.
-  def handle_info(:idle, %{staged: %{}, viewers: viewers} = state) when map_size(viewers) == 0,
-    do: {:noreply, %{state | idle: idle()}}
+  # A proposed command waits here, and one that runs is followed, so this stays.
+  def handle_info(:idle, %{staged: staged, run: run, viewers: viewers} = state)
+      when map_size(viewers) == 0 and (staged != nil or run != nil),
+      do: {:noreply, %{state | idle: idle()}}
 
   def handle_info(:idle, %{viewers: viewers} = state) when map_size(viewers) == 0,
     do: {:stop, :normal, state}
@@ -320,6 +387,7 @@ defmodule Ontic.Terminals.Hub do
 
   defp owner_types(state, input) do
     state = typed(state)
+    state = if enter?(input), do: own_enter(state), else: state
 
     case input do
       {:bytes, bytes} ->
@@ -332,6 +400,14 @@ defmodule Ontic.Terminals.Hub do
 
     look_soon(state)
   end
+
+  defp enter?({_kind, text}) when is_binary(text), do: String.contains?(text, ["\r", "\n"])
+  defp enter?({:keys, keys}), do: :enter in keys
+
+  defp own_enter(%{run: %{lines?: true} = run} = state),
+    do: %{state | enter_at: now(), run: %{run | ours?: false}}
+
+  defp own_enter(state), do: %{state | enter_at: now()}
 
   # Only where an agent types is there a keyboard to take.
   defp take_keyboard(%{owner?: true} = state), do: state
@@ -348,6 +424,21 @@ defmodule Ontic.Terminals.Hub do
     do: {:error, "The shell moved to another folder meanwhile. Nothing ran. Try again."}
 
   defp same_folder(_act, _facts), do: :ok
+
+  # The screen can have changed since the owner saw it. At a hidden prompt the command would be
+  # the password, and in an editor it would land in the file.
+  defp run_now(state, id, command) do
+    with {:ok, facts} <- state.backend.facts(state.ref),
+         {:hidden, false} <- {:hidden, Policy.hidden?(facts)},
+         %{idle_shell?: true} <- facts,
+         :ok <- type({:run, command, nil}, state) do
+      {:ok, state |> follow(id, command, nil) |> look_soon()}
+    else
+      {:hidden, true} -> :no
+      {:error, _why} -> :no
+      _busy -> :busy
+    end
+  end
 
   # What stood at the prompt already would become part of the command: to the end of the line,
   # then everything before it goes.
@@ -366,9 +457,82 @@ defmodule Ontic.Terminals.Hub do
 
   defp now, do: System.monotonic_time(:millisecond)
 
+  ## The command that runs
+
+  # The shell was idle, so one before it has ended, whether or not it was seen.
+  defp follow(state, id, command, tell) do
+    state = ended(state, nil)
+
+    run = %{
+      id: id,
+      tell: tell,
+      sent: now(),
+      started: nil,
+      code: nil,
+      # bash runs the lines of a paste one by one, with marks for each. The last one counts.
+      lines?: String.contains?(command, "\n"),
+      ours?: state.enter_at == nil or now() - state.enter_at > @own_enter_ms,
+      # Whether a mark has to come before an idle prompt means the end.
+      waits?: state.marks?,
+      idle?: false
+    }
+
+    %{state | run: run}
+  end
+
+  defp marked(:started, %{run: %{started: nil} = run} = state),
+    do: %{state | marks?: true, run: %{run | started: now(), waits?: false}}
+
+  defp marked(:started, %{run: %{} = run} = state), do: %{state | run: %{run | code: nil}}
+  defp marked(:started, state), do: %{state | marks?: true}
+
+  defp marked({:ended, code}, %{run: %{started: at, ours?: true} = run} = state) when at != nil do
+    run = %{run | code: code}
+    if run.lines?, do: %{state | run: run}, else: ended(%{state | run: run}, now())
+  end
+
+  # The command never ran, as with a mistake in its syntax, or the mark is not its own.
+  defp marked({:ended, _code}, %{run: %{} = run} = state),
+    do: %{state | run: %{run | waits?: false}}
+
+  defp marked({:ended, _code}, state), do: state
+
+  defp settled(%{run: nil} = state, _facts), do: state
+
+  defp settled(%{run: run} = state, %{idle_shell?: true}) do
+    cond do
+      run.waits? and now() - run.sent < @mark_ms -> look_soon(state)
+      run.idle? -> ended(state, nil)
+      true -> look_soon(%{state | run: %{run | idle?: true}})
+    end
+  end
+
+  defp settled(%{run: run} = state, _facts), do: %{state | run: %{run | idle?: false}}
+
+  # Without the moment of its end, that is when the prompt came back.
+  defp ended(%{run: nil} = state, _at), do: state
+
+  defp ended(%{run: run} = state, at) do
+    from = run.started || run.sent
+    at = at || max(state.output_at || now(), from)
+    code = if run.ours?, do: run.code
+    told = %{terminal: state.id, run: run.id, code: code, ms: at - from}
+
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Terminals.topic(),
+      {:terminal_ran, state.thread_id, told}
+    )
+
+    if run.tell, do: send(run.tell, {run.tell, {:ran, code}})
+    %{state | run: nil}
+  end
+
   ## Output
 
   defp take(state, bytes) do
+    {bytes, marks, held} = ShellMarks.take(bytes, state.held, state.id)
+    state = Enum.reduce(marks, %{state | held: held, output_at: now()}, &marked/2)
     {shown, filter} = QueryFilter.filter(state.filter, bytes)
     size = state.waiting_bytes + byte_size(shown)
     state = %{state | filter: filter, waiting: [state.waiting | shown], waiting_bytes: size}
@@ -420,6 +584,7 @@ defmodule Ontic.Terminals.Hub do
   end
 
   defp seed(state, {:ok, %{vt: vt, size: size}}) do
+    {vt, _marks, _held} = ShellMarks.take(vt, "", state.id)
     {vt, _filter} = QueryFilter.filter(QueryFilter.new(), vt)
     new = waiting(state)
 
@@ -477,7 +642,7 @@ defmodule Ontic.Terminals.Hub do
   # One is due already, perhaps too soon to see what comes of this. So another follows it.
   defp look_soon(state), do: %{state | look_again?: true}
 
-  defp look(%{viewers: viewers} = state) when map_size(viewers) == 0, do: state
+  defp look(%{viewers: viewers, run: nil} = state) when map_size(viewers) == 0, do: state
 
   defp look(state) do
     with {:ok, facts} <- state.backend.facts(state.ref),
@@ -493,7 +658,7 @@ defmodule Ontic.Terminals.Hub do
       state = if now.hidden_input and state.typed, do: taint(state), else: %{state | typed: false}
 
       if now != state.state, do: tell_all(state, {:state, now})
-      %{state | state: now, looked_at: now()}
+      settled(%{state | state: now, looked_at: now()}, facts)
     else
       # The end may be on its way with its code. Without one the row closes all the same.
       {:error, :gone} ->
