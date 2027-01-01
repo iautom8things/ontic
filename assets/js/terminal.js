@@ -15,6 +15,9 @@ const PING_MS = 25_000, SETTLED_MS = 120, TRIES_MS = [250, 1_000, 3_000, 10_000]
 const STEADY_MS = 10_000
 // A finger that went this far moves the lines, and taps no more.
 const SLOP = 8
+// The speed of a flick is that of its last moments. It loses 0.2 percent a millisecond, and ends below
+// a line in a quarter of a second.
+const FLICK_MS = 100, SLOWER = 0.998, STOPS = 0.004
 // One frame of input is at most 256 KiB.
 const MOST_INPUT = 256 * 1024
 
@@ -47,7 +50,7 @@ const look = () => {
 // `line` (`on`, and `tired` after some tries in vain) and `closed` when the program ended.
 class View {
   constructor(host, {url, token, phone, tell}) {
-    Object.assign(this, {host, url, token, phone, tell, tries: 0, facts: {}, size: null, shown: false})
+    Object.assign(this, {host, url, token, phone, tell, tries: 0, told: {}, facts: {}, size: null, shown: false})
     const css = getComputedStyle(document.documentElement)
     this.term = new Terminal({
       lineHeight: 1,
@@ -121,12 +124,19 @@ class View {
   hear(message) {
     switch (message.type) {
       case "seed_start":
+        this.told = {}
         this.term.reset()
         return this.take(message.cols, message.rows, this.owner)
       case "seed_end":
         clearTimeout(this.steady)
         this.steady = setTimeout(() => { this.tries = 0 }, STEADY_MS)
         this.tell("line", {on: true})
+        // What waits beside it, and an owner at its keyboard, come right after. Silence says neither.
+        clearTimeout(this.quiet)
+        this.quiet = setTimeout(() => {
+          if (!this.told.staged) this.tell("staged", {staged: null})
+          if (!this.told.keyboard) this.tell("keyboard", {who: "agent"})
+        }, 500)
         return this.settle()
       case "size":
         return this.take(message.cols, message.rows, message.owner)
@@ -134,6 +144,10 @@ class View {
         this.facts = message
         this.tell("state", message)
         return this.settle()
+      case "staged":
+      case "keyboard":
+        this.told[message.type] = true
+        return this.tell(message.type, message)
     }
   }
 
@@ -150,6 +164,8 @@ class View {
   }
 
   type(text) {
+    // An escape sequence is a key that moves, or the mouse.
+    if (!text.startsWith("\x1b")) this.begun(!/[\r\x03\x04\x15]$/.test(text))
     if (this.phone) text = text.replace(/[‘’“”–—…]/g, sign => PLAIN[sign])
     if (this.ctrl && text.length === 1) {
       text = text === "?" ? "\x7f" : String.fromCharCode(text.toUpperCase().charCodeAt(0) & 31)
@@ -172,15 +188,31 @@ class View {
     this.tell("ctrl", {on})
   }
 
-  paste(text) { if (text) this.say({type: "paste", text}) }
+  paste(text) {
+    if (!text) return
+    this.begun(true)
+    this.say({type: "paste", text})
+  }
+
+  // Whether something of theirs stands at the prompt. A command of the agent would run with it.
+  begun(on) { this.tell("unsent", {on}) }
+
+  // ## Two at one keyboard
+
+  answer(id, answer) { this.say({type: "answer", id, answer}) }
+  takeOver() { this.say({type: "take_over"}) }
+  handBack() { this.say({type: "hand_back"}) }
 
   // xterm.js 6.0 moves nothing under a finger and takes no keyboard at a tap. Lines go up and down,
   // a wide screen also sideways. A program that fills the screen, or wants the mouse, gets a wheel.
   finger() {
     let at = null
     const on = (name, act) => this.host.addEventListener(name, act, {capture: true, passive: true})
-    on("touchstart", ({touches}) => { at = touches.length === 1 ? {x: touches[0].clientX, y: touches[0].clientY, rest: 0, moved: false} : null })
-    on("touchmove", ({touches: [touch]}) => {
+    on("touchstart", ({touches}) => {
+      cancelAnimationFrame(this.rolling)
+      at = touches.length === 1 ? {x: touches[0].clientX, y: touches[0].clientY, rest: 0, moved: false, way: []} : null
+    })
+    on("touchmove", ({touches: [touch], timeStamp}) => {
       if (!at) return
       const {clientX: x, clientY: y} = touch
       if (!at.moved && Math.hypot(x - at.x, y - at.y) < SLOP) return
@@ -188,16 +220,41 @@ class View {
       this.host.scrollLeft += at.x - x
       const row = this.term.element.querySelector(".xterm-screen").clientHeight / this.term.rows || 1
       const way = at.rest + (at.y - y) / row, lines = Math.trunc(way)
+      // Where it was in its last moments says how fast it left.
+      at.way = [...at.way.filter(([, then]) => timeStamp - then < FLICK_MS), [y / row, timeStamp]]
       Object.assign(at, {x, y, rest: way - lines})
       if (!lines) return
-      if (this.term.buffer.active.type === "normal" && this.term.modes.mouseTrackingMode === "none") return this.term.scrollLines(lines)
+      if (this.plain()) return this.term.scrollLines(lines)
       this.term.element.dispatchEvent(new WheelEvent("wheel", {deltaY: lines, deltaMode: 1, clientX: x, clientY: y, bubbles: true, cancelable: true}))
     })
-    on("touchend", () => {
+    on("touchend", ({timeStamp}) => {
       if (at && !at.moved) this.focus()
+      // A finger that rests before it lifts leaves the lines where they are.
+      const way = at?.way.filter(([, then]) => timeStamp - then < FLICK_MS) || []
+      if (way.length > 1 && this.plain()) {
+        const [[from, then], [to, now]] = [way[0], way.at(-1)]
+        this.roll((from - to) / Math.max(1, now - then))
+      }
       at = null
     })
     on("touchcancel", () => { at = null })
+  }
+
+  plain() { return this.term.buffer.active.type === "normal" && this.term.modes.mouseTrackingMode === "none" }
+
+  // The lines run on and slow down, as a list does. `speed` is in lines a millisecond.
+  roll(speed) {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return
+    let last = performance.now(), rest = 0
+    const step = now => {
+      const ms = Math.min(now - last, 50), way = rest + speed * ms, lines = Math.trunc(way)
+      last = now
+      rest = way - lines
+      speed *= SLOWER ** ms
+      if (lines) this.term.scrollLines(lines)
+      if (Math.abs(speed) > STOPS) this.rolling = requestAnimationFrame(step)
+    }
+    if (Math.abs(speed) > STOPS) this.rolling = requestAnimationFrame(step)
   }
 
   // ## The size
@@ -258,6 +315,8 @@ class View {
     this.gone = true
     clearTimeout(this.retry)
     clearTimeout(this.steady)
+    clearTimeout(this.quiet)
+    cancelAnimationFrame(this.rolling)
     clearTimeout(this.settling)
     clearInterval(this.ping)
     this.room.disconnect()

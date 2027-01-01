@@ -228,18 +228,18 @@ defmodule OnticWeb.ThreadPanel do
   def update(%{terminals_changed: true}, socket),
     do: {:ok, if(socket.assigns.terminals, do: ThreadTerminals.read(socket, false), else: socket)}
 
-  # Closed, it keeps all it shows.
-  def update(%{open: false} = assigns, socket),
-    do:
-      {:ok,
-       socket
-       |> assign(
-         Map.take(
-           assigns,
-           ~w(id open under phone covers logs artifacts asks thread owner agent stands)a
-         )
-       )
-       |> assign(full?: false)}
+  # Closed, it keeps all it shows. It knows the thread's terminals, since the code of a message
+  # can go there.
+  def update(%{open: false} = assigns, socket) do
+    before = socket.assigns
+    shown = ~w(id open under phone covers logs artifacts asks thread owner agent stands scope)a
+    socket = socket |> assign(Map.take(assigns, shown)) |> assign(full?: false)
+    other? = socket.assigns.owner != before.owner
+
+    if other? or before.terminals == nil,
+      do: {:ok, ThreadTerminals.read(socket, other?)},
+      else: {:ok, socket}
+  end
 
   def update(%{briefs: briefs} = assigns, socket) do
     {asked, assigns} = Map.pop(assigns, :at)
@@ -433,6 +433,9 @@ defmodule OnticWeb.ThreadPanel do
   end
 
   def handle_async(:file, _left, socket), do: {:noreply, socket}
+
+  def handle_async(:terminal_code, went, socket),
+    do: {:noreply, ThreadTerminals.code(went, socket)}
 
   def handle_async(:terminal_native, went, socket),
     do: {:noreply, ThreadTerminals.native(went, socket)}

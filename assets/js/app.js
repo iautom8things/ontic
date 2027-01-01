@@ -19,6 +19,7 @@ import {Trees} from "./open_trees.js"
 import {connectParams} from "./connect_params.js"
 import {FrameLink, inFrame} from "./frame.js"
 import {readDraft} from "./stored_drafts.js"
+import {codeText} from "./code_text.js"
 import {ThreadScroll} from "./thread_scroll.js"
 import {initTouchGestures} from "./touch_gestures.js"
 import {initRowSwipe, preserveRowSwipe} from "./row_swipe.js"
@@ -787,10 +788,7 @@ document.addEventListener("click", async event => {
   event.preventDefault()
   event.stopPropagation()
   const from = button.dataset.copyFrom && document.getElementById(button.dataset.copyFrom)
-  const lines = "copyCode" in button.dataset
-    ? [...(button.closest(".md-code")?.querySelectorAll(".l") || [])].map(l => l.textContent === "\n" ? "" : l.textContent)
-    : null
-  const text = lines ? lines.join("\n") : from ? from.textContent : ("copyHere" in button.dataset ? location.origin : "") + (button.dataset.copy || "")
+  const text = "copyCode" in button.dataset ? codeText(button) : from ? from.textContent : ("copyHere" in button.dataset ? location.origin : "") + (button.dataset.copy || "")
   if (!await copyToClipboard(text)) return
   const label = button.querySelector("[data-copy-label]")
   if (!label) return

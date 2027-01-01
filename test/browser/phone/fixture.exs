@@ -170,6 +170,15 @@ defmodule Ontic.PhoneProbes do
       "terminal-here" => fn ->
         TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
       end,
+      "seed-terminal-code" => &code_wave76/0,
+      "terminals-agent" => &agent_wave76/0,
+      "terminal-stages" => fn ->
+        stage_wave76(
+          "git add -A\ngit commit -m \"Tide tables for March, read at all fourteen piers\""
+        )
+      end,
+      "terminal-busy" => fn -> busy_wave76(false) end,
+      "terminal-idle" => fn -> busy_wave76(true) end,
       "terminal-long" => fn -> long_wave73() end,
       "terminal-fails" => fn -> Ontic.FakeTerminals.exit_program(ref_wave73("checks"), 2) end,
       "terminals-no-tmux" => &no_tmux_wave73/0,
@@ -2014,6 +2023,92 @@ defmodule Ontic.PhoneProbes do
   defp ref_wave73(title) do
     thread = :persistent_term.get(:wave73)
     Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == title)).backend_ref
+  end
+
+  # A thread whose agent wrote code for a shell, and one where that agent has a terminal of its own.
+  defp code_wave76 do
+    TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
+    project = Ontic.Projects.get_by_slug("triage")
+    {:ok, thread} = Ontic.Threads.create(project, %{title: "Check the gauges"}, by: :owner)
+    :persistent_term.put(:wave73, thread)
+
+    text = """
+    The tests need the new gauge. Run them once:
+
+    ```sh
+    mix test test/quay/moon_test.exs
+    ```
+
+    Then bring the table up to date:
+
+    ```bash
+    mix ecto.migrate
+    mix quay.tides --month march
+    ```
+
+    The module looks like this now:
+
+    ```elixir
+    def high_waters(day), do: length(tides(day, :high))
+    ```
+    """
+
+    at = &DateTime.add(DateTime.utc_now(), &1 - 10, :minute)
+
+    records = [
+      prompt("How do I check it?", DateTime.to_iso8601(at.(1))),
+      said("code", text, DateTime.to_iso8601(at.(2)))
+    ]
+
+    {id, pointer} = records |> List.flatten() |> write!()
+
+    session =
+      ToolsHelpers.session!(Agents.get(thread.agent_id), %{
+        turn: 0,
+        harness: :claude,
+        profile: "work",
+        domain: :work,
+        status: :ended,
+        end_reason: :idle,
+        thread_id: thread.id,
+        harness_session_id: id,
+        pointer: pointer,
+        started_at: at.(0),
+        ended_at: at.(3)
+      })
+
+    Ontic.Repo.insert!(%Ontic.Sessions.Turn{
+      session_id: session.id,
+      seq: 1,
+      by: :owner,
+      started_at: at.(1),
+      ended_at: at.(2)
+    })
+
+    terminals_wave73([])
+  end
+
+  defp agent_wave76 do
+    terminals_wave73([
+      {"shell", :human, wave73_tests()},
+      {"checks", :run_in_terminal, wave73_diff()},
+      {"tide server", :agent, "$ mix phx.server\r\nRunning Quay at http://localhost:4000\r\n"}
+    ])
+  end
+
+  defp stage_wave76(command) do
+    thread = :persistent_term.get(:wave73)
+    %{id: id} = Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == "checks"))
+    Ontic.Terminals.Hub.stage(id, command, "Tide clerk")
+  end
+
+  defp busy_wave76(idle?) do
+    thread = :persistent_term.get(:wave73)
+
+    for terminal <- Ontic.Terminals.list(thread.id),
+        do: Ontic.FakeTerminals.put_facts(terminal.backend_ref, idle_shell?: idle?)
+
+    :ok
   end
 
   defp cut_wave73 do

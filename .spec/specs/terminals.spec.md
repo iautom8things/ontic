@@ -123,7 +123,7 @@ decisions:
   statement: "A native app that holds the size of a terminal keeps it, and the page moves sideways under a finger, a wheel or the slider, until they tap Fit here. Else the desktop page whose terminal they were in last decides, 120 ms after its room stopped changing. A phone decides only where nobody else watches, or when they ask for it."
 - id: ontic.terminals.page_foot
   priority: must
-  statement: "The foot says one state, the first of these that holds: the line is gone, a password is asked, an agent reads, only they see it. Only the password is orange. Private and Shared stand beside it, and in More on the phone. A line that broke comes back by itself with a new token, for every reason but the end of the program, and after three tries in vain the foot offers Try again."
+  statement: "The foot says one state, the first of these that holds: the line is gone, a password is asked, a command waits, they or the agent have the keyboard, an agent reads, only they see it. Only the password is orange. Private and Shared stand beside it, and in More on the phone. A line that broke comes back by itself with a new token, for every reason but the end of the program, and after three tries in vain the foot offers Try again."
 - id: ontic.terminals.page_end
   priority: must
   statement: "A terminal they end leaves the list and has no exit code, whatever the backend told of the killed program. When the program ends by itself the last screen stays. After exit 0 the foot offers New terminal and Close, and the row leaves the list once they close it or open the thread again. After a failure it offers Add to message, Run again and Close, and the row stays until one of the last two."
@@ -133,12 +133,21 @@ decisions:
 - id: ontic.terminals.page_native
   priority: must
   statement: "More offers Open in and the name of the app where the backend of an open terminal has one (`Ontic.Terminals.native?/1`). The page waits for it without standing still, and then says in a line over the screen that it opened, that the app is not connected to this machine, or that it did not open. The last two offer Try again."
+- id: ontic.terminals.page_chat
+  priority: must
+  statement: "In a thread that has terminals, the finished code of a message in sh, bash, zsh, shell or console has Paste in terminal before Copy, and no other code has. It opens the workbench and puts the code beside the terminal they are in, else beside the last one that is theirs, never one of an agent's, and opens a first one named after how the command begins. Of a console's code only what follows a prompt goes there. A character that a screen does not show is left out. Nothing runs until they say so, and Enter is for Run then. test/browser/phone/wave76_terminal_tray.js holds it at 1440, 1280 and 390 px."
+- id: ontic.terminals.page_tray
+  priority: must
+  statement: "A command that waits stands whole and as it is between the screen and the foot, with who it is from, Run, and Dismiss or Cancel. One an agent proposes is marked as waiting for the owner and never takes the keyboard. Where it cannot run now the reason stands in its place and it goes on waiting. A terminal's own window has the same."
+- id: ontic.terminals.page_keyboard
+  priority: must
+  statement: "A terminal an agent opened says Agent typing until they type there. Then it is paused, says that they have the keyboard and offers Hand back, which waits while something of theirs stands at the prompt. On the phone Take over does it without a key. Once a password was typed there, agents only read it."
 - id: ontic.terminals.page_keys
   priority: must
   statement: "While a terminal has the keyboard its program gets every key, also Escape, Tab, Ctrl+K and the letters that operate the workbench. On a Mac the keys with Cmd stay the page's. Elsewhere Ctrl+Shift with the key of Search opens Search. Cmd+Shift+X, or Ctrl+Shift+X, leaves the terminal and closes nothing (assets/js/terminal_focus.js). test/browser/phone/wave75_terminal_keys.js reads what goes out to the program."
 - id: ontic.terminals.page_phone
   priority: must
-  statement: "On the phone a bar of eight keys stands right over the keyboard while the terminal has it: Esc, Tab, Ctrl, which holds for one key, the arrows and Paste. Each is 44 px, and a tap leaves the keyboard open. The screen ends at the bar, in full screen too. A finger moves the lines, and a wide screen sideways, never the tabs or the sheet, and a tap takes the keyboard. Printer's quotes and dashes go out as plain ones. A hidden prompt has a password field in the foot, whose text goes out on the terminal's socket and nowhere else. Select text in More shows the last 200 lines as plain text. The same browser check holds it at 390 px."
+  statement: "On the phone a bar of eight keys stands right over the keyboard while the terminal has it: Esc, Tab, Ctrl, which holds for one key, the arrows and Paste. Each is 44 px, and a tap leaves the keyboard open. The screen ends at the bar, in full screen too. A finger moves the lines, and a wide screen sideways, never the tabs or the sheet, and a tap takes the keyboard. After a flick the lines run on and slow down, but not with reduced motion. Printer's quotes and dashes go out as plain ones. A hidden prompt has a password field in the foot, whose text goes out on the terminal's socket and nowhere else. Select text in More shows the last 200 lines as plain text. The same browser check holds it at 390 px."
 ```
 
 ```spec-verification
@@ -153,6 +162,9 @@ decisions:
     - ontic.terminals.page_end
     - ontic.terminals.page_window
     - ontic.terminals.page_native
+    - ontic.terminals.page_chat
+    - ontic.terminals.page_tray
+    - ontic.terminals.page_keyboard
     - ontic.terminals.hidden_input
     - ontic.terminals.rows
     - ontic.terminals.hub

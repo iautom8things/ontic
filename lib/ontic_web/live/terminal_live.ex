@@ -118,6 +118,7 @@ defmodule OnticWeb.TerminalLive do
       </header>
       <div id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
       <TerminalComponents.width_bar terminal={@terminal} now={@now} screens="#terminal-screens" />
+      <TerminalComponents.tray terminal={@terminal} now={@now} screens="#terminal-screens" />
       <TerminalComponents.foot
         terminal={@terminal}
         now={@now}

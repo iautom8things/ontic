@@ -1252,10 +1252,17 @@ defmodule OnticWeb.Markdown do
     collapse =
       if long?, do: ~s(<button type="button" data-collapse-code>Collapse</button>), else: ""
 
+    # Shown where the page has terminals (app.css). One still being written is not whole yet.
+    run =
+      if Ontic.Terminals.Fence.shell?(lang) and not open?,
+        do:
+          ~s(<button type="button" class="md-copy md-run" data-run-code="#{lang}">Paste in terminal</button>),
+        else: ""
+
     lang_class = if lang == "", do: "", else: ~s( class="language-#{lang}")
     marks = if(long?, do: " data-long", else: "") <> if(open?, do: " data-open", else: "")
 
-    ~s(<div class="md-code"#{marks}><div class="md-code-bar layer-sticky"><span>#{lang}</span>#{collapse}) <>
+    ~s(<div class="md-code"#{marks}><div class="md-code-bar layer-sticky"><span>#{lang}</span>#{collapse}#{run}) <>
       ~s(<button type="button" class="md-copy" data-copy-code aria-label="Copy code"><span data-copy-label>Copy</span></button></div>) <>
       ~s(<pre><code#{lang_class}>#{spans}</code></pre>#{more}</div>)
   end

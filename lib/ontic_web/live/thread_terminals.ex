@@ -12,9 +12,12 @@ defmodule OnticWeb.ThreadTerminals do
   import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1, send_update: 2, start_async: 3]
 
   alias Ontic.{Instances, Terminals, Threads}
-  alias Ontic.Terminals.Setup
+  alias Ontic.Terminals.{Fence, Hub, Setup}
   alias OnticWeb.{TerminalComponents, TerminalSocket, ThreadPanel}
   alias OnticWeb.ThreadLive.Thread
+
+  # Whom the Hub names for a command that comes from a message.
+  @from_chat "From the chat"
 
   @doc "What a panel starts with."
   def none,
@@ -125,14 +128,36 @@ defmodule OnticWeb.ThreadTerminals do
   def event("terminal_list", %{"on" => on?}, socket) when is_boolean(on?),
     do: {:noreply, assign(socket, term_list?: on?)}
 
-  def event("terminal_new", _params, socket), do: {:noreply, create(socket, nil)}
+  def event("terminal_new", _params, socket), do: {:noreply, create(socket)}
+
+  # The code of a message goes beside the terminal they are in, or else the last one that is
+  # theirs, and a first one opens for it. There it waits until they run it.
+  def event("terminal_code", %{"text" => text, "lang" => lang}, socket)
+      when is_binary(text) and is_binary(lang) do
+    with true <- is_list(socket.assigns.terminals),
+         {:ok, command} <- Fence.command(text, lang) do
+      socket =
+        case theirs(socket.assigns) do
+          nil -> create(socket, title: Fence.title(command), origin: :run_in_terminal)
+          terminal -> open(socket, terminal.id)
+        end
+
+      {:noreply, stage(socket, theirs(socket.assigns), command)}
+    else
+      _no_command -> {:noreply, socket}
+    end
+  end
 
   # The same title and folder, in the place of the one that ended.
   def event("terminal_again", %{"id" => id}, socket) do
     with_one(socket, id, fn
       %{closed_at: %{}} = ended ->
         Terminals.forget(ended)
-        socket |> leave(ended) |> create(ended)
+        origin = if ended.origin == :agent, do: :human, else: ended.origin
+
+        socket
+        |> leave(ended)
+        |> create(title: ended.title, cwd: ended.cwd, origin: origin)
 
       _open ->
         socket
@@ -223,13 +248,24 @@ defmodule OnticWeb.ThreadTerminals do
           {"wider", :wider, &is_boolean/1},
           {"line", :line, &is_boolean/1},
           {"tired", :tired, &is_boolean/1},
+          {"staged", :staged, &(is_nil(&1) or staged?(&1))},
+          {"keyboard", :keyboard, &(&1 in ["owner", "agent"])},
+          {"unsent", :unsent, &is_boolean/1},
           {"out", :out, &is_boolean/1}
         ],
         {:ok, value} <- [Map.fetch(now, name)],
         ok?.(value),
         into: %{},
-        do: {key, value}
+        do: {key, if(key == :staged and value, do: staged(value), else: value)}
   end
+
+  defp staged?(%{"id" => id, "command" => command, "by" => by} = staged),
+    do: Enum.all?([id, command, by, staged["why"] || ""], &is_binary/1)
+
+  defp staged?(_other), do: false
+
+  defp staged(%{"id" => id, "command" => command, "by" => by} = staged),
+    do: %{id: id, command: command, by: by, why: staged["why"], own?: by == @from_chat}
 
   defp say(socket, id, more) do
     update(socket, :term_live, fn live ->
@@ -237,16 +273,38 @@ defmodule OnticWeb.ThreadTerminals do
     end)
   end
 
-  defp create(%{assigns: %{thread: thread}} = socket, like) do
+  defp theirs(%{terminals: terminals, term: at}) do
+    theirs = Enum.filter(terminals, &(&1.closed_at == nil and &1.origin != :agent))
+    Enum.find(theirs, &(&1.id == at)) || List.last(theirs)
+  end
+
+  # The reason that none opened stands in the list already.
+  defp stage(socket, nil, _command), do: socket
+
+  defp stage(socket, %{id: id}, command) do
+    start_async(socket, :terminal_code, fn -> Hub.stage(id, command, @from_chat) end)
+  end
+
+  @doc "Whether the code of a message reached its terminal."
+  def code({:ok, {:error, why}}, socket), do: not_staged(socket, why)
+  def code({:exit, why}, socket), do: not_staged(socket, why)
+  def code({:ok, _staged}, socket), do: socket
+
+  defp not_staged(socket, why) do
+    words = "The code did not reach the terminal. Try again."
+    assign(socket, term_failed: broke(words, "Put code beside a terminal", why))
+  end
+
+  defp create(%{assigns: %{thread: thread}} = socket, wanted \\ []) do
     terminals = socket.assigns.terminals || []
-    cwd = (like && like.cwd) || Thread.cwd(thread, socket.assigns.info[:session])
+    cwd = wanted[:cwd] || Thread.cwd(thread, socket.assigns.info[:session])
 
     with "/" <> _ <- cwd || :no_folder,
          domain when domain != nil <- Threads.domain(thread.record),
          attrs = %{
-           origin: :human,
+           origin: wanted[:origin] || :human,
            cwd: cwd,
-           title: (like && like.title) || Terminals.next_title(terminals)
+           title: wanted[:title] || Terminals.next_title(terminals)
          },
          {:ok, terminal} <- Terminals.create(thread.record, domain, attrs) do
       socket |> read(false) |> open(terminal.id)

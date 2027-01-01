@@ -1182,6 +1182,15 @@ a:has(> .md-url-icon):focus-visible::before {
   display: none;
 }
 
+/* Only the page of a thread that has terminals offers one for the code of its messages. */
+.md-prose .md-run {
+  display: none;
+
+  :root[data-terminals] #entries & {
+    display: block;
+  }
+}
+
 .md-prose .md-code[data-long] {
   padding-bottom: var(--o-sp-1);
 }
