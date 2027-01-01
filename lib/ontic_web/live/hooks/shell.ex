@@ -85,7 +85,7 @@ defmodule OnticWeb.Live.Shell do
 
   alias Ontic.{Agents, Attention, Holds}
   alias Ontic.Agents.Presence
-  alias Ontic.Fleet.{Peer, Remote, Store}
+  alias Ontic.Fleet.{KeptAnswers, Peer, Remote, Store}
   alias Ontic.Ops.{HostLoad, HostTelemetry}
   alias Ontic.Threads.{Host, Tree}
   alias OnticWeb.Plugs.RailModeCookie
@@ -1329,6 +1329,14 @@ defmodule OnticWeb.Live.Shell do
     end
   end
 
+  # They read that an answer came too late for its card (ontic.attention.kept_answers).
+  defp handle_event("shell_answer_seen", %{"row" => id}, socket) when is_binary(id) do
+    for %{id: ^id, data: %{unsent?: true, instance: name}} <- Remote.rows(),
+        do: KeptAnswers.seen(name, id)
+
+    {:halt, socket}
+  end
+
   # A note to an answer that could still be taken back. Its field saves it as they type.
   defp handle_event("shell_answer_words", %{"note" => note} = params, socket)
        when is_binary(note) do
@@ -1387,12 +1395,17 @@ defmodule OnticWeb.Live.Shell do
 
     case Enum.find(rows, &(&1.id == id)) do
       %{kind: kind, data: %{instance: instance, remote_id: remote_id}} ->
-        Remote.decide_approval(instance, {kind, remote_id}, opts)
+        # One that still waits here is taken back here.
+        with :none <- kept_here(instance, id, opts),
+             do: Remote.decide_approval(instance, {kind, remote_id}, opts)
 
       nil ->
         {:ok, "already"}
     end
   end
+
+  defp kept_here(instance, id, decision: "undo"), do: KeptAnswers.take_back(instance, id)
+  defp kept_here(_instance, _id, _words), do: :none
 
   # With nobody's pick of a machine, the agent's Host takes it (ontic.agents.host). The page goes
   # on while it is asked, and a second click does nothing.

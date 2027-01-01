@@ -29,7 +29,7 @@ defmodule OnticWeb.QuickAct do
   alias Ontic.{Agents, Attention, Holds, Schedules, Threads, Workers}
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Attention.Row
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{KeptAnswers, Remote}
   alias Ontic.Holds.{About, Hold, Sender, Words}
   alias OnticWeb.Components.{CardChat, ThreadTrustComponents}
   alias OnticWeb.{ObjectComponents, SnoozeMenu}
@@ -213,7 +213,7 @@ defmodule OnticWeb.QuickAct do
 
     peer =
       for %Row{data: %{down: false} = data} = row <- peer,
-          data[:reads_only?] != true,
+          data[:reads_only?] != true and data[:unsent?] != true,
           do: question(row, row.id, data.thread)
 
     local =
@@ -625,6 +625,9 @@ defmodule OnticWeb.QuickAct do
         choice = socket.assigns.chosen[id]
         {:noreply, peer_done(socket, id, Shell.decision_flash(choice, %{row: id, open: "true"}))}
 
+      {:ok, {:ok, {:waits, _answer}}} ->
+        {:noreply, peer_done(socket, id, "Your answer goes out when #{name} is back.")}
+
       {:ok, {:ok, outcome}} ->
         {:noreply, peer_done(socket, id, Home.remote_text(outcome, decision, kind, name))}
 
@@ -703,12 +706,10 @@ defmodule OnticWeb.QuickAct do
       name = Remote.confirm(row, socket.assigns.names[id])
       opts = [decision: decision, confirm: name, digest: data.digest] ++ answer
 
-      target = {kind, data.remote_id}
-
       socket
       |> put_sent(id, :sending)
       |> start_async({:peer, id, data.instance, decision, kind}, fn ->
-        Remote.decide_approval(data.instance, target, opts)
+        KeptAnswers.answer(row, opts)
       end)
     end
   end

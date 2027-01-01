@@ -299,6 +299,7 @@ defmodule Ontic.Attention do
   of reach stays in the list and counts again when that machine is back.
   """
   @spec counts?(Row.t()) :: boolean()
+  def counts?(%Row{source: :peer, data: %{unsent?: true}}), do: true
   def counts?(%Row{source: :peer, data: %{down: true}}), do: false
   def counts?(%Row{}), do: true
 

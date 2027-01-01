@@ -37,7 +37,8 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.Attention.Row
   alias Ontic.Cards.Act
   alias Ontic.CommandRoutines.{Routine, Run}
-  alias Ontic.Fleet.{Answer, Contents, FactSync, Line, Peer, Protocol, Shown, SnapshotRest}
+  alias Ontic.Fleet.{Answer, Contents, FactSync, KeptAnswers, Line, Peer, Protocol, Shown}
+  alias Ontic.Fleet.SnapshotRest
   alias Ontic.Fleet.{Starters, Store}
   alias Ontic.Holds.{DraftRevision, Hold}
   alias Ontic.HostCatalog.Mcp
@@ -238,6 +239,7 @@ defmodule Ontic.Fleet.Remote do
   """
   @spec offered(Row.t()) :: [String.t()]
   def offered(%Row{data: %{reads_only?: only?}}) when only? != false, do: []
+  def offered(%Row{data: %{unsent?: true}}), do: []
 
   def offered(%Row{kind: kind, data: data}) do
     for decision <- decisions(kind),
@@ -461,11 +463,54 @@ defmodule Ontic.Fleet.Remote do
   as `:other`, with no decision, so what waits is never hidden.
   """
   @spec rows([map()]) :: [Row.t()]
-  def rows(peers \\ Store.list()), do: listed(peers, "waiting")
+  def rows(peers \\ Store.list()) do
+    kept = kept_answers(peers)
+    open = for row <- listed(peers, "waiting"), row = reopened(row, kept[row.id]), do: row
+    open ++ for({peer, %{"state" => "over"} = args} <- Map.values(kept), do: too_late(peer, args))
+  end
+
+  # What the owner answered while a machine was out of reach (`Ontic.Fleet.KeptAnswers`).
+  defp kept_answers(peers) do
+    for %{enabled: true, kept_answers: %{} = kept} = peer <- peers,
+        {id, args} <- kept,
+        into: %{},
+        do: {id, {peer, args}}
+  end
+
+  # One whose answer waits is no open card. One whose answer came back says why, with the note.
+  defp reopened(row, nil), do: row
+
+  defp reopened(%Row{data: %{hold: %Hold{}}} = row, {_peer, %{"state" => state} = args})
+       when state in ["changed", "back"],
+       do: put_in(row.data.hold.answer, KeptAnswers.shown(args))
+
+  defp reopened(_row, _waits_or_over), do: nil
+
+  # The card as they saw it, since its machine may send it no more.
+  defp kept_row(peer, args) do
+    snapshot = peer[:snapshot] || %{}
+
+    row(
+      Map.put(peer, :snapshot, snapshot),
+      args["item"] || %{},
+      agent_marks(snapshot),
+      threads(snapshot)
+    )
+  end
+
+  defp too_late(peer, args) do
+    with %Row{data: %{hold: %Hold{}}} = row <- kept_row(peer, args) do
+      row = put_in(row.data.hold.answer, KeptAnswers.shown(args))
+      %{row | data: Map.put(row.data, :unsent?, true), action: nil}
+    end
+  end
 
   @doc "The peers' questions, holds and drafts that the owner snoozed, as `rows/1` gives those that wait."
   @spec snoozed([map()]) :: [Row.t()]
-  def snoozed(peers \\ Store.list()), do: listed(peers, "snoozed")
+  def snoozed(peers \\ Store.list()) do
+    kept = kept_answers(peers)
+    for row <- listed(peers, "snoozed"), row = reopened(row, kept[row.id]), do: row
+  end
 
   @doc """
   A peer's row as its card stands where the owner is in its thread already: with no name of the
@@ -502,8 +547,20 @@ defmodule Ontic.Fleet.Remote do
   """
   @spec answered([map()]) :: [Row.t()]
   def answered(peers \\ Store.list()) do
-    for %Row{data: %{hold: %Hold{answer_at: %DateTime{}}}} = row <- listed(peers, "answered"),
-        do: row
+    there =
+      for %Row{data: %{hold: %Hold{answer_at: %DateTime{}}}} = row <- listed(peers, "answered"),
+          do: row
+
+    waits =
+      for {peer, %{"state" => state} = args} <- Map.values(kept_answers(peers)),
+          state in ["waits", "tried"],
+          %Row{data: %{hold: %Hold{} = hold}} = row <- [kept_row(peer, args)] do
+        hold = %{hold | answer: KeptAnswers.shown(args), answer_at: time(args["at"])}
+        # A note is part of the answer until it is taken back.
+        %{row | data: %{row.data | hold: hold, own_words?: false}}
+      end
+
+    Enum.uniq_by(waits ++ there, & &1.id)
   end
 
   defp listed(peers, list) do
@@ -2823,9 +2880,16 @@ defmodule Ontic.Fleet.Remote do
   def confirm(_row, _typed), do: nil
 
   @doc """
+  How a machine refuses an answer to a card whose content changed since the owner saw it.
+  """
+  @spec changed_words() :: String.t()
+  def changed_words, do: "It changed since you saw it. Look at it again before you decide."
+
+  @doc """
   Sends the owner's `decision` on the row `remote_id` of `kind` to the peer
   `instance`: `POST /peer/v1/operator/approvals/:kind/:id` with a fresh
-  idempotency key, within 5 seconds and never retried. `opts`: `:scope`,
+  idempotency key (`:key` names one for several tries), within 5 seconds and never
+  retried here. `opts`: `:scope`,
   `:note`, `:confirm` (`confirm/2`'s short name),
   `:digest` (of the detail the owner saw, which the peer checks),
   `:domain` (a board proposal's), `:answers` (a question's), `:choice` (a
@@ -2941,7 +3005,7 @@ defmodule Ontic.Fleet.Remote do
   defp post_decision(instance, {kind, remote_id}, opts) do
     body =
       %{
-        "idempotency_key" => Ecto.UUID.generate(),
+        "idempotency_key" => opts[:key] || Ecto.UUID.generate(),
         "decision" => Keyword.fetch!(opts, :decision),
         "scope" => opts[:scope],
         "note" => opts[:note],

@@ -64,7 +64,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.{Agents, Attention, CommandRoutines, Holds, HostCatalog, Projects, PrWatcher}
   alias Ontic.Holds.{Hold, Words}
   alias Ontic.{Runtime, Sources, Stamp, Watches}
-  alias Ontic.Fleet.{Peer, Reach, Remote, Store}
+  alias Ontic.Fleet.{KeptAnswers, Peer, Reach, Remote, Store}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.{LeftWaiting, Row, Shared}
   alias Ontic.CommandRoutines.Routine
@@ -542,6 +542,13 @@ defmodule OnticWeb.ThreadLive.Home do
   end
 
   defp handle_async({:undo_there, _change_id}, _result, socket), do: {:halt, socket}
+
+  # It waits here for its machine (ontic.attention.kept_answers), and this page may have heard
+  # that before the reply, so the row can be out of the list already.
+  defp handle_async({:decision, ref, id, _instance, _}, {:ok, {:ok, {:waits, _}}}, socket) do
+    socket = if decisions(socket)[id] == ref, do: decision_state(socket, id, nil), else: socket
+    {:halt, socket |> settled() |> sync_waiting_stream()}
+  end
 
   defp handle_async({:decision, ref, id, instance, decision}, result, socket) do
     # The row id includes the peer, and the reply belongs to this request until
@@ -1215,7 +1222,8 @@ defmodule OnticWeb.ThreadLive.Home do
 
     # While an answered card stands, the batch buttons stand too, so nothing above it moves.
     kept? = kept != %{}
-    batch = if kept?, do: socket.assigns.home_batch, else: batch_buttons(state, lead)
+    still? = Enum.any?(kept, fn {_id, kept} -> kept[:waits?] != true end)
+    batch = if still?, do: socket.assigns.home_batch, else: batch_buttons(state, lead)
     drawn = drawn(socket, items, {group_by, row_projects})
 
     # A reset that waits for this render would lose the place of a row sent after it.
@@ -1423,9 +1431,12 @@ defmodule OnticWeb.ThreadLive.Home do
 
     Map.merge(kept, %{
       text: ObjectComponents.kept_words(hold),
+      # It can stand for days, so nothing around it waits for it.
+      waits?: is_map_key(hold.answer, "for"),
+      undo_word: ObjectComponents.undo_word(hold.answer),
       # What an answer began (ontic.attention.answer_acts) cannot be taken back.
       acts?: hold.answer["acts"] == true,
-      undo: if(hold.answer["acts"] != true, do: undo),
+      undo: if(hold.answer["acts"] != true and hold.answer["tried"] != true, do: undo),
       words: words,
       gone?: true
     })
@@ -2722,7 +2733,7 @@ defmodule OnticWeb.ThreadLive.Home do
 
   defp in_scope?(%{home_on: true}, _row), do: true
 
-  defp in_scope?(%{remote: %{offline: false} = remote, attention: attention}, row),
+  defp in_scope?(%{remote: %{} = remote, attention: attention}, row),
     do: OnticWeb.ThreadLive.Remote.answers?(attention, remote, row)
 
   defp in_scope?(_assigns, _row), do: false
@@ -2736,7 +2747,7 @@ defmodule OnticWeb.ThreadLive.Home do
       not in_scope?(socket.assigns, row) or locked?(decisions(socket)[row.id]) ->
         socket
 
-      Attention.down?(state, row) ->
+      Attention.down?(state, row) and not KeptAnswers.keeps?(row, [decision: decision] ++ answer) ->
         put_flash(socket, :error, "#{Reach.away(instance)} This waits until it is back.")
 
       true ->
@@ -2751,7 +2762,6 @@ defmodule OnticWeb.ThreadLive.Home do
 
         ref = make_ref()
         key = {:decision, ref, row.id, instance, decision}
-        target = {row.kind, data.remote_id}
 
         socket
         |> update(:home_open, fn open ->
@@ -2759,7 +2769,7 @@ defmodule OnticWeb.ThreadLive.Home do
         end)
         |> decision_state(row.id, ref)
         |> start_async(key, fn ->
-          with {:ok, "kept"} <- Remote.decide_approval(instance, target, opts),
+          with {:ok, "kept"} <- KeptAnswers.answer(row, opts),
                do: {:ok, {:kept, Words.kept(opts[:choice], opts[:note])}}
         end)
     end
@@ -4149,7 +4159,7 @@ defmodule OnticWeb.ThreadLive.Home do
         phx-value-id={@answered.undo[:id]}
         phx-value-row={@answered.undo[:row]}
       >
-        Undo
+        {@answered[:undo_word] || "Undo"}
       </.button>
       <.button
         :if={@answered.change_id}

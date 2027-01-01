@@ -3132,7 +3132,7 @@ defmodule OnticWeb.Peer.OperatorController do
   defp outcome({:error, :no_mcpd}), do: {409, %{error: "no_mcpd"}}
 
   defp outcome({:error, :changed}),
-    do: {409, %{error: "It changed since you saw it. Look at it again before you decide."}}
+    do: {409, %{error: Remote.changed_words()}}
 
   defp outcome({:error, reason}) when reason in [:words_left, :card_differs, :already_approved],
     do: {409, %{error: Home.message(reason)}}

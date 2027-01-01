@@ -921,6 +921,7 @@ defmodule OnticWeb.ThreadPanel do
                 name={@names[key]}
                 decision={decision(@decisions[key])}
                 down={key in @down}
+                keeps
               />
             </div>
           </div>
