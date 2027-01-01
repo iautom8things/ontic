@@ -5,7 +5,8 @@ defmodule Ontic.Terminals do
   brings it to everybody who watches (`Ontic.Terminals.Hub`).
 
   `config :ontic, Ontic.Terminals, backends: [{"name", Module}]` lists the backends, the one to
-  prefer first. There is none yet.
+  prefer first. `{"terminals": {"backend": "tmux"}}` in a host's `host.json` puts another one first.
+  A terminal stays on the backend that made it.
   """
   import Ecto.Query
 
@@ -106,7 +107,10 @@ defmodule Ontic.Terminals do
   end
 
   defp usable do
-    Enum.find_value(backends(), {:error, :unavailable}, fn {name, module} ->
+    %{backend: preferred} = Ontic.Compat.HostDefaults.terminals()
+    backends = Enum.sort_by(backends(), fn {name, _module} -> name != preferred end)
+
+    Enum.find_value(backends, {:error, :unavailable}, fn {name, module} ->
       if module.available?(), do: {:ok, name, module}
     end)
   end

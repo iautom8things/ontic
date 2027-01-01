@@ -29,6 +29,7 @@ defmodule Ontic.Compat.HostFile do
     hidden_skills: {:list, :string},
     secret_scanner: %{"builtin" => Ontic.Secrets.Builtin, "cli" => Ontic.Secrets.CLI},
     terminal_runners: {:list, :string},
+    terminals: {:record, backend: %{"rex" => "rex", "tmux" => "tmux"}},
     default_seed_set: %{"home" => :home, "work" => :work, "starter" => :starter},
     starter_run_free: {:list, :string},
     seed_project:

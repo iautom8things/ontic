@@ -2,15 +2,20 @@
 
 A thread can hold terminals that go on when Ontic restarts. A program beside Ontic, the backend, keeps the shell and its screen. Ontic keeps who may see it and what an agent may do there.
 
-There is no backend yet, and no page or tool opens a terminal. So nothing starts.
+Rex is the one backend so far. No page or tool opens a terminal yet, so nothing starts.
 
 ```spec-meta
 id: ontic.terminals
 kind: module
 status: draft
-summary: "Ontic.Terminals.Backend is what Ontic needs from a program that keeps terminals, with no word about Unix in it. Ontic.Terminals.Terminal is the row of one terminal, and Ontic.Terminals opens and closes them. Ontic.Terminals.Hub brings one terminal to all who watch it, and OnticWeb.TerminalSocket brings it to a page. test/support/fake_terminals.ex is a backend that runs no program."
+summary: "Ontic.Terminals.Backend is what Ontic needs from a program that keeps terminals, with no word about Unix in it. Ontic.Terminals.Terminal is the row of one terminal, and Ontic.Terminals opens and closes them. Ontic.Terminals.Hub brings one terminal to all who watch it, and OnticWeb.TerminalSocket brings it to a page. Ontic.Terminals.Backend.Rex keeps terminals in the Rex server of this machine. test/support/fake_terminals.ex is a backend that runs no program."
 surface:
   - lib/ontic/terminals/backend.ex
+  - lib/ontic/terminals/backend/rex.ex
+  - lib/ontic/terminals/backend/rex/link.ex
+  - lib/ontic/terminals/backend/rex/stream.ex
+  - lib/ontic/terminals/backend/rex/framing.ex
+  - lib/ontic/terminals/backend/rex/wire.ex
   - lib/ontic/terminals/terminal.ex
   - lib/ontic/terminals/supervisor.ex
   - lib/ontic/terminals/hub.ex
@@ -25,7 +30,7 @@ decisions:
 ```spec-requirements
 - id: ontic.terminals.contract
   priority: must
-  statement: "A backend makes a terminal once for each idempotency key and answers a ref that survives JSON, so a row finds its terminal again after a restart. One sink follows a terminal at a time, and the end of the sink ends only the following. The sink gets the bytes in order, each change of the size with who owns it, and at the end one message, that the program exited or that the backend lost it. The answer to a seed is a message in the same order: it covers every byte message before it and none after. A request for a size gives way to a native client that owns it, and a take does not. Nothing in the contract names a file descriptor, a signal or a termios flag."
+  statement: "A backend makes a terminal once for each idempotency key and answers a ref that survives JSON, so a row finds its terminal again after a restart. One sink follows a terminal at a time, and the end of the sink ends only the following. The sink gets the bytes in order, each change of the size with who owns it, and at the end one message, that the program exited or that the backend lost it. The answer to a seed is a message in the same order: it covers every byte message before it and none after. A backend that could not tell sends a second one by itself once the output pauses, and every viewer begins again with it. A request for a size gives way to a native client that owns it, and a take does not. Nothing in the contract names a file descriptor, a signal or a termios flag."
 - id: ontic.terminals.hidden_input
   priority: must
   statement: "What a backend cannot tell is :unknown. `Backend.hidden_input?/1` says that what is typed may be a secret when the program reads whole lines and shows none, and also when the backend cannot tell."
@@ -44,6 +49,12 @@ decisions:
 - id: ontic.terminals.input
   priority: must
   statement: "Input reaches the program in order. A long one goes in pieces of at most 64 KiB, and none ends inside a character or an escape sequence."
+- id: ontic.terminals.prefer
+  priority: must
+  statement: "A new terminal goes to the first backend of the list that can be used. `terminals.backend` in host.json puts one first. When that one is not there, the next one is taken. A terminal stays on the backend that made it. In tests the list is empty, so none reaches a server of whoever runs them."
+- id: ontic.terminals.rex
+  priority: must
+  statement: "The backend speaks to the Rex server of this machine over its Unix socket, API revision 31, and never starts one. Nothing connects before a terminal is asked for. A new terminal is a window in the session of its domain and takes no focus. A ref holds the ids of the session and the block, and a label finds nothing but that session. Rex's own words are taken out of the stream by the nonce that Rex gave it, so a program cannot speak for Rex. Size, owner and exit code come from that stream. A seed counts when no output came between the question and a millisecond after the answer. It is asked for up to 5 times, then goes out as it is, and a second one follows once the output pauses for 250 ms. Input goes one request at a time. When more than 64 messages wait at the sink, the backend stops reading, which slows the program and fills no memory. A lost connection is no end of the program."
 - id: ontic.terminals.socket
   priority: must
   statement: "/live/terminal/websocket carries one terminal, uncompressed, since Bandit closes a compressed socket on a burst of output. Its token counts for 60 seconds and names the device, the thread, the terminal and the domain, and the row has to agree. Without a known device there is no token. Signing the device out closes the socket at once. Binary frames are the terminal's bytes, at most 256 KiB of input each, and text frames are the JSON messages that `OnticWeb.TerminalSocket` lists. The code it closes with says why."
@@ -59,5 +70,7 @@ decisions:
     - ontic.terminals.credit
     - ontic.terminals.one_answer
     - ontic.terminals.input
+    - ontic.terminals.prefer
+    - ontic.terminals.rex
     - ontic.terminals.socket
 ```

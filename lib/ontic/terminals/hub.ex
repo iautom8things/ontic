@@ -151,8 +151,21 @@ defmodule Ontic.Terminals.Hub do
   @impl true
   def handle_info({:terminal_bytes, bytes}, state), do: {:noreply, take(state, bytes)}
 
-  def handle_info({:terminal_seed, answer}, state),
+  def handle_info({:terminal_seed, answer}, %{asked: true} = state),
     do: {:noreply, seed(flush(%{state | asked: false}), answer)}
+
+  # The backend could not tell where the one before belonged, so everybody begins again.
+  def handle_info({:terminal_seed, {:ok, _} = answer}, state) do
+    again = fn
+      {viewer, %{at: :live} = joined} -> {viewer, %{joined | at: :waiting}}
+      other -> other
+    end
+
+    state = flush(state)
+    {:noreply, seed(%{state | viewers: Map.new(state.viewers, again)}, answer)}
+  end
+
+  def handle_info({:terminal_seed, {:error, _why}}, state), do: {:noreply, state}
 
   def handle_info({:terminal_size, cols, rows, owner}, state) do
     state = flush(state)
@@ -257,7 +270,7 @@ defmodule Ontic.Terminals.Hub do
 
     # Who waited hears the state also when it is what the others know.
     known = state.state
-    live = Map.new(new, &{&1, %{state.viewers[&1] | at: :live, owes: byte_size(vt)}})
+    live = Map.new(new, &{&1, live(state.viewers[&1], byte_size(vt))})
     state = look(%{state | viewers: Map.merge(state.viewers, live)})
     if state.state == known and known, do: for(viewer <- new, do: tell(viewer, {:state, known}))
     state
@@ -269,6 +282,8 @@ defmodule Ontic.Terminals.Hub do
       leave(state, viewer)
     end)
   end
+
+  defp live(joined, size), do: %{joined | at: :live, owes: joined.owes + size}
 
   defp waiting(state), do: for({viewer, %{at: :waiting}} <- state.viewers, do: viewer)
 

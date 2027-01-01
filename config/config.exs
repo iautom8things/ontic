@@ -67,6 +67,9 @@ config :ontic, :start_background, true
 # Linked machines keep the facts of a shared project the same.
 config :ontic, Ontic.Fleet.FactSync, on: true
 
+# What keeps terminals, the first one that is there (Ontic.Terminals).
+config :ontic, Ontic.Terminals, backends: [{"rex", Ontic.Terminals.Backend.Rex}]
+
 # Claude sessions run in Code Mode: the model batches tool calls into one
 # script, so a chat takes fewer round trips and keeps outputs out of its
 # context (Ontic.Runtime.Launch). False turns it off.

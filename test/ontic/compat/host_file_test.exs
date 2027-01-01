@@ -63,6 +63,7 @@ defmodule Ontic.Compat.HostFileTest do
         profile: "elm",
         vault_folder: "elm-notes",
         terminal_runners: ["hc", "elmrun"],
+        terminals: %{backend: "tmux"},
         prompt_examples: %{"project" => "a body of work, such as Elm."},
         repos: %{
           roots: ["src", "/data/src"],

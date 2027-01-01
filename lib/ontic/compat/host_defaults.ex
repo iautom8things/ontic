@@ -8,6 +8,8 @@ defmodule Ontic.Compat.HostDefaults do
   def hidden_skills, do: value(:hidden_skills, [])
   def secret_scanner, do: value(:secret_scanner, Ontic.Secrets.Builtin)
   def terminal_runners, do: value(:terminal_runners, ~w(hc))
+  # The backend that new terminals prefer (Ontic.Terminals), when it is there.
+  def terminals, do: value(:terminals, %{backend: nil})
   def default_seed_set, do: value(:default_seed_set, :starter)
 
   # The slugs of the templates that a Starter host makes in Run free, not in Ask me.

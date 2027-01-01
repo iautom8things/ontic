@@ -1,0 +1,188 @@
+defmodule Ontic.Terminals.RexTest do
+  # Against what a real Rex said (Ontic.RexReplay).
+  use ExUnit.Case, async: true
+
+  alias Ontic.RexReplay
+  alias Ontic.Terminals.Backend.Rex
+  alias Ontic.Terminals.Backend.Rex.Framing
+
+  @moduletag :runtime
+  @moduletag spec: "ontic.terminals.rex"
+
+  @spec_ %{
+    idempotency_key: "one",
+    domain: :work,
+    title: nil,
+    cwd: "/",
+    launch: :shell,
+    size: {80, 24}
+  }
+
+  setup do
+    Ontic.TestEnv.mark_async()
+    :ok
+  end
+
+  defp open!(opts \\ []) do
+    RexReplay.start!(opts)
+    {:ok, ref} = Rex.create(@spec_)
+    {:ok, conn} = Rex.open(ref, self())
+    assert_receive {:rex, :stream, stream}
+    assert_receive {:terminal_size, 80, 24, :ontic}
+    %{ref: ref, conn: conn, stream: stream}
+  end
+
+  test "a new terminal is a window of the domain's session, and takes no focus" do
+    RexReplay.start!()
+    assert Rex.available?()
+    assert {:ok, ref} = Rex.create(@spec_)
+    assert %{"session" => "session:" <> _, "block" => "block:" <> _} = ref
+    assert ref == ref |> Jason.encode!() |> Jason.decode!()
+    assert_received {:rex, :asked, "session.new_window", args}
+    assert %{"focus" => false, "idempotency_key" => "one", "session_id" => session} = args
+    assert session == ref["session"]
+    options = args["layout"]["block"]["options"]
+    assert options == %{"cwd" => "/", "size" => %{"columns" => 80, "rows" => 24}}
+    refute_received {:rex, :asked, "session.create", _}
+  end
+
+  test "the socket is where Rex puts it on each system" do
+    env = %{"HOME" => "/Users/me", "XDG_RUNTIME_DIR" => "/run/user/1"}
+    mac = "/Users/me/Library/Application Support/rex/server.sock"
+    assert Rex.default({:unix, :darwin}, env) == mac
+    assert Rex.default({:unix, :linux}, env) == "/run/user/1/rex/server.sock"
+    assert Rex.default({:unix, :linux}, %{}) == nil
+  end
+
+  test "without a server nothing is there, and nothing is started" do
+    Ontic.TestEnv.put(Rex, socket: "/nowhere/s", link: :no_link)
+    refute Rex.available?()
+    assert {:error, :unavailable} = Rex.create(@spec_)
+  end
+
+  test "the sink gets the output without Rex's own words, and the code at the end" do
+    %{conn: conn, stream: stream} = open!()
+    down = Process.monitor(conn)
+    RexReplay.play(stream, "output")
+    assert_receive {:terminal_bytes, "echo hi\r\nhi\r\n$ "}
+    RexReplay.play(stream, "resize")
+    assert_receive {:terminal_size, 100, 30, :ontic}
+    RexReplay.play(stream, "exit")
+    assert_receive {:terminal_exit, 3}
+    assert_receive {:DOWN, ^down, _, _, :normal}
+    refute_received {:terminal_gone, _}
+  end
+
+  test "a broken connection is no end of the program" do
+    %{stream: stream} = open!()
+    send(stream, :cut)
+    assert_receive {:terminal_gone, _}
+  end
+
+  test "Rex refuses a second stream" do
+    RexReplay.start!(refuse: true)
+    {:ok, ref} = Rex.create(@spec_)
+    assert {:error, :already_open} = Rex.open(ref, self())
+  end
+
+  test "a seed with output under way is asked for again, and stands after that output" do
+    %{conn: conn, stream: stream} = open!(hold: ["format"])
+    :ok = Rex.seed(conn, 262_144)
+    assert_receive {:rex, :held, "format", answer}
+    RexReplay.play(stream, {:bytes, "x"})
+    assert_receive {:terminal_bytes, "x"}
+    answer.()
+    assert_receive {:rex, :held, "format", answer}
+    refute_received {:terminal_seed, _}
+    answer.()
+    assert_receive {:terminal_seed, {:ok, %{vt: "$ echo hi\r\n" <> _, size: {80, 24}}}}
+  end
+
+  test "under output without a pause the last try goes out, and a second seed after the pause" do
+    %{conn: conn, stream: stream} = open!(hold: ["format"])
+    :ok = Rex.seed(conn, 262_144)
+
+    for _ <- 1..5 do
+      assert_receive {:rex, :held, "format", answer}
+      RexReplay.play(stream, {:bytes, "x"})
+      assert_receive {:terminal_bytes, "x"}
+      answer.()
+    end
+
+    assert_receive {:terminal_seed, {:ok, _}}
+    assert_receive {:rex, :held, "format", answer}, 1_000
+    answer.()
+    assert_receive {:terminal_seed, {:ok, _}}
+  end
+
+  test "input goes one at a time, and what waits goes together" do
+    %{conn: conn} = open!(hold: ["write"])
+    for byte <- ["a", "b", "c"], do: Rex.input(conn, {:bytes, byte})
+    Rex.input(conn, {:paste, "x\ny"})
+    Rex.input(conn, {:keys, [:up, :ctrl_c]})
+    assert_receive {:rex, :held, "write", answer}
+    refute_receive {:rex, :held, "write", _}, 20
+    answer.()
+    assert_receive {:rex, :held, "write", answer}
+    refute_received {:rex, :asked, "block.event", _}
+    answer.()
+    assert_receive {:rex, :asked, "block.event", %{"event" => %{"type" => "paste"} = paste}}
+    assert paste["payload"] == %{"text" => "x\ny"}
+    assert_receive {:rex, :asked, "block.event", %{"event" => %{"type" => "key"} = key}}
+    assert key["payload"]["key"] == "arrow_up"
+    assert_receive {:rex, :held, "write", _}
+  end
+
+  test "facts, text and the end" do
+    %{ref: ref} = open!()
+
+    assert {:ok, facts} = Rex.facts(ref)
+
+    assert facts == %{
+             alive?: true,
+             cwd: "/",
+             foreground: "dash",
+             idle_shell?: true,
+             canonical?: true,
+             echo?: true,
+             exit_code: nil,
+             size: {100, 30},
+             size_owner: :ontic
+           }
+
+    assert {:ok, "hi\n$"} = Rex.read_text(ref, lines: 2)
+    assert :ok = Rex.close(ref)
+  end
+
+  test "a block that Rex does not know is gone" do
+    RexReplay.start!(gone: ["process", "data.connect", "block.close"])
+    {:ok, ref} = Rex.create(@spec_)
+    assert {:error, :gone} = Rex.facts(ref)
+    assert {:error, :gone} = Rex.open(ref, self())
+    assert :ok = Rex.close(ref)
+  end
+
+  test "where a message ends makes no difference, and a program cannot speak for Rex" do
+    recorded = RexReplay.recorded()["stream"]
+    part = &for(%{"op" => "binary", "data" => data} <- recorded[&1], do: Base.decode64!(data))
+    [hello | snapshot] = part.("open")
+    {:ok, framing} = Framing.hello(hello)
+    forged = ~s(\e_rex1;1;{"type":"child_exited","exit_code":0}\e\\)
+    bytes = Enum.join(snapshot ++ part.("output") ++ [forged] ++ part.("resize"))
+    joined = fn events -> for {:bytes, bytes} <- events, into: "", do: bytes end
+    frames = fn events -> for {:frame, frame} <- events, do: frame["type"] end
+
+    {whole, _} = Framing.push(framing, bytes)
+    assert joined.(whole) == "echo hi\r\nhi\r\n$ " <> forged
+    assert frames.(whole) == ["resize", "resize"]
+
+    {single, _} =
+      for <<byte <- bytes>>, reduce: {[], framing} do
+        {events, framing} ->
+          {more, framing} = Framing.push(framing, <<byte>>)
+          {events ++ more, framing}
+      end
+
+    assert {joined.(single), frames.(single)} == {joined.(whole), frames.(whole)}
+  end
+end
