@@ -143,6 +143,9 @@ defmodule Ontic.PhoneProbes do
       "seed-inputs-alone" => fn -> seed_wave55(true, false) end,
       "seed-inputs-handover" => fn -> seed_wave55(false, true) end,
       "seed-repos-there" => &seed_wave56/0,
+      "seed-swipe-thread" => fn ->
+        {:ok, _} = Ontic.Threads.create_standalone(%{title: "Deck swab rota"})
+      end,
       "answer-card-c1" => fn -> send(:card_c1, :answer) end,
       "seed-kept-answers" => &seed_wave70/0,
       "kept-answer-too-late" => &too_late_wave70/0,

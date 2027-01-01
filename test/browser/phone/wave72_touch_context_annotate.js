@@ -39,7 +39,9 @@ async (page) => {
       await tab.evaluate(({type, pts}) => {
         const name = type === "touchStart" ? "touchstart" : type === "touchMove" ? "touchmove" : "touchend"
         const p = pts[0] || {x: 195, y: 400}
-        const target = document.elementFromPoint(p.x, p.y) || document.body
+        // As on a real screen, all touches of a gesture go to what it began on.
+        if (type === "touchStart") window.touched = document.elementFromPoint(p.x, p.y) || document.body
+        const target = window.touched
         const touches = pts.map((pt, i) => ({identifier: pt.id ?? i, clientX: pt.x, clientY: pt.y, target}))
         target.dispatchEvent(Object.assign(new Event(name, {bubbles: true, cancelable: true}), {touches, changedTouches: touches}))
       }, {type, pts})
