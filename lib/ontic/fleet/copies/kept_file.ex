@@ -158,6 +158,15 @@ defmodule Ontic.Fleet.Copies.KeptFile do
     end)
   end
 
+  @doc "Whether every piece of the file is here as it was. It reads them all."
+  @spec whole?(String.t(), String.t(), String.t()) :: boolean()
+  def whole?(machine, kind, key) do
+    machine |> stream!(kind, key) |> Stream.run()
+    true
+  rescue
+    _missing_or_damaged in RuntimeError -> false
+  end
+
   @doc "`bytes` packed, as they are stored and as they go over the link."
   @spec pack(binary()) :: binary()
   def pack(bytes), do: bytes |> :zstd.compress() |> IO.iodata_to_binary()

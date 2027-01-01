@@ -34,7 +34,7 @@ defmodule Ontic.Fleet.Copies.Runner do
 
   @doc "What the application starts."
   @spec children() :: [{module(), term()} | module()]
-  def children, do: [{Task.Supervisor, name: @tasks}, __MODULE__]
+  def children, do: [{Task.Supervisor, name: @tasks}, Ontic.Fleet.Copies.Check, __MODULE__]
 
   @doc "The machine `name` said that it has something new."
   @spec told(String.t(), GenServer.server()) :: :ok

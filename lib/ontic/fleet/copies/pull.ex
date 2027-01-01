@@ -112,7 +112,9 @@ defmodule Ontic.Fleet.Copies.Pull do
     Dialect.flush!(Repo)
   end
 
-  defp ask(name, act, body) do
+  @doc "Asks the machine `name` to do `act` of its copies, over the stream channel."
+  @spec ask(String.t(), String.t(), map()) :: {:ok, map()} | {:error, :skipped | String.t()}
+  def ask(name, act, body) do
     with {:ok, req} <- Peer.stream(name),
          {:ok, %Req.Response{status: 200, body: text}} <-
            Req.post(req, url: "/peer/v1/operator/copies/" <> act, json: body),

@@ -260,3 +260,5 @@
 16 GET /peer/v1/operator/thread_usage
 17 GET /peer/v1/operator/usage/entries
 18 GET /peer/v1/operator/pull_usage
+19 POST /peer/v1/operator/copies/check
+19 POST /peer/v1/operator/copies/failed

@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.OutsideDomain do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.{Receipt, Transcripts}
+  alias Ontic.Fleet.Copies.Receipt
   alias Ontic.{Instances, Projects, Repo}
   alias Ontic.Repos.{Catalog, Domain}
   alias Ontic.Sessions.Session
@@ -24,6 +24,8 @@ defmodule Ontic.Fleet.Copies.OutsideDomain do
   @parent ~r/"parent_thread_id"\s*:\s*"([A-Za-z0-9-]+)"/
 
   @type told :: {:ok, :work | :personal} | {:unknown, :no_folder | :folder | :mixed}
+
+  @typep facts :: map()
 
   @primary_key false
   schema "copy_domains" do
@@ -36,19 +38,54 @@ defmodule Ontic.Fleet.Copies.OutsideDomain do
   The domain of the transcript of `harness` at `path`, and its place: the folder it ran in, or
   the name of the program when the file does not say. `login` is the domain of the login, or nil.
   """
-  @spec of(String.t(), Path.t(), :work | :personal | nil) :: {String.t(), told()}
-  def of(harness, path, login) do
+  @spec of(String.t(), Path.t(), :work | :personal | nil, facts()) :: {String.t(), told()}
+  def of(harness, path, login, facts \\ facts()) do
     head = head(path)
     folder = folder(harness, path, head)
     place = folder || harness
 
     told =
-      with nil <- picked(place),
-           nil <- only_one(),
-           nil <- parent(harness, head),
-           do: known(folder, login)
+      with nil <- picked(place, facts.picks),
+           nil <- facts.only,
+           nil <- parent(harness, head, facts.threads),
+           do: known(folder, login, facts)
 
     {place, if(is_atom(told), do: {:ok, told}, else: told)}
+  end
+
+  @doc "What is known of all folders, read once for many conversations."
+  @spec facts() :: facts()
+  def facts do
+    sessions =
+      Repo.all(
+        from s in Session,
+          distinct: true,
+          select: {s.harness, s.harness_session_id, s.cwd, s.worktree, s.domain}
+      )
+
+    %{
+      picks: Repo.all(__MODULE__),
+      only: only_one(),
+      projects:
+        for(
+          %{workdir: "/" <> _ = workdir, domain: domain} <- Projects.list(as: :owner),
+          do: {Path.expand(workdir), domain}
+        ),
+      threads: domains(for {:codex, id, _cwd, _worktree, domain} <- sessions, do: {id, domain}),
+      folders:
+        domains(
+          for {_harness, _id, cwd, worktree, domain} <- sessions,
+              folder <- [cwd, worktree],
+              folder != nil,
+              do: {folder, domain}
+        )
+    }
+  end
+
+  defp domains(pairs) do
+    pairs
+    |> Enum.uniq()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
 
   @doc "Keeps the `domain` the owner picked for `place`, and what waited for it is looked at again."
@@ -66,8 +103,8 @@ defmodule Ontic.Fleet.Copies.OutsideDomain do
     Ontic.Fleet.Copies.changed()
   end
 
-  defp picked(place) do
-    Repo.all(__MODULE__)
+  defp picked(place, picks) do
+    picks
     |> Enum.filter(&Domain.inside?(place, &1.place))
     |> Enum.max_by(&byte_size(&1.place), fn -> nil end)
     |> then(&(&1 && &1.domain))
@@ -80,19 +117,22 @@ defmodule Ontic.Fleet.Copies.OutsideDomain do
     end
   end
 
-  defp parent("codex", head) do
+  defp parent("codex", head, threads) do
     with [_all, id] <- Regex.run(@parent, head),
-         [domain] <- Transcripts.domains("codex:" <> id),
+         [domain] <- Map.get(threads, id),
          do: domain,
          else: (_none_or_both -> nil)
   end
 
-  defp parent(_harness, _head), do: nil
+  defp parent(_harness, _head, _threads), do: nil
 
-  defp known(nil, _login), do: {:unknown, :no_folder}
+  defp known(nil, _login, _facts), do: {:unknown, :no_folder}
 
-  defp known(folder, login) do
-    case Enum.uniq(repo(folder) ++ projects(folder) ++ sessions(folder)) do
+  defp known(folder, login, facts) do
+    projects =
+      for {workdir, domain} <- facts.projects, Domain.inside?(folder, workdir), do: domain
+
+    case Enum.uniq(repo(folder) ++ projects ++ Map.get(facts.folders, folder, [])) do
       [] -> {:unknown, :folder}
       [domain] when login in [nil, domain] -> domain
       _both -> {:unknown, :mixed}
@@ -112,21 +152,6 @@ defmodule Ontic.Fleet.Copies.OutsideDomain do
 
   defp above("/"), do: ["/"]
   defp above(folder), do: [folder | above(Path.dirname(folder))]
-
-  defp projects(folder) do
-    for %{workdir: "/" <> _ = workdir, domain: domain} <- Projects.list(as: :owner),
-        Domain.inside?(folder, Path.expand(workdir)),
-        do: domain
-  end
-
-  defp sessions(folder) do
-    Repo.all(
-      from s in Session,
-        where: s.cwd == ^folder or s.worktree == ^folder,
-        distinct: true,
-        select: s.domain
-    )
-  end
 
   defp folder("grok", path, _head) do
     case path |> Path.dirname() |> Path.dirname() |> Path.basename() |> URI.decode() do

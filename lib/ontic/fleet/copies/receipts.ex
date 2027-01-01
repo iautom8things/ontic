@@ -109,6 +109,32 @@ defmodule Ontic.Fleet.Copies.Receipts do
     end
   end
 
+  @doc """
+  Forgets the receipts of `keeper` for records that it does not have as they say, by what it
+  read now (`has`, a sha256 by kind and key). They wait again then.
+  """
+  @spec forget_missing(String.t(), %{{String.t(), String.t()} => String.t()}) :: :ok
+  def forget_missing(keeper, has) do
+    kinds = Map.keys(kinds())
+
+    gone =
+      from(r in Receipt,
+        where: r.keeper == ^keeper and r.kind in ^kinds,
+        select: {r.kind, r.key, r.sha256}
+      )
+      |> Repo.all()
+      |> Enum.reject(fn {kind, key, sha} -> has[{kind, key}] == sha end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    for {kind, keys} <- gone, some <- Enum.chunk_every(keys, 500) do
+      Repo.delete_all(
+        from r in Receipt, where: r.keeper == ^keeper and r.kind == ^kind and r.key in ^some
+      )
+    end
+
+    :ok
+  end
+
   @doc "Notes a look at the files `keys`, which have receipts and did not change."
   @spec looked_all(String.t(), String.t(), [String.t()], DateTime.t()) :: :ok
   def looked_all(keeper, kind, keys, at) do

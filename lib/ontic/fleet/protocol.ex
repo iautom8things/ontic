@@ -34,7 +34,8 @@ defmodule Ontic.Fleet.Protocol do
     {15, :copy_next, "It says which transcript waits to be copied."},
     {16, :thread_usage, "It says what a thread, and each worker and helper there, used."},
     {17, :usage_entries, "It gives what its sessions used, for sums over several machines."},
-    {18, :pull_usage, "It says what the work on a pull request used there."}
+    {18, :pull_usage, "It says what the work on a pull request used there."},
+    {19, :copy_check, "It checks what another machine has of it, and hears what was not copied."}
   ]
 
   @version @steps |> List.last() |> elem(0)

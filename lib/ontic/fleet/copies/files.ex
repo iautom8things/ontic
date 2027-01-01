@@ -53,6 +53,11 @@ defmodule Ontic.Fleet.Copies.Files do
   @spec kind(term()) :: String.t() | nil
   def kind(key), do: if(source = source(key), do: source.kind())
 
+  @doc "`key` without the sha256 that the key of an artifact ends with."
+  @spec without_content(String.t()) :: String.t()
+  def without_content(key),
+    do: if(ArtifactFiles.key?(key), do: String.replace(key, ~r/:[a-f0-9]{64}\z/, ""), else: key)
+
   @doc "The file of `key`."
   @spec find(term(), [Served.domain()]) :: {:ok, found()} | {:error, :gone | :closed | :unknown}
   def find(key, domains) do

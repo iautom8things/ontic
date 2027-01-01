@@ -15,13 +15,19 @@ defmodule OnticWeb.Peer.CopiesController do
     * `piece` answers piece `n` of the first `size` bytes, packed with zstd.
     * `receipt` takes the receipt for the first `size` bytes, with the `at` of the look.
 
+  And for a check here (`Ontic.Fleet.Copies.Check`):
+
+    * `check` answers the check that waits for that machine, and the key after which it goes on.
+      It takes what that machine read of its copies, as `rows` with `kind`, `key` and `sha256`.
+    * `failed` takes the `key` of a file it could not copy, and `why`.
+
   A file that is gone, or of a domain the link does not have, answers 404. One that is
   shorter than `size` answers 410. All answer 409 unless this machine is temporary and that one said that it keeps its copies.
   Only the domains that both entries of the link have go over it.
   """
   use OnticWeb, :controller
 
-  alias Ontic.Fleet.Copies.{Files, KeptFile, Pieces, Receipts}
+  alias Ontic.Fleet.Copies.{Check, Files, KeptFile, Pieces, Receipts}
   alias Ontic.Fleet.Served
   alias Ontic.Instances
 
@@ -38,19 +44,29 @@ defmodule OnticWeb.Peer.CopiesController do
       when is_list(receipts) and length(receipts) <= @most do
     read = Enum.map(receipts, &one/1)
 
-    if nil in read,
-      do: refuse(conn, 422, "Send receipts with kind, key, version and sha256."),
-      else:
-        json(conn, %{
-          kept: Receipts.confirm(conn.assigns.peer_name, conn.assigns.copied, read)
-        })
+    if nil in read do
+      refuse(conn, 422, "Send receipts with kind, key, version and sha256.")
+    else
+      name = conn.assigns.peer_name
+      kept = Receipts.confirm(name, conn.assigns.copied, read)
+      for one <- read, do: Check.confirmed(name, one.kind, one.key, one.sha256)
+      json(conn, %{kept: kept})
+    end
   end
 
   def receipts(conn, _params), do: refuse(conn, 422, "Send at most #{@most} receipts.")
 
   def next(conn, %{"skip" => skip} = params) when is_list(skip) do
     kinds = List.wrap(params["kinds"] || "transcript")
-    json(conn, Files.next(conn.assigns.peer_name, conn.assigns.copied, skip, kinds))
+    %{peer_name: name, copied: domains} = conn.assigns
+
+    with %{key: nil, more: false} = none <- Files.next(name, domains, skip, kinds),
+         key when key != nil <- Check.again(name, domains, skip) do
+      json(conn, %{none | key: key, more: true} |> Map.put(:whole, true))
+    else
+      nil -> json(conn, %{key: nil, more: false})
+      next -> json(conn, next)
+    end
   end
 
   def next(conn, _params), do: refuse(conn, 422, "Send skip.")
@@ -80,8 +96,9 @@ defmodule OnticWeb.Peer.CopiesController do
     with_file(conn, params, fn _found ->
       case DateTime.from_iso8601(at) do
         {:ok, at, _offset} ->
-          :ok =
-            Receipts.keep(conn.assigns.peer_name, Files.kind(key), key, to_string(size), sha, at)
+          name = conn.assigns.peer_name
+          :ok = Receipts.keep(name, Files.kind(key), key, to_string(size), sha, at)
+          :ok = Check.confirmed(name, Files.kind(key), key, sha)
 
           json(conn, %{kept: 1})
 
@@ -92,6 +109,34 @@ defmodule OnticWeb.Peer.CopiesController do
   end
 
   def receipt(conn, _params), do: refuse(conn, 422, "Send a key, size, sha256 and at.")
+
+  def check(conn, %{"check" => id, "rows" => rows, "after" => last, "done" => done?})
+      when is_binary(id) and is_list(rows) and is_boolean(done?) do
+    read = Enum.map(rows, &row/1)
+
+    if nil in read or not (is_nil(last) or match?([_kind, _key], last)) do
+      refuse(conn, 422, "Send rows with kind, key and sha256.")
+    else
+      :ok = Check.answer(conn.assigns.peer_name, id, read, %{after: last, done?: done?})
+      check(conn, %{})
+    end
+  end
+
+  def check(conn, _none_yet),
+    do: json(conn, Check.wanted(conn.assigns.peer_name) || %{check: nil})
+
+  def failed(conn, %{"key" => key, "why" => why}) when is_binary(key) and is_binary(why) do
+    :ok = Check.failed(conn.assigns.peer_name, key, why)
+    json(conn, %{kept: 1})
+  end
+
+  def failed(conn, _params), do: refuse(conn, 422, "Send a key and why.")
+
+  defp row(%{"kind" => kind, "key" => key, "sha256" => sha})
+       when is_binary(kind) and is_binary(key) and is_binary(sha),
+       do: %{kind: kind, key: key, sha256: sha}
+
+  defp row(_other), do: nil
 
   defp with_file(conn, %{"size" => size}, _fun)
        when not (is_nil(size) or (is_integer(size) and size >= 0)),

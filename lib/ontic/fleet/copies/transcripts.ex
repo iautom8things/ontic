@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.Transcripts do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.{Conversations, Files, Outside, Receipts}
+  alias Ontic.Fleet.Copies.{Conversations, Files, Inventory, Outside, OutsideDomain, Receipts}
   alias Ontic.Fleet.Served
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok
@@ -57,10 +57,6 @@ defmodule Ontic.Fleet.Copies.Transcripts do
     end
   end
 
-  @doc "The domains of the sessions here that name the conversation `key`."
-  @spec domains(String.t()) :: [Served.domain()]
-  def domains(key), do: key |> sessions() |> Enum.map(& &1.domain) |> Enum.uniq()
-
   @doc "The transcript that waits, the one used last first, and then those no session names."
   @impl true
   def next(ask) do
@@ -68,6 +64,55 @@ defmodule Ontic.Fleet.Copies.Transcripts do
 
     Conversations.first(ask, @kind, @harnesses, look) ||
       Outside.first(ask, @kind, @harnesses, &(&1.version == &1.size), look)
+  end
+
+  @doc """
+  Every conversation there is here with its file, and why one has no copy: `gone`, or
+  `unknown` when nothing tells its domain. The folders of the programs are listed once, so a
+  session's file is not searched for.
+  """
+  @spec all() :: [Inventory.item()]
+  def all do
+    files =
+      for {key, path, login} <- Outside.listing(@harnesses), into: %{}, do: {key, {path, login}}
+
+    sessions =
+      from(s in Session,
+        where: s.harness in @harnesses and not is_nil(s.harness_session_id),
+        select: struct(s, [:harness, :harness_session_id, :domain, :pointer, :external_path])
+      )
+      |> Repo.all()
+      |> Enum.group_by(&"#{&1.harness}:#{&1.harness_session_id}")
+
+    named =
+      for {key, sessions} <- sessions, key?(key) do
+        path = with {path, _login} <- files[key], do: path, else: (nil -> stored(sessions))
+        domain = if Enum.any?(sessions, &(&1.domain == :personal)), do: :personal, else: :work
+        if path, do: Inventory.file(key, path, domain), else: Inventory.missed(key, nil, :gone)
+      end
+
+    facts = OutsideDomain.facts()
+
+    outside =
+      for {key, {path, login}} <- files, not is_map_key(sessions, key) do
+        case OutsideDomain.of(harness(key), path, login, facts) do
+          {_place, {:ok, domain}} -> Inventory.file(key, path, domain)
+          {place, {:unknown, _why}} -> Inventory.missed(key, path, :unknown, place)
+        end
+      end
+
+    named ++ outside
+  end
+
+  # Of a login that is no more, or brought from elsewhere. It does not search.
+  defp stored(sessions) do
+    Enum.find_value(sessions, fn session ->
+      pointer = session.pointer || %{}
+
+      Enum.find([pointer["store"], session.external_path], fn path ->
+        is_binary(path) and Path.extname(path) == ".jsonl" and File.regular?(path)
+      end)
+    end)
   end
 
   defp waits?(%{keeper: keeper, domains: domains}, %{key: key, version: version} = row) do

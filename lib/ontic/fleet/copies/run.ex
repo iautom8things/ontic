@@ -4,14 +4,15 @@ defmodule Ontic.Fleet.Copies.Run do
   what was used there (`Ontic.Usage.Linked`). The rest is for a temporary one: all records that
   wait (`Ontic.Fleet.Copies.Pull`), then its files one at a time: the
   transcripts, the one used last first, then artifacts and attachments
-  (ontic.platform.copy_files_run).
+  (ontic.platform.copy_files_run). When nothing waits, it says what this machine has, if the
+  other one checks that (`Ontic.Fleet.Copies.KeptCheck`).
 
   A run ends after about 10 seconds with `:more`, so that the records of new turns come before
   the older files. One file that cannot be copied ends it with `:held`, and the
   runner leaves that one out for a while.
   """
   alias Ontic.Fleet.{Protocol, Store}
-  alias Ontic.Fleet.Copies.{FilePull, Pull, Room}
+  alias Ontic.Fleet.Copies.{FilePull, KeptCheck, Pull, Room}
   alias Ontic.Usage.Linked
 
   @long_ms to_timeout(second: 10)
@@ -40,12 +41,20 @@ defmodule Ontic.Fleet.Copies.Run do
   end
 
   defp copies(machine, held) do
-    with {:ok, _count} <- Pull.run(machine) do
-      if Protocol.knows?(Store.get(machine), :copy_next),
-        do: files(machine, held, now() + @long_ms),
-        else: {:ok, :done}
+    until = now() + @long_ms
+
+    with {:ok, _count} <- Pull.run(machine),
+         true <- knows?(machine, :copy_next),
+         {:ok, :done} <- files(machine, held, until),
+         true <- knows?(machine, :copy_check) do
+      KeptCheck.run(machine, until)
+    else
+      false -> {:ok, :done}
+      ended -> ended
     end
   end
+
+  defp knows?(machine, step), do: Protocol.knows?(Store.get(machine), step)
 
   defp files(machine, skip, until) do
     with true <- Room.left?(),
@@ -62,8 +71,8 @@ defmodule Ontic.Fleet.Copies.Run do
   defp take(_machine, %{key: nil}, skip), do: {:taken, skip}
 
   # Once a run, so that one that is written to all the time does not keep the others waiting.
-  defp take(machine, %{key: key}, skip) do
-    case pull(machine, key) do
+  defp take(machine, %{key: key, whole: whole?}, skip) do
+    case pull(machine, key, whole?) do
       {:ok, _bytes} ->
         {:taken, [key | skip]}
 
@@ -71,13 +80,21 @@ defmodule Ontic.Fleet.Copies.Run do
         {:error, :skipped}
 
       {:error, why} ->
-        if online?(machine), do: {:held, key, words(why)}, else: {:error, words(why)}
+        if online?(machine) do
+          # So that a check there can name it.
+          if knows?(machine, :copy_check),
+            do: Pull.ask(machine, "failed", %{key: key, why: words(why)})
+
+          {:held, key, words(why)}
+        else
+          {:error, words(why)}
+        end
     end
   end
 
   # What breaks with one file does not stop the others.
-  defp pull(machine, key) do
-    FilePull.run(machine, key)
+  defp pull(machine, key, whole?) do
+    FilePull.run(machine, key, whole?)
   rescue
     error -> {:error, Exception.message(error)}
   end

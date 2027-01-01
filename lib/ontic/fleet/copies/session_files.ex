@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.SessionFiles do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.{Conversations, Outside, Receipt, Receipts, Transcripts}
+  alias Ontic.Fleet.Copies.{Conversations, Inventory, Outside, Receipt, Receipts, Transcripts}
   alias Ontic.Harness.Subagent
   alias Ontic.Repo
 
@@ -76,6 +76,28 @@ defmodule Ontic.Fleet.Copies.SessionFiles do
           do: Receipts.looked(keeper, @kind, key, to_string(why), at)
 
         nil
+    end
+  end
+
+  @doc "What lies beside each of the `transcripts` of `Ontic.Fleet.Copies.Inventory`."
+  @spec all([Inventory.item()]) :: [Inventory.item()]
+  def all(transcripts) do
+    for %{key: "claude:" <> id, path: "/" <> _ = path, domain: domain} <- transcripts,
+        folder = Path.rootname(path),
+        {files, others?} = files(folder, ""),
+        item <-
+          for({name, _size} <- files, do: {name, domain}) ++
+            if(others?, do: [:others], else: []) do
+      case item do
+        {name, nil} ->
+          Inventory.missed("claude-file:#{id}:#{name}", Path.join(folder, name), :unknown)
+
+        {name, domain} ->
+          Inventory.file("claude-file:#{id}:#{name}", Path.join(folder, name), domain)
+
+        :others ->
+          Inventory.missed("claude-folder:#{id}", folder, :closed)
+      end
     end
   end
 
