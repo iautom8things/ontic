@@ -139,6 +139,7 @@ defmodule Ontic.Host.ImportPostgresHostTest do
   end
 
   defp collated(key), do: if(key == ~s("name"), do: key <> ~s( COLLATE "C"), else: key)
+  defp plain(%Date{} = day), do: Date.to_iso8601(day)
   defp plain({:blob, bytes}), do: bytes
   defp plain(value), do: value
 

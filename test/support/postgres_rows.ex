@@ -38,6 +38,7 @@ defmodule Ontic.PostgresRows do
   defp fits(table, 2)
        when table in ["users", "house_model", "image_gen", "node_merge_rejections"], do: nil
 
+  defp fits("devices", _n), do: %{"user_id" => id("users", 1)}
   defp fits("eval_answers", 1), do: %{"graded_by" => "owner"}
   defp fits("fact_derivations", n), do: %{"premise_fact_id" => id("facts", 3 - n)}
   defp fits("facts", 1), do: %{"object_node_id" => nil, "qualifiers" => @json}
@@ -149,6 +150,9 @@ defmodule Ontic.PostgresRows do
   defp value(%{type: "bigint"}, n), do: 9_007_199_254_740_993 + n
   defp value(%{type: "integer"}, n), do: n
   defp value(%{type: "bytea"}, n), do: "\\x" <> String.duplicate("00ff2#{n}0a", 8)
+  defp value(%{type: "double precision"}, 1), do: 0.1 + 0.2
+  defp value(%{type: "double precision"}, 2), do: 20.0
+  defp value(%{type: "date"}, n), do: Date.new!(2027, n, 1)
   defp value(%{type: "timestamp" <> _}, 1), do: "2026-12-25T01:02:03.000040"
   defp value(%{type: "timestamp" <> _}, 2), do: "2026-12-25T00:00:00"
   defp value(%{type: "jsonb"}, 1), do: @json

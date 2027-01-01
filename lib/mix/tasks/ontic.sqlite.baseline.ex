@@ -43,6 +43,7 @@ defmodule Mix.Tasks.Ontic.Sqlite.Baseline do
   @types %{
     "bool" => "BOOL",
     "bytea" => "BLOB",
+    "date" => "TEXT",
     "int4" => "INTEGER",
     "int8" => "INTEGER",
     "float8" => "REAL",
