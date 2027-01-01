@@ -199,6 +199,141 @@ defmodule Ontic.Repo.SqliteUpgradeTest do
     assert {1, _} = Sqlite.delete_all("threads")
   end
 
+  # Ontic updates a file with rows in it while the triggers stand, and they refuse a write without
+  # a change. A new file has neither, and an older one may lose the triggers on the way.
+  @tag spec: "ontic.platform.sqlite_upgrade"
+  test "each later migration runs on a file with rows while the ledger's triggers stand" do
+    for mode <- ["custom", "off"] do
+      dir = Ontic.TestTmp.dir!("sqlite")
+      folder = Path.join(dir, "migrations")
+      File.mkdir_p!(folder)
+      File.cp!("priv/sqlite/baseline.sql", Path.join(dir, "baseline.sql"))
+      add = &File.cp!(&1, Path.join(folder, Path.basename(&1)))
+
+      {before, later} =
+        (@ours <> "/*.exs")
+        |> Path.wildcard()
+        |> Enum.sort()
+        |> Enum.split_while(&(Path.basename(&1) < "20270101081326"))
+
+      Enum.each(before, add)
+      path = Path.join(dir, "test.db")
+      alone = [database: path, pool: DBConnection.ConnectionPool, pool_size: 1]
+      {:ok, pid} = Sqlite.start_link([foreign_keys: :off, log: false] ++ alone)
+      migrate_standing!(folder)
+      agents = fill!(mode)
+
+      for file <- later do
+        add.(file)
+        migrate_standing!(folder)
+      end
+
+      Supervisor.stop(pid)
+      SqliteRepo.migrate!(Sqlite, path)
+      SqliteRepo.open!(Sqlite, path)
+
+      follows = Sqlite.query!("SELECT slug FROM agents WHERE follows_pick ORDER BY slug").rows
+      assert follows == [["made-by-ontic"], ["pm"]]
+
+      assert Sqlite.query!("""
+             SELECT domain, harness, model, profile, "off" FROM job_models WHERE job = 'pictures'
+             ORDER BY domain
+             """).rows ==
+               if(mode == "off",
+                 do: [["personal", nil, nil, nil, 1], ["work", nil, nil, nil, 1]],
+                 else: [["work", "codex", "default", "team", 0]]
+               )
+
+      # History names who wrote them, and the next write needs a change of its own.
+      written = """
+      SELECT DISTINCT c.actor_id FROM change_rows r JOIN changes c ON c.id = r.change_id
+      WHERE r.row_id = ? OR (r.table_name = 'job_models' AND c.actor_id = 'image_gen') ORDER BY 1
+      """
+
+      assert Sqlite.query!(written, [agents["pm"]]).rows == [
+               ["image_gen"],
+               ["start_models"],
+               ["test"]
+             ]
+
+      assert Sqlite.query!("SELECT change_id FROM current_change").rows == [[nil]]
+      stop_supervised!(Sqlite)
+    end
+  end
+
+  # The migrations of `folder`, then the triggers as the release before leaves them: on each
+  # audited table there is by now.
+  defp migrate_standing!(folder) do
+    :global.trans({SqliteRepo, self()}, fn ->
+      Ecto.Migrator.run(Sqlite, [folder], :up, all: true, log: false)
+    end)
+
+    Triggers.drop!(Sqlite)
+
+    tables =
+      List.flatten(Sqlite.query!("SELECT name FROM sqlite_master WHERE type = 'table'").rows)
+
+    for {table, opts} <- Triggers.audited(),
+        table in tables,
+        do: Triggers.audit!(Sqlite, table, opts)
+  end
+
+  # Agents that Ontic made, a PM, one the owner made and one whose model the owner changed, and
+  # where pictures are made.
+  defp fill!(mode) do
+    stamps = %{inserted_at: @now, updated_at: @now}
+
+    agents =
+      for {slug, kind, actor, reason, models} <- [
+            {"made-by-ontic", "worker_template", "system", nil, ["opus"]},
+            {"pm", "chat", "owner", "Made a PM for app", ["opus"]},
+            {"made-by-hand", "chat", "owner", nil, ["opus"]},
+            {"changed-by-hand", "chat", "system", nil, ["opus", "sonnet"]}
+          ],
+          into: %{} do
+        agent = Ecto.UUID.generate()
+
+        ledgered!(fn ->
+          row = %{id: agent, slug: slug, name: slug, kind: kind, version: length(models)}
+          Sqlite.insert_all("agents", [Map.merge(stamps, row)])
+        end)
+
+        for {model, n} <- Enum.with_index(models, 1) do
+          actor = if n == 1, do: actor, else: "owner"
+          change = Ecto.UUID.generate(version: 7)
+          row = %{id: change, actor_kind: actor, actor_id: "test", reason: reason, at: @now}
+          Sqlite.insert_all("changes", [row])
+
+          ledgered!(fn ->
+            Sqlite.insert_all("agent_versions", [
+              %{
+                id: Ecto.UUID.generate(),
+                agent_id: agent,
+                n: n,
+                harness: "claude",
+                model: model,
+                profile: "team",
+                permission: "ask",
+                change_id: change,
+                inserted_at: @now
+              }
+            ])
+          end)
+        end
+
+        {slug, agent}
+      end
+
+    ledgered!(fn ->
+      mark = %{id: Ecto.UUID.generate(), harness: "codex", profile: "team", domain: "work"}
+      Sqlite.insert_all("profile_domains", [Map.merge(stamps, mark)])
+      pick = if mode == "custom", do: %{harness: "codex", profile: "team"}, else: %{}
+      Sqlite.insert_all("image_gen", [stamps |> Map.merge(pick) |> Map.put(:mode, mode)])
+    end)
+
+    agents
+  end
+
   @tag spec: "ontic.platform.sqlite_upgrade"
   test "a migrate with nothing to run changes nothing, and brings back a lost trigger", %{
     path: path

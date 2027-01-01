@@ -1,12 +1,28 @@
 defmodule Ontic.Repo.Sqlite.Migrations.LetAgentsFollowAPick do
-  # The twin of the Postgres migration with this version.
+  # The twin of the Postgres migration with this version. The ledger's triggers stand while it
+  # runs, so it opens a change for the rows it writes.
   use Ecto.Migration
 
   def up do
     execute(~s(ALTER TABLE "job_models" ADD COLUMN "effort" TEXT))
     execute(~s(ALTER TABLE "agents" ADD COLUMN "follows_pick" BOOL NOT NULL DEFAULT 0))
 
-    execute("""
+    flush()
+    id = Ecto.UUID.generate(version: 7)
+
+    repo().insert_all("changes", [
+      %{
+        id: id,
+        actor_kind: "system",
+        actor_id: "start_models",
+        reason: "which agents follow the model for new threads and workers",
+        at: DateTime.to_iso8601(DateTime.utc_now())
+      }
+    ])
+
+    repo().query!("UPDATE current_change SET change_id = ?", [id])
+
+    repo().query!("""
     UPDATE agents SET follows_pick = TRUE
     WHERE kind IN ('chat', 'worker_template')
       AND EXISTS (
@@ -23,6 +39,8 @@ defmodule Ontic.Repo.Sqlite.Migrations.LetAgentsFollowAPick do
             OR COALESCE(v.effort, '') <> COALESCE(p.effort, ''))
       )
     """)
+
+    repo().query!("UPDATE current_change SET change_id = NULL")
   end
 
   def down do
