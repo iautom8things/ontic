@@ -166,7 +166,7 @@ defmodule OnticWeb.WorkerComponents do
     ~H"""
     <p
       id={@id}
-      class="mt-0.5 flex min-w-0 items-center gap-1.5 text-meta whitespace-nowrap text-graphite desk:hidden"
+      class="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-graphite desk:hidden"
     >
       <.harness_mark
         :if={@runs.harness}
@@ -177,7 +177,7 @@ defmodule OnticWeb.WorkerComponents do
         {Marks.model_words(@runs.harness, @runs.model, nil, @runs.profile)}
       </span>
       <span :if={@runs.harness || @runs.model} aria-hidden="true">·</span>
-      <span class={["min-w-0 truncate", tone_ink(@tone)]}>
+      <span class={["min-w-0", tone_ink(@tone)]}>
         {state_text(@view, @cap, @machine)}
       </span>
     </p>

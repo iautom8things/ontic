@@ -930,7 +930,7 @@ defmodule OnticWeb.Rail do
     >
       <div
         id="rail-toolbar"
-        class="absolute inset-y-0 right-full flex w-(--o-sp-14) flex-col items-center gap-1 border-r border-line bg-shelf py-2"
+        class="absolute inset-y-0 right-full flex w-(--o-sp-14) flex-col items-center gap-1 border-r border-line bg-shelf py-2 phone-side:overflow-y-auto phone-side:overscroll-contain"
       >
         <.menu id="instance-menu" label="Instances">
           <:trigger

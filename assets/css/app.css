@@ -259,7 +259,7 @@
 @custom-variant touch (@media (hover: none) and (pointer: coarse));
 /* A phone on its side: wide enough for the rail, too low to give it a third
    of the width. A low window on a computer has a fine pointer. */
-@custom-variant phone-side (@media (pointer: coarse) and (height < 500px));
+@custom-variant phone-side (@media (pointer: coarse) and (width >= 35rem) and (height < 500px));
 
 /* A phone whose page is set larger, about 300 px wide at 130 percent. Every phone at its
    normal size is wider, so nothing under this shows there. */
@@ -2580,9 +2580,15 @@ a:has(> .md-url-icon):focus-visible::before {
 /* The way that Send takes now has the check, and the other keeps its room. */
 #composer-more [aria-checked="false"] .hero-check-mini { visibility: hidden; }
 
-/* The menu beside Send opens over the card, from the right edge of its arrow. */
+/* The menu beside Send opens above the whole card, aligned to its right edge,
+   never over the field they type in (STYLE.md, Placement). */
+#composer-more {
+  position: static;
+}
+
 #composer-more .o-menu {
   inset-inline: auto 0;
+  margin-bottom: var(--o-sp-2);
   width: max-content;
   max-width: min(var(--o-layout-pop), 80vw);
 }
@@ -3060,8 +3066,13 @@ a:has(> .md-url-icon):focus-visible::before {
 
 /* On its side the keyboard leaves about 190px. The thread's header and the row above the
    field step aside too, so the field shows three lines of what they type and the
-   conversation keeps the rest. Keep width >= 35rem so portrait resizes-content never trips it. */
+   conversation keeps the rest. Keep width >= 35rem so portrait resizes-content never trips it,
+   and cap resting multiline drafts to two lines so the conversation stays readable. */
 @media (pointer: coarse) and (width >= 35rem) and (height < 500px) {
+  :root:not([data-keyboard-open]) #composer-grow > textarea,
+  :root:not([data-keyboard-open]) #composer-grow::after {
+    max-height: calc(2 * var(--o-sp-1_5) + 2lh);
+  }
   :root[data-keyboard-open][data-composer-focus] :is(#thread-top, #dock-band) {
     display: none;
   }
@@ -4438,6 +4449,14 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     box-shadow: var(--o-shadow-pop);
   }
 
+  /* On a short landscape screen, subtracting both header and composer collapses the panel body
+     to zero height; fill the viewport height like an overlay instead. */
+  @media (height < 32rem) {
+    :root[data-room="over"] .o-sheet.o-workbench {
+      inset-block: var(--o-sp-2);
+    }
+  }
+
   /* What opens at the right is a card like the workbench: in its place, or beside it with the same
      gap where both have room. Like it, it moves nothing. */
   .o-scrim:has(+ .o-inspector) {
@@ -4539,6 +4558,12 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
   :root[data-room="over"] .o-panel-bar {
     inset-block-start: calc(var(--o-wb-top, 0px) + var(--o-sp-3) + 1px);
+  }
+
+  @media (height < 32rem) {
+    :root[data-room="over"] .o-panel-bar {
+      inset-block-start: calc(var(--o-sp-2) + 1px);
+    }
   }
 
   .o-sheet.o-workbench:not([data-fullscreen]),

@@ -827,7 +827,7 @@ defmodule OnticWeb.ThreadComponents do
         <.permission_toggle
           :if={@thread && @thread.version}
           id="more-permission-switch"
-          class="pl-10 pr-4"
+          class="min-h-(--o-hit) w-full justify-between pl-10 pr-4"
           thread={@thread}
           mode={@mode}
         />
@@ -4503,8 +4503,35 @@ defmodule OnticWeb.ThreadComponents do
               const image = this.el.firstElementChild
               const sheet = this.el.closest(".o-sheet")
               const reset = document.getElementById(sheet.id + "-reset")
+              let scale = 1, base = null, pinch = null
+              const apply = (next, cx, cy) => {
+                const clamped = Math.min(4, Math.max(1, next))
+                if (clamped <= 1.05) return fit()
+                const prev = scale
+                if (!base) {
+                  const box = image.getBoundingClientRect()
+                  base = {w: box.width, h: box.height}
+                  this.el.style.width = base.w + "px"
+                  this.el.style.height = base.h + "px"
+                  image.style.maxBlockSize = "none"
+                  image.style.maxWidth = "none"
+                  image.style.cursor = "zoom-out"
+                }
+                scale = clamped
+                const rect = this.el.getBoundingClientRect()
+                const px = this.el.scrollLeft + (cx - rect.left)
+                const py = this.el.scrollTop + (cy - rect.top)
+                image.style.width = Math.round(base.w * scale) + "px"
+                reset.hidden = false
+                const ratio = scale / prev
+                this.el.scrollLeft = px * ratio - (cx - rect.left)
+                this.el.scrollTop = py * ratio - (cy - rect.top)
+              }
               const fit = () => {
                 this.tap = null
+                scale = 1
+                base = null
+                pinch = null
                 reset.hidden = true
                 this.el.style.removeProperty("width")
                 this.el.style.removeProperty("height")
@@ -4520,17 +4547,23 @@ defmodule OnticWeb.ThreadComponents do
                 if (!last || at - last.at > 350 || Math.hypot(last.x - x, last.y - y) > 28) return
                 this.tap = null
                 if (!reset.hidden) return fit()
-                const box = image.getBoundingClientRect()
-                this.el.style.width = box.width + "px"
-                this.el.style.height = box.height + "px"
-                image.style.maxBlockSize = "none"
-                image.style.maxWidth = "none"
-                image.style.width = box.width * 3 + "px"
-                image.style.cursor = "zoom-out"
-                reset.hidden = false
-                this.el.scrollLeft = (x - box.left) * 3 - this.el.clientWidth / 2
-                this.el.scrollTop = (y - box.top) * 3 - this.el.clientHeight / 2
+                apply(3, x, y)
               })
+              const span = touches => Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)
+              this.el.addEventListener("gesturestart", e => e.preventDefault(), {passive: false})
+              this.el.addEventListener("gesturechange", e => e.preventDefault(), {passive: false})
+              this.el.addEventListener("touchmove", e => {
+                if (e.touches.length !== 2) return
+                e.preventDefault()
+                const d = Math.max(1, span(e.touches))
+                if (!pinch) { pinch = {d, s: scale}; return }
+                const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2
+                const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2
+                apply(pinch.s * (d / pinch.d), cx, cy)
+              }, {passive: false})
+              const endPinch = e => { if (e.touches.length < 2) pinch = null }
+              this.el.addEventListener("touchend", endPinch)
+              this.el.addEventListener("touchcancel", endPinch)
             },
             destroyed() { this.watch.disconnect() }
           }
@@ -10544,6 +10577,9 @@ defmodule OnticWeb.ThreadComponents do
             if (thread) this.mo.observe(thread, {childList: true, subtree: true, attributes: true, attributeFilter: ["data-status", "data-workbench-open"]})
             this.scroller.addEventListener("scroll", this.queue, {passive: true})
             window.addEventListener("resize", this.queue)
+            window.visualViewport?.addEventListener("resize", this.queue)
+            window.visualViewport?.addEventListener("scroll", this.queue)
+            window.addEventListener("ontic:layers", this.queue)
             // A dock that grows can hide the object they had in view.
             this.ro = new ResizeObserver(this.queue)
             this.ro.observe(this.el.closest("[data-band=bottom]"))
@@ -10556,6 +10592,9 @@ defmodule OnticWeb.ThreadComponents do
             this.ro.disconnect()
             this.scroller.removeEventListener("scroll", this.queue)
             window.removeEventListener("resize", this.queue)
+            window.visualViewport?.removeEventListener("resize", this.queue)
+            window.visualViewport?.removeEventListener("scroll", this.queue)
+            window.removeEventListener("ontic:layers", this.queue)
             if (this.frame) cancelAnimationFrame(this.frame)
           },
           band() {
