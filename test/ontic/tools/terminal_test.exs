@@ -174,7 +174,7 @@ defmodule Ontic.Tools.TerminalTest do
   test "the end of a proposed command wakes its agent once, with the code and no output", c do
     Ontic.TestEnv.put(Ontic.Watches, ready: true)
     shared = owned!(c, :read)
-    id = proposed!(c, shared, "mix test\n--failed")
+    id = proposed!(c, shared, "mix test canary-7f3\n--failed")
     # It proposes another one meanwhile, which changes nothing for the first.
     assert {:ok, _} = run(shared, "make", c.ctx)
     assert jobs() == []
@@ -189,10 +189,13 @@ defmodule Ontic.Tools.TerminalTest do
 
     assert [%{"text" => text}] = FakeHarness.prompts(c.log)
     assert text =~ "sent this with terminal.run."
-    assert text =~ "terminal #{shared.id} has ended, with exit code 2: mix test …\n"
+    assert text =~ "terminal #{shared.id} has ended, with exit code 2: mix test canary-7f3 …\n"
     refute text =~ "2 failures"
-    assert [%{message_id: message_id}] = rows(c)
+    assert [%{message_id: message_id, text: nil}] = rows(c)
     assert message_id == ProposalEnded.message_id(id)
+    # Neither the job nor the inbox keeps the command.
+    assert Map.keys(job.args) == ~w(code run session terminal)
+    refute Enum.any?(table_texts(), &(inspect(&1) =~ "canary-7f3"))
   end
 
   @tag spec: "ontic.terminals.proposals"
@@ -208,7 +211,7 @@ defmodule Ontic.Tools.TerminalTest do
     assert :ok = ProposalEnded.perform(job)
     await_status(c.ctx.session.id, :idle)
     assert [%{"text" => text}] = FakeHarness.prompts(c.log)
-    assert text =~ "has ended, and the shell told no exit code: exit\n\nThe terminal is closed."
+    assert text =~ "has ended, and the shell told no exit code.\n\nThe terminal is closed."
 
     c.thread |> Ecto.Changeset.change(archived_at: DateTime.utc_now()) |> Repo.update!()
     other = put_in(job.args["run"], Ecto.UUID.generate())
@@ -268,6 +271,7 @@ defmodule Ontic.Tools.TerminalTest do
     assert_receive {:session, ^session, {:inbox_delivered, %{by: :peer}}}, 5_000
     assert [%{"text" => text}] = FakeHarness.entries(c.log, "steer")
     assert text =~ "with exit code 2: mix test"
+    assert Enum.all?(rows(c), &(&1.text == nil))
     assert [%{"id" => "m"}] = FakeHarness.prompts(c.log)
   end
 

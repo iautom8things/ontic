@@ -7,6 +7,9 @@ defmodule Ontic.Jobs.ProposalEnded do
   The message goes where a wake for the agent's session goes (`Ontic.Watches.Deliver`): into the
   turn that runs, or it starts one. An agent that read the end already hears nothing, and neither
   does one whose thread or work is over.
+
+  The job holds ids and the code alone, since a command can hold a key. The Hub knows the command.
+  Once it is gone the message does without, and the inbox clears the message when it is read.
   """
   use Oban.Worker,
     queue: :delivery,
@@ -36,13 +39,11 @@ defmodule Ontic.Jobs.ProposalEnded do
           terminal: Ecto.UUID.t(),
           run: String.t(),
           session: Ecto.UUID.t(),
-          command: String.t(),
           code: 0..255 | nil
         }
 
   @spec enqueue(ended()) :: {:ok, Oban.Job.t()} | {:error, term()}
-  def enqueue(%{command: command} = ended),
-    do: %{ended | command: short(command)} |> new() |> Oban.insert()
+  def enqueue(ended), do: ended |> new() |> Oban.insert()
 
   @doc "The id of the message about the end of `run`."
   @spec message_id(String.t()) :: String.t()
@@ -78,7 +79,9 @@ defmodule Ontic.Jobs.ProposalEnded do
   end
 
   # copy: agent
-  defp text(%{"terminal" => terminal, "command" => command, "code" => code}) do
+  defp text(%{"terminal" => terminal, "run" => run, "code" => code}) do
+    command = Hub.ended_command(terminal, run)
+    which = if command, do: ": #{short(command)}", else: "."
     end_of_it = if code, do: "with exit code #{code}", else: "and the shell told no exit code"
 
     then_what =
@@ -86,7 +89,7 @@ defmodule Ontic.Jobs.ProposalEnded do
         do: "terminal.read shows what it printed.",
         else: "The terminal is closed."
 
-    "The command you proposed in the terminal #{terminal} has ended, #{end_of_it}: #{command}\n\n#{then_what}"
+    "The command you proposed in the terminal #{terminal} has ended, #{end_of_it}#{which}\n\n#{then_what}"
   end
 
   defp short(command) do
