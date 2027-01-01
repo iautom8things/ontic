@@ -35,6 +35,8 @@ defmodule OnticWeb.ThreadPanel do
   import OnticWeb.ObjectComponents,
     only: [brief_words: 1, missing_item: 1, object: 1, remote_object: 1, who_name: 1]
 
+  alias Ontic.Attention.Row
+  alias Ontic.Holds.Hold
   alias OnticWeb.Components.CardChat
 
   alias OnticWeb.{HostMeters, PartComponents, ThreadComponents, ThreadInfo, ThreadLineage}
@@ -1437,8 +1439,14 @@ defmodule OnticWeb.ThreadPanel do
     loaded = Enum.filter(earlier, &Answered.decision?(known[&1]))
     read = if past, do: Enum.map(past.briefs, & &1.key), else: []
     done = if past[:state] in [:older, :failed] or read == [], do: read ++ loaded, else: read
-    [asks, Enum.uniq(done) -- asks]
+    # What was read holds only what is settled, and an answer can wait for its machine for days.
+    waits = Enum.filter(loaded, &answer_waits?(known[&1]))
+    [asks, Enum.uniq(waits ++ done) -- asks]
   end
+
+  defp answer_waits?(%{row: %Row{data: %{hold: %Hold{} = hold}}}), do: Hold.answered?(hold)
+  defp answer_waits?(%{entry: %{hold: %Hold{} = hold}}), do: Hold.answered?(hold)
+  defp answer_waits?(_shown), do: false
 
   attr :id, :string, required: true
   attr :keys, :list, required: true

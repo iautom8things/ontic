@@ -22,12 +22,12 @@ defmodule OnticWeb.AboutSheet do
   import OnticWeb.Components.HoldWords, only: [agent_words: 1]
 
   import OnticWeb.ObjectComponents,
-    only: [approval_failed: 1, chose: 1, own_words_opts: 2, pinned_choices: 1]
+    only: [approval_failed: 1, chose: 1, own_words_opts: 2, pinned_choices: 1, waits_words: 1]
 
   alias Ontic.{Attachments, Holds}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.Row
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{KeptAnswers, Remote}
   alias Ontic.Holds.{About, Hold, Words}
   alias OnticWeb.Live.Shell
   alias OnticWeb.{LinkedPlace, Markdown, PartComponents, WidgetController}
@@ -170,6 +170,7 @@ defmodule OnticWeb.AboutSheet do
       {:ok, {:ok, "already"}} -> {:noreply, done(socket, ref, gone)}
       {:ok, {:error, why}} when why in [:gone, :not_found] -> {:noreply, done(socket, ref, gone)}
       {:ok, {:ok, "kept"}} -> {:noreply, done(socket, ref, kept(socket, ref, answer))}
+      {:ok, {:ok, {:waits, answer}}} -> {:noreply, done(socket, ref, waits_words(answer))}
       {:ok, {:ok, "older"}} -> {:noreply, done(socket, ref, Home.remote_text("older", name))}
       {:ok, {:ok, _done}} -> {:noreply, done(socket, ref, Home.remote_text(decision, name))}
       {:ok, {:error, why}} -> {:noreply, refused(socket, ref, why, decision, name)}
@@ -216,12 +217,14 @@ defmodule OnticWeb.AboutSheet do
   end
 
   defp send_peer(
-         %{assigns: %{row: %Row{kind: kind, data: data} = row, sent: sent}} = socket,
+         %{assigns: %{row: %Row{data: data} = row, sent: sent}} = socket,
          decision,
          answer
        )
        when sent != :sending do
-    if data.down or decision not in Remote.offered(row) do
+    late? = data.down and not KeptAnswers.keeps?(row, [decision: decision] ++ answer)
+
+    if late? or decision not in Remote.offered(row) do
       socket
     else
       opts = [decision: decision, digest: data.digest] ++ answer
@@ -231,7 +234,7 @@ defmodule OnticWeb.AboutSheet do
       socket
       |> assign(:sent, :sending)
       |> start_async(key, fn ->
-        Remote.decide_approval(data.instance, {kind, data.remote_id}, opts)
+        KeptAnswers.answer(row, opts)
       end)
     end
   end
@@ -547,6 +550,7 @@ defmodule OnticWeb.AboutSheet do
               row={@row}
               decision={@sent}
               down={@row.data.down}
+              keeps
               within="about-"
               events_to={@myself}
             />

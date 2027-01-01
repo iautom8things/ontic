@@ -2492,6 +2492,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :row, Row, default: nil
   attr :decision, :any, default: nil
   attr :down, :boolean, default: false
+  attr :keeps, :boolean, default: false, doc: "an answer can wait here for its machine"
   attr :within, :string, default: ""
   attr :events_to, :any, default: nil
   slot :inner_block, doc: "what stands beside Dismiss"
@@ -2511,6 +2512,7 @@ defmodule OnticWeb.ObjectComponents do
             hold: assigns.entry.hold,
             prefix: assigns.entry[:prefix] || "",
             off?: false,
+            away?: false,
             remote: nil,
             note: nil
           )
@@ -2522,6 +2524,7 @@ defmodule OnticWeb.ObjectComponents do
       thread={@thread}
       options={decision_options(@hold)}
       down={@off?}
+      away={@away?}
       remote={@remote}
       note={@note}
       events_to={@events_to}

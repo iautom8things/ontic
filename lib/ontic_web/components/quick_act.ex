@@ -700,7 +700,9 @@ defmodule OnticWeb.QuickAct do
          decision,
          answer
        ) do
-    if data.down or socket.assigns.sent[id] == :sending do
+    late? = data.down and not KeptAnswers.keeps?(row, [decision: decision] ++ answer)
+
+    if late? or socket.assigns.sent[id] == :sending do
       socket
     else
       name = Remote.confirm(row, socket.assigns.names[id])
@@ -1054,6 +1056,7 @@ defmodule OnticWeb.QuickAct do
             decision={@sent[@item.id]}
             detail={@details[@item.id] || %{}}
             down={@item.row.data.down}
+            keeps
             events_to={@myself}
           />
           <.move_card :if={@item[:move]} entry={@item.move} events_to={@myself} />
@@ -1079,6 +1082,7 @@ defmodule OnticWeb.QuickAct do
             within="act-"
             decision={@sent[@item.id]}
             down={@item[:row] != nil and @item.row.data.down}
+            keeps
             events_to={@myself}
           >
             <.open_link :if={@path} id={@id} path={@path} class="-mr-2" />

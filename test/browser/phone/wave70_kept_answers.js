@@ -59,6 +59,33 @@ async (page, {act}) => {
       await tab.getByText("It goes out when sparebox is back.").locator("visible=true").first().waitFor()
       await shot("4-thread-kept")
 
+      // Decisions lists both under what was answered.
+      await tab.goto(new URL("/instances/sparebox/chat/invoice-far", page.url()).href)
+      await tab.locator(".phx-connected #entry-msg-a-6").waitFor()
+      if (width === 390) {
+        await tab.locator("#workbench-toggle").first().click()
+        await tab.locator("#thread-workbench .o-phone-tabs button[title=Decisions]:visible").tap()
+      } else await tab.locator("#panel-tabs-decisions").click()
+      const list = tab.locator("#decisions-answered")
+      await list.getByText("Reminder day").waitFor()
+      want(await list.getByText("It goes out when sparebox").count() === 2, "Decisions does not say that both wait")
+      await shot("6-decisions")
+
+      // The dialog, whose machine goes away while it is open.
+      await act("seed-kept-answers")
+      await act("sparebox-back")
+      await tab.goto(new URL("/", page.url()).href)
+      await tab.locator(".phx-connected [id^=waiting-row-]").first().waitFor()
+      await tab.evaluate(() => window.liveSocket.execJS(document.querySelector("#shell-quick-act"), JSON.stringify([["push", {event: "open", target: "#shell-quick-act", value: {rows: ["item:peer-sparebox--decision-h-7001"], from: "home"}}]])))
+      const dialog = tab.locator("#shell-quick-act-sheet")
+      await dialog.getByText("Keep the invoices").waitFor()
+      await act("sparebox-away")
+      await dialog.getByText("sparebox is out of reach.").waitFor()
+      await shot("7-dialog-open")
+      await dialog.locator("[id$=-opt-0]").click()
+      await tab.getByText("It goes out when sparebox is back.").locator("visible=true").first().waitFor()
+      await shot("8-dialog-kept")
+
       await act("kept-answer-too-late")
       await tab.goto(new URL("/", page.url()).href)
       await tab.locator(".phx-connected [id^=waiting-row-]").first().waitFor()
