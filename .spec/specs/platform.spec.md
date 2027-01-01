@@ -109,6 +109,8 @@ surface:
   - lib/ontic/fleet/copies/pieces.ex
   - lib/ontic/fleet/copies/files.ex
   - lib/ontic/fleet/copies/conversations.ex
+  - lib/ontic/fleet/copies/outside.ex
+  - lib/ontic/fleet/copies/outside_domain.ex
   - lib/ontic/fleet/copies/transcripts.ex
   - lib/ontic/fleet/copies/session_files.ex
   - lib/ontic/fleet/copies/artifact_files.ex
@@ -890,8 +892,8 @@ decisions:
     Ontic.Fleet.Copies.FilePull.run/2 takes one Claude, Codex, Antigravity
     or Grok transcript of a temporary machine to the one that keeps its copies.
     ontic.platform.copy_files_run says when. A transcript goes by the program and the program's own id
-    (claude:ID), never by a path, and only a file that a session there names is
-    found. Antigravity's is transcript_full.jsonl, never its database. When one of its sessions is of a domain the link does not
+    (claude:ID), never by a path, and only a file that a session there names,
+    or one of ontic.platform.copy_outside_conversations, is found. Antigravity's is transcript_full.jsonl, never its database. When one of its sessions is of a domain the link does not
     have, it is not found. A file is a row of pieces of 4 MiB, each with its
     sha256 (Ontic.Fleet.Copies.Pieces), so its size has no limit. Under POST
     /peer/v1/operator/copies/transcripts, look answers the size and the sha256
@@ -941,6 +943,24 @@ decisions:
     receipt says. Nothing that leads out of the folder is copied. When it holds
     a link or a file with an unusual name, the receipt of the folder says
     closed.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_outside_conversations
+  statement: >-
+    Conversations that no session of Ontic names, such as ones run in a
+    terminal or a subagent of Codex with a file of its own, are copied like the
+    others, with what Claude saved beside them (Ontic.Fleet.Copies.Outside).
+    They are found in the folders of the programs' logins, go after those of
+    sessions, and are looked at once an hour. One goes only over a link that has
+    its domain, and the domain is never guessed
+    (Ontic.Fleet.Copies.OutsideDomain). It is what the owner picked for its
+    folder or one above, else the one domain of the machine, else that of the
+    session that started it, else what a board, a path rule, a project or the
+    sessions of its folder say. When these differ among themselves or from the
+    login, or say nothing, its receipt says unknown and it stays. Outside.unknown/0
+    lists such places with the reason, the number of conversations and their
+    size. OutsideDomain.pick!/2 keeps the owner's pick, and they go with the next
+    run.
   priority: must
   stability: evolving
 - id: ontic.platform.copy_files
@@ -2409,6 +2429,7 @@ decisions:
     - ontic.platform.copy_files_run
     - ontic.platform.copy_files
     - ontic.platform.copy_session_files
+    - ontic.platform.copy_outside_conversations
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

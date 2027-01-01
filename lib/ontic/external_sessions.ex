@@ -195,6 +195,16 @@ defmodule Ontic.ExternalSessions do
 
   def inspect_source(_other, _opts), do: {:error, :invalid_input}
 
+  @doc """
+  Every folder on this machine where `harness` keeps conversations, one for each login. `domain`
+  is nil when Ontic does not know that of the login (`Ontic.Domains.known?/1`).
+  """
+  @spec homes(atom()) :: [%{home: Path.t(), domain: :work | :personal | nil}]
+  def homes(harness) do
+    for root <- [harness] |> resolve_roots(nil, []) |> Map.fetch!(harness),
+        do: %{home: root.home, domain: if(known?(harness, root), do: root.domain)}
+  end
+
   @doc "Alias for `inspect_source/2` for manual file path or conversation/session ID lookup."
   @spec find_manual(String.t(), keyword()) :: {:ok, entry()} | {:error, term()}
   def find_manual(path_or_id, opts \\ []), do: inspect_source(path_or_id, opts)

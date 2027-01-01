@@ -10,11 +10,13 @@ defmodule Ontic.Fleet.Copies.FilePullTest do
   import Ecto.Query, only: [from: 2]
   import Ontic.ToolsHelpers, only: [session!: 2]
 
-  alias Ontic.{Agents, FleetStub, Instances, Ontology, Paths, Repo, TestEnv}
+  alias Ontic.{Agents, ExternalSessions, FleetStub, Instances, Ontology, Paths, Repo, TestEnv}
+  alias Ontic.Harness.Antigravity
   alias Ontic.Ontology.Node
   alias Ontic.Pending.Item
   alias Ontic.Sessions.Session
-  alias Ontic.Fleet.Copies.{FilePull, Files, Kept, KeptFile, Pieces, Receipt, Room, Run}
+  alias Ontic.Fleet.Copies.{FilePull, Files, Kept, KeptFile, Outside, OutsideDomain}
+  alias Ontic.Fleet.Copies.{Pieces, Receipt, Room, Run}
   alias Ontic.Fleet.{Protocol, Served}
 
   @both [:work, :personal]
@@ -28,6 +30,9 @@ defmodule Ontic.Fleet.Copies.FilePullTest do
     root = Ontic.TestTmp.dir!("copies")
     TestEnv.put(Paths, Keyword.put(Ontic.Env.fetch!(Paths), :state, Path.join(root, "state")))
     free!(100)
+    # No test looks where the programs of who runs it keep theirs.
+    TestEnv.put(ExternalSessions, home: Path.join(root, "user"))
+    TestEnv.put(Antigravity, home: Path.join(root, "user/.gemini"))
     link!()
     {:ok, home: Path.join(root, "claude")}
   end
@@ -620,6 +625,141 @@ defmodule Ontic.Fleet.Copies.FilePullTest do
       for key <- [full, updates], do: assert(copy(key) == String.replace(key, ":", " "))
       assert KeptFile.list("annex", "transcript", updates).harness == "grok"
       assert receipt(database).version == "gone"
+    end
+  end
+
+  describe "conversations that no session names" do
+    @describetag spec: "ontic.platform.copy_outside_conversations"
+
+    setup ctx do
+      home = Path.join(Path.dirname(ctx.home), "user")
+      {:ok, home: Path.join(home, ".claude"), user: home}
+    end
+
+    # One run in a terminal, in the folder `cwd`.
+    defp outside!(ctx, cwd, id \\ Ecto.UUID.generate()) do
+      path = Path.join([ctx.home, "projects", "-srv-birch", id <> ".jsonl"])
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, [Jason.encode!(%{type: "user", cwd: cwd}), "\n"])
+      "claude:" <> id
+    end
+
+    defp ran_in!(cwd, domain),
+      do: session!(Agents.get("triage-pm"), %{cwd: cwd, domain: domain, status: :idle, turn: 0})
+
+    defp keys, do: "transcript" |> kept() |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+
+    defp an_hour_later do
+      at = DateTime.add(DateTime.utc_now(), -2, :hour)
+      Repo.update_all(Receipt, set: [at: at])
+    end
+
+    test "one goes when its folder tells the domain, with what lies beside it", ctx do
+      ran_in!("/srv/birch", :work)
+      key = outside!(ctx, "/srv/birch")
+      saved!(key, ctx, "subagents/agent-a1.jsonl", "a subagent")
+      online!()
+
+      assert Run.run("annex", []) == {:ok, :done}
+      assert keys() == [key]
+      assert KeptFile.list("annex", "transcript", key).domain == :work
+      assert [{_key, "a subagent"}] = kept("session_file")
+
+      # Nothing says that it went on, so it is looked at once an hour.
+      "claude:" <> id = key
+      File.write!(Path.join([ctx.home, "projects/-srv-birch", id <> ".jsonl"]), "x", [:append])
+      pieces_asked()
+      Run.run("annex", [])
+      assert pieces_asked() == []
+      an_hour_later()
+      Run.run("annex", [])
+      assert pieces_asked() == [0]
+    end
+
+    test "one whose domain is not told stays here until the owner picks", ctx do
+      ran_in!("/srv/both", :work)
+      ran_in!("/srv/both", :personal)
+
+      [both, alder, oak] =
+        for cwd <- ["/srv/both", "/srv/alder", "/srv/alder/oak"], do: outside!(ctx, cwd)
+
+      online!()
+
+      assert Run.run("annex", []) == {:ok, :done}
+      assert keys() == []
+      for key <- [both, alder, oak], do: assert(receipt(key).version == "unknown")
+
+      assert [
+               %{place: "/srv/alder", harness: "claude", why: :folder, count: 1, bytes: bytes},
+               %{place: "/srv/alder/oak", why: :folder},
+               %{place: "/srv/both", why: :mixed}
+             ] = Enum.sort_by(Outside.unknown(), & &1.place)
+
+      assert bytes > 0
+
+      # It counts for the folders in it too.
+      :ok = OutsideDomain.pick!("/srv/alder", :personal)
+      assert Run.run("annex", []) == {:ok, :done}
+      assert keys() == Enum.sort([alder, oak])
+      assert KeptFile.list("annex", "transcript", oak).domain == :personal
+      assert [%{place: "/srv/both"}] = Outside.unknown()
+    end
+
+    test "one of a domain the link does not have stays here, and waits for the link", ctx do
+      ran_in!("/srv/letters", :personal)
+      key = outside!(ctx, "/srv/letters")
+      link!(%{allowed_domains: [:work]})
+      online!()
+      assert Run.run("annex", []) == {:ok, :done}
+      assert receipt(key).version == "closed"
+      assert Outside.unknown() == []
+
+      link!()
+      an_hour_later()
+      assert Run.run("annex", []) == {:ok, :done}
+      assert keys() == [key]
+    end
+
+    test "a login of the other domain makes it unknown", ctx do
+      ran_in!("/srv/birch", :work)
+      key = outside!(ctx, "/srv/birch")
+      "claude:" <> id = key
+      path = Path.join([ctx.home, "projects/-srv-birch", id <> ".jsonl"])
+      assert {"/srv/birch", {:ok, :work}} = OutsideDomain.of("claude", path, nil)
+      assert {"/srv/birch", {:ok, :work}} = OutsideDomain.of("claude", path, :work)
+      assert {"/srv/birch", {:unknown, :mixed}} = OutsideDomain.of("claude", path, :personal)
+    end
+
+    test "a subagent of Codex has the domain of the session that started it", ctx do
+      [parent, child] = for _ <- 1..2, do: Ecto.UUID.generate()
+
+      session!(Agents.get("triage-pm"), %{
+        harness: :codex,
+        domain: :personal,
+        harness_session_id: parent,
+        status: :idle,
+        turn: 0
+      })
+
+      path =
+        Path.join([
+          ctx.user,
+          ".codex/sessions/2026/12/31",
+          "rollout-2026-12-31T10-00-00-#{child}.jsonl"
+        ])
+
+      File.mkdir_p!(Path.dirname(path))
+
+      meta = %{
+        id: child,
+        cwd: "/srv/nowhere",
+        source: %{subagent: %{thread_spawn: %{parent_thread_id: parent}}}
+      }
+
+      File.write!(path, Jason.encode!(%{type: "session_meta", payload: meta}))
+      online!()
+      assert Run.run("annex", []) == {:ok, :done}
+      assert KeptFile.list("annex", "transcript", "codex:" <> child).domain == :personal
     end
   end
 end
