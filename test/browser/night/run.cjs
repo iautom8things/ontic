@@ -4,6 +4,7 @@
 // A check with `known` fails today, and says why. It does not fail the night. Once it passes,
 // the table says so, and whoever fixed it takes `known` out.
 // NIGHT_LINE=laptop runs them with a laptop that cannot connect to the other machine.
+// NIGHT_OTHER=/path/to/another/checkout runs the other machine from there, such as an older release.
 // ONTIC_BROWSER=webkit runs them in the engine of Safari and the Mac app.
 const webkit = process.env.ONTIC_BROWSER === "webkit"
 const engine = require("playwright")[process.env.ONTIC_BROWSER || "chromium"]
@@ -52,7 +53,7 @@ function machine(dir, name, ports, other) {
   const boot = more => {
     const child = spawn("mix", ["run", "--no-start", "test/browser/night/machine.exs", dir, name,
       ports[name].web, ports[name].agent, other, ports[other].agent].map(String), {
-      cwd: repo,
+      cwd: name === "buildbox" && process.env.NIGHT_OTHER || repo,
       env: {
         PATH: process.env.PATH,
         LANG: "C.UTF-8",
@@ -93,14 +94,20 @@ function machine(dir, name, ports, other) {
     return {child, started, ask}
   }
   const now = boot()
-  // Stops this Ontic as a service manager does and starts it on the same data and ports.
-  now.restart = async (more = {}) => {
+  // Stops this Ontic as a service manager does, and starts it on the same data and ports.
+  now.stop = async () => {
     now.child.removeAllListeners("exit")
     const gone = new Promise(resolve => now.child.once("exit", resolve))
     now.child.kill("SIGTERM")
     await gone
+  }
+  now.start = async (more = {}) => {
     Object.assign(now, boot(more))
     await now.started
+  }
+  now.restart = async more => {
+    await now.stop()
+    await now.start(more)
   }
   return now
 }
@@ -4749,6 +4756,54 @@ const checks = [
     await picture("link")
     await page.locator("#link-save").click()
     await page.locator("#link-sheet").waitFor({state: "hidden"})
+  }},
+  // One machine hangs as the answer is on its way, so nobody knows whether it arrived. Then it is off.
+  {name: "an answer to a machine that is away reaches its agent once", async run({page, go, open, other, buildbox, freeze}) {
+    const title = "Restore test of the backup"
+    const choices = [{label: "On Monday"}, {label: "On Thursday"}]
+    const {hold: lamp} = await other({ask: title, topic: "Lamp", question: "When is the lamp cleaned?", options: choices})
+    const {hold: rope} = await other({ask: title, topic: "Rope", question: "When is the rope changed?", options: choices})
+    await open(title, {bare: true})
+    const thread = new URL(page.url()).pathname
+    const card = ref => page.locator("#wb-object-peer-buildbox--decision-ask-" + ref)
+    const show = async ref => {
+      await go(thread + "?item=" + ref)
+      await card(ref).waitFor({timeout: 20000})
+    }
+    const once = async ref => {
+      const told = await until(async () => {
+        const told = await other({told: ref})
+        return told.heard && told
+      }, "The answer to " + ref + " does not arrive", 120000)
+      await wait(8000)
+      const {answered, sent, heard, choice} = await other({told: ref})
+      must(answered === 1 && sent === 1 && heard === 1 && choice === "On Thursday",
+        ref + " was answered " + answered + " times, sent " + sent + " times and heard " + heard + " times, with " + choice + " after " + JSON.stringify(told))
+    }
+
+    await show(lamp)
+    freeze(true)
+    try {
+      await card(lamp).getByRole("button", {name: "On Thursday"}).click()
+      await card(lamp).getByText("It may have arrived. Ontic looks when buildbox is back.").waitFor({timeout: 30000})
+      must(!await card(lamp).getByRole("button", {name: "Take back"}).count(), "An answer that may have arrived can be taken back")
+      await page.screenshot({path: path.join(proof, "kept-answer-hangs.png")})
+    } finally { freeze(false) }
+    await once(lamp)
+    await until(async () => !await page.getByText("It may have arrived").count(), "The page still waits for the first answer", 60000)
+
+    await show(rope)
+    await buildbox.stop()
+    await card(rope).getByText("buildbox is out of reach. Your answer goes out when it is back.").waitFor({timeout: 90000})
+    await card(rope).getByRole("button", {name: "On Monday"}).click()
+    await card(rope).getByText("You chose On Monday. It goes out when buildbox is back.").waitFor()
+    await card(rope).getByRole("button", {name: "Take back"}).click()
+    await card(rope).getByRole("button", {name: "On Thursday"}).click()
+    await card(rope).getByText("You chose On Thursday. It goes out when buildbox is back.").waitFor()
+    await page.screenshot({path: path.join(proof, "kept-answer-off.png")})
+    await buildbox.start()
+    await once(rope)
+    await until(async () => !await page.getByText("It goes out when").count(), "The page still waits for the second answer", 60000)
   }},
   // The last ones, since a restart also stops what the other checks left running. After the first
   // the page is back before its session is, and that one answers nobody for longer than a page waits.

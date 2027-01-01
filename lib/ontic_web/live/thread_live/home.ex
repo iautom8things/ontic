@@ -3751,7 +3751,9 @@ defmodule OnticWeb.ThreadLive.Home do
                     class={
                       item.answered &&
                         [
-                          "[&_[data-answer-kept]]:invisible [&_[data-intent]]:invisible [&_[data-lamp]]:invisible",
+                          "[&_[data-answer-kept]]:invisible [&_[data-intent]]:invisible",
+                          # One that waits for its machine says so in its lamp.
+                          item.answered[:waits?] != true && "[&_[data-lamp]]:invisible",
                           # What Ontic does on the answer can take long, so its card holds no room for a note.
                           if(item.answered[:acts?],
                             do: "[&_.o-card-chat]:hidden [&_.o-own-words]:hidden",
@@ -4164,7 +4166,11 @@ defmodule OnticWeb.ThreadLive.Home do
       <.spinner :if={@answered[:acts?]} size="lg" />
       <.icon
         :if={!@answered[:acts?]}
-        name="hero-check-circle-mini"
+        name={
+          if @answered[:waits?],
+            do: Ontic.Icons.of(:queued, :mini),
+            else: "hero-check-circle-mini"
+        }
         class="size-4.5 shrink-0 text-icon"
       />
       <span class="min-w-0 flex-1 font-semibold wrap-anywhere">{@answered.text}</span>

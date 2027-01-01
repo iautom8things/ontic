@@ -2729,7 +2729,7 @@ defmodule OnticWeb.ShellComponents do
   A status lamp, never a button: a glyph and words in the kind's color, each
   kind with its own glyph shape so it reads without color too
   (ontic.web.shell.req.lamps). `kind` is turn (it waits on the owner), live,
-  stuck (broken), done or quiet.
+  stuck (broken), done, queued (done here, and it still has to go out) or quiet.
 
   `variant` :pill sets them on a pill: turn fills orange for an object's
   "Your call", live, stuck and done sit on their washes, and quiet has no
@@ -2740,7 +2740,7 @@ defmodule OnticWeb.ShellComponents do
   A turn lamp in text is an outlined turn-ink diamond, so the only filled
   orange on an item stays its call and its one action.
   """
-  attr :kind, :string, default: "quiet", values: ~w(turn live stuck done quiet)
+  attr :kind, :string, default: "quiet", values: ~w(turn live stuck done queued quiet)
   attr :variant, :atom, default: :pill, values: [:pill, :text]
   attr :size, :string, default: "meta", values: ~w(meta body), doc: "a text lamp's type size"
   attr :id, :string, default: nil
@@ -2762,7 +2762,12 @@ defmodule OnticWeb.ShellComponents do
       {@rest}
     >
       <.icon :if={@kind == "done"} name="hero-check-micro" class="size-3.5 shrink-0" />
-      <i :if={@kind != "done"} aria-hidden="true" class={["shrink-0", lamp_glyph(@variant, @kind)]}>
+      <.icon :if={@kind == "queued"} name={Ontic.Icons.of(:queued)} class="size-3.5 shrink-0" />
+      <i
+        :if={@kind not in ["done", "queued"]}
+        aria-hidden="true"
+        class={["shrink-0", lamp_glyph(@variant, @kind)]}
+      >
       </i>
       <b class="font-semibold">{render_slot(@inner_block)}</b>
     </span>
@@ -2781,12 +2786,13 @@ defmodule OnticWeb.ShellComponents do
   defp lamp_fill("live"), do: "bg-live-wash text-live-ink"
   defp lamp_fill("stuck"), do: "bg-stuck-wash text-stuck-ink"
   defp lamp_fill("done"), do: "bg-well text-ink-2"
+  defp lamp_fill("queued"), do: "bg-well text-graphite"
 
   defp lamp_ink("turn"), do: "text-turn-ink"
   defp lamp_ink("live"), do: "text-live-ink"
   defp lamp_ink("stuck"), do: "text-stuck-ink"
   defp lamp_ink("done"), do: "text-live-ink"
-  defp lamp_ink("quiet"), do: "text-graphite"
+  defp lamp_ink(kind) when kind in ["queued", "quiet"], do: "text-graphite"
 
   # A diamond waits on the owner (filled on the orange pill, outlined in
   # turn-ink as text), a dot is live or stuck, a hollow ring is quiet.

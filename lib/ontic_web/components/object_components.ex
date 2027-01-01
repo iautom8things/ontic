@@ -579,7 +579,7 @@ defmodule OnticWeb.ObjectComponents do
           <.project_tag :if={@project} id={@id <> "-project"} name={@project} />
           <.peer_place :if={@instance} id={@id} instance={@instance} thread={@thread} />
           <.lamp :if={@asks?} kind="turn" id={@id <> "-lamp"}>Your call</.lamp>
-          <.lamp :if={!@pending?} kind={question_lamp(@hold)}>{question_word(@hold)}</.lamp>
+          <.lamp :if={!@asks?} kind={question_lamp(@hold)}>{question_word(@hold)}</.lamp>
         </:lamp>
       </.tray>
       <%= cond do %>
@@ -921,9 +921,11 @@ defmodule OnticWeb.ObjectComponents do
   defp question_words(_settled, [%{"header" => header}]) when header not in [nil, ""], do: header
   defp question_words(_settled, _questions), do: "Question"
 
+  defp question_lamp(%Hold{status: :pending} = hold), do: settled_lamp(hold)
   defp question_lamp(%Hold{status: :approved}), do: "done"
   defp question_lamp(_hold), do: "quiet"
 
+  defp question_word(%Hold{status: :pending} = hold), do: waiting_word(hold) || settled_word(hold)
   defp question_word(%Hold{status: :approved}), do: "Answered"
   defp question_word(%Hold{status: :denied}), do: "Dismissed"
   defp question_word(_hold), do: "Withdrawn"
@@ -1006,12 +1008,27 @@ defmodule OnticWeb.ObjectComponents do
   end
 
   defp settled_lamp(%Hold{status: :approved}), do: "done"
-  defp settled_lamp(hold), do: if(Hold.answered?(hold), do: "done", else: "quiet")
+
+  defp settled_lamp(hold) do
+    cond do
+      waiting_word(hold) -> "queued"
+      Hold.answered?(hold) -> "done"
+      true -> "quiet"
+    end
+  end
+
+  # An answer that is still on this machine (ontic.attention.kept_answers). The line beside it can
+  # be cut before it says so.
+  defp waiting_word(%Hold{status: :pending, answer: %{"for" => _, "tried" => true}}),
+    do: "No reply yet"
+
+  defp waiting_word(%Hold{status: :pending, answer: %{"for" => _}}), do: "Not sent yet"
+  defp waiting_word(_hold), do: nil
 
   defp settled_word(hold) do
     if Hold.snoozed?(hold),
       do: "Snoozed until " <> Stamp.stamp(hold.snoozed_until, DateTime.utc_now()),
-      else: decided_word(hold)
+      else: waiting_word(hold) || decided_word(hold)
   end
 
   defp decided_word(%Hold{kind: kind, status: :approved}) when kind in [:ask, :cross_domain],
@@ -2027,6 +2044,7 @@ defmodule OnticWeb.ObjectComponents do
   defp brief_icon(hold) do
     cond do
       Hold.snoozed?(hold) -> Ontic.Icons.of(:snooze, :mini)
+      waiting_word(hold) -> Ontic.Icons.of(:queued, :mini)
       Hold.answered?(hold) or hold.status in [:approved, :sent] -> "hero-check-mini"
       true -> "hero-minus-mini"
     end
@@ -2038,7 +2056,7 @@ defmodule OnticWeb.ObjectComponents do
 
   defp brief_state(%Hold{kind: kind} = hold, false) when kind in [:question, :decision_ask] do
     cond do
-      Hold.snoozed?(hold) -> settled_word(hold)
+      Hold.snoozed?(hold) or waiting_word(hold) != nil -> settled_word(hold)
       Hold.answered?(hold) or hold.status == :approved -> "Answered"
       true -> decided_word(hold)
     end
@@ -2492,6 +2510,7 @@ defmodule OnticWeb.ObjectComponents do
   attr :row, Row, default: nil
   attr :decision, :any, default: nil
   attr :down, :boolean, default: false
+  attr :keeps, :boolean, default: false, doc: "an answer can wait here for its machine"
   attr :within, :string, default: ""
   attr :events_to, :any, default: nil
   slot :inner_block, doc: "what stands beside Dismiss"
@@ -2511,6 +2530,7 @@ defmodule OnticWeb.ObjectComponents do
             hold: assigns.entry.hold,
             prefix: assigns.entry[:prefix] || "",
             off?: false,
+            away?: false,
             remote: nil,
             note: nil
           )
@@ -2522,6 +2542,7 @@ defmodule OnticWeb.ObjectComponents do
       thread={@thread}
       options={decision_options(@hold)}
       down={@off?}
+      away={@away?}
       remote={@remote}
       note={@note}
       events_to={@events_to}
@@ -2713,7 +2734,11 @@ defmodule OnticWeb.ObjectComponents do
       class="flex items-center gap-2 text-body font-semibold text-ink"
     >
       <.spinner :if={@doing} />
-      <.icon :if={!@doing} name="hero-check-circle-mini" class="size-4.5 shrink-0 text-icon" />
+      <.icon
+        :if={!@doing}
+        name={if @answer["for"], do: Ontic.Icons.of(:queued, :mini), else: "hero-check-circle-mini"}
+        class="size-4.5 shrink-0 text-icon"
+      />
       <span class="min-w-0 flex-1 wrap-anywhere">
         {@doing || chose(@answer) <> goes_out(@answer)}
       </span>

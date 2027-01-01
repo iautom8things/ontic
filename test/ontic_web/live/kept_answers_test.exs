@@ -126,6 +126,7 @@ defmodule OnticWeb.KeptAnswersTest do
     render_async(view)
     said = "You chose Move them. It goes out when annex is back."
     assert has_element?(view, "#waiting-row-#{@row}", said)
+    assert has_element?(view, @card <> " [data-lamp=queued]", "Not sent yet")
     refute_received {:posted, _, _}
 
     # A restart loses what the store holds, and the job brings it back.
@@ -172,6 +173,48 @@ defmodule OnticWeb.KeptAnswersTest do
     view |> element(card <> "-answered-undo", "Take back") |> render_click()
     assert eventually(fn -> has_element?(view, card <> "-opt-0") end)
     assert job() == nil
+  end
+
+  defp dialog!(view) do
+    target = with_target(view, "#shell-quick-act")
+    render_click(target, "open", %{"rows" => ["item:" <> @row], "from" => "home"})
+    view
+  end
+
+  test "the dialog takes the answer, and comes back with one that was not sent", %{conn: conn} do
+    annex!([item()], [{200, %{"outcome" => "already"}}], settled("Delete them"))
+    {:ok, view, _html} = live(conn, "/")
+    dialog!(view)
+    away!()
+    :ok = Attention.broadcast()
+    choices = "#shell-quick-act-choices #act-object-peer-annex--decision-ask-h-31"
+    assert eventually(fn -> has_element?(view, choices <> "-note", "annex is out of reach.") end)
+    assert has_element?(view, choices <> "-opt-2[disabled]", "Update first")
+    assert has_element?(view, choices <> "-dismiss[disabled]")
+
+    view |> element(choices <> "-opt-0", "Move them") |> render_click()
+    assert eventually(fn -> job() != nil end)
+    assert eventually(fn -> not has_element?(view, "#shell-quick-act-sheet") end)
+
+    back!()
+    assert {:snooze, _} = run!()
+    dialog!(view)
+    card = "#shell-quick-act-body #act-object-" <> @row
+    assert has_element?(view, card, "Your answer was not sent.")
+    refute has_element?(view, "#shell-quick-act-choices")
+    view |> element(card <> "-seen") |> render_click()
+    assert job() == nil
+  end
+
+  test "Decisions lists the answer that waits under Answered", %{conn: conn} do
+    annex!([item()])
+    away!()
+    answer!("Move them")
+    {:ok, view, _html} = live(conn, "/instances/annex/chat/" <> @slug)
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    view |> element("#panel-tabs-decisions") |> render_click()
+    assert has_element?(view, "#decisions-answered", "It goes out when annex is back.")
+    assert has_element?(view, "#decisions-answered [data-state-words=done]", "Not sent yet")
   end
 
   test "the first answer counts, also against a page that still shows the card open" do
