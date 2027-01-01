@@ -47,6 +47,8 @@ defmodule Ontic.Holds.OwnWordsTest do
     assert sent.result =~ words
     assert [text] = told()
     assert text =~ "in their own words, none of your options: #{words}"
+    assert text =~ "This closed the card."
+    assert text =~ "open a new card with `decisions_ask`"
     assert {:error, :empty_choice} = Holds.answer_decision(hold!(c).id, " ", " ")
   end
 
@@ -69,6 +71,7 @@ defmodule Ontic.Holds.OwnWordsTest do
     assert sent.result =~ "Decided: A. Note: Only on the desk, for now ("
     assert [text] = told()
     assert text =~ "A. Note: Only on the desk, for now."
+    refute text =~ "This closed the card."
 
     # After the answer went out the agent gets the words on their own.
     assert {:error, :decided} = Holds.add_words(:owner, hold!(c).id, "Too early")

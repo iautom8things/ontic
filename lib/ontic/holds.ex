@@ -1561,7 +1561,7 @@ defmodule Ontic.Holds do
     text =
       "Decision #{hold.ref} answered by #{owner} for \"#{topic}\": #{said}" <>
         if(answer["did"], do: "Ontic did it: #{answer["did"]} ", else: "") <>
-        "Recorded as confirmed agreement [[#{fact_ref}]]."
+        "Recorded as confirmed agreement [[#{fact_ref}]]." <> still_open(answer, owner)
 
     {:ok, _job} =
       Oban.insert(
@@ -1575,6 +1575,15 @@ defmodule Ontic.Holds do
 
     :ok
   end
+
+  # Own words can be a question back, and the card is gone with them.
+  # copy: agent
+  defp still_open(%{"own" => true}, owner) do
+    " This closed the card. If your question is still open, for example because #{owner} asked " <>
+      "something back, answer that and open a new card with `decisions_ask`."
+  end
+
+  defp still_open(_answer, _owner), do: ""
 
   @doc """
   The owner dismisses a question hold: the harness's request is refused with
