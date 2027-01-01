@@ -24,7 +24,7 @@ defmodule Ontic.Usage.ForLink do
             cache_write_1h thinking reported_usd updated_at)a
 
   @typedoc "Where a page ends, and the next one goes on."
-  @type mark :: %{at: DateTime.t() | nil, id: String.t(), link: Ecto.UUID.t() | nil}
+  @type mark :: %{at: DateTime.t() | nil, link: Ecto.UUID.t() | nil}
 
   @doc """
   The page after `mark` for a link with `domains`. `more` says that another one follows, and the
@@ -57,7 +57,7 @@ defmodule Ontic.Usage.ForLink do
       links: links,
       sessions: sessions(for {id, one} <- known, id in used, do: one),
       mark: next(mark, entries, all_links),
-      more: length(entries) == @most or length(all_links) == @most
+      more: length(entries) >= @most or length(all_links) == @most
     })
   end
 
@@ -66,14 +66,8 @@ defmodule Ontic.Usage.ForLink do
   def who(domains), do: %{machine: Instances.local!().id, domains: domains}
 
   defp next(mark, entries, links) do
-    mark =
-      with(
-        %{updated_at: at, id: id} <- List.last(entries),
-        do: %{mark | at: at, id: id},
-        else: (nil -> mark)
-      )
-
-    with(%{id: id} <- List.last(links), do: %{mark | link: id}, else: (nil -> mark))
+    mark = if last = List.last(entries), do: %{mark | at: last.updated_at}, else: mark
+    if last = List.last(links), do: %{mark | link: last.id}, else: mark
   end
 
   # The use of a session that was deleted says too little for a link with one domain.
@@ -86,19 +80,25 @@ defmodule Ontic.Usage.ForLink do
 
   defp told(link, known, _ends), do: if(is_map_key(known, link.session_id), do: link.session_id)
 
-  defp entries(%{at: at, id: id}) do
-    own = from e in Entry, where: is_nil(e.machine), order_by: [e.updated_at, e.id], limit: @most
+  # A page ends with all rows of its last moment, so the next one can go on after it.
+  defp entries(%{at: at}) do
+    own = from e in Entry, where: is_nil(e.machine)
+    new = if at, do: where(own, [e], e.updated_at > ^at), else: own
+    page = Repo.all(from e in new, order_by: e.updated_at, limit: @most)
 
-    Repo.all(
-      if at,
-        do: where(own, [e], e.updated_at > ^at or (e.updated_at == ^at and e.id > ^id)),
-        else: own
-    )
+    if length(page) == @most do
+      last = List.last(page).updated_at
+      page = Enum.reject(page, &(&1.updated_at == last))
+      page ++ Repo.all(from e in own, where: e.updated_at == ^last)
+    else
+      page
+    end
   end
 
+  # The log has no time of saving but the one in its ids. It is short, so it is sorted here.
   defp links(%{link: id}) do
-    own = from l in WorkLinks, order_by: l.id, limit: @most
-    Repo.all(if id, do: where(own, [l], l.id > ^id), else: own)
+    new = if id, do: from(l in WorkLinks, where: l.id > ^id), else: WorkLinks
+    new |> Repo.all() |> Enum.sort_by(& &1.id) |> Enum.take(@most)
   end
 
   defp workers_on([]), do: %{}
@@ -109,7 +109,7 @@ defmodule Ontic.Usage.ForLink do
     Repo.all(
       from l in WorkLinks,
         where: not is_nil(l.session_id) and l.pr_number in ^numbers,
-        order_by: l.id,
+        order_by: l.at,
         select: {{l.repo_slug, l.pr_number}, l.session_id}
     )
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))

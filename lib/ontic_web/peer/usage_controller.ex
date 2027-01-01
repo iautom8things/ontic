@@ -11,7 +11,7 @@ defmodule OnticWeb.Peer.UsageController do
       here once more, as Refresh limits does, and answers `logins` as the snapshot has them:
       those of the domains the link serves.
 
-    * `GET /peer/v1/operator/usage/entries` - what was used here after the mark `at`, `id` and
+    * `GET /peer/v1/operator/usage/entries` - what was used here after the mark `at` and
       `link`, a page at a time (`Ontic.Usage.ForLink`), for `Ontic.Usage.Linked`. With `who` it
       says only which install this is and the domains of the link.
 
@@ -33,7 +33,7 @@ defmodule OnticWeb.Peer.UsageController do
 
   def entries(conn, params) do
     with {:ok, at} <- time(params["at"]), {:ok, link} <- uuid(params["link"]) do
-      mark = %{at: at, id: to_string(params["id"]), link: link}
+      mark = %{at: at, link: link}
       json(conn, ForLink.page(mark, conn.assigns.peer_domains))
     else
       :error -> conn |> put_status(422) |> json(%{error: "Send at as a time and link as an id."})

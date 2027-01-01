@@ -204,7 +204,6 @@ defmodule Ontic.Usage.Linked do
   defp back(known) do
     %{
       "at" => known.entries_at && DateTime.to_iso8601(DateTime.add(known.entries_at, -@again_s)),
-      "id" => "",
       "link" => known.links_id && earlier(known.links_id)
     }
   end

@@ -86,7 +86,7 @@ defmodule OnticWeb.Peer.UsageEntriesTest do
     assert inputs(page) == [1, 2]
     assert page["more"] == false
     [first, second] = page["entries"]
-    assert [^second] = call(%{"at" => first["updated_at"], "id" => first["id"]})["entries"]
+    assert [^second] = call(%{"at" => first["updated_at"]})["entries"]
     mark = Map.reject(page["mark"], fn {_key, value} -> is_nil(value) end)
 
     assert %{"entries" => [], "mark" => ^mark} =
@@ -94,6 +94,26 @@ defmodule OnticWeb.Peer.UsageEntriesTest do
 
     assert call(%{"at" => "yesterday"}, 422)
     assert call(%{"who" => "true"}) == Map.take(page, ["machine", "domains"])
+  end
+
+  test "a page over its size ends with all rows of its last moment", c do
+    session = ToolsHelpers.session!(c.pm, %{harness: :claude, profile: "work", domain: :work})
+    row = %{bucket_at: @at, harness: "claude", domain: "work", session_id: session.id}
+
+    rows =
+      for n <- 1..510 do
+        # Rows 499 to 505 were saved at one moment.
+        at = DateTime.add(@at, if(n in 499..505, do: 499, else: n))
+        Map.merge(row, %{id: "e#{n}", input: n, inserted_at: at, updated_at: at})
+      end
+
+    Repo.insert_all(Entry, rows)
+    link!(["work", "personal"])
+
+    first = call()
+    assert {length(first["entries"]), first["more"]} == {505, true}
+    rest = call(%{"at" => first["mark"]["at"]})
+    assert {inputs(rest), rest["more"]} == {Enum.to_list(506..510), false}
   end
 
   test "pull requests go with their sessions, and a prompt is no ticket", c do

@@ -47,7 +47,7 @@ defmodule Ontic.Usage.LinkedTest do
         entries: [],
         links: [],
         sessions: [],
-        mark: %{at: @at, id: "z", link: nil},
+        mark: %{at: @at, link: nil},
         more: false
       },
       fields
@@ -105,7 +105,7 @@ defmodule Ontic.Usage.LinkedTest do
 
   test "it goes on ten minutes before its mark, and from the start for a new domain", c do
     link = uuid()
-    has!(c, %{mark: %{at: @at, id: "z", link: link}})
+    has!(c, %{mark: %{at: @at, link: link}})
     allow!("annex", [:work])
     assert Linked.run("annex") == {:ok, 0}
     assert_received {:asked, %{"who" => "true"}}
