@@ -296,6 +296,9 @@ defmodule OnticWeb.LinkedTerminalsTest do
 
     view |> element(row.(second)) |> render_click()
     soon(view, "#terminal-tray[data-held=#{second.ref}]", "make tides")
+    name = :sys.get_state(view.pid).socket.assigns.remote.thread.speaker
+    assert is_binary(name) and name != c.thread.title
+    assert has_element?(view, "#terminal-tray-title", "#{name} wants to run this")
     assert has_element?(view, "#terminal-tray-more", "1 more waits after it.")
     view |> element("#terminal-deny") |> render_click()
     assert eventually(fn -> Holds.get(second.id).status == :denied end)
@@ -305,6 +308,8 @@ defmodule OnticWeb.LinkedTerminalsTest do
       live(c.conn, "/instances/annex/chat/#{c.thread.id}/terminal/#{terminal.id}")
 
     soon(window, "#terminal-tray[data-held=#{first.ref}]")
+    assert has_element?(window, "#terminal-tray-title", "#{name} wants to run this")
+    assert has_element?(window, "#terminal-says[data-says=held]", "#{name} waits")
     window |> element("#terminal-allow") |> render_click()
     assert eventually(fn -> Holds.get(first.id).status == :approved end)
     refute has_element?(window, "#terminal-tray[data-held=#{first.ref}]")

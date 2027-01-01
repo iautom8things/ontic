@@ -35,11 +35,14 @@ defmodule OnticWeb.LinkedTerminalLive do
            held: instance |> LinkedTerminals.holds(id) |> Enum.reject(&(&1.id in answered))
          )
 
+  # By the name the workbench says, or nil while this machine has read no page of the thread. One
+  # that leads its project goes by its title, and any other by its agent.
   defp agent(instance, slug) do
-    Enum.find_value(
-      Fleet.Remote.agents(),
-      &(&1.instance == instance and &1.slug == slug and &1.name)
-    ) || nil
+    case Fleet.Store.page(instance, slug) do
+      %{"thread" => %{"leads" => true, "name" => name}} -> name
+      %{"thread" => %{} = thread} -> thread["speaker"] || thread["agent"]
+      _not_read -> nil
+    end
   end
 
   # The workbench has the list, and this window the one terminal.
