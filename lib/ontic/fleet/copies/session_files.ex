@@ -48,13 +48,18 @@ defmodule Ontic.Fleet.Copies.SessionFiles do
   @impl true
   def next(ask) do
     look = &waits(ask, &1)
-    Conversations.first(ask, @kind, [:claude], look) || Outside.first(ask, @kind, [:claude], look)
+
+    Conversations.first(ask, @kind, [:claude], look) ||
+      Outside.first(ask, @kind, [:claude], &alone?/1, look)
   end
 
   defp waits(%{keeper: keeper, domains: domains, skip: skip}, %{key: "claude:" <> id = key} = row) do
     at = Receipts.looked_at()
 
-    case Transcripts.find(key, domains) do
+    found =
+      if row[:outside?], do: Outside.found(row, domains), else: Transcripts.find(key, domains)
+
+    case found do
       {:ok, %{path: transcript}} ->
         prefix = "claude-file:#{id}:"
         {files, others?} = files(Path.rootname(transcript), "")
@@ -73,6 +78,10 @@ defmodule Ontic.Fleet.Copies.SessionFiles do
         nil
     end
   end
+
+  # A conversation with nothing beside it, as the last look found too.
+  defp alone?(%{path: path, version: version}),
+    do: version == "seen" and not File.dir?(Path.rootname(path))
 
   # The files under `folder` with their sizes, and whether there is something else too.
   defp files(folder, above) do

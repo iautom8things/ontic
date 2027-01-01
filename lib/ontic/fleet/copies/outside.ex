@@ -10,7 +10,7 @@ defmodule Ontic.Fleet.Copies.Outside do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.ExternalSessions
-  alias Ontic.Fleet.Copies.{Files, OutsideDomain, Receipt}
+  alias Ontic.Fleet.Copies.{Files, OutsideDomain, Receipt, Receipts}
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.{Grok, History}
   alias Ontic.Repo
@@ -34,43 +34,67 @@ defmodule Ontic.Fleet.Copies.Outside do
   def find(key, domains) do
     [harness, id] = String.split(key, ":")
 
-    with {path, login} <- locate(harness, id),
-         {_place, {:ok, domain}} <- OutsideDomain.of(harness, path, login) do
-      if domain in domains, do: {:ok, %{path: path, domain: domain}}, else: {:error, :closed}
-    else
+    case locate(harness, id) do
+      {path, login} -> found(%{key: key, path: path, login: login}, domains)
       nil -> {:error, :gone}
-      {_place, {:unknown, _why}} -> {:error, :unknown}
+    end
+  end
+
+  @doc "As `find/2`, for a row of `first/5`, whose file is known."
+  @spec found(map(), [atom()]) :: {:ok, Files.found()} | {:error, :closed | :unknown}
+  def found(%{key: key, path: path, login: login}, domains) do
+    [harness, _id] = String.split(key, ":")
+
+    case OutsideDomain.of(harness, path, login) do
+      {_place, {:ok, domain}} ->
+        if domain in domains, do: {:ok, %{path: path, domain: domain}}, else: {:error, :closed}
+
+      {_place, {:unknown, _why}} ->
+        {:error, :unknown}
     end
   end
 
   @doc """
   What `look` first answers, other than nil, for a conversation of `harnesses` that was not
-  looked at for an hour, the newest file first. As `Ontic.Fleet.Copies.Conversations.first/4`.
+  looked at for an hour, the newest file first. As `Ontic.Fleet.Copies.Conversations.first/4`,
+  and its row has the `path` and `size` of the file too. Those of which `same?` says that
+  nothing changed are only noted, since there can be thousands.
   """
-  @spec first(Files.ask(), String.t(), [atom()], (map() -> String.t() | nil)) ::
-          String.t() | :late | nil
-  def first(ask, kind, harnesses, look) do
+  @spec first(
+          Files.ask(),
+          String.t(),
+          [atom()],
+          (map() -> boolean()),
+          (map() -> String.t() | nil)
+        ) :: String.t() | :late | nil
+  def first(ask, kind, harnesses, same?, look) do
+    now = Receipts.looked_at()
     receipts = receipts(ask.keeper, kind)
     before = DateTime.add(DateTime.utc_now(), -@again_s)
 
     due =
-      for {key, path} <- all(harnesses),
+      for {key, path, login} <- all(harnesses),
           {version, at} = Map.get(receipts, key, {nil, before}),
           DateTime.compare(at, before) != :gt,
-          do: {changed_at(path), %{key: key, version: version, outside?: true}}
+          {:ok, stat} <- [File.stat(path, time: :posix)] do
+        file = %{path: path, login: login, size: to_string(stat.size), changed_at: stat.mtime}
+        Map.merge(file, %{key: key, version: version, outside?: true})
+      end
 
-    due
-    |> Enum.sort(:desc)
-    |> Enum.find_value(fn {_at, row} -> if Files.late?(ask), do: :late, else: look.(row) end)
+    {same, changed} = Enum.split_with(due, same?)
+    Receipts.looked_all(ask.keeper, kind, Enum.map(same, & &1.key), now)
+
+    changed
+    |> Enum.sort_by(& &1.changed_at, :desc)
+    |> Enum.find_value(&if(Files.late?(ask), do: :late, else: look.(&1)))
   end
 
   @doc "The places whose domain is not known, with what would be lost there."
   @spec unknown() :: [place()]
   def unknown do
     for(
-      {key, path} <- all([:claude, :codex, :antigravity, :grok]),
-      [harness, id] = String.split(key, ":"),
-      {_path, login} <- [locate(harness, id)],
+      {key, path, login} <- all([:claude, :codex, :antigravity, :grok]),
+      [harness, _id] = String.split(key, ":"),
       {place, {:unknown, why}} <- [OutsideDomain.of(harness, path, login)],
       do: {{place, harness, why}, size(path)}
     )
@@ -81,17 +105,18 @@ defmodule Ontic.Fleet.Copies.Outside do
     |> Enum.sort_by(& &1.bytes, :desc)
   end
 
-  # Each conversation of `harnesses` that no session names, by key, with its file.
+  # Each conversation of `harnesses` that no session names, by key, with its file and the domain
+  # of its login.
   defp all(harnesses) do
     named = named(harnesses)
 
     for harness <- harnesses,
-        %{home: home} <- ExternalSessions.homes(harness),
+        %{home: home, domain: login} <- ExternalSessions.homes(harness),
         {id, path} <- files(harness, home),
         key = "#{harness}:#{id}",
         key not in named,
         uniq: true,
-        do: {key, path}
+        do: {key, path, login}
   end
 
   defp named(harnesses) do
@@ -162,13 +187,6 @@ defmodule Ontic.Fleet.Copies.Outside do
     )
     |> Repo.all()
     |> Map.new()
-  end
-
-  defp changed_at(path) do
-    case File.stat(path, time: :posix) do
-      {:ok, stat} -> stat.mtime
-      {:error, _gone} -> 0
-    end
   end
 
   defp size(path) do

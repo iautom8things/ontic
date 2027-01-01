@@ -67,13 +67,15 @@ defmodule Ontic.Fleet.Copies.Transcripts do
     look = fn row -> if row.key not in ask.skip and waits?(ask, row), do: row.key end
 
     Conversations.first(ask, @kind, @harnesses, look) ||
-      Outside.first(ask, @kind, @harnesses, look)
+      Outside.first(ask, @kind, @harnesses, &(&1.version == &1.size), look)
   end
 
   defp waits?(%{keeper: keeper, domains: domains}, %{key: key, version: version} = row) do
     at = Receipts.looked_at()
 
-    with {:ok, %{path: path}} <- find(key, domains),
+    found = if row[:outside?], do: Outside.found(row, domains), else: find(key, domains)
+
+    with {:ok, %{path: path}} <- found,
          {:ok, %File.Stat{type: :regular, size: size}} <- File.stat(path) do
       if to_string(size) == version, do: Receipts.looked(keeper, @kind, key, version, at)
       to_string(size) != version
