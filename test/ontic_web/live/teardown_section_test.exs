@@ -342,6 +342,8 @@ defmodule OnticWeb.TeardownSectionTest do
     {:ok, view, _html} = live(conn, "/instances")
     assert has_element?(view, "#retired-machines summary", "Retired machines (1)")
     assert has_element?(view, "#retired-buildbox", "2 sessions kept on #{Instances.name()}")
+    usage = "#retired-buildbox-usage[href='/usage?tab=spend&by=machines&period=all']"
+    assert has_element?(view, usage, "See usage")
     refute has_element?(view, "#peer-instance-buildbox")
     assert has_element?(view, "#peer-instances-empty")
     assert [] = Retire.without(Store.list())

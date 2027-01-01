@@ -1179,7 +1179,7 @@ decisions:
     and the next run tells the temporary machine. Keep using it on that machine's own
     page undoes it there and leaves the link as it is. Retired machines stand on
     /instances in a list of their own, folded, each with how many of its sessions are kept
-    (#retired-machines). The other lists of machines, the sidebar and the choice of a Host
+    (#retired-machines), and See usage, which opens Spend by machine for all time. The other lists of machines, the sidebar and the choice of a Host
     leave them out. A retired machine whose link is removed stays in that list.
   priority: must
   stability: evolving
