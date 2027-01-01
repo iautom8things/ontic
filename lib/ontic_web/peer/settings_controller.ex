@@ -11,13 +11,17 @@ defmodule OnticWeb.Peer.SettingsController do
       (`OnticWeb.LinkedServers.run/2`). What is wrong comes back as `errors` by field.
     * `POST /peer/v1/operator/settings/github` - one tap on its GitHub accounts or on the sign-in
       to one (`OnticWeb.LinkedGithub.run/2`), with `errors` as well.
+    * `POST /peer/v1/operator/settings/teardown` - how a temporary machine stands before its end,
+      and one tap on that (`OnticWeb.LinkedTeardown.run/1`), with `errors` as well.
   """
   use OnticWeb, :controller
 
-  alias OnticWeb.{LinkedGithub, LinkedServers, LinkedSettings}
+  alias OnticWeb.{LinkedGithub, LinkedServers, LinkedSettings, LinkedTeardown}
   alias OnticWeb.Peer.Scope
 
-  plug OnticWeb.Peer.WholeMachine
+  plug OnticWeb.Peer.WholeMachine when action != :teardown
+  # It names folders and branches of both domains.
+  plug OnticWeb.Peer.WholeMachine, [all: true] when action == :teardown
 
   def index(conn, _params), do: answer(conn)
 
@@ -29,6 +33,7 @@ defmodule OnticWeb.Peer.SettingsController do
   end
 
   def servers(conn, params), do: done(conn, LinkedServers.run(params, Scope.one(conn)))
+  def teardown(conn, params), do: done(conn, LinkedTeardown.run(params))
   def github(conn, params), do: done(conn, LinkedGithub.run(params, Scope.one(conn)))
 
   defp done(conn, {:ok, answer}), do: json(conn, answer)

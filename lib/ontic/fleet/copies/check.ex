@@ -35,7 +35,9 @@ defmodule Ontic.Fleet.Copies.Check do
           lost: [Inventory.item()],
           gone: [Inventory.item()],
           commits: [Commits.item() | Folders.item()] | nil,
-          looked_at: DateTime.t() | nil
+          looked_at: DateTime.t() | nil,
+          pushes: %{Path.t() => :running | String.t()},
+          kept: %{conversations: non_neg_integer(), artifacts: non_neg_integer()}
         }
 
   def start_link(opts \\ []),
@@ -48,6 +50,13 @@ defmodule Ontic.Fleet.Copies.Check do
   @doc "Looks at Git and the folders of agents again, unless a look began after `since`."
   @spec look(DateTime.t(), GenServer.server()) :: :ok
   def look(since, check \\ named()), do: GenServer.cast(check, {:look, since})
+
+  @doc """
+  Pushes the branches of `repo` that the owner saw, by name, and of those only what the check
+  listed (`Ontic.Fleet.Copies.Commits.push/2`). `pushes` says how it goes, with words when it failed.
+  """
+  @spec push(Path.t(), [String.t()], GenServer.server()) :: :ok
+  def push(repo, names, check \\ named()), do: GenServer.cast(check, {:push, repo, names})
 
   @doc "Ends the check and forgets what it found."
   @spec stop(GenServer.server()) :: :ok
@@ -141,7 +150,9 @@ defmodule Ontic.Fleet.Copies.Check do
       lost: [],
       gone: [],
       commits: nil,
-      looked_at: nil
+      looked_at: nil,
+      pushes: %{},
+      kept: %{conversations: 0, artifacts: 0}
     }
   end
 
@@ -196,7 +207,12 @@ defmodule Ontic.Fleet.Copies.Check do
         lost: lost,
         gone: gone,
         commits: data.commits,
-        looked_at: data.looked_at
+        looked_at: data.looked_at,
+        pushes: data.pushes,
+        kept: %{
+          conversations: Enum.count(files, &(Files.kind(&1.key) == "transcript")),
+          artifacts: Enum.count(files, &String.starts_with?(&1.key, "artifact:"))
+        }
     }
   end
 
@@ -323,6 +339,19 @@ defmodule Ontic.Fleet.Copies.Check do
     {:noreply, if(asked?(state), do: pass(state), else: state)}
   end
 
+  def handle_cast({:push, repo, names}, %{data: %{commits: [_ | _] = items} = data} = state) do
+    chosen = for %{kind: :branch, repo: ^repo} = item <- items, item.name in names, do: item
+
+    if chosen == [] or data.pushes[repo] == :running do
+      {:noreply, state}
+    else
+      check = self()
+      push = fn -> send(check, {:pushed, repo, Commits.push(repo, chosen)}) end
+      {:ok, _pid} = Task.Supervisor.start_child(state.tasks, push)
+      {:noreply, put_in(state.data.pushes[repo], :running)}
+    end
+  end
+
   def handle_cast({:used, keeper, mark}, %{data: %{}} = state),
     do: {:noreply, put_in(state.data.usage[keeper], mark)}
 
@@ -338,6 +367,15 @@ defmodule Ontic.Fleet.Copies.Check do
     data = %{state.data | commits: items, looked_at: at}
     {:noreply, %{state | data: data, next_look: next}}
   end
+
+  # What is on origin now is no longer listed once it looked again.
+  def handle_info({:pushed, repo, :ok}, %{data: %{}} = state) do
+    send(self(), :pass)
+    {:noreply, update_in(%{state | next_look: nil}.data.pushes, &Map.delete(&1, repo))}
+  end
+
+  def handle_info({:pushed, repo, {:error, words}}, %{data: %{}} = state),
+    do: {:noreply, put_in(state.data.pushes[repo], words)}
 
   def handle_info(:pass, state), do: {:noreply, pass(%{state | timer: nil})}
   def handle_info(:copies_changed, state), do: {:noreply, pass(state)}
@@ -370,7 +408,8 @@ defmodule Ontic.Fleet.Copies.Check do
           failed: %{},
           usage: %{},
           commits: nil,
-          looked_at: nil
+          looked_at: nil,
+          pushes: %{}
         }
     })
   end

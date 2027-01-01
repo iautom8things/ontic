@@ -1,0 +1,217 @@
+defmodule OnticWeb.TeardownSectionTest do
+  # How a temporary machine stands before its end, in its sheet on the machine that keeps its
+  # copies, and on its own page.
+  use OnticWeb.ConnCase, async: true
+
+  @moduletag :web_pages
+  @moduletag spec: "ontic.web.shell.req.teardown"
+
+  import Phoenix.LiveViewTest
+
+  alias Ontic.{ExternalSessions, FleetStub, HostCatalog, Instances, Paths, TestEnv}
+  alias Ontic.Fleet.{Protocol, Store}
+  alias Ontic.Fleet.Copies.{Check, Preparing}
+  alias Ontic.Harness.Antigravity
+  alias OnticWeb.LinkedTeardown
+
+  setup :register_and_log_in_owner
+
+  @both [:work, :personal]
+  @off %{
+    "name" => "buildbox",
+    "state" => "off",
+    "at" => "2027-01-01T18:04:00Z",
+    "to" => ["studio"],
+    "left" => %{"files" => 0, "bytes" => 0, "records" => 0},
+    "read" => %{"done" => 0, "bytes" => 0},
+    "waits" => [],
+    "lost" => [],
+    "gone" => 0,
+    "kept" => %{"conversations" => 0, "artifacts" => 0}
+  }
+
+  setup do
+    root = Ontic.TestTmp.dir!("teardown-section")
+    TestEnv.put(Paths, Keyword.put(Ontic.Env.fetch!(Paths), :state, Path.join(root, "state")))
+    HostCatalog.put_for_test(%{profiles: %{}, skills: [], mounts: []})
+    {:ok, root: root}
+  end
+
+  # The other machine answers what this test keeps, and says what it was asked.
+  defp linked!(answer) do
+    test = self()
+    told = start_supervised!({Agent, fn -> answer end})
+    FleetStub.use_stub!()
+    path = Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+
+    entry = %{
+      name: "buildbox",
+      ssh_target: "me@buildbox",
+      allowed_domains: @both,
+      accepts_offload: true
+    }
+
+    File.write!(path, Jason.encode!([entry]))
+    File.chmod!(path, 0o600)
+
+    FleetStub.online!("buildbox", %{"protocol_version" => Protocol.version()}, fn conn ->
+      if conn.request_path == "/peer/v1/operator/settings/teardown" do
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        params = Jason.decode!(body)
+        if params["set"] != "look", do: send(test, {:asked, params})
+        Req.Test.json(conn, Agent.get(told, & &1))
+      else
+        Plug.Conn.send_resp(conn, 404, "{}")
+      end
+    end)
+
+    Store.update("buildbox", &%{&1 | allowed_domains: @both})
+    told
+  end
+
+  defp open!(conn) do
+    {:ok, view, _html} = live(conn, "/instances?tab=machines&item=buildbox")
+    render_async(view)
+    view
+  end
+
+  defp words(view, selector),
+    do: view |> element(selector) |> render() |> LazyHTML.from_fragment() |> LazyHTML.text()
+
+  test "the machine that keeps the copies prepares it and sees how far it is", %{conn: conn} do
+    told = linked!(@off)
+    view = open!(conn)
+    assert words(view, "#teardown-summary") =~ "copies to studio"
+    assert has_element?(view, "#peer-instance-buildbox-temporary", "Temporary")
+    assert has_element?(view, "#instance-copies", "0 MB from temporary machines")
+
+    copying = %{
+      @off
+      | "state" => "copying",
+        "left" => %{"files" => 41, "bytes" => 1_288_490_189, "records" => 2},
+        "read" => %{"done" => 0, "bytes" => 2_576_980_378},
+        "waits" => [line("running-1", "1 session still busy.")]
+    }
+
+    Agent.update(told, fn _off -> copying end)
+    view |> element("#teardown-prepare") |> render_click()
+    assert_receive {:asked, %{"set" => "prepare"}}
+    render_async(view)
+    assert words(view, "#teardown-left") =~ "41 files left, 1.2 GB"
+    assert has_element?(view, "#teardown-meter[aria-valuenow='50']")
+    assert has_element?(view, "#teardown-waits", "1 session still busy.")
+
+    Agent.update(told, fn _copying -> @off end)
+    view |> element("#teardown-stop", "Stop preparing") |> render_click()
+    assert_receive {:asked, %{"set" => "stop"}}
+    render_async(view)
+    assert has_element?(view, "#teardown-prepare")
+  end
+
+  defp line(id, words, more \\ %{}),
+    do: Map.merge(%{"id" => id, "words" => words, "names" => [], "more" => 0}, more)
+
+  test "what would be lost stands with what the owner can do about it", %{conn: conn} do
+    branches = ~w(tides moon reef kelp)
+
+    linked!(%{
+      @off
+      | "state" => "would_lose",
+        "gone" => 12,
+        "lost" => [
+          line("branch-1", "4 branches of ~/harbour have commits that are only here.", %{
+            "fix" => "push",
+            "about" => "/srv/harbour",
+            "names" => branches
+          }),
+          line("unknown-1", "8 conversations in ~/notes from outside Ontic.", %{
+            "fix" => "pick",
+            "about" => "/srv/notes"
+          }),
+          line("uncovered-1", "3 Personal files.", %{"fix" => "keep", "about" => "personal"}),
+          line("large-1", "1 file too large to be copied.", %{"names" => ["survey.mov"]}),
+          line("changes-1", "Changes that are not committed in ~/harbour-moon.", %{
+            "names" => ["~/harbour-moon"]
+          })
+        ]
+    })
+
+    view = open!(conn)
+    assert words(view, "#teardown-count") =~ "5 things would be lost"
+    assert has_element?(view, "#teardown-gone", "12 files were already deleted")
+
+    assert has_element?(view, "#teardown-branch-1-all", "Show all 4")
+    assert has_element?(view, "#teardown-branch-1-names.hidden", "kelp")
+    assert has_element?(view, "#teardown-large-1-all", "Show it")
+    assert has_element?(view, "#teardown-large-1-names", "survey.mov")
+    refute has_element?(view, "#teardown-changes-1-all")
+    refute words(view, "#teardown-summary") =~ "up to date"
+
+    view |> element("#teardown-branch-1-push", "Push all 4") |> render_click()
+    assert_receive {:asked, %{"set" => "push", "repo" => "/srv/harbour", "names" => ^branches}}
+    render_async(view)
+
+    view |> element("#teardown-unknown-1-personal") |> render_click()
+
+    assert_receive {:asked, %{"set" => "pick", "place" => "/srv/notes", "domain" => "personal"}}
+    render_async(view)
+
+    # One more domain opens the whole link, so its settings say that.
+    view |> element("#teardown-uncovered-1-keep", "keep Personal too") |> render_click()
+    assert has_element?(view, "#link-sheet")
+  end
+
+  test "it says safe with what the other machine has", %{conn: conn} do
+    linked!(%{
+      @off
+      | "state" => "safe",
+        "read" => %{"done" => 5, "bytes" => 21_474_836_480},
+        "kept" => %{"conversations" => 412, "artifacts" => 96}
+    })
+
+    view = open!(conn)
+    assert words(view, "#teardown-kept") =~ ~r/studio has all of it.*Conversations\s*412/s
+    assert words(view, "#teardown-kept") =~ "20 GB"
+    refute has_element?(view, "#teardown-gone")
+  end
+
+  test "a machine on an older Ontic is asked to update, and one that stays has none", %{
+    conn: conn
+  } do
+    linked!(@off)
+    Store.update("buildbox", &put_in(&1.snapshot["protocol_version"], 19))
+    view = open!(conn)
+    assert has_element?(view, "#teardown-error", "buildbox runs an older Ontic.")
+    refute has_element?(view, "#teardown-here")
+  end
+
+  test "it stands on the temporary machine's own page too", %{conn: conn, root: root} do
+    TestEnv.put(ExternalSessions, home: root)
+    TestEnv.put(Antigravity, home: Path.join(root, ".gemini"))
+    TestEnv.put(Instances.Config, domains: @both, lifetime: :temporary)
+    TestEnv.put(Check, name: __MODULE__.Check)
+    start_supervised!({Task.Supervisor, name: __MODULE__.Tasks})
+    start_supervised!({Check, name: __MODULE__.Check, callers: [self()], tasks: __MODULE__.Tasks})
+
+    {:ok, view, _html} = live(conn, "/instances")
+    render_async(view)
+    assert has_element?(view, "#teardown", "No linked machine keeps its copies yet")
+    view |> element("#teardown-prepare") |> render_click()
+    render_async(view)
+    assert Preparing.on?()
+    view |> element("#teardown-stop") |> render_click()
+    render_async(view)
+    refute Preparing.on?()
+  end
+
+  test "a tap names only what the machine asks about, and nothing else runs" do
+    TestEnv.put(Instances.Config, domains: @both, lifetime: :lasting)
+    assert {:error, %{base: why}} = LinkedTeardown.run(%{"set" => "prepare"})
+    assert why =~ "is not marked as a temporary machine."
+    pick = %{"set" => "pick", "place" => "/srv/notes", "domain" => "work"}
+    assert {:error, %{base: "That changed since." <> _}} = LinkedTeardown.run(pick)
+    assert {:error, %{base: _}} = LinkedTeardown.run(%{"set" => "erase"})
+    assert LinkedTeardown.parsed(%{"state" => "gone", "waits" => [], "lost" => []}) == nil
+  end
+end

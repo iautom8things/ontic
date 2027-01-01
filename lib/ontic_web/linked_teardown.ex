@@ -1,0 +1,222 @@
+defmodule OnticWeb.LinkedTeardown do
+  @moduledoc """
+  How a temporary machine stands before its end, and the owner's taps on it, for the page there and
+  on a linked machine (ontic.web.shell.req.teardown). Both ask with `ask/2`, so both show the same.
+
+  Names of folders, branches and machines cross the link, and no content. They are of both domains,
+  so only a link asks that manages this machine and hides nothing of it
+  (`OnticWeb.Peer.Scope.manages_all?/1`).
+  """
+  alias Ontic.Fleet.Copies.{Check, OutsideDomain, Preparing, Teardown}
+  alias Ontic.Fleet.Protocol
+  alias Ontic.Fleet.Store
+  alias Ontic.Instances
+  alias OnticWeb.LinkedAsk
+
+  @path "/peer/v1/operator/settings/teardown"
+  @states [:off, :copying, :would_lose, :safe]
+  @domains [:work, :personal]
+  # A page draws no more of them, and the count says the rest.
+  @most_names 500
+
+  @typedoc "One line of what it waits for or would lose. `fix` is what the owner can do there."
+  @type line :: %{
+          id: String.t(),
+          words: String.t(),
+          names: [String.t()],
+          more: non_neg_integer(),
+          fix: :push | :pick | :keep | :open | nil,
+          about: String.t() | nil,
+          push: :running | String.t() | nil
+        }
+
+  @type t :: %{
+          name: String.t(),
+          state: :off | :copying | :would_lose | :safe,
+          at: DateTime.t() | nil,
+          to: [String.t()],
+          left: %{files: non_neg_integer(), bytes: non_neg_integer(), records: non_neg_integer()},
+          read: %{done: non_neg_integer(), bytes: non_neg_integer()},
+          waits: [line()],
+          lost: [line()],
+          gone: non_neg_integer(),
+          kept: %{conversations: non_neg_integer(), artifacts: non_neg_integer()}
+        }
+
+  ## The machine that answers
+
+  @doc "How this machine stands."
+  @spec answer() :: map()
+  def answer do
+    status = Teardown.status()
+
+    %{
+      "name" => Instances.name(),
+      "state" => status.state,
+      "at" => status.at,
+      "to" => status.to,
+      "left" => status.left,
+      "read" => status.read,
+      "waits" => Enum.map(status.waits, &line/1),
+      "lost" => Enum.map(status.lost, &line/1),
+      "gone" => status.gone,
+      "kept" => status.kept
+    }
+  end
+
+  defp line(group) do
+    names = group |> names() |> Enum.uniq()
+
+    %{
+      "id" => id(group),
+      "words" => group.words,
+      "names" => Enum.take(names, @most_names),
+      "more" => max(length(names) - @most_names, 0),
+      "fix" => fix(group),
+      "about" => about(group),
+      "push" => group[:push]
+    }
+  end
+
+  # The same thing has the same id, also when its count changes.
+  defp id(%{kind: kind, about: about}),
+    do: "#{kind}-#{:erlang.phash2({kind, about}) |> Integer.to_string(36) |> String.downcase()}"
+
+  defp names(%{kind: kind, items: items})
+       when kind in [:branch, :detached, :changes, :unread, :folder],
+       do: Enum.map(items, & &1.name)
+
+  # A file by its name, and a conversation by its file's.
+  defp names(%{items: items}) do
+    for %{path: path, key: key} <- items, do: if(path, do: Path.basename(path), else: key)
+  end
+
+  defp fix(%{kind: :branch}), do: :push
+  defp fix(%{kind: :unknown, about: "" <> _}), do: :pick
+  defp fix(%{kind: kind}) when kind in [:uncovered, :uncovered_sessions], do: :keep
+  defp fix(%{kind: :hold}), do: :open
+  defp fix(_group), do: nil
+
+  defp about(%{about: about}) when is_binary(about), do: about
+  defp about(%{about: about}) when about in @domains, do: to_string(about)
+  defp about(_group), do: nil
+
+  @doc "One tap of the owner."
+  @spec run(map()) :: {:ok, map()} | {:error, %{atom() => String.t()}}
+  def run(%{"set" => "look"}), do: {:ok, answer()}
+
+  def run(%{"set" => "prepare"}) do
+    case Preparing.start() do
+      :ok -> {:ok, answer()}
+      {:error, why} -> {:error, %{base: why}}
+    end
+  end
+
+  def run(%{"set" => "stop"}) do
+    :ok = Preparing.stop()
+    {:ok, answer()}
+  end
+
+  # Only a place that it asks about, as the page showed it.
+  def run(%{"set" => "pick", "place" => place, "domain" => word}) do
+    domain = Enum.find(@domains, &(to_string(&1) == word))
+    asked? = Enum.any?(Teardown.status().lost, &(&1.kind == :unknown and &1.about == place))
+
+    if domain && asked? do
+      :ok = OutsideDomain.pick!(place, domain)
+      {:ok, answer()}
+    else
+      {:error, %{base: "That changed since. Look at it again."}}
+    end
+  end
+
+  def run(%{"set" => "push", "repo" => repo, "names" => names})
+      when is_binary(repo) and is_list(names) do
+    :ok = Check.push(repo, names)
+    {:ok, answer()}
+  end
+
+  def run(_params), do: {:error, %{base: "It could not do that. Try again."}}
+
+  ## The machine that asks
+
+  @doc "Sends one tap to `machine`, once, or does it here for nil."
+  @spec ask(String.t() | nil, map()) :: {:ok, t()} | {:error, %{atom() => String.t()}}
+  def ask(nil, params) do
+    with {:ok, answer} <- run(params),
+         do: answer |> Jason.encode!() |> Jason.decode!() |> read("This machine")
+  end
+
+  def ask(machine, params) do
+    if Protocol.knows?(Store.get(machine), :teardown) do
+      case LinkedAsk.post(machine, @path, params, wait: :long) do
+        {:ok, %{"errors" => %{"base" => "" <> _ = why}}} -> {:error, %{base: why}}
+        {:ok, answer} -> read(answer, machine)
+        {:error, why} -> {:error, %{base: LinkedAsk.undone(machine, why)}}
+      end
+    else
+      {:error, %{base: "#{machine} runs an older Ontic. Update it first."}}
+    end
+  end
+
+  defp read(answer, machine) do
+    case parsed(answer) do
+      nil -> {:error, %{base: "#{machine} runs another version of Ontic. Update both."}}
+      teardown -> {:ok, teardown}
+    end
+  end
+
+  @doc "What another machine told, or nil when it cannot be read."
+  @spec parsed(term()) :: t() | nil
+  def parsed(%{"state" => state, "waits" => waits, "lost" => lost} = answer)
+      when is_list(waits) and is_list(lost) do
+    if state = word(state, @states) do
+      %{
+        name: text(answer["name"]) || "",
+        state: state,
+        at: time(answer["at"]),
+        to: texts(answer["to"]),
+        left: numbers(answer["left"], [:files, :bytes, :records]),
+        read: numbers(answer["read"], [:done, :bytes]),
+        waits: lines(waits),
+        lost: lines(lost),
+        gone: number(answer["gone"]),
+        kept: numbers(answer["kept"], [:conversations, :artifacts])
+      }
+    end
+  end
+
+  def parsed(_other), do: nil
+
+  defp lines(rows) do
+    for %{"id" => "" <> _ = id, "words" => "" <> _ = words} = row <- rows,
+        id =~ ~r/\A[a-z0-9_-]+\z/ do
+      %{
+        id: id,
+        words: words,
+        names: texts(row["names"]),
+        more: number(row["more"]),
+        fix: word(row["fix"], [:push, :pick, :keep, :open]),
+        about: text(row["about"]),
+        push: if(row["push"] == "running", do: :running, else: text(row["push"]))
+      }
+    end
+  end
+
+  defp numbers(row, keys), do: Map.new(keys, &{&1, number(is_map(row) && row[to_string(&1)])})
+  defp number(n) when is_integer(n) and n >= 0, do: n
+  defp number(_none), do: 0
+
+  defp word(text, words), do: Enum.find(words, &(to_string(&1) == text))
+  defp text(text), do: if(is_binary(text) and text != "", do: text)
+  defp texts(list), do: for("" <> _ = text <- List.wrap(list), do: text)
+
+  defp time("" <> _ = text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _offset} -> at
+      _unreadable -> nil
+    end
+  end
+
+  defp time(_none), do: nil
+end
