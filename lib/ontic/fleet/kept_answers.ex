@@ -558,7 +558,7 @@ defmodule Ontic.Fleet.KeptAnswers do
       from j in Oban.Job,
         where: j.worker == ^worker,
         where: j.state in ["available", "scheduled", "executing", "retryable"],
-        order_by: j.id
+        order_by: j.inserted_at
     )
   end
 end
