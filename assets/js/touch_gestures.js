@@ -155,6 +155,9 @@ export function initTouchGestures() {
     const inThreadMsg = Boolean(target.closest(THREAD_MSG))
     if (!inThreadMsg && target.closest(".md-prose, pre")) return
 
+    // A heading is text to select, and Comment goes with it, except where it is part of a row or a bar.
+    if (!inThreadMsg && target.closest("h1, h2, h3") && !target.closest("a, button, [data-row-menus], #thread-header, #page-bar")) return
+
     // A standalone button already owns tap interaction, except rows, messages, and headers.
     const inRowMenu = Boolean(target.closest("[data-row-menus]"))
     if (!inRowMenu && !inThreadMsg && target.closest("button:not([data-row-link])")) return

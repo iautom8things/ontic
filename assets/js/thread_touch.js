@@ -127,7 +127,8 @@ export function initThreadTouch() {
 
     // 1. Keyboard dismiss tracking inside the thread conversation or composer dock
     const thread = document.getElementById("thread")
-    if (composerFocused() && thread) {
+    // A tap beside an open sheet or menu closes that, and they write on.
+    if (composerFocused() && thread && !overlayOpen()) {
       const dock = document.getElementById("composer-dock")
       const inSheet = Boolean(target.closest(".o-sheet, [role=menu], [data-snap-ui]"))
       const inDock = Boolean(dock?.contains(target))

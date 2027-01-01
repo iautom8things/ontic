@@ -672,17 +672,12 @@ html[data-snapping] [data-snap-ui] * {
 }
 
 @media (hover: none) {
-  :is(button, [role="button"], [role="tab"], [role="option"], [role="menu"], [data-sheet-grab], [data-ctx-scrim], #tabbar, #thread-header, #page-bar, header, h1, h2, h3, a[class~="hover:bg-hover"], [data-row-link], [data-row-menus] a, [id^="worker-"], [id^="waiting-row-"], [data-swipe-row]) {
+  :is(button, [role="button"], [role="tab"], [role="option"], [role="menu"], [data-sheet-grab], [data-ctx-scrim], #tabbar, #thread-header, #page-bar, a[class~="hover:bg-hover"], [data-row-link], [data-row-menus] a, [id^="worker-"], [id^="waiting-row-"], [data-swipe-row]) {
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
   }
-  /* Prose headings and inline links stay selectable inside messages and docs,
-     while suppressing Safari's link preview callout on message links. */
-  .md-prose :is(h1, h2, h3) {
-    -webkit-user-select: text;
-    user-select: text;
-  }
+  /* No link preview over the menu of a message. */
   #entries [data-entry] a {
     -webkit-touch-callout: none;
   }
