@@ -10,6 +10,7 @@ defmodule Ontic.Fleet.Copies.CheckTest do
   import Ontic.RuntimeCase, only: [eventually: 1]
 
   alias Ontic.{Agents, ExternalSessions, FleetStub, Instances, Ontology, Paths, Repo, TestEnv}
+  alias Ontic.Fleet.Copies
   alias Ontic.Fleet.Copies.{Check, Kept, KeptFile, Pieces, Receipt, Room, Run}
   alias Ontic.Fleet.{Protocol, Served}
   alias Ontic.Harness.Antigravity
@@ -17,6 +18,7 @@ defmodule Ontic.Fleet.Copies.CheckTest do
   @both [:work, :personal]
   @piece Pieces.bytes()
   @check __MODULE__.Check
+  @kinds Keyword.fetch!(Application.compile_env(:ontic, Copies), :kinds)
 
   setup do
     Ontic.ToolsHelpers.clean_secrets(%{})
@@ -75,12 +77,19 @@ defmodule Ontic.Fleet.Copies.CheckTest do
     end)
   end
 
+  # Its own Ontic knows every kind, also where a test gives the other one an older Ontic.
   defp as_temporary(fun) do
+    there = Ontic.Env.fetch!(Copies)
+    TestEnv.put(Copies, kinds: @kinds)
     TestEnv.put(Instances.Config, domains: @both, lifetime: :temporary)
     Served.learn_keeps("annex", ["yes"])
-    fun.()
-  after
-    TestEnv.put(Instances.Config, domains: @both, lifetime: :lasting)
+
+    try do
+      fun.()
+    after
+      TestEnv.put(Copies, there)
+      TestEnv.put(Instances.Config, domains: @both, lifetime: :lasting)
+    end
   end
 
   defp conversation!(ctx, text, attrs \\ %{}) do
@@ -148,6 +157,23 @@ defmodule Ontic.Fleet.Copies.CheckTest do
     assert %{state: :copying, left: %{files: 1}} = status()
     :ok = Check.stop()
     assert %{state: :off} = status()
+  end
+
+  test "an older Ontic there never makes it safe, and an update does" do
+    TestEnv.put(Copies, kinds: [Copies.TurnUse])
+
+    {:ok, thread} =
+      Ontic.Threads.create_standalone(%{title: "Order the paint", harness: "claude"}, by: :owner)
+
+    :ok = Check.start()
+    assert %{state: :copying, older: ["annex"], left: %{files: 0, records: left}} = settled([], 3)
+    assert left > 0
+
+    TestEnv.put(Copies, kinds: @kinds)
+    assert %{state: :safe, older: [], left: %{records: 0}} = settled()
+    assert %{body: body, domain: domain} = Repo.get_by!(Kept, kind: "thread", key: thread.id)
+    assert domain == Ontic.Threads.domain(thread)
+    assert body =~ "Order the paint"
   end
 
   test "what the other machine no longer has goes once more", ctx do

@@ -72,7 +72,14 @@ config :ontic, Ontic.Terminals,
   backends: [{"rex", Ontic.Terminals.Backend.Rex}, {"tmux", Ontic.Terminals.Backend.Tmux}]
 
 # What a temporary machine has copied to the one that keeps its copies.
-config :ontic, Ontic.Fleet.Copies, kinds: [Ontic.Fleet.Copies.TurnUse]
+config :ontic, Ontic.Fleet.Copies,
+  kinds: [
+    Ontic.Fleet.Copies.ThreadRecord,
+    Ontic.Fleet.Copies.SessionRecord,
+    Ontic.Fleet.Copies.TurnUse,
+    Ontic.Fleet.Copies.HoldRecord,
+    Ontic.Fleet.Copies.ArtifactRecord
+  ]
 
 # Claude sessions run in Code Mode: the model batches tool calls into one
 # script, so a chat takes fewer round trips and keeps outputs out of its

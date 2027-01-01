@@ -36,8 +36,10 @@ defmodule OnticWeb.Peer.CopiesController do
 
   plug :kept_there
 
-  def waiting(conn, %{"kinds" => kinds}) when is_list(kinds),
-    do: json(conn, %{rows: Receipts.waiting(conn.assigns.peer_name, conn.assigns.copied, kinds)})
+  def waiting(conn, %{"kinds" => kinds}) when is_list(kinds) do
+    :ok = Check.takes(conn.assigns.peer_name, kinds)
+    json(conn, %{rows: Receipts.waiting(conn.assigns.peer_name, conn.assigns.copied, kinds)})
+  end
 
   def waiting(conn, _params), do: refuse(conn, 422, "Send kinds.")
 

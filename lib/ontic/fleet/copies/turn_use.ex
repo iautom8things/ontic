@@ -1,8 +1,8 @@
 defmodule Ontic.Fleet.Copies.TurnUse do
   @moduledoc """
-  The first kind of record that is copied: what each finished turn used, with the numbers the
-  program reported and the session it belongs to. No text of a conversation is in it, and no
-  title, path or reason in words.
+  The record of each finished turn: what it used, with the numbers the program reported, who
+  began it, its step list, why it stopped and the session it belongs to. No text of a
+  conversation is in it.
 
   Ids are those of the temporary machine. The project goes with its slug and repository too, so
   that it can be found on another machine.
@@ -14,6 +14,10 @@ defmodule Ontic.Fleet.Copies.TurnUse do
   alias Ontic.Projects.Project
   alias Ontic.Repo
   alias Ontic.Sessions.{Session, Turn}
+
+  # What the thread shows of a turn and its transcript does not say.
+  @shown ~w(by via sender_session_id sender_instance sender_name watch_id watch_run stop_detail
+            plan tools cited_refs uncited)a
 
   @impl true
   def name, do: "turn_use"
@@ -51,6 +55,7 @@ defmodule Ontic.Fleet.Copies.TurnUse do
     |> Map.merge(
       Map.take(turn, [:session_id, :seq, :started_at, :ended_at, :stop_reason, :usage])
     )
+    |> Map.merge(Map.take(turn, @shown))
     |> Map.put(:project, if(turn.project_id, do: project))
   end
 end

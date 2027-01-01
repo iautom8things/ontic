@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.Teardown do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.{Copies, FactSync, Outbox, Remote, Store}
-  alias Ontic.Fleet.Copies.{Check, Commits, Folders, Inventory, Preparing}
+  alias Ontic.Fleet.Copies.{Check, Commits, Folders, Inventory, Preparing, Receipts}
   alias Ontic.Fleet.FactSync.Match
   alias Ontic.{Pending, Projects, Repo, Stamp}
   alias Ontic.Ontology.Fact
@@ -128,7 +128,10 @@ defmodule Ontic.Fleet.Copies.Teardown do
     open? = check.left.files > 0 or check.left.records > 0
 
     for name <-
-          Enum.uniq(check.waits_for ++ check.usage_waits_for ++ if(open?, do: to(), else: [])),
+          Enum.uniq(
+            check.waits_for ++
+              check.usage_waits_for ++ check.older ++ if(open?, do: to(), else: [])
+          ),
         group = machine(name, Store.get(name), check),
         do: group
   end
@@ -138,6 +141,12 @@ defmodule Ontic.Fleet.Copies.Teardown do
       peer != nil and Remote.down?(peer) ->
         heard = if at = Remote.heard_at(peer), do: " Last heard #{Stamp.ago(at)}."
         group(:away, name, 1, "#{name} is away.#{heard}")
+
+      name in check.older ->
+        words =
+          "#{name} runs an older Ontic, which cannot keep everything from here, such as the titles of threads."
+
+        group(:older, name, 1, "Update #{name} first. #{words}")
 
       name in check.waits_for ->
         group(:check, name, 1, "#{name} has yet to read its copies.")
@@ -271,12 +280,16 @@ defmodule Ontic.Fleet.Copies.Teardown do
   # Records alone name no file, so a domain is listed once here when it has no files.
   defp domains do
     for domain <- (Copies.unheard() == [] && Copies.uncovered()) || [],
-        count = Repo.aggregate(from(s in Session, where: s.domain == ^domain), :count),
+        sessions = Repo.aggregate(from(s in Session, where: s.domain == ^domain), :count),
+        # A thread that never ran has a title too.
+        count = if(sessions > 0, do: sessions, else: Receipts.all(domain)),
         count > 0 do
-      words =
-        "What #{n(count, "#{label(domain)} session")} used and did. " <>
-          "No linked machine keeps #{label(domain)} from here."
+      what =
+        if sessions > 0,
+          do: "What #{n(count, "#{label(domain)} session")} used and did. ",
+          else: "#{n(count, "#{label(domain)} record")}, such as the title of a thread. "
 
+      words = what <> "No linked machine keeps #{label(domain)} from here."
       group(:uncovered_sessions, domain, count, words)
     end
   end

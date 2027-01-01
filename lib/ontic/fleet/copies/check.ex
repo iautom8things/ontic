@@ -32,6 +32,7 @@ defmodule Ontic.Fleet.Copies.Check do
           read: %{done: non_neg_integer(), bytes: non_neg_integer()},
           waits_for: [String.t()],
           usage_waits_for: [String.t()],
+          older: [String.t()],
           lost: [Inventory.item()],
           gone: [Inventory.item()],
           commits: [Commits.item() | Folders.item()] | nil,
@@ -64,7 +65,8 @@ defmodule Ontic.Fleet.Copies.Check do
 
   @doc """
   How the check stands. `left` is what no machine has yet, `read` how much was read here,
-  `waits_for` the machines that did not say yet what they have. `lost` is what will not be copied
+  `waits_for` the machines that did not say yet what they have, and `older` those whose Ontic is
+  too old to keep every record that waits. `lost` is what will not be copied
   and why, `gone` what has no file here any more and no copy.
   `commits` is what only Git has here (`Ontic.Fleet.Copies.Commits`) and the folders where agents
   keep files (`Ontic.Fleet.Copies.Folders`), nil until it was read, and `looked_at` when that
@@ -92,6 +94,10 @@ defmodule Ontic.Fleet.Copies.Check do
   @doc "`keeper` has what was used here up to `mark`, or `:skipped` when it takes none of this machine."
   @spec used(String.t(), ForLink.mark() | :skipped, GenServer.server()) :: :ok
   def used(keeper, mark, check \\ named()), do: GenServer.cast(check, {:used, keeper, mark})
+
+  @doc "`keeper` asks for records of these `kinds`, so it can keep no others."
+  @spec takes(String.t(), [String.t()], GenServer.server()) :: :ok
+  def takes(keeper, kinds, check \\ named()), do: GenServer.cast(check, {:takes, keeper, kinds})
 
   @doc "Keeps what `keeper` read of its copies. With `done?` that was all."
   @spec answer(
@@ -147,6 +153,7 @@ defmodule Ontic.Fleet.Copies.Check do
       read: %{done: 0, bytes: 0},
       waits_for: [],
       usage_waits_for: [],
+      older: [],
       lost: [],
       gone: [],
       commits: nil,
@@ -204,6 +211,7 @@ defmodule Ontic.Fleet.Copies.Check do
         read: %{done: bytes(read), bytes: bytes(files)},
         waits_for: waits_for,
         usage_waits_for: behind,
+        older: if(records > 0, do: Enum.filter(named, &older?(data, &1)), else: []),
         lost: lost,
         gone: gone,
         commits: data.commits,
@@ -217,6 +225,13 @@ defmodule Ontic.Fleet.Copies.Check do
   end
 
   defp bytes(items), do: items |> Enum.map(& &1.size) |> Enum.sum()
+
+  # It asked, and not for every kind of record there is here, as an older Ontic does.
+  defp older?(data, name) do
+    asked = data.takes[name]
+    asked != nil and Map.keys(Receipts.kinds()) -- asked != []
+  end
+
   defp answered?(data, name), do: match?(%{done?: true}, data.answers[name])
 
   defp behind?(data, name) do
@@ -352,6 +367,9 @@ defmodule Ontic.Fleet.Copies.Check do
     end
   end
 
+  def handle_cast({:takes, keeper, kinds}, %{data: %{}} = state),
+    do: {:noreply, put_in(state.data.takes[keeper], kinds)}
+
   def handle_cast({:used, keeper, mark}, %{data: %{}} = state),
     do: {:noreply, put_in(state.data.usage[keeper], mark)}
 
@@ -383,7 +401,8 @@ defmodule Ontic.Fleet.Copies.Check do
   def handle_info({ref, read?}, %{task: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
     # What was read now may have to go once more, and a turn can be counted after the last run.
-    if read? or (state.data && Enum.any?(Map.keys(state.data.usage), &behind?(state.data, &1))),
+    # A title can change too, with no turn that says so.
+    if read? or (state.data && (records_wait?(state.data) or any_behind?(state.data))),
       do: Copies.changed()
 
     # A look was asked for while an older one ran.
@@ -396,6 +415,15 @@ defmodule Ontic.Fleet.Copies.Check do
 
   def handle_info(_message, state), do: {:noreply, state}
 
+  defp any_behind?(data), do: Enum.any?(Map.keys(data.usage), &behind?(data, &1))
+
+  # Those that an older Ontic does not take wait until it is updated, and asking again is no use.
+  defp records_wait?(data) do
+    Enum.any?(Copies.keepers(), fn {domain, names} ->
+      Enum.any?(names, &(not older?(data, &1) and Receipts.count(&1, [domain]) > 0))
+    end)
+  end
+
   defp begin(state) do
     Copies.changed()
 
@@ -407,6 +435,7 @@ defmodule Ontic.Fleet.Copies.Check do
           answers: %{},
           failed: %{},
           usage: %{},
+          takes: %{},
           commits: nil,
           looked_at: nil,
           pushes: %{}
