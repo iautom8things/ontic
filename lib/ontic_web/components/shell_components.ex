@@ -136,12 +136,13 @@ defmodule OnticWeb.ShellComponents do
       const hidden = () => root.dataset.sidebar === "hidden"
       export default {
         mounted() {
-          this.toggle = () => this.flip()
+          this.toggle = e => this.flip(e.detail?.pair === true)
           this.el.addEventListener("click", this.toggle)
           window.addEventListener("ontic:toggle-sidebar", this.toggle)
           this.count = this.el.querySelector("#sidebar-count")
           this.counted = new MutationObserver(() => this.say())
           this.counted.observe(this.count, {childList: true, characterData: true, subtree: true})
+          this.counted.observe(root, {attributes: true, attributeFilter: ["data-sidebar"]})
           this.say()
         },
         updated() { this.say() },
@@ -158,7 +159,9 @@ defmodule OnticWeb.ShellComponents do
           this.el.dataset.keyLabel = what
           this.el.title = what
         },
-        flip() {
+        // Two cards beside a thread fold it for as long as they stand (.Workbench), which is no
+        // choice of theirs to keep. Once they press the button it is theirs again.
+        flip(pair) {
           // The phone has no sidebar and draws no button.
           if (!this.el.getClientRects().length) return
           const rail = document.getElementById("rail")
@@ -166,7 +169,9 @@ defmodule OnticWeb.ShellComponents do
           const back = this.place()
           if (away) root.dataset.sidebar = "hidden"
           else delete root.dataset.sidebar
-          try {
+          if (pair && away) root.dataset.pairFold = ""
+          else delete root.dataset.pairFold
+          if (!pair) try {
             if (away) localStorage.setItem("ontic:sidebar", "hidden")
             else localStorage.removeItem("ontic:sidebar")
           } catch (_) {}

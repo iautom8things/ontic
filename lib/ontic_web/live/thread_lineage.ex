@@ -186,7 +186,7 @@ defmodule OnticWeb.ThreadLineage do
         :if={@any?}
         id="workbench-lineage"
         aria-labelledby="workbench-lineage-title"
-        class={["pb-2", !@alone && "mt-2 border-t border-line pt-1"]}
+        class={["@container pb-2", !@alone && "mt-2 border-t border-line pt-1"]}
       >
         <div class="flex min-h-(--o-hit) items-center justify-between gap-2 desk:min-h-(--o-row)">
           <h3 id="workbench-lineage-title" class="text-meta font-semibold text-ink-2">Lineage</h3>
@@ -497,7 +497,10 @@ defmodule OnticWeb.ThreadLineage do
     """
   end
 
-  defp row, do: "flex h-13 w-full min-w-0 items-center gap-2.5 max-desk:h-(--o-row-lg)"
+  # In the narrow card of a pair a row grows by a line before it cuts a name, a model or a tool.
+  defp row,
+    do:
+      "flex h-13 w-full min-w-0 items-center gap-2.5 max-desk:h-(--o-row-lg) desk:@max-sm:h-auto desk:@max-sm:min-h-13 desk:@max-sm:flex-wrap desk:@max-sm:gap-y-0.5 desk:@max-sm:py-1.5"
 
   defp dom(member), do: "lineage-" <> Regex.replace(~r/[^A-Za-z0-9_-]/, member.key, "-")
 
@@ -514,31 +517,38 @@ defmodule OnticWeb.ThreadLineage do
     </span>
     <span class="grid min-w-0 flex-1">
       <span class={[
-        "truncate text-body-sm",
+        "truncate text-body-sm desk:@max-sm:whitespace-normal",
         if(@member.outcome, do: "text-ink-2", else: "font-semibold text-ink")
       ]}>
         {@member.name}
       </span>
       <span
         :if={@member.harness || @member.model || says(@member)}
-        class="flex min-w-0 items-center gap-1 text-caption text-graphite"
+        class="flex min-w-0 items-center gap-x-1 text-caption text-graphite desk:@max-sm:flex-wrap"
       >
         <Marks.harness_mark :if={@member.harness} harness={@member.harness} class="mr-0.5 size-3" />
         <span :if={model(@member)} class="min-w-0 truncate">{model(@member)}</span>
         <span :if={says(@member)} class="shrink-0 whitespace-nowrap">
           <span :if={model(@member)} aria-hidden="true">·</span> {says(@member)}
         </span>
-        <span :if={@member[:tool]} class="min-w-0 flex-1 truncate">
-          <span aria-hidden="true">·</span>
+        <span :if={@member[:tool]} class="min-w-0 flex-1 truncate desk:@max-sm:flex-auto">
+          <span aria-hidden="true" class="desk:@max-sm:hidden">·</span>
           <span class="font-mono text-ink-2">{@member.tool}</span>
         </span>
       </span>
+    </span>
+    <%!-- There the machine has a line of its own, under the words. --%>
+    <span
+      :if={elsewhere?(@member, @place)}
+      class="order-1 hidden basis-full desk:@max-sm:block"
+      aria-hidden="true"
+    >
     </span>
     <Marks.instance_tag
       :if={elsewhere?(@member, @place)}
       name={@member.host}
       variant={:pill}
-      class="max-w-24"
+      class="max-w-24 desk:@max-sm:order-1 desk:@max-sm:ml-6.5"
     />
     <.clock
       :if={!@parent && @member.presence == :working && @member.since}
@@ -637,8 +647,12 @@ defmodule OnticWeb.ThreadLineage do
           />
         </span>
         <span class="grid min-w-0 flex-1">
-          <span class="truncate text-body-sm font-semibold text-ink">{@item.name || "Subagent"}</span>
-          <span class="truncate text-caption text-graphite tabular-nums">{native_words(@item)}</span>
+          <span class="truncate text-body-sm font-semibold text-ink desk:@max-sm:whitespace-normal">
+            {@item.name || "Subagent"}
+          </span>
+          <span class="truncate text-caption text-graphite tabular-nums desk:@max-sm:whitespace-normal">
+            {native_words(@item)}
+          </span>
         </span>
         <.icon
           name="hero-chevron-down-micro"

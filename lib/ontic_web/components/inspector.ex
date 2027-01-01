@@ -31,7 +31,10 @@ defmodule OnticWeb.Inspector do
     <div data-panel-head class="flex shrink-0 items-center justify-between px-3">
       <h2 id="inspector-title" class="text-body font-semibold">Logs</h2>
       <span :if={@tab in ~w(evidence work)} id="evidence-jump" class="ml-auto" />
-      <.icon_button id={@close_id} label="Close" icon="hero-x-mark" phx-click={@close} />
+      <span class="flex items-center gap-1">
+        <OnticWeb.ThreadPanel.cards_button id="logs-cards" />
+        <.icon_button id={@close_id} label="Close" icon="hero-x-mark" phx-click={@close} />
+      </span>
     </div>
     <.row id="inspector-tabs" selected={@selected} only={@only} />
     """

@@ -4344,6 +4344,37 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     );
   }
 
+  /* They picked one card (ontic.web.threads.req.two_cards). */
+  :root[data-cards="one"],
+  :root[data-cards="one"] #thread {
+    --o-wb-both: 0px;
+  }
+
+  /* Two cards take their place with the tap, before the second one comes, so the text settles once. */
+  :root[data-pair],
+  :root[data-pair] #thread {
+    --o-wb-both: var(--o-layout-drawer);
+  }
+
+  /* With less room both are equally wide, and the marks left of the text give up their margin. */
+  :root[data-pair="tight"] {
+    --o-turns-margin: var(--o-sp-6);
+  }
+
+  :root[data-pair="tight"],
+  :root[data-pair="tight"] #thread {
+    --o-wb-both: calc((var(--o-wb-left) + var(--o-sp-3)) / 2);
+    --o-wb-width: calc(var(--o-wb-left) - var(--o-wb-both));
+  }
+
+  :root[data-pair="tight"] #workbench-grip {
+    display: none;
+  }
+
+  :root[data-pair="tight"] :is(#inspector-tabs, #diff-tabs) > button {
+    padding-inline: calc(var(--spacing) * 1.5);
+  }
+
   .o-scrim:has(+ .o-workbench) {
     display: none;
   }
@@ -4423,13 +4454,24 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     inline-size: calc(var(--o-layout-drawer) - var(--o-sp-3));
   }
 
+  :root[data-pair] .o-sheet.o-inspector:not(.o-panel-wide) {
+    inline-size: calc(var(--o-wb-both) - var(--o-sp-3));
+  }
+
   :root[data-room="over"] .o-sheet.o-inspector {
     inset-block: calc(var(--o-wb-top, 0px) + var(--o-sp-3)) calc(var(--o-wb-bottom, 0px) + var(--o-sp-3));
     box-shadow: var(--o-shadow-pop);
   }
 
-  #thread:is([data-inspector-open], [data-diff-beside]) {
+  #thread:is([data-inspector-open], [data-diff-beside]),
+  :root[data-pair] #thread {
     margin-inline-end: calc(var(--o-wb-both) + var(--o-wb-track));
+  }
+
+  /* The button for two cards stands on the card in front, and only where two fit. */
+  :root:not([data-can-pair]) .o-panel-cards,
+  #page-overlays:not(:has(.o-panel-bar[data-covers])) .o-inspector .o-panel-cards {
+    display: none;
   }
 
   /* The tab row of that place (ontic.web.threads.req.panel_tabs). It stands still while the card

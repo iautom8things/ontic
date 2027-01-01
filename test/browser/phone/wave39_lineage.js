@@ -84,6 +84,35 @@ async (page, {act}) => {
       want(!await tab.locator("#lineage-completed button, #lineage-running li button").count(), "Stop stands where nothing can be stopped")
       want(await tab.locator("#workbench-list").evaluate(el => el.scrollWidth <= el.clientWidth), "the list scrolls sideways")
       await shot("3-thread")
+      if (width === 1440) {
+        // In the narrowest card, beside a second one, a row grows before it cuts a name, a model or a tool.
+        await tab.setViewportSize({width: 1324, height})
+        await tab.waitForTimeout(600)
+        if (!await tab.locator("#thread-workbench[data-state=open]").count()) await tab.locator("#workbench-toggle").click()
+        await tab.locator("#workbench-cards").click()
+        await tab.locator("#thread-inspector").waitFor()
+        await tab.waitForTimeout(900)
+        const narrow = await width_of("#thread-workbench")
+        want(narrow >= 320 && narrow < 330, "the card of a pair is " + narrow + " px wide")
+        const unfold = async () => {
+          if (await tab.locator("#workbench-back").isVisible()) await tab.locator("#workbench-back").click()
+          await tab.locator("#lineage-completed-toggle").waitFor()
+          if (!await tab.locator("#lineage-completed > a").count()) await tab.locator("#lineage-completed-toggle").click()
+          await tab.locator("#lineage-completed > a").first().waitFor()
+        }
+        await unfold()
+        want(await tab.locator("#workbench-lineage [data-lineage]").filter({visible: true}).count() > 8, "the narrow card does not show the rows")
+        const cut = await tab.locator("#workbench-lineage [data-lineage] span").evaluateAll(all => all.filter(el =>
+          el.checkVisibility() && el.clientWidth > 0 && getComputedStyle(el).textOverflow === "ellipsis" && el.scrollWidth > el.clientWidth + 1).map(el => el.innerText.trim()))
+        want(!cut.length, "the narrow card cuts " + cut.join(" / "))
+        want(await tab.locator("#workbench-list").evaluate(el => el.scrollWidth <= el.clientWidth), "the narrow list scrolls sideways")
+        await shot("5-pair")
+        await tab.locator("#workbench-cards").click()
+        await tab.locator("#thread-inspector").waitFor({state: "detached"})
+        await tab.setViewportSize({width, height})
+        await tab.waitForTimeout(600)
+        await unfold()
+      }
 
       const text = await width_of("#thread-col")
       await tab.waitForTimeout(6000)
