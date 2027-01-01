@@ -100,6 +100,7 @@ surface:
   - lib/ontic/fleet/store.ex
   - lib/ontic/fleet/transport.ex
   - lib/ontic/fleet/reach.ex
+  - lib/ontic/fleet/restarting.ex
   - lib/ontic/fleet/ssh_words.ex
   - lib/ontic/fleet/transport/ssh_tunnel.ex
   - lib/ontic/fleet/peer.ex
@@ -1144,6 +1145,20 @@ decisions:
     that fails or gives no answer in 5 seconds says nothing, stops nothing and
     is tried again a minute later. While one is low, the machine answers busy to
     work from a linked one that did not name it (ontic.workers.admission).
+  priority: must
+  stability: evolving
+- id: ontic.platform.fleet_restarting
+  statement: >-
+    An Ontic that stops in order shall tell the linked machines before its links close, and they
+    shall say that it is restarting where they would call it offline (Ontic.Fleet.Restarting).
+    GET /peer/v1/events sends the event restarting, which an older reader leaves alone, and
+    each Ontic.Fleet.Peer posts to /peer/v1/restarting on the machine it connects to when
+    that one has the step restarting (Ontic.Fleet.Protocol). The stop waits for neither. The 30 s
+    grace window stays, so a short restart shows nothing. After it the Machines page, Home,
+    the sidebar and Cmd+K say restarting, with no failure to diagnose. A machine that only connects
+    to this one says so in place of Not connected. This ends when the machine's stream says
+    ready or it opens its stream here again, and 10 minutes after it was said at most. Then
+    the machine reads Offline, with why. A refused key and a database that does not answer show at once.
   priority: must
   stability: evolving
 - id: ontic.platform.fleet_reason
@@ -2240,6 +2255,7 @@ decisions:
     - ontic.platform.stop_in_seconds
     - ontic.platform.low_disk
     - ontic.platform.fleet_reason
+    - ontic.platform.fleet_restarting
     - ontic.platform.open_line
     - ontic.platform.line_requests
     - ontic.platform.fact_sync

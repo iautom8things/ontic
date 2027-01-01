@@ -13,7 +13,7 @@ defmodule OnticWeb.InstancesComponents do
 
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.{Diagnose, Domains, Stamp}
-  alias Ontic.Fleet.{Line, Reach, Remote}
+  alias Ontic.Fleet.{Line, Reach, Remote, Restarting}
   alias Ontic.HostCatalog.Transcripts
   alias Ontic.Ops.Capacity.Weight
   alias Ontic.Ops.Kept
@@ -636,17 +636,21 @@ defmodule OnticWeb.InstancesComponents do
 
   @doc """
   Whether a peer is failing in a way worth a look: its key was refused,
-  it answers but badly, or it is offline with a reason.
+  it answers but badly, or it is offline with a reason. One that restarts on purpose is not.
   """
   @spec failing?(map()) :: boolean()
-  def failing?(%{enabled: false}), do: false
-  def failing?(%{status: status}) when status in [:auth_error, :degraded], do: true
-  def failing?(%{status: :offline, error: error}) when is_binary(error), do: true
-  def failing?(_peer), do: false
+  def failing?(peer), do: not Restarting.now?(peer) and failed?(peer)
+
+  defp failed?(%{enabled: false}), do: false
+  defp failed?(%{status: status}) when status in [:auth_error, :degraded], do: true
+  defp failed?(%{status: :offline, error: error}) when is_binary(error), do: true
+  defp failed?(_peer), do: false
 
   @doc "A peer's state in one word or two, as its lamp reads."
   @spec status_word(map()) :: String.t()
-  def status_word(%{enabled: false} = peer) do
+  def status_word(peer), do: if(Restarting.now?(peer), do: "Restarting", else: state_word(peer))
+
+  defp state_word(%{enabled: false} = peer) do
     cond do
       not Ontic.Instances.connects?(peer) -> "Switched off"
       Line.open?(peer.name) -> "Connected"
@@ -654,11 +658,11 @@ defmodule OnticWeb.InstancesComponents do
     end
   end
 
-  def status_word(%{database_gone: %DateTime{}}), do: "Database down"
-  def status_word(%{status: :online}), do: "Online"
-  def status_word(%{status: :auth_error}), do: "Auth error"
-  def status_word(%{status: :degraded}), do: "Degraded"
-  def status_word(_peer), do: "Offline"
+  defp state_word(%{database_gone: %DateTime{}}), do: "Database down"
+  defp state_word(%{status: :online}), do: "Online"
+  defp state_word(%{status: :auth_error}), do: "Auth error"
+  defp state_word(%{status: :degraded}), do: "Degraded"
+  defp state_word(_peer), do: "Offline"
 
   attr :peer, :map, required: true
   attr :id, :string, required: true
@@ -675,7 +679,11 @@ defmodule OnticWeb.InstancesComponents do
     do: if(status_word(peer) == "Connected", do: "live", else: "quiet")
 
   defp lamp_kind(%{status: :online}), do: "live"
-  defp lamp_kind(%{status: status}) when status in [:auth_error, :degraded], do: "stuck"
+  defp lamp_kind(%{status: :auth_error}), do: "stuck"
+
+  defp lamp_kind(%{status: :degraded} = peer),
+    do: if(Restarting.now?(peer), do: "quiet", else: "stuck")
+
   defp lamp_kind(_peer), do: "quiet"
 
   attr :peer, :map, required: true
@@ -1193,17 +1201,20 @@ defmodule OnticWeb.InstancesComponents do
 
   defp state_line(%{enabled: false} = peer) do
     case status_word(peer) do
+      "Restarting" -> "It connects again by itself. Messages wait until then."
       "Switched off" -> "Ontic leaves it alone while it is switched off."
       "Connected" -> "It opened the connection to this machine and fetches its messages."
       _not_now -> "It opens the connection to this machine itself. Messages wait until then."
     end
   end
 
-  defp state_line(%{status: status} = peer) when status in [:auth_error, :degraded],
-    do: problem_line(peer)
-
   defp state_line(peer) do
-    if why = Reach.why(peer), do: "#{seen_line(peer)}. #{why}", else: seen_line(peer)
+    cond do
+      Restarting.now?(peer) -> "It should be back shortly, by itself."
+      peer.status in [:auth_error, :degraded] -> problem_line(peer)
+      why = Reach.why(peer) -> "#{seen_line(peer)}. #{why}"
+      true -> seen_line(peer)
+    end
   end
 
   defp outbox_summary_line(%{} = summary) do

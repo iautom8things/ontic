@@ -923,7 +923,7 @@ defmodule OnticWeb.PaletteComponents do
 
     case entry do
       %{enabled: false} -> Map.put(row, :tag, InstancesComponents.status_word(entry))
-      %{status: :offline} -> Map.put(row, :tag, "Offline")
+      %{status: :offline} -> Map.put(row, :tag, InstancesComponents.status_word(entry))
       _skill_or_mount -> row
     end
   end

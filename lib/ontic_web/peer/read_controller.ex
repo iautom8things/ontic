@@ -1993,6 +1993,7 @@ defmodule OnticWeb.Peer.ReadController do
     Enum.each(local_topics(), &Phoenix.PubSub.subscribe(Ontic.PubSub, &1))
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Outbox.topic())
     Phoenix.PubSub.subscribe(Ontic.PubSub, Watch.topic())
+    Phoenix.PubSub.subscribe(Ontic.PubSub, OnticWeb.Restarting.topic())
     Phoenix.PubSub.subscribe(Ontic.PubSub, "nodes:global")
     # No local topic either, as the snapshot holds no ticket.
     Phoenix.PubSub.subscribe(Ontic.PubSub, "bw:tickets")
@@ -2059,6 +2060,8 @@ defmodule OnticWeb.Peer.ReadController do
     asks = asks(params["asks"])
     :ok = Line.open(peer, asks, operator: params["operator"], id: machine_id(params["id"]))
     Manager.line_opened(peer, asks)
+    # One that this machine reads itself is back once that stream says so.
+    unless Store.set_on?(peer), do: Ontic.Fleet.Restarting.back(peer)
     stream_changed(peer)
   end
 
@@ -2162,6 +2165,10 @@ defmodule OnticWeb.Peer.ReadController do
 
       {:database, :back} ->
         send_event(conn, database(nil) <> "event: ready\ndata: {}\n\n", timers)
+
+      # This Ontic stops in order. An older reader leaves the event alone.
+      {:restarting, _update?} ->
+        send_event(conn, "event: restarting\ndata: {}\n\n", timers)
 
       # A question of an agent here to the reading machine (`Ontic.Fleet.Line`).
       {:line_question, text} ->

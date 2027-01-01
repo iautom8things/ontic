@@ -245,3 +245,4 @@
 1 snapshot updates
 1 snapshot waiting
 1 snapshot workers
+11 POST /peer/v1/restarting

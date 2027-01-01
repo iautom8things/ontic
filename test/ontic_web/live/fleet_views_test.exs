@@ -151,6 +151,16 @@ defmodule OnticWeb.FleetViewsTest do
     assert has_element?(view, "#peer-sheet[data-peer=annex] #peer-sheet-retry", "Retry annex")
     assert has_element?(view, "#peer-sheet #peer-sheet-diagnose")
     assert duplicate_ids(view) == []
+
+    # And once it said that it restarts.
+    Ontic.Fleet.Restarting.said("annex")
+    {:ok, calm, _html} = live(conn, "/")
+    render_async(calm, 5_000)
+    assert has_element?(calm, "#lamp-peer-annex", "annex restarting")
+    assert has_element?(calm, "[data-host=annex]", "Restarting")
+    calm |> element("#lamp-peer-annex") |> render_click()
+    assert has_element?(calm, "#peer-sheet-words", "annex should be back shortly")
+    refute has_element?(calm, "#peer-sheet-diagnose")
   end
 
   @tag spec: "ontic.web.shell.req.alerts"

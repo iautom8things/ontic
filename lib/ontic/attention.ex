@@ -57,7 +57,7 @@ defmodule Ontic.Attention do
     Workers
   }
 
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{Remote, Restarting}
   alias Ontic.Fleet.Store, as: FleetStore
   alias Ontic.Flows.Run, as: FlowRun
   alias Ontic.Agents.{Icon, Presence}
@@ -461,7 +461,8 @@ defmodule Ontic.Attention do
       |> Enum.sort_by(& &1.name)
       |> Enum.map(fn peer ->
         raw_status = Map.get(peer, :status, :offline)
-        health = host_health(raw_status)
+        restarting? = Restarting.now?(peer)
+        health = if restarting?, do: :offline, else: host_health(raw_status)
 
         %{
           name: peer.name,
@@ -469,6 +470,7 @@ defmodule Ontic.Attention do
           status: health,
           raw_status: raw_status,
           database_down?: peer[:database_gone] != nil,
+          restarting?: restarting?,
           workers:
             if(health == :online, do: Map.get(remote_workers_by_host, peer.name, 0), else: 0),
           flows: if(health == :online, do: Map.get(remote_flows_by_host, peer.name, 0), else: 0),

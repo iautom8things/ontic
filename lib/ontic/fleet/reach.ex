@@ -4,26 +4,30 @@ defmodule Ontic.Fleet.Reach do
   (ontic.platform.fleet_reason). The store keeps the last line ssh gave, and
   `Ontic.Fleet.SshWords` says it.
   """
-  alias Ontic.Fleet.{SshWords, Store}
+  alias Ontic.Fleet.{Restarting, SshWords, Store}
 
   @doc """
   Why `peer` is offline, or nil while it is not or nothing failed yet. A machine that runs
-  without its database (`Ontic.Repo.Watch`) says so, and is not called offline.
+  without its database (`Ontic.Repo.Watch`) says so, and is not called offline. One that
+  restarts on purpose says that (`Ontic.Fleet.Restarting`).
   """
   @spec why(map() | nil) :: String.t() | nil
-  def why(%{enabled: false}), do: nil
+  def why(peer),
+    do: if(Restarting.now?(peer), do: "#{peer.name} is restarting.", else: failed(peer))
 
-  def why(%{database_gone: %DateTime{} = since, name: name} = peer) do
+  defp failed(%{enabled: false}), do: nil
+
+  defp failed(%{database_gone: %DateTime{} = since, name: name} = peer) do
     hand =
       if peer[:database_hand], do: " Ontic could not bring it back, so it needs a hand there."
 
     "#{name}'s database has not answered since #{Ontic.Stamp.stamp(since)}.#{hand}"
   end
 
-  def why(%{status: :offline, error: line, name: name}) when is_binary(line),
+  defp failed(%{status: :offline, error: line, name: name}) when is_binary(line),
     do: SshWords.words(line, name)
 
-  def why(_peer), do: nil
+  defp failed(_peer), do: nil
 
   @doc "Why the machine called `name` is offline, or `otherwise` when nothing is known."
   @spec why(String.t(), String.t()) :: String.t()
@@ -40,12 +44,12 @@ defmodule Ontic.Fleet.Reach do
       else: older
   end
 
-  @doc "That `name` is out of reach, or that its database does not answer."
+  @doc "That `name` is out of reach or restarts, or that its database does not answer."
   @spec away(String.t()) :: String.t()
   def away(name) do
     case Store.get(name) do
       %{database_gone: %DateTime{}} = peer -> why(peer)
-      _away -> "#{name} is out of reach."
+      peer -> if Restarting.now?(peer), do: why(peer), else: "#{name} is out of reach."
     end
   end
 end

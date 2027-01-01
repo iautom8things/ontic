@@ -5,7 +5,7 @@ defmodule OnticWeb.RailPeers do
   as rows like this machine's. It reads their last snapshots, so nothing goes over the network.
   """
   alias Ontic.Agents.Presence
-  alias Ontic.Fleet.{Pins, Remote, Starters}
+  alias Ontic.Fleet.{Pins, Remote, Restarting, Starters}
   alias OnticWeb.{DomainFocus, InstancesComponents, LinkedRows}
   alias OnticWeb.Live.Shell
 
@@ -42,7 +42,7 @@ defmodule OnticWeb.RailPeers do
     end
   end
 
-  @doc "What the rail and /threads keep of a peer: its name, switch, status, when one out of reach was last heard, domains, parity, live counts and CPU load (nil while out of reach)."
+  @doc "What the rail and /threads keep of a peer: its name, switch, status, when one out of reach was last heard, whether it restarts, domains, parity, live counts and CPU load (nil while out of reach)."
   @spec peer_state(map(), map() | nil) :: map()
   def peer_state(peer, local_build \\ nil) do
     local_build = local_build || Remote.local_build()
@@ -63,6 +63,7 @@ defmodule OnticWeb.RailPeers do
     |> Map.take([:name, :enabled, :they_connect, :status, :database_gone, :allowed_domains])
     |> Map.merge(%{
       heard_at: Remote.heard_at(peer),
+      restarting?: Restarting.now?(peer),
       parity: Remote.parity(peer, local_build),
       build_sha: peer_build && peer_build.sha,
       workers: workers,
