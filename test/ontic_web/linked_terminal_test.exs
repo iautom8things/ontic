@@ -216,7 +216,8 @@ defmodule OnticWeb.LinkedTerminalTest do
     assert {:error, :no_such_terminal} = Linked.create("annex", c.slug, id)
 
     Terminals.closed(terminal.id, 1)
-    assert {:ok, %{id: new, title: "shell"}} = Linked.create("annex", c.slug, id)
+    assert {:ok, %{id: new, title: "shell"}} = Linked.create("annex", c.slug, id, {53, 14})
+    assert {:ok, %{size: {53, 14}}} = new |> Terminals.get() |> Terminals.facts()
     assert {:ok, [%{id: ^new}]} = Linked.shown("annex", c.slug)
     assert :ok = Linked.close("annex", c.slug, new)
 

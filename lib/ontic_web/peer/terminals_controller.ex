@@ -49,7 +49,7 @@ defmodule OnticWeb.Peer.TerminalsController do
     with_thread(conn, params, fn thread ->
       with {:ok, like} <- again(thread, params["again"]),
            title = (like && like.title) || next_title(thread),
-           {:ok, terminal} <- open(thread, like, title, :human) do
+           {:ok, terminal} <- open(thread, like, title, :human, params) do
         if like, do: Terminals.forget(like)
         json(conn, %{terminal: Linked.wire(terminal)})
       else
@@ -62,7 +62,7 @@ defmodule OnticWeb.Peer.TerminalsController do
       when is_binary(text) and is_binary(lang) do
     with_thread(conn, params, fn thread ->
       with {:ok, command} <- Fence.command(text, lang),
-           {:ok, terminal} <- for_code(thread, command, params["at"]),
+           {:ok, terminal} <- for_code(thread, command, params),
            {ran, run} when is_binary(run) <- sent(terminal, command, params["now"] == true) do
         json(conn, %{terminal: Linked.wire(terminal), run: run, ran: ran == :ran})
       else
@@ -80,17 +80,20 @@ defmodule OnticWeb.Peer.TerminalsController do
     end
   end
 
-  defp for_code(thread, command, at) do
-    case thread.record.id |> Terminals.list() |> Terminals.theirs(at) do
-      nil -> open(thread, nil, Fence.title(command), :run_in_terminal)
+  defp for_code(thread, command, params) do
+    case thread.record.id |> Terminals.list() |> Terminals.theirs(params["at"]) do
+      nil -> open(thread, nil, Fence.title(command), :run_in_terminal, params)
       terminal -> {:ok, terminal}
     end
   end
 
-  defp open(thread, like, title, origin) do
+  # The size is that of the page over there.
+  defp open(thread, like, title, origin, params) do
     with {:ok, cwd} <- folder(like, thread),
          domain when domain != nil <- Threads.domain(thread.record) do
-      Terminals.create(thread.record, domain, %{origin: origin, cwd: cwd, title: title})
+      size = Terminals.size(params["cols"], params["rows"])
+      attrs = %{origin: origin, cwd: cwd, title: title, size: size}
+      Terminals.create(thread.record, domain, attrs)
     else
       nil -> {:error, :not_allowed}
       no -> no

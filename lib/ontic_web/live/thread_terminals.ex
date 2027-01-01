@@ -200,6 +200,11 @@ defmodule OnticWeb.ThreadTerminals do
   def event("terminal_list", %{"on" => on?}, socket) when is_boolean(on?),
     do: {:noreply, assign(socket, term_list?: on?)}
 
+  # How much fits into the panel, so that a new terminal starts at that size. It stays when they
+  # go to another thread, since the panel does.
+  def event("terminal_room", params, socket),
+    do: {:noreply, assign(socket, term_room: Terminals.size(params["cols"], params["rows"]))}
+
   # The terminal opens by itself once tmux is there.
   def event("terminal_new", _params, %{assigns: %{term_failed: %{busy?: true}}} = socket),
     do: {:noreply, socket}
@@ -445,6 +450,7 @@ defmodule OnticWeb.ThreadTerminals do
          attrs = %{
            origin: wanted[:origin] || :human,
            cwd: cwd,
+           size: socket.assigns[:term_room],
            title: wanted[:title] || Terminals.next_title(terminals)
          },
          {:ok, terminal} <- Terminals.create(thread.record, domain, attrs) do
