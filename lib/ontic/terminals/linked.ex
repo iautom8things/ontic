@@ -18,7 +18,8 @@ defmodule Ontic.Terminals.Linked do
     * `{:refused, words}` - anything else, in words for a person
   """
   alias Ontic.Fleet.{Answer, Dial, Peer, Protocol, Store}
-  alias Ontic.Terminals.Terminal
+  alias Ontic.Terminals
+  alias Ontic.Terminals.{Hub, Terminal}
 
   @reasons ~w(not_allowed no_such_terminal full unavailable no_folder no_app)a
   @words Map.new(@reasons, &{to_string(&1), &1})
@@ -123,6 +124,17 @@ defmodule Ontic.Terminals.Linked do
   @doc "What a page of another machine gets of a terminal here."
   @spec wire(Terminal.t()) :: map()
   def wire(%Terminal{} = terminal), do: Map.take(terminal, @fields)
+
+  @doc """
+  What the stream of a thread here tells a page elsewhere of its terminals: the ids of those the list
+  has, and the commands that wait for the owner (`Ontic.Terminals.Hub.waits/1`).
+  """
+  @spec news(Ecto.UUID.t()) :: %{open: [Ecto.UUID.t()], waits: [map()]}
+  def news(thread_id) do
+    shown = Terminals.shown(thread_id)
+    read = for %{closed_at: nil} = one <- shown, do: {one, Hub.around(one.id)}
+    %{open: Enum.map(shown, & &1.id), waits: Hub.waits(read)}
+  end
 
   @doc "The reasons that a machine sends as a word."
   def reasons, do: @reasons

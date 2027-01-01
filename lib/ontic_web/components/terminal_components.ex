@@ -52,6 +52,11 @@ defmodule OnticWeb.TerminalComponents do
   attr :id, :string, default: "workbench-terminals"
   attr :open, :string, default: nil, doc: "the id of the terminal to show"
   attr :listed, :list, required: true, doc: "the ids of all that may stay"
+
+  attr :unsure, :boolean,
+    default: false,
+    doc: "whether a linked machine did not say which there are"
+
   attr :room, :string, default: "terminal-room", doc: "the id of the room it is laid over"
 
   attr :thread, :string,
@@ -77,6 +82,7 @@ defmodule OnticWeb.TerminalComponents do
       phx-target={@target}
       data-open={@open}
       data-listed={Jason.encode!(@listed)}
+      data-unsure={@unsure}
       data-room={@room}
       data-thread={@thread}
       data-place={@place}
@@ -961,11 +967,13 @@ defmodule OnticWeb.TerminalComponents do
       export default {
         mounted() {
           this.read = () => {
-            const list = document.querySelector(".o-terminals")?.dataset.listed || "[]"
+            const {listed = "[]", unsure} = document.querySelector(".o-terminals")?.dataset || {}
             const button = this.el.querySelector("button")
-            const open = JSON.parse(list).includes(button.dataset.openTerminal)
-            button.disabled = !open
-            button.querySelector("[data-state-words]").textContent = open ? "Open" : "ended"
+            const open = JSON.parse(listed).includes(button.dataset.openTerminal)
+            // A linked machine that said nothing of its terminals says why once they ask.
+            const ask = unsure !== undefined
+            button.disabled = !open && !ask
+            button.querySelector("[data-state-words]").textContent = open ? "Open" : ask ? "" : "ended"
           }
           document.addEventListener("ontic:terminals", this.read)
           this.read()

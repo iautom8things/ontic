@@ -709,9 +709,11 @@ defmodule OnticWeb.Peer.OperatorController do
       if thread.record,
         do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Threads.topic(thread.record.id))
 
-      # How a command ended that the owner ran in a terminal of the thread.
-      if thread.record && not opened?(conn),
-        do: Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+      # Its terminals, what waits beside them and how a command of the owner's ended there.
+      if thread.record && not opened?(conn) do
+        Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+        send(self(), :thread_terminals)
+      end
 
       # A settle and a new ask, for the cards in their places.
       if steps?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
@@ -781,6 +783,9 @@ defmodule OnticWeb.Peer.OperatorController do
             place: page["thread"]["place"],
             asked: page["late"] && ask_later(thread, id, 0),
             usage: read_usage(conn, thread),
+            # Whether the page last heard of its terminals, nil before, and the read that is on its way.
+            terminals?: nil,
+            terminals_read: nil,
             starts: [],
             quiet_stop: false,
             turn_over: nil,
@@ -826,6 +831,18 @@ defmodule OnticWeb.Peer.OperatorController do
     end
   end
 
+  # Beside the stream, since a terminal that is busy can take its time to answer. A link that may not
+  # have them hears that nothing is known.
+  defp read_terminals(conn, %{record: %{id: id}}) do
+    name = conn.assigns.peer_name
+
+    Task.Supervisor.async_nolink(Ontic.Usage.Tasks, fn ->
+      if Terminals.for_link?(name),
+        do: Terminals.Linked.news(id),
+        else: %{open: nil, waits: []}
+    end).ref
+  end
+
   # A session that did not answer in time is asked again, beside the stream and with longer and
   # longer pauses. Once it answers the stream ends, and the reading machine comes back for a
   # fresh page, an older one too.
@@ -842,7 +859,7 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   # One live thread's events, until the reading machine hangs up.
-  defp follow(conn, %{id: id, usage: usage, asked: asked} = s) do
+  defp follow(conn, %{id: id, usage: usage, asked: asked, terminals_read: terminals} = s) do
     receive do
       # It speaks again, so all it has is there for the next page.
       {:session, ^id, _payload} when is_tuple(asked) ->
@@ -875,6 +892,13 @@ defmodule OnticWeb.Peer.OperatorController do
 
       {:DOWN, ^usage, :process, _pid, _reason} when is_reference(usage) ->
         follow(conn, %{s | usage: nil})
+
+      {^terminals, now} when is_reference(terminals) ->
+        Process.demonitor(terminals, [:flush])
+        emit(conn, %{s | terminals?: now.open != nil, terminals_read: nil}, "terminals", now)
+
+      {:DOWN, ^terminals, :process, _pid, _reason} when is_reference(terminals) ->
+        follow(conn, %{s | terminals_read: nil})
 
       # A scan may have found another account signed in.
       {:host_catalog, :updated} ->
@@ -1094,6 +1118,13 @@ defmodule OnticWeb.Peer.OperatorController do
         if DiffDrawer.worktree(s.thread) == path, do: send(self(), :thread_counts)
         follow(conn, s)
 
+      {:terminals_changed, thread_id} ->
+        if thread_id == s.thread.record.id, do: send(self(), :thread_terminals)
+        follow(conn, s)
+
+      :thread_terminals ->
+        follow(conn, %{s | terminals_read: read_terminals(conn, s.thread)})
+
       {:terminal_ran, thread_id, ran} ->
         if thread_id == s.thread.record.id and Terminals.for_link?(conn.assigns.peer_name),
           do: emit(conn, s, "terminal_ran", ran),
@@ -1111,6 +1142,10 @@ defmodule OnticWeb.Peer.OperatorController do
         beat = Process.send_after(self(), :thread_heartbeat, ReadController.heartbeat_ms())
         # Members on other machines are as those last said, which tells this stream nothing.
         s = if s.swarms == %{}, do: s, else: swarms_later(s)
+
+        # The owner let this link have terminals, or took that back.
+        if s.terminals? != nil and s.terminals? != Terminals.for_link?(conn.assigns.peer_name),
+          do: send(self(), :thread_terminals)
 
         with true <- not opened?(conn) or Scope.still?(conn, Thread.load(s.thread.slug)),
              {:ok, conn} <- chunk(conn, ": heartbeat\n\n") do
