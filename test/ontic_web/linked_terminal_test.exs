@@ -45,9 +45,12 @@ defmodule OnticWeb.LinkedTerminalTest do
     %{there: there, middle: middle, thread: thread, slug: thread.id}
   end
 
+  # A test keeps the name of its project until it ends, and two that share one can deadlock.
   defp thread!(name, domain) do
     slug = String.downcase(name)
-    {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: domain})
+    n = System.unique_integer([:positive])
+    project = %{name: "#{name} #{n}", slug: "#{slug}-#{n}", domain: domain}
+    {:ok, project} = Projects.create(:owner, project)
     login = %{harness: :claude, profile: "work", title: name <> " plan"}
     {:ok, thread} = Threads.create(project, login, by: :owner)
     thread |> Ecto.Changeset.change(worktree: "/work/" <> slug) |> Repo.update!()

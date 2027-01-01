@@ -37,7 +37,10 @@ defmodule OnticWeb.LinkedTerminalsTest do
     middle = LinkInMiddle.start!(there.port)
     SecondInstall.link!(%{there | port: middle.port}, "one-key")
     allow!(there, true)
-    {:ok, project} = Projects.create(:owner, %{name: "Oakfield", slug: "oakfield", domain: :work})
+    # A test keeps the name of its project until it ends, and two that share one can deadlock.
+    n = System.unique_integer([:positive])
+    project = %{name: "Oakfield #{n}", slug: "oakfield-#{n}", domain: :work}
+    {:ok, project} = Projects.create(:owner, project)
     login = %{harness: :claude, profile: "work", title: "Tide tables"}
     {:ok, thread} = Threads.create(project, login, by: :owner)
     thread = thread |> Ecto.Changeset.change(worktree: "/work/oakfield") |> Ontic.Repo.update!()
