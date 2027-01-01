@@ -58,6 +58,9 @@ decisions:
 - id: ontic.terminals.prefer
   priority: must
   statement: "A new terminal goes to the first backend of the list that can be used. `terminals.backend` in host.json puts one first. When that one is not there, the next one is taken. A terminal stays on the backend that made it. In tests the list is empty, so none reaches a server of whoever runs them."
+- id: ontic.terminals.native_app
+  priority: must
+  statement: "A backend with an app of its own can show a terminal there (`Ontic.Terminals.open_native/1`), and `Ontic.Terminals.native?/1` says which can. Rex can, and tmux has no app. Rex's server starts no app. It asks one that is connected to it, on this machine or another, to go to the window of the terminal, and the focus goes to the terminal first. A desktop is asked before a phone and the newest connection first, and the next one when an app does not do it. Ontic's own connections are no app. With none the answer is :no_app, and no focus moves. Whether the app comes to the front is the app's own choice."
 - id: ontic.terminals.rex
   priority: must
   statement: "The backend speaks to the Rex server of this machine over its Unix socket, API revision 31, and never starts one. Nothing connects before a terminal is asked for. A new terminal is a window in the session of its domain and takes no focus. A ref holds the ids of the session and the block, and a label finds nothing but that session. Rex's own words are taken out of the stream by the nonce that Rex gave it, so a program cannot speak for Rex. Size, owner and exit code come from that stream. A seed counts when no output came between the question and a millisecond after the answer. It is asked for up to 5 times, then goes out as it is, and a second one follows once the output pauses for 250 ms. Input goes one request at a time. When more than 64 messages wait at the sink, the backend stops reading, which slows the program and fills no memory. A lost connection is no end of the program."
@@ -95,6 +98,7 @@ decisions:
     - ontic.terminals.one_answer
     - ontic.terminals.input
     - ontic.terminals.prefer
+    - ontic.terminals.native_app
     - ontic.terminals.rex
     - ontic.terminals.socket
     - ontic.terminals.policy

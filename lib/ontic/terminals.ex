@@ -89,6 +89,25 @@ defmodule Ontic.Terminals do
          do: closed(terminal.id, nil)
   end
 
+  @doc "Whether the backend of a terminal can show it in an app of its own (`open_native/1`)."
+  @spec native?(Terminal.t()) :: boolean()
+  def native?(%Terminal{} = terminal) do
+    with {:ok, backend} <- backend(terminal) do
+      Code.ensure_loaded?(backend) and function_exported?(backend, :open_native, 1)
+    else
+      {:error, :unavailable} -> false
+    end
+  end
+
+  @doc """
+  Shows a terminal in the app of its backend. `:no_app` says that the app is not open or not
+  connected to this machine. Ask `native?/1` first.
+  """
+  @spec open_native(Terminal.t()) :: :ok | {:error, :no_app | :gone | :unavailable | String.t()}
+  def open_native(%Terminal{} = terminal) do
+    with {:ok, backend} <- backend(terminal), do: backend.open_native(terminal.backend_ref)
+  end
+
   @doc "Notes that the program of the terminal `id` ended with `code`. The first note counts."
   @spec closed(Ecto.UUID.t(), integer() | nil) :: :ok
   def closed(id, code) do

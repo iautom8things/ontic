@@ -82,6 +82,9 @@ defmodule Ontic.FakeTerminals do
   def facts(ref), do: call(ref, :facts)
 
   @impl true
+  def open_native(ref), do: with({:ok, _facts} <- facts(ref), do: :ok)
+
+  @impl true
   def close(ref) do
     with {:error, :gone} <- call(ref, {:stop, {:terminal_exit, nil}}), do: :ok
   end

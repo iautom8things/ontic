@@ -141,6 +141,14 @@ defmodule Ontic.Terminals.Backend do
   @callback close(ref()) :: :ok | error()
 
   @doc """
+  Shows the terminal in the backend's own app, for a backend that has one. `:no_app` says that no app
+  is there to show it. What is running goes on as it was.
+  """
+  @callback open_native(ref()) :: :ok | {:error, :no_app} | error()
+
+  @optional_callbacks open_native: 1
+
+  @doc """
   Whether what is typed now may be a secret: the program reads whole lines and shows none, or the
   backend cannot tell.
   """

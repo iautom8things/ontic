@@ -90,10 +90,19 @@ defmodule Ontic.RexReplay do
 
     defp reply("format", %{"format" => "text"}, state), do: state.recorded["replies"]["text"]
 
-    defp reply(method, _args, state) do
-      if method in Map.get(state, :gone, []),
-        do: state.recorded["replies"]["gone"],
-        else: Map.get(state.recorded["replies"], method, %{})
+    defp reply(method, args, state) do
+      case Map.get(state, :replies, %{}) do
+        %{^method => reply} when is_function(reply) ->
+          reply.(args)
+
+        %{^method => reply} ->
+          reply
+
+        _recorded ->
+          if method in Map.get(state, :gone, []),
+            do: state.recorded["replies"]["gone"],
+            else: Map.get(state.recorded["replies"], method, %{})
+      end
     end
 
     defp answer(id, %{"error" => error}),
