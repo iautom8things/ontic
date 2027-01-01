@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Writes the pinned xterm.js and its two addons into assets/vendor/xterm.
+#
+#     bin/vendor-xterm           download, verify and write the files
+#     bin/vendor-xterm --check   say whether the files here are the pinned ones
+#
+# For a new version, change its line in PACKAGES: npm's tarball, its SHA-256 and the
+# files it gives. Nothing is written unless every tarball has its SHA-256.
+set -euo pipefail
+
+dest="$(cd "$(dirname "$0")/.." && pwd)/assets/vendor/xterm"
+
+PACKAGES="
+xterm/-/xterm-6.0.0.tgz 908e66e04af6c8dc6b00dd3b54de088e2e81e5ed866284fd6c2fb3c2d1c7a3f6 lib/xterm.mjs css/xterm.css LICENSE
+addon-fit/-/addon-fit-0.11.0.tgz 26003b4517a132b64e4ff228fd88a5fda3fff5e606c76093f6dcff772e9ecec0 lib/addon-fit.mjs
+addon-web-links/-/addon-web-links-0.12.0.tgz bf463cfff1af4bb1903509830c62ed06bcd0589039f15ea5fba71d7bae5a86da lib/addon-web-links.mjs
+"
+
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/out"
+
+while read -r tarball sha files; do
+  [ -n "$tarball" ] || continue
+  archive="$tmp/$(basename "$tarball")"
+  curl -fsSL -o "$archive" "https://registry.npmjs.org/@xterm/$tarball"
+  if [ "$(sha256 "$archive")" != "$sha" ]; then
+    echo "vendor-xterm: $tarball does not have its pinned SHA-256. Nothing was written." >&2
+    exit 1
+  fi
+  for file in $files; do
+    tar -xzOf "$archive" "package/$file" > "$tmp/out/$(basename "$file")"
+  done
+done <<< "$PACKAGES"
+
+if [ "${1:-}" = "--check" ]; then
+  diff -r --exclude=README.md "$tmp/out" "$dest" >&2 || { echo "vendor-xterm: run bin/vendor-xterm." >&2; exit 1; }
+  echo "vendor-xterm: the files are the pinned ones."
+else
+  mkdir -p "$dest"
+  cp "$tmp/out/"* "$dest/"
+  echo "vendor-xterm: wrote $dest"
+fi

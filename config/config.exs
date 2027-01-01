@@ -122,7 +122,7 @@ config :esbuild,
   version: "0.25.4",
   ontic: [
     args:
-      ~w(js/app.js js/boot.js --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
+      ~w(js/app.js js/boot.js js/terminal.js --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
     cd: "assets",
     env: %{
       "NODE_PATH" => [
