@@ -32,6 +32,10 @@ defmodule Ontic.PostgresRows do
   # words, or nil for no such row.
   defp fits("domains", _n), do: nil
 
+  # The one row of users.
+  defp fits(table, _n) when table in ["devices", "users_tokens"],
+    do: %{"user_id" => id("users", 1)}
+
   defp fits("bw_ticket_keys", n),
     do: %{"instance_id" => id("instances", n), "ticket_id" => "t#{n}", "worker_ref" => "w#{n}"}
 
@@ -75,7 +79,6 @@ defmodule Ontic.PostgresRows do
 
   defp fits("thread_group_members", 2), do: %{"peer" => "p", "peer_key" => "k"}
   defp fits("thread_groups", 2), do: %{"name" => "2"}
-  defp fits("users_tokens", _n), do: %{"user_id" => id("users", 1)}
 
   defp fits("watches", 2),
     do: %{
@@ -146,6 +149,8 @@ defmodule Ontic.PostgresRows do
   defp value(%{word: word}, _n) when word != nil, do: word
   defp value(%{type: "uuid"} = c, n), do: id(c.table <> c.name, n)
   defp value(%{type: "boolean"}, n), do: n == 1
+  # No float in two digits is this one exactly.
+  defp value(%{type: "double precision"}, n), do: n + 0.1
   defp value(%{type: "bigint"}, n), do: 9_007_199_254_740_993 + n
   defp value(%{type: "integer"}, n), do: n
   defp value(%{type: "bytea"}, n), do: "\\x" <> String.duplicate("00ff2#{n}0a", 8)
