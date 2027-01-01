@@ -4,6 +4,8 @@ defmodule Ontic.Tools.TerminalTest do
   use Ontic.RuntimeCase, async: true
 
   import Ontic.ToolsHelpers, only: [use_secrets: 1]
+  import Phoenix.ConnTest, only: [get: 2]
+  import Phoenix.LiveViewTest
 
   alias Ontic.{Repo, Terminals, Tools}
   alias Ontic.Sessions.Session
@@ -14,6 +16,7 @@ defmodule Ontic.Tools.TerminalTest do
   alias Ontic.FakeTerminals, as: Fake
 
   @moduletag :tools
+  @endpoint OnticWeb.Endpoint
 
   setup %{seeded: s} do
     Ontic.TestEnv.put(Ontic.Terminals, backends: [{"fake", Fake}])
@@ -46,7 +49,9 @@ defmodule Ontic.Tools.TerminalTest do
   end
 
   defp owned!(c, access) do
-    {:ok, terminal} = Terminals.create(c.thread, :work, %{origin: :human, cwd: "/tmp"})
+    {:ok, terminal} =
+      Terminals.create(c.thread, :work, %{origin: :human, cwd: "/tmp", title: "shell"})
+
     on_exit(fn -> stop_hub(terminal.id) end)
     terminal |> Ecto.Changeset.change(access: access) |> Repo.update!()
   end
@@ -58,11 +63,87 @@ defmodule Ontic.Tools.TerminalTest do
     do: call("run", terminal, %{"command" => command, "wait_ms" => 0}, ctx)
 
   @tag spec: "ontic.terminals.tools"
-  test "no agent is given a terminal tool, and none can call one", c do
-    names = Enum.map(Tools.all(), & &1.name)
-    refute Enum.any?(names, &String.starts_with?(&1, "terminal."))
-    version = %{c.ctx.version | tools: ["terminal.*"]}
-    assert {:error, _} = Tools.call(%{c.ctx | version: version}, "terminal_list", %{})
+  test "with the switch off no agent has a terminal tool, and none can call one", c do
+    version = %{c.ctx.version | tools: ["thread.*", "terminal.*"]}
+    ctx = %{c.ctx | version: version}
+    assert listed(ctx) == []
+    assert Tools.list(version) |> Enum.map(& &1["name"]) |> Enum.filter(&(&1 =~ "terminal")) == []
+    refute Enum.any?(Tools.all(), &String.starts_with?(&1.name, "terminal."))
+    assert {:error, {:unknown_tool, _}} = Tools.call(ctx, "terminal_list", %{})
+  end
+
+  @tag spec: "ontic.terminals.tools"
+  test "with it on, a chat or a worker that has a shell and the thread's tools gets all six", c do
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"fake", Fake}])
+    version = %{c.ctx.version | tools: ["thread.*"], builtin_tools: true}
+    ctx = %{c.ctx | version: version}
+    six = ~w(terminal_close terminal_list terminal_open terminal_read terminal_run terminal_send)
+    assert listed(ctx) == six
+    assert {:ok, %{terminals: []}} = Tools.call(ctx, "terminal_list", %{})
+
+    for without <- [
+          %{ctx | version: %{version | tools: ["ontology.*"]}},
+          # Without a shell of its own it gets none by this way.
+          %{ctx | version: %{version | builtin_tools: false}},
+          %{ctx | session: %{ctx.session | kind: :side_chat}},
+          %{ctx | session: %{ctx.session | kind: :helper}}
+        ] do
+      assert listed(without) == []
+      assert {:error, {:unknown_tool, _}} = Tools.call(without, "terminal_list", %{})
+    end
+
+    assert listed(%{ctx | session: %{ctx.session | kind: :worker}}) == six
+    # An agent reads each of them on every turn.
+    for spec <- Tool.tools(), do: assert(String.length(spec.description) < 280, spec.name)
+  end
+
+  defp listed(ctx),
+    do:
+      ctx
+      |> Tools.list()
+      |> Enum.map(& &1["name"])
+      |> Enum.filter(&(&1 =~ "terminal"))
+      |> Enum.sort()
+
+  @tag spec: "ontic.terminals.proposals"
+  test "the agent reads what became of the command it proposed", c do
+    shared = owned!(c, :read)
+    {:ok, hub} = Hub.join(shared.id)
+    read = fn ctx -> with {:ok, answer} <- call("read", shared, ctx), do: answer[:proposed] end
+    assert read.(c.ctx) == nil
+
+    propose = fn command ->
+      {:ok, %{proposed: ^command}} = run(shared, command, c.ctx)
+      assert_receive {:terminal, {:staged, %{id: id, command: ^command}}}
+      id
+    end
+
+    id = propose.("mix test")
+    assert read.(c.ctx) == %{command: "mix test", state: "waits for the owner"}
+    # Another agent of the thread hears nothing of it.
+    assert read.(%{c.ctx | agent: %{c.ctx.agent | id: Ecto.UUID.generate()}}) == nil
+    Hub.answer(hub, id, :dismiss)
+    :sys.get_state(hub)
+    assert %{state: "the owner dismissed it"} = read.(c.ctx)
+
+    propose.("make")
+    {:ok, _mine} = Hub.stage(shared.id, "ls", "From the chat")
+    assert %{command: "make", state: "another command took its place" <> _} = read.(c.ctx)
+
+    id = propose.("mix test")
+    Hub.answer(hub, id, :run)
+    :sys.get_state(hub)
+    assert %{state: "the owner ran it, and it still runs"} = read.(c.ctx)
+    Fake.print(shared.backend_ref, "\e]133;C;aid=#{shared.id}\a")
+    Fake.print(shared.backend_ref, "2 failures\r\n\e]133;D;2;aid=#{shared.id}\a")
+    :sys.get_state(hub)
+
+    assert read.(c.ctx) ==
+             %{command: "mix test", state: "the owner ran it, and it ended", exit_code: 2}
+
+    # It waits for the agent's question with nobody at the page.
+    send(hub, :idle)
+    assert %{exit_code: 2} = read.(c.ctx)
   end
 
   @tag spec: "ontic.terminals.tools"
@@ -227,5 +308,50 @@ defmodule Ontic.Tools.TerminalTest do
     assert {:error, "This thread has 4 terminals" <> _} = open.("/tmp")
     assert {:ok, %{closed: true}} = call("close", first, c.ctx)
     assert {:ok, _} = open.("/tmp")
+  end
+
+  @tag spec: ["ontic.terminals.proposals", "ontic.terminals.page_tray"]
+  test "a proposed command reaches the tray, and its exit code comes back to the agent", c do
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"fake", Fake}])
+    shared = owned!(c, :read)
+    version = %{c.ctx.version | tools: ["thread.*"], builtin_tools: true}
+    call = &Tools.call(%{c.ctx | version: version}, &1, Map.put(&2, "terminal", shared.id))
+
+    # The page, and what its browser hears on the socket.
+    %{conn: conn} =
+      OnticWeb.ConnCase.register_and_log_in_owner(%{conn: Phoenix.ConnTest.build_conn()})
+
+    {:ok, view, _html} = live(conn, "/chat/#{c.thread.id}")
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    render_async(view)
+    view |> element("#terminal-row-#{shared.id}") |> render_click()
+    {:ok, hub} = Hub.join(shared.id)
+
+    hears = fn ->
+      assert_receive {:terminal, {:staged, staged}}
+      now = %{id: shared.id, now: %{staged: staged}}
+      view |> element("#workbench-terminals") |> render_hook("terminal_now", now)
+      staged
+    end
+
+    assert {:ok, %{proposed: "mix test"}} = call.("terminal_run", %{"command" => "mix test"})
+    %{id: id} = hears.()
+    assert has_element?(view, "#terminal-tray:not([data-own])", c.ctx.agent.name)
+    assert has_element?(view, "#terminal-tray-command", "mix test")
+    assert Fake.inputs(shared.backend_ref) == []
+
+    Hub.answer(hub, id, :run)
+    assert hears.() == nil
+    refute has_element?(view, "#terminal-tray")
+    assert {:paste, "mix test"} in Fake.inputs(shared.backend_ref)
+    Fake.print(shared.backend_ref, "\e]133;C;aid=#{shared.id}\a2 failures\r\n")
+    Fake.print(shared.backend_ref, "\e]133;D;2;aid=#{shared.id}\a")
+    :sys.get_state(hub)
+
+    assert {:ok,
+            %{proposed: %{command: "mix test", exit_code: 2}, untrusted_terminal_output: text}} =
+             call.("terminal_read", %{})
+
+    assert text =~ "2 failures"
   end
 end

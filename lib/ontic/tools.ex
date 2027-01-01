@@ -36,7 +36,7 @@ defmodule Ontic.Tools do
 
   Families: memory, ontology, status, projects and agents, look, bw, conversations,
   outbox, archive, candidates, sources, workers, watches, pr, helpers, flows,
-  swarm, events, messages, logs, thread and media.
+  swarm, events, messages, logs, thread, media and terminal.
   """
   alias Ontic.Agents.Version
   alias Ontic.Evals.StandIns
@@ -109,7 +109,7 @@ defmodule Ontic.Tools do
   # A tool granted with another: media.generate_image shows its image the
   # way thread.show_image does, so whatever may show images may make them. A
   # swarm is workers who write to each other, so it has no switch of its own. Events wake their
-  # reader later, as a watch does.
+  # reader later, as a watch does. A terminal stands beside the thread, as a shown file does.
   @companions %{
     "media.generate_image" => "thread.show_image",
     "workers.read" => "workers.status",
@@ -122,7 +122,13 @@ defmodule Ontic.Tools do
     "events.list" => "watches.list",
     "events.recent" => "watches.list",
     "events.update" => "watches.create",
-    "events.unsubscribe" => "watches.cancel"
+    "events.unsubscribe" => "watches.cancel",
+    "terminal.list" => "thread.show_file",
+    "terminal.open" => "thread.show_file",
+    "terminal.run" => "thread.show_file",
+    "terminal.read" => "thread.show_file",
+    "terminal.send" => "thread.show_file",
+    "terminal.close" => "thread.show_file"
   }
 
   @doc "The tools that start another agent and follow it. Every agent has them until they are switched off."
@@ -152,12 +158,15 @@ defmodule Ontic.Tools do
   end
 
   @doc """
-  The family modules. `config :ontic, Ontic.Tools, extra_families: [...]`
+  The family modules, `Ontic.Tools.Terminal` only while terminals are on. `config :ontic, Ontic.Tools, extra_families: [...]`
   adds test-only families, such as the visibility sweep's probe.
   """
   @spec families() :: [module()]
   def families,
-    do: @families ++ Keyword.get(Ontic.Env.get(__MODULE__, []), :extra_families, [])
+    do:
+      @families ++
+        if(Ontic.Terminals.on?(), do: [Ontic.Tools.Terminal], else: []) ++
+        Keyword.get(Ontic.Env.get(__MODULE__, []), :extra_families, [])
 
   @doc "Every tool Ontic serves, in family order."
   @spec all() :: [spec()]
@@ -195,6 +204,7 @@ defmodule Ontic.Tools do
   defp specs(Ontic.Tools.Flows), do: Ontic.Tools.Flows.tools()
   defp specs(Ontic.Tools.Swarm), do: Ontic.Tools.Swarm.tools()
   defp specs(Ontic.Tools.Events), do: Ontic.Tools.Events.tools()
+  defp specs(Ontic.Tools.Terminal), do: Ontic.Tools.Terminal.tools()
   defp specs(extra), do: extra.tools()
 
   defp run(Ontic.Tools.Memory, name, args, ctx), do: Ontic.Tools.Memory.call(name, args, ctx)
@@ -239,6 +249,8 @@ defmodule Ontic.Tools do
   defp run(Ontic.Tools.Swarm, name, args, ctx), do: Ontic.Tools.Swarm.call(name, args, ctx)
 
   defp run(Ontic.Tools.Events, name, args, ctx), do: Ontic.Tools.Events.call(name, args, ctx)
+
+  defp run(Ontic.Tools.Terminal, name, args, ctx), do: Ontic.Tools.Terminal.call(name, args, ctx)
 
   defp run(extra, name, args, ctx), do: extra.call(name, args, ctx)
 
@@ -293,8 +305,14 @@ defmodule Ontic.Tools do
     version
     |> held(kind)
     |> named()
-    |> Enum.reject(&barred?(&1.name, kind))
+    |> Enum.reject(&(barred?(&1.name, kind) or no_shell?(&1, version, kind)))
   end
+
+  # A terminal is a shell, so only who has one of its own gets it, and no one who just reads.
+  defp no_shell?(%{family: Ontic.Tools.Terminal}, version, kind),
+    do: kind not in [:chat, :worker] or Map.get(version, :builtin_tools) == false
+
+  defp no_shell?(_spec, _version, _kind), do: false
 
   defp barred?("remember", kind), do: kind in @no_remember
   defp barred?("recall", kind), do: kind == :extractor
