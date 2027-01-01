@@ -9193,8 +9193,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         councils: Enum.sort_by(councils, & &1.council_id),
         work: Enum.filter(remote.work, &(&1.status == :running)),
         helpers: listed(remote),
-        evidence: activity.run && activity_path(remote, "latest"),
-        artifacts?: "artifacts" in (remote.thread[:takes] || [])
+        turns: ThreadComponents.turns(remote.runs, activity.run)
       )
 
     ~H"""
@@ -9240,7 +9239,7 @@ defmodule OnticWeb.ThreadLive.Remote do
         <.empty_state
           :if={
             @remote.activity.state in [:ok, :none] and @plan == [] and @work == [] and
-              @helpers == [] and @swarms == [] and @councils == [] and @evidence == nil
+              @helpers == [] and @swarms == [] and @councils == [] and @turns == {nil, []}
           }
           id="no-evidence"
           icon="hero-cpu-chip"
@@ -9257,9 +9256,12 @@ defmodule OnticWeb.ThreadLive.Remote do
           stop_all={"stop_started" in (@remote.thread[:takes] || [])}
         />
         <ThreadTrustComponents.work_councils councils={@councils} />
-        <ThreadTrustComponents.work_links
-          latest_evidence_path={@evidence}
-          has_artifacts={@artifacts?}
+        <% {newest, older} = @turns %>
+        <ThreadComponents.activity_turns
+          newest={newest}
+          older={older}
+          href={&activity_path(@remote, &1)}
+          call_href={&(helper_path(@remote, &2) || activity_path(@remote, &1, &2))}
         />
       </div>
     </.sheet>
@@ -9286,6 +9288,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       subagent_href={work?(@remote) && (&work_path(@remote, @remote.activity.run.id, &1))}
       href={&(helper_path(@remote, &1) || activity_path(@remote, @remote.activity.run.id, &1))}
       back={activity_path(@remote, @remote.activity.run.id)}
+      all={JS.patch(activity_path(@remote, "overview"))}
       close={Fleet.thread_path(@remote.instance, @remote.slug)}
     />
     """

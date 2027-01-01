@@ -3227,6 +3227,50 @@ defmodule OnticWeb.ThreadLiveTest do
     assert has_element?(view, "#entry-msg-a-unsafe", "<script>alert(1)</script>")
   end
 
+  @tag spec: "ontic.web.threads.req.activity_turns"
+  test "Activity holds the newest turn open and each older one as a line that leads to it and back",
+       %{conn: conn, s: s} do
+    at = DateTime.add(DateTime.utc_now(), -600)
+
+    said = fn id, role, text, tools ->
+      %{message_id: id, role: role, text: text, tools: tools, at: DateTime.to_iso8601(at)}
+    end
+
+    ran = %{call_id: "c-old", name: "Bash", input: %{"command" => "mix test"}, output: "ok"}
+
+    before = [
+      said.("u-old", :user, "Run the tests", []),
+      said.("a-old", :assistant, "They pass.", [ran]),
+      said.("u-talk", :user, "Thanks", []),
+      said.("a-talk", :assistant, "You are welcome.", [])
+    ]
+
+    FakeHarness.put_env(FakeHarness, history: before ++ UxqTurn.messages(DateTime.add(at, 60)))
+    id = start!(s.pm)
+    await_event(id, {:session_started, _})
+    view = page(conn, ~p"/chat/triage-pm")
+    render_click(view, "inspect_tab", %{"tab" => "work"})
+
+    assert has_element?(view, "#activity-turns-title", "Latest turn")
+    assert has_element?(view, "#activity-turns #call-toolu_01UXQ01", "REM-4127")
+    # A turn that only talked has no line.
+    assert view |> doc() |> LazyHTML.query("#activity-older > li") |> Enum.count() == 1
+    assert has_element?(view, "#activity-older #activity-turn-run-c-old", "Ran a command")
+
+    view |> element("#activity-turn-run-c-old") |> render_click()
+    assert_patch(view, "/chat/triage-pm?evidence=run-c-old")
+    assert has_element?(view, "#evidence-work #call-c-old")
+    view |> element("#evidence-all") |> render_click()
+    assert has_element?(view, "#activity-turns #call-toolu_01UXQ01")
+    refute has_element?(view, "#evidence-drawer-title")
+
+    # The turn that runs stands first, and the one before it becomes a line.
+    :ok = Runtime.send_message(id, "m-now", "!tool Bash ls\n!hang")
+    wait_for(view, "#activity-turns-title", "This turn")
+    assert has_element?(view, "#activity-older #activity-turn-run-toolu_01UXQ01")
+    assert has_element?(view, "#activity-turns [id^=evidence-work-] [id^=call-]")
+  end
+
   @tag spec: "ontic.web.threads.req.evidence_fold"
   @tag spec: "ontic.web.threads.scenario.evidence_drawer"
   @tag spec: "ontic.web.threads.req.call_detail"

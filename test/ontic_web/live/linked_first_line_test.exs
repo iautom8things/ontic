@@ -236,6 +236,24 @@ defmodule OnticWeb.LinkedFirstLineTest do
     refute has_element?(view, "[id$=-evidence][aria-expanded=true]")
   end
 
+  @tag spec: "ontic.web.threads.req.activity_turns"
+  test "Activity names each turn there, and a line leads to its turn and back", c do
+    tally = %{"refs" => 0, "commands" => 2, "facts" => 0}
+    rows = [ran!(c.turns, "run-1"), ran!(c.turns, "run-2")]
+    {view, _send} = annex!(c, %{}, %{"entries" => Enum.map(rows, &Map.put(&1, "tally", tally))})
+    render_patch(view, @path <> "?evidence=overview")
+    render_async(view)
+
+    assert has_element?(view, "#activity-turns #call-c-run-2")
+    refute has_element?(view, "#activity-turn-run-2")
+    view |> element("#activity-older #activity-turn-run-1", "2 commands") |> render_click()
+    assert_patch(view, @path <> "?evidence=run-1")
+    render_async(view)
+    assert has_element?(view, "#evidence-work #call-c-run-1")
+    view |> element("#evidence-all") |> render_click()
+    assert_patch(view, @path <> "?evidence=overview")
+  end
+
   test "an agent's transcript opens on its own when no turn there has steps", c do
     {view, _send} = annex!(c, %{})
     render_patch(view, @path <> "?evidence=latest&work=w-1")

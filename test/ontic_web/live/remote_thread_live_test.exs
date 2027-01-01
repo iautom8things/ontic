@@ -1395,7 +1395,9 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
     view |> element("#inspector-toggle") |> render_click()
     render_async(view)
-    refute has_element?(view, "#evidence-drawer #call-c-1")
+    # The thread's work, where the newest turn stands open, and no turn alone.
+    refute has_element?(view, "#evidence-drawer-title")
+    assert has_element?(view, "#activity-turns #call-c-1", "Checked free space")
     render_patch(view, "/instances/annex/chat/triage-pm?evidence=latest")
     render_async(view)
     assert has_element?(view, "#evidence-drawer #call-c-1", "Checked free space")

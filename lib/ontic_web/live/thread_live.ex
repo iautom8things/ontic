@@ -12317,14 +12317,20 @@ defmodule OnticWeb.ThreadLive do
                   }
             }
             plan={@turn_plan}
-            latest_evidence_path={
-              if run = latest_evidence(@runs, @progress),
-                do: evidence_path(@path, @call_query, run.id)
-            }
-            has_artifacts={@thread != nil and @thread.agent != nil}
+            turns?={latest_evidence(@runs, @progress) != nil}
             own_work={@own_work}
             own_work_href={own_work_href(@path, @call_query, latest_evidence(@runs, @progress))}
-          />
+          >
+            <:turns>
+              <% {newest, older} = turns(@runs, @progress && @progress.run) %>
+              <.activity_turns
+                newest={newest}
+                older={older}
+                href={&evidence_path(@path, @call_query, &1)}
+                call_href={&call_link(@path, Map.put(@call_query, "evidence", &1), @helper_links, &2)}
+              />
+            </:turns>
+          </ThreadTrustComponents.inspector_work>
           <ThreadTrustComponents.inspector_ledger
             :if={@inspector == "ledger"}
             ledger={
@@ -12937,6 +12943,7 @@ defmodule OnticWeb.ThreadLive do
               subagent={@shown_subagent}
               subagent_href={&subagent_path(@path, Map.put(@call_query, "evidence", @evidence), &1)}
               back={call_path(@path, Map.put(@call_query, "evidence", @evidence), nil)}
+              all={JS.push("inspect_tab", value: %{tab: "work"})}
               close={call_path(@path, @call_query, nil)}
             />
             <%= if Panel.evidence_run(@evidence, @runs, @progress) do %>
