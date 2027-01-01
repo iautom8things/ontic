@@ -239,6 +239,8 @@ defmodule OnticWeb.ThreadPanel do
   def update(%{terminal_ran: ran}, socket), do: {:ok, ThreadTerminals.ran(ran, socket)}
   def update(%{terminal_gap: true}, socket), do: {:ok, LinkedTerminals.gap(socket)}
 
+  def update(%{terminals_switched: true}, socket), do: {:ok, ThreadTerminals.read(socket, true)}
+
   def update(%{terminals_changed: true}, socket),
     do: {:ok, if(socket.assigns.terminals, do: ThreadTerminals.read(socket, false), else: socket)}
 
@@ -730,7 +732,7 @@ defmodule OnticWeb.ThreadPanel do
           <%!-- First, so nothing that comes or goes ever moves it: a frame that moves loads again. --%>
           <PartComponents.workbench_frames entry={@widget} owner={@owner} />
           <TerminalComponents.screens
-            :if={@terminals || LinkedTerminals.offers?(@far)}
+            :if={@terminals || (@term_on? and @far != nil)}
             open={@terminal && !@term_shut? && @terminal.id}
             listed={
               if @term_shut?,

@@ -405,12 +405,6 @@ defmodule OnticWeb.LinkedTerminals do
   @doc "Under which name the browser keeps the draft of a linked thread's page."
   def draft({name, slug}), do: "peer:" <> Fleet.Remote.key(name, slug)
 
-  @doc """
-  Whether the page offers a terminal for the code of a linked thread's messages. What stands in the
-  way there shows once they ask.
-  """
-  def offers?(far), do: far != nil and Terminals.on?()
-
   @doc "Whether the code of a message can only wait in a terminal there."
   def paste_only?(nil), do: false
   def paste_only?(%{machine: name}), do: not Linked.runs?(name)

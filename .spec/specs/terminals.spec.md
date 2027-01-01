@@ -113,9 +113,12 @@ decisions:
 - id: ontic.terminals.tmux_hidden_input
   priority: must
   statement: "`canonical?` and `echo?` are what stty says of the terminal's tty, and :unknown when it says nothing. A shell is idle when it stands in the foreground of its own terminal with its line editor on."
+- id: ontic.terminals.switch
+  priority: must
+  statement: "The owner turns terminals on for a machine with the switch Terminals in its card on /instances. It is off until then, and the setting is that machine's own (`Ontic.Terminals.switch/2`, in the workspace settings under terminals). No agent sets it, and the page that another machine shows in a frame has no switch and takes no such event. It counts at once, without a restart, both ways: open pages, streams and sockets hear `:terminals_switched`. While it is off no page shows a terminal, no agent has a tool for one, and no link reaches one. Turning it off ends nothing that runs in a terminal, and turning it on again shows it."
 - id: ontic.terminals.page_off
   priority: must
-  statement: "Until `on?` is set for Ontic.Terminals no page shows, names or reads a terminal, and the address of a terminal's window shows none. xterm.js stands in a script of its own that comes with the first terminal somebody opens."
+  statement: "While terminals are off (ontic.terminals.switch) no page shows, names or reads a terminal, and the address of a terminal's window shows none. xterm.js stands in a script of its own that comes with the first terminal somebody opens."
 - id: ontic.terminals.page_list
   priority: must
   statement: "The workbench lists the terminals of its thread below what waits and above Interactive, each with its title, what it does and what it is for an agent. Without one there is a single row, New terminal. A thread has at most four open ones, named shell, shell 2 and so on. A machine without a terminal program shows what it needs (ontic.terminals.setup)."
@@ -176,6 +179,7 @@ decisions:
 - kind: tagged_tests
   covers:
     - ontic.terminals.contract
+    - ontic.terminals.switch
     - ontic.terminals.page_off
     - ontic.terminals.page_list
     - ontic.terminals.setup

@@ -12,7 +12,10 @@ defmodule OnticWeb.LinkedTerminalLive do
 
   @impl Phoenix.LiveView
   def mount(%{"instance" => instance, "slug" => slug, "id" => id}, _session, socket) do
-    if connected?(socket), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Fleet.Peer.topic())
+    if connected?(socket) do
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Fleet.Peer.topic())
+      Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+    end
 
     socket =
       socket
@@ -92,6 +95,10 @@ defmodule OnticWeb.LinkedTerminalLive do
 
   @impl Phoenix.LiveView
   def handle_info(:look_again, socket), do: {:noreply, LinkedTerminals.read(socket)}
+
+  # The owner turned terminals off for this machine.
+  def handle_info({:terminals_switched, false}, socket),
+    do: {:noreply, assign(socket, terminals: [], term_way: nil)}
 
   # The machine is back, so the page asks at once.
   def handle_info(

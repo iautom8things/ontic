@@ -1122,6 +1122,10 @@ defmodule OnticWeb.Peer.OperatorController do
         if thread_id == s.thread.record.id, do: send(self(), :thread_terminals)
         follow(conn, s)
 
+      {:terminals_switched, _on?} ->
+        send(self(), :thread_terminals)
+        follow(conn, s)
+
       :thread_terminals ->
         follow(conn, %{s | terminals_read: read_terminals(conn, s.thread)})
 
