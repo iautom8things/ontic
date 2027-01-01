@@ -200,6 +200,7 @@ defmodule Ontic.Usage.WorkLinks do
   def of(pulls) do
     numbers = pulls |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
     links = Repo.all(from l in __MODULE__, where: l.pr_number in ^numbers)
+    pulls = MapSet.new(pulls)
     Enum.filter(links, &(pull(&1) in pulls))
   end
 
