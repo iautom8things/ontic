@@ -1405,15 +1405,15 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   attr :councils, :list, default: []
   attr :swarms, :list, default: [], doc: "from `OnticWeb.ThreadLive.Swarm.view/1`"
   attr :plan, :list, default: []
-  attr :latest_evidence_path, :string, default: nil
-  attr :has_artifacts, :boolean, default: false
+  attr :turns?, :boolean, default: false, doc: "whether a turn of it has something to show"
+  slot :turns, doc: "its turns (`ThreadComponents.activity_turns/1`)"
   attr :own_work, :list, default: [], doc: "what the program runs by itself now"
   attr :own_work_href, :any, default: nil
 
   def inspector_work(assigns) do
     empty? =
       assigns.helpers == [] and assigns.councils == [] and assigns.swarms == [] and
-        assigns.plan == [] and assigns.own_work == [] and is_nil(assigns.latest_evidence_path)
+        assigns.plan == [] and assigns.own_work == [] and not assigns.turns?
 
     assigns = assign(assigns, empty?: empty?)
 
@@ -1487,7 +1487,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       </section>
 
       <.work_councils councils={@councils} />
-      <.work_links latest_evidence_path={@latest_evidence_path} has_artifacts={@has_artifacts} />
+      {render_slot(@turns)}
     </div>
     """
   end
@@ -1517,39 +1517,6 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         </li>
       </ul>
     </section>
-    """
-  end
-
-  attr :latest_evidence_path, :string, default: nil
-  attr :has_artifacts, :boolean, default: false
-
-  @doc "The ways on from Activity's overview: the newest turn's evidence and Artifacts."
-  def work_links(assigns) do
-    ~H"""
-    <div
-      :if={@latest_evidence_path || @has_artifacts}
-      class="flex flex-wrap gap-2 border-t border-line pt-3"
-    >
-      <.button
-        :if={@latest_evidence_path}
-        id="inspector-open-evidence"
-        size="sm"
-        intent={:secondary}
-        patch={@latest_evidence_path}
-      >
-        Open turn evidence
-      </.button>
-      <.button
-        :if={@has_artifacts}
-        id="inspector-open-artifacts"
-        size="sm"
-        intent={:tertiary}
-        phx-click="inspect_tab"
-        phx-value-tab="artifacts"
-      >
-        Artifacts
-      </.button>
-    </div>
     """
   end
 

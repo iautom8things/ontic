@@ -293,25 +293,22 @@ defmodule OnticWeb.LinkedActivityTest do
     view |> element(tab) |> render_click()
     assert_patch(view, @path <> "?evidence=overview")
     render_async(view)
-    refute has_element?(view, "#call-c1")
+    refute has_element?(view, "#evidence-drawer-title")
+    assert has_element?(view, "#inspector-work #activity-turns #call-c1")
     assert has_element?(view, "#inspector-work #linked-helper-#{helper["id"]}", "Codex")
 
-    view |> element("#inspector-open-evidence") |> render_click()
-    assert_patch(view, @path <> "?evidence=latest")
+    view |> element("#activity-turn-open") |> render_click()
+    assert_patch(view, @path <> "?evidence=run-1")
     render_async(view)
-    assert has_element?(view, "#evidence-drawer #call-c1")
+    assert has_element?(view, "#evidence-work #call-c1")
+    view |> element("#evidence-all") |> render_click()
+    assert_patch(view, @path <> "?evidence=overview")
+    assert has_element?(view, "#activity-turns")
 
     render_patch(view, @path <> "?evidence=overview")
     render_patch(view, @path <> "?evidence=run-1")
     render_async(view)
     assert has_element?(view, "#evidence-drawer #call-c1")
-
-    view |> element(tab) |> render_click()
-    render_async(view)
-    view |> element("#inspector-open-artifacts") |> render_click()
-    assert_patch(view, @path)
-    refute has_element?(view, "#evidence-drawer")
-    assert has_element?(view, "#artifacts-drawer")
   end
 
   @tag spec: "ontic.web.threads.req.entity_links"

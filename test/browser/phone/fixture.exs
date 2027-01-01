@@ -149,6 +149,8 @@ defmodule Ontic.PhoneProbes do
       "crane-arrives" => &crane_arrives/0,
       "seed-skyline-project" => &seed_wave57_project/0,
       "seed-wakes" => &seed_wave61/0,
+      "seed-tide-desk" => fn -> Agents.get("tide-desk") || seed_wave69() end,
+      "tide-desk-works" => &work_wave69/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
       end,
@@ -1942,6 +1944,135 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
+  # A chat with three turns that did something and one that only talked. Other probes keep the
+  # session that their turns go to.
+  defp seed_wave69 do
+    before = :persistent_term.get(:live_replies, nil)
+    seed_wave21("tide-desk")
+    id = :persistent_term.get(:live_replies)
+    :persistent_term.put(:tide_desk, id)
+    if before, do: :persistent_term.put(:live_replies, before)
+
+    list = %{"command" => "ls tables", "description" => "List the tables"}
+    test = %{"command" => "mix test", "description" => "Run the table tests"}
+    log = %{"command" => "git log -3", "description" => "Show the last commits"}
+
+    edit = %{
+      "file_path" => "tables/march.csv",
+      "old_string" => "30,4.1",
+      "new_string" => "31,4.2"
+    }
+
+    said =
+      turn_wave69(1, "Which files hold the tide tables?", "They are in tables and tides.csv.", [
+        {"Bash", list, "march.csv"},
+        {"Read", %{"file_path" => "tides.csv"}, "31,4.2"}
+      ]) ++
+        turn_wave69(2, "Run the tests of the tables.", "One fails. March has no last row.", [
+          {"Bash", test, {:error, "1 test, 1 failure"}},
+          {"Bash", log, "a1b2c3 Add March"}
+        ]) ++
+        turn_wave69(3, "Thanks.", "You are welcome.", []) ++
+        turn_wave69(4, "Add the row for March.", "The row is in, and the tests pass.", [
+          {"Read", %{"file_path" => "tables/march.csv"}, "30,4.1"},
+          {"Edit", edit, "ok"},
+          {"Bash", test, "1 test, 0 failures"}
+        ])
+
+    # The session counts its turns, and the page finds the one that runs by that number.
+    for {%{text: text, message_id: message}, n} <-
+          said |> Enum.filter(&(&1.role == :user)) |> Enum.with_index(1) do
+      :ok = Ontic.Runtime.send_message(id, message, text <> "\n!reply Done.")
+      replied!(id, n)
+    end
+
+    :persistent_term.put(:tide_said, said)
+    TestEnv.put(Ontic.FakeHarness, histories: %{pointer_wave69(id) => said})
+  end
+
+  defp pointer_wave69(id, tries \\ 200) do
+    case Ontic.Repo.get!(Ontic.Sessions.Session, id).pointer do
+      %{"id" => pointer} -> pointer
+      _none when tries > 0 -> Process.sleep(25) && pointer_wave69(id, tries - 1)
+    end
+  end
+
+  defp turn_wave69(n, ask, reply, calls) do
+    from = DateTime.add(DateTime.utc_now(), (n - 6) * 420)
+    at = &(from |> DateTime.add(&1) |> DateTime.to_iso8601())
+
+    tools =
+      for {{name, input, output}, i} <- Enum.with_index(calls) do
+        {error, output} =
+          if is_binary(output), do: {false, output}, else: {true, elem(output, 1)}
+
+        %{
+          call_id: "tide-#{n}-#{i}",
+          name: name,
+          input: input,
+          output: output,
+          error: error,
+          started_at: at.(5 + i * 9),
+          ended_at: at.(11 + i * 9)
+        }
+      end
+
+    [
+      %{message_id: "tide-ask-#{n}", role: :user, text: ask, tools: [], at: at.(0)},
+      %{message_id: "tide-#{n}", role: :assistant, text: reply, tools: tools, at: at.(40)}
+    ]
+  end
+
+  # Its next turn, which goes on, and a helper beside it.
+  defp work_wave69 do
+    id = :persistent_term.get(:tide_desk)
+    now = DateTime.utc_now()
+
+    helper =
+      ToolsHelpers.session!(Agents.get("tide-desk"), %{
+        kind: :helper,
+        title: "Compare the two tide tables",
+        harness: :claude,
+        model: "claude-opus-5-5",
+        effort: :high,
+        profile: "personal",
+        parent_session_id: id,
+        started_at: DateTime.add(now, -95)
+      })
+
+    in_tool(helper.id, "Read", %{"file_path" => "tides.csv"})
+    test = self()
+
+    # It still owes its answer.
+    spawn_link(fn ->
+      {:ok, _} =
+        Registry.register(Ontic.Runtime.Registry, Ontic.Helpers.Watcher.key(helper.id), nil)
+
+      send(test, :owes)
+      Process.sleep(:infinity)
+    end)
+
+    receive do: (:owes -> :ok)
+
+    call = %{"event" => "tool_started", "name" => "Bash", "summary" => ""}
+    test = %{"command" => "mix test", "description" => "Run all tests"}
+    check = %{"command" => "mix tides.check", "description" => "Check every table"}
+    done = %{"event" => "tool_updated", "status" => "completed", "output" => "ok"}
+    file = Path.join(TestTmp.dir!("tide-desk"), "work.jsonl")
+
+    events = [
+      Map.merge(call, %{"call_id" => "tide-now", "input" => test}),
+      Map.merge(done, %{"call_id" => "tide-now", "summary" => ""}),
+      Map.merge(call, %{"call_id" => "tide-open", "input" => check})
+    ]
+
+    File.write!(file, Enum.map_join(events, &(Jason.encode!(&1) <> "\n")))
+    via = "pr-watch-#{Ecto.UUID.generate()}-ok"
+
+    :ok =
+      Ontic.Runtime.send_system(id, "Check them all.\n!replay #{file}\n!hang", "pr.watch", via)
+  end
+
   # A row that wakes at a time, a pinned one that wakes for its pull request, and one put away.
   defp seed_wave61 do
     now = DateTime.utc_now()
@@ -3268,14 +3399,21 @@ defmodule Ontic.PhoneProbes do
     [Map.put(first, "head", true) | rest]
   end
 
-  # The invoice desk of this machine, as another machine sends it.
-  defp far_desk(conn, ["activity"]) do
+  # One turn of a thread of this machine, as another machine sends it.
+  defp far_activity(conn, slug) do
     run = Plug.Conn.fetch_query_params(conn).query_params["run"]
-    thread = ThreadLive.Thread.load("invoice-desk")
+    thread = ThreadLive.Thread.load(slug)
     {turn, next} = ThreadLive.RemoteActivity.look(thread, run, nil, nil, :all)
     started = %{"workers" => [], "flows" => []}
     Req.Test.json(conn, %{"turn" => turn, "next" => next, "helpers" => [], "started" => started})
   end
+
+  # The tide desk, from a machine that answers its turns.
+  defp far_tides(conn, ["activity"]), do: far_activity(conn, "tide-desk")
+  defp far_tides(conn, rest), do: far_station(conn, rest, "tide-desk")
+
+  # The invoice desk of this machine, as another machine sends it.
+  defp far_desk(conn, ["activity"]), do: far_activity(conn, "invoice-desk")
 
   defp far_desk(conn, ["holds"]) do
     thread = ThreadLive.Thread.load("invoice-desk")
@@ -3345,6 +3483,14 @@ defmodule Ontic.PhoneProbes do
     thread = OnticWeb.ThreadLive.Thread.load(slug)
     {page, _state, _id} = OnticWeb.ThreadLive.Remote.page(thread)
     page = if old?, do: Map.delete(page, "earlier_agent_turns"), else: page
+    takes = if slug == "tide-desk", do: ["activity"], else: []
+
+    page =
+      page
+      |> Jason.encode!()
+      |> Jason.decode!()
+      |> update_in(["thread", "takes"], &(List.wrap(&1) ++ takes))
+
     data = "event: page\ndata: #{Jason.encode!(page)}\n\n"
     send(owner, {:remote_thread, ref, {:data, data}})
     monitor = Process.monitor(owner)
@@ -4141,6 +4287,9 @@ defmodule Ontic.PhoneProbes do
         %{conn | params: Map.put(conn.query_params, "id", URI.decode(id))}
         |> Plug.Conn.assign(:peer_domains, [:work, :personal])
         |> OnticWeb.Peer.OperatorController.call(:file)
+
+      %{path_info: ~w(peer v1 operator threads tide-far) ++ rest} = conn ->
+        far_tides(conn, rest)
 
       %{path_info: ~w(peer v1 operator threads invoice-far) ++ rest} = conn ->
         far_desk(conn, rest)

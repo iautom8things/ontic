@@ -6573,6 +6573,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :href, :any, required: true
   attr :back, :string, required: true
   attr :close, :string, required: true
+  attr :all, :any, default: nil, doc: "what leads to the list of all turns"
   attr :tabs, :list, default: nil, doc: "the tabs of Logs (`Inspector.all/1`)"
   attr :phone_tabs, :map, default: nil, doc: "the phone's tab row (`ThreadPanel.phone_tabs/1`)"
 
@@ -6663,6 +6664,14 @@ defmodule OnticWeb.ThreadComponents do
           </div>
         <% true -> %>
           <header class="flex shrink-0 items-center gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+            <.icon_button
+              :if={@all}
+              id="evidence-all"
+              icon="hero-chevron-left-mini"
+              label="All turns"
+              phx-click={@all}
+              class="-ml-2"
+            />
             <.agent_mark :if={@thread} mark={@thread.mark} size={20} harness={mark_harness(@thread)} />
             <h2
               id="evidence-drawer-title"
@@ -6856,39 +6865,179 @@ defmodule OnticWeb.ThreadComponents do
                   <.run_meta calls={@calls} />
                 </span>
               </p>
-              <.activity_fold id={"evidence-work-" <> @run.id} calls={@calls}>
-                <%= for {call, inner} <- script_groups(@calls) do %>
-                  <.call_line
-                    call={call}
-                    href={@href}
-                    owner={Map.get(call, :owner?, false) and Map.has_key?(@holds, call.call_id)}
-                    hold={@holds[call.call_id]}
-                    fold
-                  />
-                  <div
-                    :if={inner != []}
-                    id={"script-" <> call.call_id <> "-calls"}
-                    role="group"
-                    aria-label="Calls the script ran"
-                    class="ml-3 min-w-0 border-l border-line pl-2"
-                  >
-                    <.call_line
-                      :for={call <- inner}
-                      call={call}
-                      href={@href}
-                      owner={Map.get(call, :owner?, false) and Map.has_key?(@holds, call.call_id)}
-                      hold={@holds[call.call_id]}
-                      fold
-                    />
-                  </div>
-                <% end %>
-              </.activity_fold>
+              <.turn_steps run={@run} calls={@calls} href={@href} />
             </section>
           </div>
       <% end %>
     </.sheet>
     """
   end
+
+  attr :run, :map, required: true
+  attr :calls, :list, required: true
+  attr :href, :any, required: true, doc: "turns a call's id into the link that opens it"
+
+  # What a turn did, call by call, with what a script ran under the script.
+  defp turn_steps(assigns) do
+    assigns = assign(assigns, :holds, Map.get(assigns.run, :holds, %{}))
+
+    ~H"""
+    <.activity_fold id={"evidence-work-" <> @run.id} calls={@calls}>
+      <%= for {call, inner} <- script_groups(@calls) do %>
+        <.call_line
+          call={call}
+          href={@href}
+          owner={Map.get(call, :owner?, false) and Map.has_key?(@holds, call.call_id)}
+          hold={@holds[call.call_id]}
+          fold
+        />
+        <div
+          :if={inner != []}
+          id={"script-" <> call.call_id <> "-calls"}
+          role="group"
+          aria-label="Calls the script ran"
+          class="ml-3 min-w-0 border-l border-line pl-2"
+        >
+          <.call_line
+            :for={call <- inner}
+            call={call}
+            href={@href}
+            owner={Map.get(call, :owner?, false) and Map.has_key?(@holds, call.call_id)}
+            hold={@holds[call.call_id]}
+            fold
+          />
+        </div>
+      <% end %>
+    </.activity_fold>
+    """
+  end
+
+  @turns 30
+
+  @doc """
+  The newest of the turns `runs` that left something to show, and up to 30 before it, the
+  newest first. `now` is the one that runs.
+  """
+  @spec turns(%{String.t() => map()}, map() | nil) :: {map() | nil, [map()]}
+  def turns(runs, now \\ nil) do
+    done =
+      runs
+      |> Map.values()
+      |> Enum.filter(&(&1.id != now[:id] and told?(&1)))
+      |> Enum.sort_by(&(&1.at || ~U[1970-01-01 00:00:00Z]), {:desc, DateTime})
+
+    {newest, older} =
+      case {now, done} do
+        {nil, [%{calls: _} = newest | older]} -> {newest, older}
+        _told_or_linked -> {now, done}
+      end
+
+    {newest, Enum.take(older, @turns)}
+  end
+
+  # A turn of a linked thread brings its tally, and its calls stay there.
+  defp told?(%{tally: tally} = run), do: tally != nil or receipt?(run[:receipt])
+  defp told?(run), do: Entries.tally(run) != nil or receipt?(run[:receipt])
+
+  attr :newest, :map, default: nil, doc: "the newest turn with its calls, which stands open"
+  attr :older, :list, default: [], doc: "the turns before it (`turns/2`)"
+  attr :href, :any, required: true, doc: "turns a turn's id into the link that opens it"
+
+  attr :call_href, :any,
+    required: true,
+    doc: "turns a turn's id and a call's id into the link that opens the call"
+
+  @doc """
+  The turns of a thread in Activity (ontic.web.threads.req.activity_turns): the newest one open
+  with its steps, and each one before it as a line that opens it.
+  """
+  def activity_turns(assigns) do
+    assigns = assign(assigns, :calls, if(run = assigns.newest, do: steps(run)))
+
+    ~H"""
+    <section
+      :if={@newest || @older != []}
+      id="activity-turns"
+      aria-labelledby="activity-turns-title"
+      class="grid min-w-0 grid-cols-1 gap-1"
+    >
+      <div class="flex min-h-(--o-control-sm) items-center gap-2">
+        <h3
+          id="activity-turns-title"
+          class="min-w-0 flex-1 truncate text-meta font-semibold text-graphite"
+        >
+          {cond do
+            !@newest -> "Turns"
+            @newest[:done?] == false -> "This turn"
+            true -> "Latest turn"
+          end}<span :if={@newest && @newest.at} class="font-normal">, {Stamp.stamp(@newest[:since] || @newest.at)}</span>
+        </h3>
+        <.button
+          :if={@newest}
+          id="activity-turn-open"
+          size="xs"
+          intent={:tertiary}
+          patch={@href.(@newest.id)}
+        >
+          Open turn
+        </.button>
+      </div>
+      <p :if={@calls == []} class="text-meta text-graphite">It ran no steps.</p>
+      <.turn_steps
+        :if={@calls not in [nil, []]}
+        run={@newest}
+        calls={@calls}
+        href={&@call_href.(@newest.id, &1)}
+      />
+      <ol
+        :if={@older != []}
+        id="activity-older"
+        aria-label="Turns before it"
+        class="mt-2 grid min-w-0 grid-cols-1 border-t border-line"
+      >
+        <li :for={run <- @older} class="min-w-0 border-b border-line">
+          <.link
+            id={"activity-turn-" <> run.id}
+            patch={@href.(run.id)}
+            class="o-row-link -mx-2 flex min-w-0 items-center gap-2 rounded-md px-2 py-2 transition-colors duration-(--o-dur-fast) hover:bg-hover"
+          >
+            <% calls = steps(run) %>
+            <span class="grid min-w-0 flex-1 gap-0.5">
+              <span class="truncate text-body-sm text-ink">{turn_words(run, calls)}</span>
+              <span class="truncate text-caption text-graphite tabular-nums">
+                {run.at && Stamp.stamp(run.at)}<.run_meta calls={calls} lead={run.at && " · "} />
+              </span>
+            </span>
+            <.icon name="hero-chevron-right-micro" class="size-4 shrink-0 text-icon" />
+          </.link>
+        </li>
+      </ol>
+      <.button
+        id="activity-earlier"
+        size="sm"
+        intent={:tertiary}
+        class="mt-1 w-fit"
+        aria-haspopup="dialog"
+        aria-controls="turn-index"
+        phx-click={open_sheet("turn-index")}
+      >
+        Jump to an earlier turn
+      </.button>
+    </section>
+    """
+  end
+
+  defp steps(%{calls: _} = run), do: Entries.evidence_calls(run)
+  defp steps(_linked), do: []
+
+  defp turn_words(run, []) do
+    case run[:tally] || (run[:calls] && Entries.tally(run)) do
+      nil -> run[:label] || "Cited facts"
+      tally -> tally |> evidence_label() |> String.replace_prefix("Evidence · ", "")
+    end
+  end
+
+  defp turn_words(_run, calls), do: Activity.run_text(calls)
 
   @doc """
   Leaves Logs for the address `to`, on which no turn is open. The diff can wait under the turn,
@@ -7633,6 +7782,7 @@ defmodule OnticWeb.ThreadComponents do
   end
 
   attr :calls, :list, required: true
+  attr :lead, :string, default: nil, doc: "what stands before it, when it says something"
 
   # A script that failed with the call it ran counts once, as that call,
   # the way the run's line and its Evidence row count it.
@@ -7652,9 +7802,10 @@ defmodule OnticWeb.ThreadComponents do
       )
 
     ~H"""
-    <b :if={@failed > 0} class="font-semibold text-stuck-ink">{@failed} failed</b><span :if={
-      @failed > 0 and @rest != ""
-    }> · </span>{@rest}
+    <span :if={@failed > 0 or @rest != ""}>{@lead}</span><b
+      :if={@failed > 0}
+      class="font-semibold text-stuck-ink"
+    >{@failed} failed</b><span :if={@failed > 0 and @rest != ""}> · </span>{@rest}
     """
   end
 
