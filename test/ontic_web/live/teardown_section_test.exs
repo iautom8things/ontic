@@ -10,7 +10,7 @@ defmodule OnticWeb.TeardownSectionTest do
 
   alias Ontic.{ExternalSessions, FleetStub, HostCatalog, Instances, Paths, TestEnv}
   alias Ontic.Fleet.{Protocol, Store}
-  alias Ontic.Fleet.Copies.{Check, Preparing}
+  alias Ontic.Fleet.Copies.{Check, Preparing, Retire}
   alias Ontic.Harness.Antigravity
   alias OnticWeb.LinkedTeardown
 
@@ -39,7 +39,6 @@ defmodule OnticWeb.TeardownSectionTest do
 
   # The other machine answers what this test keeps, and says what it was asked.
   defp linked!(answer) do
-    test = self()
     told = start_supervised!({Agent, fn -> answer end})
     FleetStub.use_stub!()
     path = Instances.peers_path()
@@ -55,7 +54,15 @@ defmodule OnticWeb.TeardownSectionTest do
     File.write!(path, Jason.encode!([entry]))
     File.chmod!(path, 0o600)
 
-    FleetStub.online!("buildbox", %{"protocol_version" => Protocol.version()}, fn conn ->
+    FleetStub.online!("buildbox", %{"protocol_version" => Protocol.version()}, answers(told))
+    Store.update("buildbox", &%{&1 | allowed_domains: @both})
+    told
+  end
+
+  defp answers(told) do
+    test = self()
+
+    fn conn ->
       if conn.request_path == "/peer/v1/operator/settings/teardown" do
         {:ok, body, conn} = Plug.Conn.read_body(conn)
         params = Jason.decode!(body)
@@ -64,10 +71,7 @@ defmodule OnticWeb.TeardownSectionTest do
       else
         Plug.Conn.send_resp(conn, 404, "{}")
       end
-    end)
-
-    Store.update("buildbox", &%{&1 | allowed_domains: @both})
-    told
+    end
   end
 
   defp open!(conn) do
@@ -176,6 +180,82 @@ defmodule OnticWeb.TeardownSectionTest do
     refute has_element?(view, "#teardown-gone")
   end
 
+  @retired Map.merge(@off, %{
+             "state" => "retired",
+             "retired" => %{"by" => "studio", "at" => "2027-01-01T18:04:00Z"}
+           })
+
+  defp entry do
+    [entry] = Instances.peers_path() |> File.read!() |> Jason.decode!()
+    entry
+  end
+
+  @tag spec: "ontic.platform.copy_retire"
+  test "the tap on Retire writes it here with the link, and a second one ends what one began", %{
+    conn: conn
+  } do
+    told = linked!(%{@off | "state" => "safe"})
+    view = open!(conn)
+    assert has_element?(view, "#teardown-undo", "switches the link to buildbox off")
+    Agent.update(told, fn _safe -> @retired end)
+
+    # That machine is retired, and here nothing could be written.
+    view |> element("#teardown-retire", "Retire buildbox") |> render_click()
+    assert_receive {:asked, %{"set" => "retire", "accept" => []}}
+    render_async(view)
+    assert has_element?(view, "#teardown-error", "This machine has no link to buildbox.")
+    assert entry()["enabled"] != false
+
+    Instances.reconcile_peers!([%{name: "buildbox", allowed_domains: @both}])
+    assert {:ok, %{state: :retired}} = LinkedTeardown.ask("buildbox", %{"set" => "retire"})
+    assert entry()["enabled"] == false
+    assert Retire.at("buildbox") == ~U[2027-01-01 18:04:00.000000Z]
+  end
+
+  @tag spec: "ontic.platform.copy_retire"
+  test "the link switched on again undoes it, and that machine hears so once" do
+    told = linked!(@retired)
+    Instances.reconcile_peers!([%{name: "buildbox", allowed_domains: @both}])
+    assert :ok = Retire.keep("buildbox", ~U[2027-01-01 18:04:00.000000Z])
+    assert :ok = Retire.undo("buildbox")
+    refute_received {:asked, _nothing}
+
+    File.write!(Instances.peers_path(), Jason.encode!([Map.put(entry(), "enabled", true)]))
+    Store.update("buildbox", &%{&1 | status: :online, enabled: true})
+    assert Retire.at("buildbox") == nil
+    Agent.update(told, fn _retired -> @off end)
+    assert :ok = Retire.undo("buildbox")
+    assert_receive {:asked, %{"set" => "stop"}}
+    assert :ok = Retire.undo("buildbox")
+    refute_received {:asked, _again}
+  end
+
+  test "Retire anyway takes a tick for each line", %{conn: conn} do
+    told =
+      linked!(%{
+        @off
+        | "state" => "would_lose",
+          "lost" => [
+            line("large-1", "1 file too large to be copied.", %{"mark" => "m1"}),
+            line("stash-1", "1 stash in ~/harbour.", %{"mark" => "m2"})
+          ]
+      })
+
+    view = open!(conn)
+    view |> element("#teardown-anyway") |> render_click()
+    assert has_element?(view, "#teardown-lose[disabled]")
+    view |> element("#teardown-tick-large-1") |> render_click()
+    assert has_element?(view, "#teardown-lose[disabled]")
+    view |> element("#teardown-tick-stash-1") |> render_click()
+
+    # It looks once more, and the page brings its time back.
+    Agent.update(told, &Map.merge(&1, %{"state" => "copying", "since" => "2027-01-01T18:05:00Z"}))
+    view |> element("#teardown-lose", "Retire and lose them") |> render_click()
+    assert_receive {:asked, %{"set" => "retire", "accept" => ["m1", "m2"]} = tap}
+    refute Map.has_key?(tap, "since")
+    assert_receive {:asked, %{"since" => "2027-01-01T18:05:00Z", "accept" => ["m1", "m2"]}}, 3_000
+  end
+
   test "a machine on an older Ontic is asked to update, and one that stays has none", %{
     conn: conn
   } do
@@ -212,6 +292,7 @@ defmodule OnticWeb.TeardownSectionTest do
     pick = %{"set" => "pick", "place" => "/srv/notes", "domain" => "work"}
     assert {:error, %{base: "That changed since." <> _}} = LinkedTeardown.run(pick)
     assert {:error, %{base: _}} = LinkedTeardown.run(%{"set" => "erase"})
+    assert {:ok, %{"retired" => nil}} = LinkedTeardown.run(%{"set" => "retire"}, "studio")
     assert LinkedTeardown.parsed(%{"state" => "gone", "waits" => [], "lost" => []}) == nil
   end
 end

@@ -12,7 +12,7 @@ defmodule Ontic.Fleet.Copies.Run do
   runner leaves that one out for a while.
   """
   alias Ontic.Fleet.{Protocol, Store}
-  alias Ontic.Fleet.Copies.{FilePull, KeptCheck, Pull, Room}
+  alias Ontic.Fleet.Copies.{FilePull, KeptCheck, Pull, Retire, Room}
   alias Ontic.Usage.Linked
 
   @long_ms to_timeout(second: 10)
@@ -23,6 +23,7 @@ defmodule Ontic.Fleet.Copies.Run do
   @doc "One run with `machine`, without the files in `held`."
   @spec run(String.t(), [String.t()]) :: result()
   def run(machine, held) do
+    :ok = Retire.undo(machine)
     used = used(machine)
 
     case copies(machine, held, used) do

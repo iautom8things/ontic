@@ -8,15 +8,17 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
 
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
-  alias Ontic.Fleet.Copies.Runner
+  alias Ontic.Fleet.Copies.{Retire, Runner}
   alias Ontic.Stamp
   alias OnticWeb.{LinkedTeardown, MachineView}
 
   @look_ms to_timeout(second: 3)
   @idle_ms to_timeout(second: 30)
+  @retire_ms to_timeout(second: 1)
 
   @impl Phoenix.LiveComponent
   def update(%{look: _now}, socket), do: {:ok, ask(socket)}
+  def update(%{retire: params}, socket), do: {:ok, send_tap(socket, "retire", params)}
   def update(_assigns, %{assigns: %{machine: _open}} = socket), do: {:ok, socket}
 
   def update(%{machine: machine}, socket) do
@@ -26,15 +28,41 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
         here: nil,
         error: nil,
         busy: nil,
-        timer: nil
+        timer: nil,
+        retired_at: machine && Retire.at(machine),
+        anyway?: false,
+        ticked: MapSet.new()
       )
 
-    {:ok, if(connected?(socket), do: ask(socket), else: socket)}
+    ask? = connected?(socket) and socket.assigns.retired_at == nil
+    {:ok, if(ask?, do: ask(socket), else: socket)}
   end
 
   @impl Phoenix.LiveComponent
   def handle_event("prepare", _params, socket), do: {:noreply, act(socket, "prepare")}
   def handle_event("stop", _params, socket), do: {:noreply, act(socket, "stop")}
+
+  def handle_event("retire", _params, %{assigns: %{machine: "" <> _}} = socket),
+    do: {:noreply, act(socket, "retire", %{"accept" => []})}
+
+  def handle_event("anyway", _params, socket),
+    do: {:noreply, assign(socket, anyway?: not socket.assigns.anyway?, ticked: MapSet.new())}
+
+  # A line that changed has another mark, so it is not ticked any more.
+  def handle_event("tick", %{"id" => id}, %{assigns: %{ticked: ticked}} = socket) do
+    with %{mark: mark} <- line(socket, id) do
+      change = if mark in ticked, do: &MapSet.delete/2, else: &MapSet.put/2
+      {:noreply, assign(socket, ticked: change.(ticked, mark))}
+    else
+      _gone -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("lose", _params, %{assigns: %{machine: "" <> _, ticked: ticked}} = socket) do
+    if all_ticked?(socket.assigns.here, ticked),
+      do: {:noreply, act(socket, "retire", %{"accept" => MapSet.to_list(ticked)})},
+      else: {:noreply, socket}
+  end
 
   def handle_event("pick", %{"id" => id, "domain" => domain}, socket) do
     with %{fix: :pick, about: place} <- line(socket, id) do
@@ -58,16 +86,21 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
   defp line(%{assigns: %{here: %{lost: lost}}}, id), do: Enum.find(lost, &(&1.id == id))
   defp line(_socket, _id), do: nil
 
+  defp all_ticked?(%{lost: lost}, ticked), do: Enum.all?(lost, &(&1.mark in ticked))
+  defp all_ticked?(_here, _ticked), do: false
+
   # One tap goes out at a time, and none twice.
   defp act(socket, set, params \\ %{})
 
-  defp act(%{assigns: %{busy: nil, machine: machine}} = socket, set, params) do
-    socket
-    |> assign(busy: set, error: nil)
-    |> start_async(:tap, fn -> LinkedTeardown.ask(machine, Map.put(params, "set", set)) end)
-  end
+  defp act(%{assigns: %{busy: nil}} = socket, set, params),
+    do: socket |> assign(busy: set, error: nil) |> send_tap(set, params)
 
   defp act(socket, _set, _params), do: socket
+
+  defp send_tap(%{assigns: %{machine: machine}} = socket, set, params) do
+    params = Map.put(params, "set", set)
+    start_async(socket, :tap, fn -> {params, LinkedTeardown.ask(machine, params)} end)
+  end
 
   defp ask(%{assigns: %{machine: machine}} = socket),
     do: start_async(socket, :look, fn -> LinkedTeardown.ask(machine, %{"set" => "look"}) end)
@@ -88,11 +121,23 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
   def handle_async(:look, failed, socket),
     do: {:noreply, socket |> assign(error: why(failed)) |> again()}
 
-  def handle_async(:tap, {:ok, {:ok, here}}, socket),
-    do: {:noreply, socket |> assign(here: here, busy: nil) |> again()}
+  # That machine looks once more first, and is asked until it has.
+  def handle_async(:tap, {:ok, {params, {:ok, %{since: "" <> _ = since}}}}, socket) do
+    params = Map.put(params, "since", since)
+    send_update_after(socket.assigns.myself, %{retire: params}, @retire_ms)
+    {:noreply, socket}
+  end
 
-  def handle_async(:tap, failed, socket),
-    do: {:noreply, socket |> assign(busy: nil, error: why(failed)) |> again()}
+  def handle_async(:tap, {:ok, {_params, {:ok, here}}}, %{assigns: %{machine: machine}} = socket) do
+    socket = assign(socket, here: here, busy: nil, retired_at: machine && Retire.at(machine))
+    {:noreply, if(socket.assigns.retired_at, do: socket, else: again(socket))}
+  end
+
+  def handle_async(:tap, {:ok, {_params, failed}}, socket),
+    do: {:noreply, socket |> assign(busy: nil, error: why({:ok, failed})) |> again()}
+
+  def handle_async(:tap, exit, socket),
+    do: {:noreply, socket |> assign(busy: nil, error: why(exit)) |> again()}
 
   defp why({:ok, {:error, %{base: why}}}), do: why
   defp why(_exit), do: "That went wrong. Try again."
@@ -105,7 +150,7 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
     assigns =
       assign(assigns,
         name: name,
-        state: here && here.state,
+        state: if(assigns.retired_at, do: :retired_here, else: here && here.state),
         to: here && words(here.to),
         copies: here && copies(assigns.machine, here)
       )
@@ -121,7 +166,7 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
       </p>
 
       <p
-        :if={@here == nil and @error == nil}
+        :if={@here == nil and @error == nil and @retired_at == nil}
         id="teardown-loading"
         role="status"
         class="flex items-center gap-2 text-meta text-graphite"
@@ -135,6 +180,24 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
 
       <%= case @state do %>
         <% nil -> %>
+        <% :retired_here -> %>
+          <.lamp kind="done" variant={:text} size="body">Retired</.lamp>
+          <p id="teardown-retired" class="text-meta text-ink-2">
+            You retired {@name} {Stamp.at(@retired_at, DateTime.utc_now())}. Its copies and its usage stay here. Delete the machine where you host it.
+          </p>
+          <p class="text-meta text-graphite">
+            Ontic switched the link to {@name} off. Switch it on again with Change this link to undo this.
+          </p>
+        <% :retired when @here.retired != nil -> %>
+          <.lamp kind="done" variant={:text} size="body">Retired</.lamp>
+          <p id="teardown-retired" class="text-meta text-ink-2">
+            Retired by {@here.retired.by} at {Stamp.clock(@here.retired.at)}. {@name} starts nothing new.
+          </p>
+          <.leave id="teardown-stop" myself={@myself} busy={@busy} label="Keep using it" />
+          <p class="text-meta text-graphite">
+            {@name} then starts work again. {@here.retired.by} still has the link off. Switch it on there.
+          </p>
+        <% :retired -> %>
         <% :off -> %>
           <.button
             id="teardown-prepare"
@@ -205,7 +268,28 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
             <code class="font-mono text-code">ontic keep status --wait</code>
             ends with 2 until nothing would be lost.
           </p>
-          <.leave id="teardown-stop" myself={@myself} busy={@busy} label="Keep using it" />
+          <.anyway
+            :if={@machine && @anyway?}
+            name={@name}
+            lost={@here.lost}
+            ticked={@ticked}
+            busy={@busy}
+            myself={@myself}
+          />
+          <div :if={not @anyway?} class="flex flex-wrap gap-2">
+            <.button
+              :if={@machine}
+              id="teardown-anyway"
+              intent={:secondary}
+              size="sm"
+              phx-click="anyway"
+              phx-target={@myself}
+              disabled={@busy != nil}
+            >
+              Retire anyway
+            </.button>
+            <.leave id="teardown-stop" myself={@myself} busy={@busy} label="Keep using it" />
+          </div>
         <% :safe -> %>
           <div
             class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
@@ -229,7 +313,21 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
           <p class="text-meta text-graphite">
             Ontic looked at its own data, the conversations of your programs, and Git. Other files on {@name}, such as .env files, go with it. New work on {@name} ends this.
           </p>
-          <.leave id="teardown-stop" myself={@myself} busy={@busy} label="Keep using it" />
+          <div class="flex flex-wrap gap-2">
+            <.button
+              :if={@machine}
+              id="teardown-retire"
+              intent={:primary}
+              size="sm"
+              phx-click="retire"
+              phx-target={@myself}
+              disabled={@busy != nil}
+            >
+              {if @busy == "retire", do: "Looking once more", else: "Retire #{@name}"}
+            </.button>
+            <.leave id="teardown-stop" myself={@myself} busy={@busy} label="Keep using it" />
+          </div>
+          <.undo_words :if={@machine} name={@name} />
       <% end %>
     </section>
     """
@@ -253,6 +351,66 @@ defmodule OnticWeb.InstancesLive.TeardownSection do
       >
         {@label}
       </.button>
+    </div>
+    """
+  end
+
+  attr :name, :string, required: true
+
+  defp undo_words(assigns) do
+    ~H"""
+    <p id="teardown-undo" class="text-meta text-graphite">
+      Ontic switches the link to {@name} off. Nothing is deleted. Switch it on again under Instances to undo this.
+    </p>
+    """
+  end
+
+  attr :name, :string, required: true
+  attr :lost, :list, required: true
+  attr :ticked, :any, required: true
+  attr :busy, :any, required: true
+  attr :myself, :any, required: true
+
+  defp anyway(assigns) do
+    ~H"""
+    <div id="teardown-confirm" class="grid grid-cols-1 gap-2 rounded-lg border border-line p-3">
+      <h3 class="text-body-sm font-semibold text-ink">Retire it and lose these for good?</h3>
+      <.input
+        :for={line <- @lost}
+        id={"teardown-tick-" <> line.id}
+        name={"tick-" <> line.id}
+        type="checkbox"
+        label={line.words}
+        checked={line.mark in @ticked}
+        phx-click="tick"
+        phx-value-id={line.id}
+        phx-target={@myself}
+        disabled={@busy != nil}
+        class="shrink-0"
+      />
+      <div class="flex flex-wrap gap-2">
+        <.button
+          id="teardown-lose"
+          intent={:irreversible}
+          size="sm"
+          phx-click="lose"
+          phx-target={@myself}
+          disabled={@busy != nil or not all_ticked?(%{lost: @lost}, @ticked)}
+        >
+          {if @busy == "retire", do: "Looking once more", else: "Retire and lose them"}
+        </.button>
+        <.button
+          id="teardown-cancel"
+          intent={:secondary}
+          size="sm"
+          phx-click="anyway"
+          phx-target={@myself}
+          disabled={@busy != nil}
+        >
+          Cancel
+        </.button>
+      </div>
+      <.undo_words name={@name} />
     </div>
     """
   end

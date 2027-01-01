@@ -7,14 +7,14 @@ defmodule OnticWeb.LinkedTeardown do
   so only a link asks that manages this machine and hides nothing of it
   (`OnticWeb.Peer.Scope.manages_all?/1`).
   """
-  alias Ontic.Fleet.Copies.{Check, OutsideDomain, Preparing, Teardown}
+  alias Ontic.Fleet.Copies.{Check, OutsideDomain, Preparing, Retire, Teardown}
   alias Ontic.Fleet.Protocol
   alias Ontic.Fleet.Store
   alias Ontic.Instances
   alias OnticWeb.LinkedAsk
 
   @path "/peer/v1/operator/settings/teardown"
-  @states [:off, :copying, :would_lose, :safe]
+  @states [:off, :copying, :would_lose, :safe, :retired]
   @domains [:work, :personal]
   # A page draws no more of them, and the count says the rest.
   @most_names 500
@@ -27,12 +27,13 @@ defmodule OnticWeb.LinkedTeardown do
           more: non_neg_integer(),
           fix: :push | :pick | :keep | :open | nil,
           about: String.t() | nil,
-          push: :running | String.t() | nil
+          push: :running | String.t() | nil,
+          mark: String.t()
         }
 
   @type t :: %{
           name: String.t(),
-          state: :off | :copying | :would_lose | :safe,
+          state: :off | :copying | :would_lose | :safe | :retired,
           at: DateTime.t() | nil,
           to: [String.t()],
           left: %{files: non_neg_integer(), bytes: non_neg_integer(), records: non_neg_integer()},
@@ -40,19 +41,22 @@ defmodule OnticWeb.LinkedTeardown do
           waits: [line()],
           lost: [line()],
           gone: non_neg_integer(),
-          kept: %{conversations: non_neg_integer(), artifacts: non_neg_integer()}
+          kept: %{conversations: non_neg_integer(), artifacts: non_neg_integer()},
+          retired: %{by: String.t(), at: DateTime.t()} | nil,
+          since: String.t() | nil
         }
 
   ## The machine that answers
 
   @doc "How this machine stands."
   @spec answer() :: map()
-  def answer do
-    status = Teardown.status()
+  def answer(status \\ Teardown.status()) do
+    retired = Preparing.retired()
 
     %{
       "name" => Instances.name(),
-      "state" => status.state,
+      "state" => if(retired, do: :retired, else: status.state),
+      "retired" => retired,
       "at" => status.at,
       "to" => status.to,
       "left" => status.left,
@@ -74,8 +78,17 @@ defmodule OnticWeb.LinkedTeardown do
       "more" => max(length(names) - @most_names, 0),
       "fix" => fix(group),
       "about" => about(group),
-      "push" => group[:push]
+      "push" => group[:push],
+      "mark" => mark(group)
     }
+  end
+
+  # What the owner agrees to lose: the line, its count, and every name, also those not shown. A
+  # branch counts as far as it was seen, so a new commit on it is another loss.
+  defp mark(group) do
+    commits = for %{commit: "" <> _ = sha, name: name} <- group.items, do: [name, sha]
+    text = Jason.encode!([id(group), group.count, Enum.sort(names(group)), Enum.sort(commits)])
+    :sha256 |> :crypto.hash(text) |> Base.url_encode64(padding: false)
   end
 
   # The same thing has the same id, also when its count changes.
@@ -101,24 +114,58 @@ defmodule OnticWeb.LinkedTeardown do
   defp about(%{about: about}) when about in @domains, do: to_string(about)
   defp about(_group), do: nil
 
-  @doc "One tap of the owner."
-  @spec run(map()) :: {:ok, map()} | {:error, %{atom() => String.t()}}
-  def run(%{"set" => "look"}), do: {:ok, answer()}
+  @doc """
+  One tap of the owner, here or on the machine `by`.
 
-  def run(%{"set" => "prepare"}) do
+  `retire` goes by no look from before it: until a later one is done it answers `since`, which
+  the next question brings back. Only then, and only when it is safe or the marks of all lines
+  that would be lost are in `accept`, this machine is retired. Else the answer says what is new.
+  """
+  @spec run(map(), String.t() | nil) :: {:ok, map()} | {:error, %{atom() => String.t()}}
+  def run(params, by \\ nil)
+
+  def run(%{"set" => "retire"} = params, by) when is_binary(by) do
+    since = time(params["since"]) || DateTime.utc_now()
+    status = Teardown.status(since)
+    answer = answer(status)
+
+    cond do
+      answer["state"] == :retired ->
+        {:ok, answer}
+
+      status.looking ->
+        {:ok, Map.put(answer, "since", since)}
+
+      status.state == :safe or
+          (status.state == :would_lose and agreed?(answer, params["accept"])) ->
+        :ok = Preparing.retire(by)
+        {:ok, answer(status)}
+
+      true ->
+        {:ok, answer}
+    end
+  end
+
+  def run(params, _by), do: tap(params)
+
+  defp agreed?(%{"lost" => lost}, accept), do: Enum.all?(lost, &(&1["mark"] in texts(accept)))
+
+  defp tap(%{"set" => "look"}), do: {:ok, answer()}
+
+  defp tap(%{"set" => "prepare"}) do
     case Preparing.start() do
       :ok -> {:ok, answer()}
       {:error, why} -> {:error, %{base: why}}
     end
   end
 
-  def run(%{"set" => "stop"}) do
+  defp tap(%{"set" => "stop"}) do
     :ok = Preparing.stop()
     {:ok, answer()}
   end
 
   # Only a place that it asks about, as the page showed it.
-  def run(%{"set" => "pick", "place" => place, "domain" => word}) do
+  defp tap(%{"set" => "pick", "place" => place, "domain" => word}) do
     domain = Enum.find(@domains, &(to_string(&1) == word))
     asked? = Enum.any?(Teardown.status().lost, &(&1.kind == :unknown and &1.about == place))
 
@@ -130,13 +177,13 @@ defmodule OnticWeb.LinkedTeardown do
     end
   end
 
-  def run(%{"set" => "push", "repo" => repo, "names" => names})
-      when is_binary(repo) and is_list(names) do
+  defp tap(%{"set" => "push", "repo" => repo, "names" => names})
+       when is_binary(repo) and is_list(names) do
     :ok = Check.push(repo, names)
     {:ok, answer()}
   end
 
-  def run(_params), do: {:error, %{base: "It could not do that. Try again."}}
+  defp tap(_params), do: {:error, %{base: "It could not do that. Try again."}}
 
   ## The machine that asks
 
@@ -151,13 +198,23 @@ defmodule OnticWeb.LinkedTeardown do
     if Protocol.knows?(Store.get(machine), :teardown) do
       case LinkedAsk.post(machine, @path, params, wait: :long) do
         {:ok, %{"errors" => %{"base" => "" <> _ = why}}} -> {:error, %{base: why}}
-        {:ok, answer} -> read(answer, machine)
+        {:ok, answer} -> answer |> read(machine) |> kept(machine, params)
         {:error, why} -> {:error, %{base: LinkedAsk.undone(machine, why)}}
       end
     else
       {:error, %{base: "#{machine} runs an older Ontic. Update it first."}}
     end
   end
+
+  # The other half of the tap. When it fails, the next tap finds that machine retired and does it.
+  defp kept({:ok, %{state: :retired, retired: %{at: at}}} = done, machine, %{"set" => "retire"}) do
+    case Retire.keep(machine, at) do
+      :ok -> done
+      {:error, why} -> {:error, %{base: why}}
+    end
+  end
+
+  defp kept(answer, _machine, _params), do: answer
 
   defp read(answer, machine) do
     case parsed(answer) do
@@ -181,12 +238,20 @@ defmodule OnticWeb.LinkedTeardown do
         waits: lines(waits),
         lost: lines(lost),
         gone: number(answer["gone"]),
-        kept: numbers(answer["kept"], [:conversations, :artifacts])
+        kept: numbers(answer["kept"], [:conversations, :artifacts]),
+        retired: retired(answer["retired"]),
+        since: text(answer["since"])
       }
     end
   end
 
   def parsed(_other), do: nil
+
+  defp retired(%{"by" => "" <> _ = by, "at" => at}) do
+    if at = time(at), do: %{by: by, at: at}
+  end
+
+  defp retired(_none), do: nil
 
   defp lines(rows) do
     for %{"id" => "" <> _ = id, "words" => "" <> _ = words} = row <- rows,
@@ -198,7 +263,8 @@ defmodule OnticWeb.LinkedTeardown do
         more: number(row["more"]),
         fix: word(row["fix"], [:push, :pick, :keep, :open]),
         about: text(row["about"]),
-        push: if(row["push"] == "running", do: :running, else: text(row["push"]))
+        push: if(row["push"] == "running", do: :running, else: text(row["push"])),
+        mark: text(row["mark"]) || ""
       }
     end
   end
