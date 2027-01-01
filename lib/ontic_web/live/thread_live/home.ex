@@ -64,7 +64,7 @@ defmodule OnticWeb.ThreadLive.Home do
   alias Ontic.{Agents, Attention, CommandRoutines, Holds, HostCatalog, Projects, PrWatcher}
   alias Ontic.Holds.{Hold, Words}
   alias Ontic.{Runtime, Sources, Stamp, Watches}
-  alias Ontic.Fleet.{KeptAnswers, Peer, Reach, Remote, Store}
+  alias Ontic.Fleet.{KeptAnswers, Peer, Reach, Remote, Restarting, Store}
   alias Ontic.Agents.Presence
   alias Ontic.Attention.{LeftWaiting, Row, Shared}
   alias Ontic.CommandRoutines.Routine
@@ -938,7 +938,7 @@ defmodule OnticWeb.ThreadLive.Home do
     down =
       for peer <- Store.list(),
           peer.enabled and peer[:snapshot] != nil and Remote.down?(peer),
-          do: Map.take(peer, [:name, :status, :error, :database_gone, :last_seen_at])
+          do: Map.take(peer, [:name, :status, :error, :database_gone, :last_seen_at, :restarting])
 
     open = previous && previous[:peer_sheet]
     digests = for %Row{source: :peer} = row <- rows, into: %{}, do: {row.id, row.data.digest}
@@ -968,11 +968,13 @@ defmodule OnticWeb.ThreadLive.Home do
   # What Home says with nothing in the index: All clear only when an agent can
   # run here and every source answered (ontic.attention.no_agent).
   defp clear(state, %{host: host} = lead) do
+    {restarting, away} = Enum.split_with(lead.peers_down, &Restarting.now?/1)
+
     silent =
       for(
         {source, _message} <- Attention.failing(state),
         do: silent_name(source, Attention.partial?(state, source))
-      ) ++ Enum.map(lead.peers_down, & &1.name)
+      ) ++ Enum.map(away, & &1.name)
 
     cond do
       why = HostCatalog.no_agent(host) ->
@@ -1007,6 +1009,16 @@ defmodule OnticWeb.ThreadLive.Home do
           kind: "quiet",
           lamp: "Checking this machine",
           line: "Ontic is looking for agents that can run here."
+        }
+
+      restarting != [] ->
+        names = Enum.map_join(restarting, " and ", & &1.name)
+        verb = if match?([_one], restarting), do: "is", else: "are"
+
+        %{
+          kind: "quiet",
+          lamp: "#{names} #{verb} restarting",
+          line: "What waits there shows again once it is back. No action needed."
         }
 
       lead[:restarted] ->
@@ -4380,6 +4392,8 @@ defmodule OnticWeb.ThreadLive.Home do
   attr :now, :any, required: true
 
   defp peer_sheet(assigns) do
+    assigns = assign(assigns, :restarting?, Restarting.now?(assigns.peer))
+
     ~H"""
     <.sheet
       id="peer-sheet"
@@ -4405,10 +4419,14 @@ defmodule OnticWeb.ThreadLive.Home do
       </header>
       <div class="grid gap-2 px-4 py-3.5">
         <p id="peer-sheet-words" class="text-body-sm text-ink">
-          {@peer.name}'s items stay here. You can act on them once {@peer.name} answers.
+          <%= if @restarting? do %>
+            {@peer.name} should be back shortly, by itself. Its items stay here until then.
+          <% else %>
+            {@peer.name}'s items stay here. You can act on them once {@peer.name} answers.
+          <% end %>
         </p>
         <p
-          :if={@peer[:error]}
+          :if={@peer[:error] && !@restarting?}
           id="peer-sheet-error"
           class="font-mono text-caption break-words text-graphite"
         >
@@ -4433,6 +4451,7 @@ defmodule OnticWeb.ThreadLive.Home do
           <.icon name="hero-arrow-path-mini" class="size-4" /> Retry {@peer.name}
         </.button>
         <.diagnose
+          :if={!@restarting?}
           id="peer-sheet-diagnose"
           failure={
             %{

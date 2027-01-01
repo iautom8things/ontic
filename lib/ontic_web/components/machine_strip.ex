@@ -46,14 +46,15 @@ defmodule OnticWeb.MachineStrip do
 
   @type t :: %{
           online: [machine()],
-          offline: [{String.t(), DateTime.t() | nil}],
+          offline: [{String.t(), DateTime.t() | :restarting | nil}],
           database: [String.t()]
         }
 
   @doc """
   This machine, then each peer that is online, with the counts of `rows` (this
   machine's, after the domain focus) and `agents` (`Ontic.Fleet.Remote.agents/1`,
-  after the focus too), and the peers out of reach with when each was last heard. `peers` are
+  after the focus too), and the peers out of reach with when each was last heard, or that it
+  restarts. `peers` are
   `OnticWeb.RailPeers.peer_state/2`'s and `load` is `Ontic.Ops.HostLoad.current/0`'s.
   Each row counts, however deep it stands in the tree, and so does each helper under it. `wall` is the domain the focus keeps
   (`OnticWeb.DomainFocus.wall/1`): a machine online that serves only the other one is
@@ -81,7 +82,8 @@ defmodule OnticWeb.MachineStrip do
 
     %{
       online: shown,
-      offline: Enum.map(away, &{&1.name, &1[:heard_at]}),
+      offline:
+        Enum.map(away, &{&1.name, if(&1[:restarting?], do: :restarting, else: &1[:heard_at])}),
       database: Enum.map(gone, & &1.name)
     }
   end
@@ -290,7 +292,7 @@ defmodule OnticWeb.MachineStrip do
     assigns =
       assign(assigns,
         total: length(online) + length(offline) + length(database),
-        away: length(offline),
+        away: offline,
         needs:
           for {kind, word} <- signals(), kind != :running do
             {kind, word, online |> Enum.map(& &1[kind]) |> Enum.sum()}
@@ -317,9 +319,9 @@ defmodule OnticWeb.MachineStrip do
           word={word}
           spell?
         />
-        <span :if={@away > 0} class="flex items-center gap-1" data-away>
+        <span :if={@away != []} class="flex items-center gap-1" data-away>
           <.icon name="hero-signal-slash-micro" class="size-3 shrink-0 text-icon" />
-          {@away} offline
+          {count_away(@away)}
         </span>
         <.icon
           name="hero-chevron-down-mini"
@@ -347,8 +349,14 @@ defmodule OnticWeb.MachineStrip do
   end
 
   defp away([{name, nil}]), do: "#{name} is offline"
+  defp away([{name, :restarting}]), do: "#{name} is restarting"
   defp away([{name, at}]), do: "#{name} last heard #{Ontic.Stamp.stamp(at)}"
-  defp away(names), do: "#{length(names)} offline"
+  defp away(names), do: count_away(names)
+
+  defp count_away(names) do
+    word = if Enum.all?(names, &(elem(&1, 1) == :restarting)), do: "restarting", else: "offline"
+    "#{length(names)} #{word}"
+  end
 
   attr :machine, :map, required: true
   attr :lit?, :boolean, default: false

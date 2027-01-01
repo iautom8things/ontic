@@ -55,7 +55,7 @@ defmodule Ontic.Fleet.Peer do
   require Logger
 
   alias Ontic.Fleet.{Answer, FactSync, Line, LineRequest, Outbox, Remote, Served, SnapshotRest}
-  alias Ontic.Fleet.{SnapshotPolls, Store, Transport}
+  alias Ontic.Fleet.{Protocol, Restarting, SnapshotPolls, Store, Transport}
   alias Ontic.Projects.{Instance, LeadPin}
   alias Ontic.Repo
   alias OnticWeb.Peer.LineRoutes
@@ -284,6 +284,7 @@ defmodule Ontic.Fleet.Peer do
   defp init_state(opts) do
     Process.flag(:trap_exit, true)
     Phoenix.PubSub.subscribe(Ontic.PubSub, Outbox.topic())
+    Phoenix.PubSub.subscribe(Ontic.PubSub, OnticWeb.Restarting.topic())
 
     state = %{
       name: Keyword.fetch!(opts, :name),
@@ -385,6 +386,8 @@ defmodule Ontic.Fleet.Peer do
     state =
       if Enum.any?(events, &(&1 in ["ready", "outbox"])), do: drain(state, :pull), else: state
 
+    if "ready" in events, do: Restarting.back(state.name)
+    if "restarting" in events, do: Restarting.said(state.name)
     if "artifacts" in events, do: artifacts_changed(state)
     if "tickets" in events, do: tickets_changed(state)
     state = for {"load", load} <- read, reduce: state, do: (state -> load(state, load))
@@ -447,6 +450,17 @@ defmodule Ontic.Fleet.Peer do
   # Personal brings the other domain's rows and Work drops them.
   def handle_info({:outbox_queued, name}, %{name: name} = state), do: {:noreply, push(state)}
   def handle_info({:outbox_queued, _other}, state), do: {:noreply, state}
+
+  # This Ontic stops in order. Nothing waits for the answer.
+  def handle_info({:restarting, _update?}, state) do
+    if state.handle != nil and not line?(state) and
+         Protocol.knows?(Store.get(state.name), :restarting) do
+      req = request(state, :rpc)
+      work(fn -> Req.post(req, url: "/peer/v1/restarting", json: %{}, receive_timeout: 1_000) end)
+    end
+
+    {:noreply, state}
+  end
 
   def handle_info(:drain, %{drain_timer: nil} = state), do: {:noreply, state}
   def handle_info(:drain, state), do: {:noreply, push(%{state | drain_timer: nil})}

@@ -215,7 +215,9 @@ defmodule OnticWeb.Components.HomeOpsComponents do
         <span :if={host.status == :degraded} class="font-medium text-turn-ink">
           {if host[:database_down?], do: "Database down", else: "Degraded"}
         </span>
-        <span :if={host.status == :offline} class="text-graphite">Offline</span>
+        <span :if={host.status == :offline} class="text-graphite">
+          {if host[:restarting?], do: "Restarting", else: "Offline"}
+        </span>
       </.link>
     </div>
     """
@@ -346,6 +348,7 @@ defmodule OnticWeb.Components.HomeOpsComponents do
     status =
       case host do
         %{database_down?: true} -> "database down"
+        %{restarting?: true} -> "restarting"
         %{status: :online} -> "online"
         %{status: :degraded} -> "degraded"
         _ -> "offline"

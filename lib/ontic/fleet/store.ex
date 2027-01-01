@@ -52,6 +52,7 @@ defmodule Ontic.Fleet.Store do
           optional(:error) => String.t() | nil,
           optional(:database_gone) => DateTime.t() | nil,
           optional(:database_hand) => boolean(),
+          optional(:restarting) => DateTime.t() | nil,
           optional(:failed_at) => DateTime.t() | nil
         }
 
@@ -60,7 +61,7 @@ defmodule Ontic.Fleet.Store do
 
   # What a peer's process learns while it runs. Reloading peers.json keeps it.
   @live [:status, :snapshot, :error, :failed_at, :database_gone, :database_hand] ++
-          [:put_away, :refused_update, :kept_answers]
+          [:put_away, :refused_update, :kept_answers, :restarting]
 
   @doc false
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)

@@ -2103,7 +2103,11 @@ defmodule OnticWeb.Rail do
   # Since when a linked machine is out of reach, so old numbers say their age.
   defp away(machine, peers) do
     with %{} = peer <- Enum.find(peers, &(&1.name == machine)), true <- Remote.down?(peer) do
-      if at = peer[:heard_at], do: "last heard #{Ontic.Stamp.stamp(at)}", else: "offline"
+      cond do
+        peer[:restarting?] -> "restarting"
+        at = peer[:heard_at] -> "last heard #{Ontic.Stamp.stamp(at)}"
+        true -> "offline"
+      end
     else
       _here_or_online -> nil
     end

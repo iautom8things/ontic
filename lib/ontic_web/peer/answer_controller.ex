@@ -4,6 +4,8 @@ defmodule OnticWeb.Peer.AnswerController do
   (`Ontic.Fleet.Line`, ontic.platform.open_line), behind `OnticWeb.Peer.PeerAuth` with the
   operator scope. `status` and `body` are what its agent route would answer. Only the machine
   that was asked can answer, once. Anything else gets 404 and changes nothing.
+
+  A machine that connects to this one also says here that it restarts (`Ontic.Fleet.Restarting`).
   """
   use OnticWeb, :controller
 
@@ -19,4 +21,9 @@ defmodule OnticWeb.Peer.AnswerController do
 
   def create(conn, _params),
     do: conn |> put_status(422) |> json(%{error: "Send a status and a body."})
+
+  def restarting(conn, _params) do
+    :ok = Ontic.Fleet.Restarting.said(conn.assigns.peer_name)
+    json(conn, %{ok: true})
+  end
 end
