@@ -29,6 +29,9 @@ surface:
   - lib/ontic/terminals/input_chunker.ex
   - lib/ontic/terminals.ex
   - lib/ontic_web/terminal_socket.ex
+  - lib/ontic/terminals/linked.ex
+  - lib/ontic_web/linked_terminal_socket.ex
+  - lib/ontic_web/peer/terminals_controller.ex
   - lib/ontic_web/live/thread_terminals.ex
   - lib/ontic_web/live/terminal_live.ex
   - lib/ontic_web/components/terminal_components.ex
@@ -62,6 +65,9 @@ decisions:
 - id: ontic.terminals.prefer
   priority: must
   statement: "A new terminal goes to the first backend of the list that can be used. `terminals.backend` in host.json puts one first. When that one is not there, the next one is taken. A terminal stays on the backend that made it. In tests the list is empty, so none reaches a server of whoever runs them."
+- id: ontic.terminals.linked
+  priority: must
+  statement: "The owner reaches the terminals of a thread on a linked machine from a page here, over /peer/v1/operator/threads/SLUG/terminals (`Ontic.Terminals.Linked`, `OnticWeb.Peer.TerminalsController`): the list, a new one in the folder of the thread, which the asking machine never names, close, share, show in the app of its backend, and the WebSocket of one. That machine answers only while its own entry for the link says may_terminal_here true, asked on every request, and only for a thread of the link's domains. A project that is only shared with a link gives no terminal. `OnticWeb.LinkedTerminalSocket` carries the WebSocket to the page with its frames and close codes as they came. It takes a token that names the device, the machine, the thread and the terminal, and closes with 4401 when the owner signs out here. Taking back the switch, the key or the domain closes an open one at once (ontic.access.req.linked_socket), and the program runs on. Every no has its reason: offline, one_way, updating, not_allowed, no_such_terminal, full, unavailable, no_folder or no_app. Offline, one way and an older Ontic are found here before anything is asked. The socket says its reason with the code 4404. The tools of agents stay on their own machine."
 - id: ontic.terminals.native_app
   priority: must
   statement: "A backend with an app of its own can show a terminal there (`Ontic.Terminals.open_native/1`), and `Ontic.Terminals.native?/1` says which can. Rex can, and tmux has no app. Rex's server starts no app. It asks one that is connected to it, on this machine or another, to go to the window of the terminal, and the focus goes to the terminal first. A desktop is asked before a phone and the newest connection first, and the next one when an app does not do it. Ontic's own connections are no app. With none the answer is :no_app, and no focus moves. Whether the app comes to the front is the app's own choice."
@@ -129,6 +135,7 @@ decisions:
     - ontic.terminals.one_answer
     - ontic.terminals.input
     - ontic.terminals.prefer
+    - ontic.terminals.linked
     - ontic.terminals.native_app
     - ontic.terminals.rex
     - ontic.terminals.socket

@@ -251,3 +251,7 @@
 13 POST /peer/v1/operator/copies/transcripts/look
 13 POST /peer/v1/operator/copies/transcripts/piece
 13 POST /peer/v1/operator/copies/transcripts/receipt
+14 GET /peer/v1/operator/threads/:slug/terminals
+14 POST /peer/v1/operator/threads/:slug/terminals
+14 GET /peer/v1/operator/threads/:slug/terminals/:id/ws
+14 POST /peer/v1/operator/threads/:slug/terminals/:id/:act

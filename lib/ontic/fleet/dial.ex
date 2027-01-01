@@ -49,7 +49,9 @@ defmodule Ontic.Fleet.Dial do
            hostname: "127.0.0.1",
            protocols: [:http1],
            # Mint reads into a buffer as big as the socket's own, which is megabytes on loopback.
-           transport_opts: [timeout: @dial_ms, recbuf: @piece, sndbuf: @piece]
+           # Without nodelay a typed letter waits 40 ms for the one before it. A Unix socket has no
+           # such wait and ignores it.
+           transport_opts: [timeout: @dial_ms, recbuf: @piece, sndbuf: @piece, nodelay: true]
          ],
          {:ok, conn} <- Mint.HTTP.connect(:http, address, port, options),
          {:ok, conn, ref} <- Mint.WebSocket.upgrade(:ws, conn, path, headers(req) ++ headers) do

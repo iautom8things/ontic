@@ -85,6 +85,7 @@ defmodule OnticWeb.Peer.Scope do
 
   alias OnticWeb.Peer.{
     TelemetryController,
+    TerminalsController,
     UsageController,
     WatchFormController,
     WorkerController
@@ -168,6 +169,10 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread_source} => :thread,
     {ThreadTabsController, :context} => :thread,
     {ThreadTabsController, :preview} => :thread,
+    {TerminalsController, :index} => :thread,
+    {TerminalsController, :create} => :thread,
+    {TerminalsController, :act} => :thread,
+    {TerminalsController, :ws} => :thread,
     {ThreadFilesController, :marks} => :thread,
     {ThreadFilesController, :artifacts} => :thread,
     {ThreadFilesController, :artifact} => :thread,
@@ -332,6 +337,11 @@ defmodule OnticWeb.Peer.Scope do
     {ThreadTabsController, :fact} => :full,
     {ThreadTabsController, :context} => :closed,
     {ThreadTabsController, :preview} => :full,
+    # A shell reaches the whole machine, and not one project that the owner opened.
+    {TerminalsController, :index} => :closed,
+    {TerminalsController, :create} => :closed,
+    {TerminalsController, :act} => :closed,
+    {TerminalsController, :ws} => :closed,
     {ThreadFilesController, :marks} => :full,
     # Without what a project that stays closed made too (`artifacts/2`).
     {ThreadFilesController, :artifacts} => :full,

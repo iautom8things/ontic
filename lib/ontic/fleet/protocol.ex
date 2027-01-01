@@ -29,7 +29,8 @@ defmodule Ontic.Fleet.Protocol do
      "It says which machines its Update covers, and does it for a card of another machine."},
     {11, :restarting, "It takes from a machine that connects to it that this one restarts."},
     {12, :copies, "A temporary machine gives its records to the one that keeps its copies."},
-    {13, :copy_transcripts, "It gives that one its transcripts too, a piece at a time."}
+    {13, :copy_transcripts, "It gives that one its transcripts too, a piece at a time."},
+    {14, :terminals, "It shows the terminals of its threads to a link that the owner allows it."}
   ]
 
   @version @steps |> List.last() |> elem(0)

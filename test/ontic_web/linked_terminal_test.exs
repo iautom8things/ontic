@@ -1,0 +1,257 @@
+defmodule OnticWeb.LinkedTerminalTest do
+  # Two linked installations on real sockets. A thread there has terminals, and the page is here.
+  use Ontic.DataCase, async: true
+
+  import Ontic.AccountsFixtures
+  import Ontic.RuntimeCase, only: [eventually: 1]
+
+  alias Ontic.{
+    Accounts,
+    FleetStub,
+    HostFiles,
+    Instances,
+    Projects,
+    SecondInstall,
+    Terminals,
+    Threads
+  }
+
+  alias Ontic.Accounts.{Devices, Scope, UserToken}
+  alias Ontic.FakeTerminals, as: Fake
+  alias Ontic.Fleet.{Links, Manager, Store}
+  alias Ontic.Terminals.Linked
+  alias OnticWeb.LinkedTerminalSocket
+
+  @moduletag :web_platform
+  @moduletag spec: "ontic.terminals.linked"
+
+  setup do
+    FleetStub.use_stub!()
+    Ontic.ToolsHelpers.seed!()
+    Ontic.TestEnv.put(Terminals, backends: [{"fake", Fake}], on?: true)
+    paths = Keyword.put(Ontic.Env.get(Ontic.Paths), :state, Ontic.TestTmp.dir!("linked-terminal"))
+    Ontic.TestEnv.put(Ontic.Paths, paths)
+
+    there =
+      SecondInstall.start!("annex", fn conn ->
+        OnticWeb.AgentEndpoint.call(conn, OnticWeb.AgentEndpoint.init([]))
+      end)
+
+    SecondInstall.link!(there, "one-key")
+    allow!(there, true)
+    thread = thread!("Oakfield", :work)
+    %{there: there, thread: thread, slug: thread.id}
+  end
+
+  defp thread!(name, domain) do
+    slug = String.downcase(name)
+    {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: domain})
+    login = %{harness: :claude, profile: "work", title: name <> " plan"}
+    {:ok, thread} = Threads.create(project, login, by: :owner)
+    thread |> Ecto.Changeset.change(worktree: "/work/" <> slug) |> Repo.update!()
+  end
+
+  # As the owner's editor would, and the page's Check now after it.
+  defp allow!(there, on?) do
+    SecondInstall.at(there, fn ->
+      change = &{:ok, Enum.map(&1, fn link -> Map.put(link, "may_terminal_here", on?) end)}
+      :ok = HostFiles.update_json(Instances.peers_path(), [], change)
+      Manager.check_now()
+    end)
+  end
+
+  defp terminal!(c) do
+    {:ok, terminal} = Linked.create("annex", c.slug)
+    %{terminal | backend_ref: Terminals.get(terminal.id).backend_ref}
+  end
+
+  ## A browser
+
+  defp signed_in! do
+    user = owner_fixture()
+    sign_in = Accounts.generate_user_session_token(user)
+    device = Devices.meet(Repo.one!(UserToken.by_token_query(sign_in)), "Safari")
+    endpoint = &OnticWeb.Endpoint.call(&1, OnticWeb.Endpoint.init([]))
+    %{scope: Scope.for_user(user, device), device: device, port: SecondInstall.serve!(endpoint)}
+  end
+
+  defp connect(page, slug, id, instance \\ "annex") do
+    {:ok, token} = LinkedTerminalSocket.token(page.scope, instance, slug, id)
+    path = "/live/linked-terminal/websocket?" <> URI.encode_query(%{token: token, vsn: "2.0.0"})
+    options = [mode: :passive, protocols: [:http1]]
+    {:ok, conn} = Mint.HTTP.connect(:http, "localhost", page.port, options)
+    headers = [{"origin", "http://localhost:#{page.port}"}]
+    {:ok, conn, ref} = Mint.WebSocket.upgrade(:ws, conn, path, headers)
+    answer(conn, ref, [])
+  end
+
+  defp answer(conn, ref, seen) do
+    {:ok, conn, parts} = Mint.WebSocket.recv(conn, 0, 10_000)
+    seen = seen ++ parts
+
+    if {:done, ref} in seen do
+      {:status, _, status} = List.keyfind(seen, :status, 0)
+      {:headers, _, headers} = List.keyfind(seen, :headers, 0)
+      {:ok, conn, websocket} = Mint.WebSocket.new(conn, ref, status, headers)
+      early = for {:data, _, data} <- seen, into: "", do: data
+      decode(%{conn: conn, ref: ref, websocket: websocket, frames: []}, early)
+    else
+      answer(conn, ref, seen)
+    end
+  end
+
+  defp decode(browser, data) do
+    {:ok, websocket, frames} = Mint.WebSocket.decode(browser.websocket, data)
+    %{browser | websocket: websocket, frames: browser.frames ++ frames}
+  end
+
+  defp next(%{frames: [frame | rest]} = browser) do
+    frame = with {:text, text} <- frame, do: Jason.decode!(text)
+    {frame, %{browser | frames: rest}}
+  end
+
+  defp next(browser) do
+    {:ok, conn, parts} = Mint.WebSocket.recv(browser.conn, 0, 10_000)
+    data = for {:data, _, data} <- parts, into: "", do: data
+    next(decode(%{browser | conn: conn}, data))
+  end
+
+  defp say(browser, frame) do
+    {:ok, websocket, data} = Mint.WebSocket.encode(browser.websocket, frame)
+    {:ok, conn} = Mint.WebSocket.stream_request_body(browser.conn, browser.ref, data)
+    %{browser | conn: conn, websocket: websocket}
+  end
+
+  defp until(browser, wanted) do
+    case next(browser) do
+      {^wanted, browser} -> browser
+      {{:close, _, _} = close, _browser} -> flunk("closed with #{inspect(close)}")
+      {_other, browser} -> until(browser, wanted)
+    end
+  end
+
+  # Skips what came before the end.
+  defp closed(browser) do
+    case next(browser) do
+      {{:close, code, why}, _browser} -> {code, why}
+      {_frame, browser} -> closed(browser)
+    end
+  end
+
+  test "a terminal there is typed in from here, and ends here with its program", c do
+    page = signed_in!()
+    terminal = terminal!(c)
+    assert %{title: "shell", cwd: "/work/oakfield", domain: :work, access: :private} = terminal
+    Fake.print(terminal.backend_ref, "hello ")
+
+    browser = connect(page, c.slug, terminal.id)
+    browser = until(browser, {:binary, "hello "})
+    browser = until(browser, %{"type" => "seed_end"})
+    browser = say(browser, {:binary, "ls\r"})
+    browser = say(browser, {:text, Jason.encode!(%{type: :paste, text: "größer"})})
+    assert eventually(fn -> {:paste, "größer"} in Fake.inputs(terminal.backend_ref) end)
+    assert {:bytes, "ls\r"} in Fake.inputs(terminal.backend_ref)
+
+    Fake.print(terminal.backend_ref, "world")
+    browser = until(browser, {:binary, "world"})
+    Fake.exit_program(terminal.backend_ref, 3)
+    assert {4410, _} = closed(browser)
+    assert {:ok, [%{last_exit_code: 3, closed_at: %DateTime{}}]} = Linked.shown("annex", c.slug)
+  end
+
+  test "a page here lists, shares, opens again and ends what is there", c do
+    assert {:ok, []} = Linked.shown("annex", c.slug)
+    %{id: id} = terminal = terminal!(c)
+    assert {:ok, [%{id: ^id, backend_ref: nil}]} = Linked.shown("annex", c.slug)
+    assert :ok = Linked.share("annex", c.slug, id, :read)
+    assert {:ok, [%{access: :read}]} = Linked.shown("annex", c.slug)
+    assert :ok = Linked.open_native("annex", c.slug, id)
+    assert {:error, :no_such_terminal} = Linked.create("annex", c.slug, id)
+
+    Terminals.closed(terminal.id, 1)
+    assert {:ok, %{id: new, title: "shell"}} = Linked.create("annex", c.slug, id)
+    assert {:ok, [%{id: ^new}]} = Linked.shown("annex", c.slug)
+    assert :ok = Linked.close("annex", c.slug, new)
+
+    for _ <- 1..Terminals.most(), do: terminal!(c)
+    assert {:error, :full} = Linked.create("annex", c.slug)
+  end
+
+  test "nothing is there for a link that the owner has not allowed it", c do
+    page = signed_in!()
+    terminal = terminal!(c)
+    allow!(c.there, false)
+
+    for asked <- [
+          Linked.shown("annex", c.slug),
+          Linked.create("annex", c.slug),
+          Linked.share("annex", c.slug, terminal.id, :read),
+          Linked.open_native("annex", c.slug, terminal.id),
+          Linked.close("annex", c.slug, terminal.id)
+        ],
+        do: assert(asked == {:error, :not_allowed})
+
+    assert closed(connect(page, c.slug, terminal.id)) == {4404, "not_allowed"}
+    assert %{access: :private, closed_at: nil} = Terminals.get(terminal.id)
+  end
+
+  test "taking the switch or the domain back closes an open terminal at once", c do
+    page = signed_in!()
+    terminal = terminal!(c)
+    browser = page |> connect(c.slug, terminal.id) |> until(%{"type" => "seed_end"})
+    allow!(c.there, false)
+    assert closed(browser) == {4404, "not_allowed"}
+
+    allow!(c.there, true)
+    browser = page |> connect(c.slug, terminal.id) |> until(%{"type" => "seed_end"})
+    name = Instances.name()
+    personal = SecondInstall.entry(name, "", ["personal"])
+    :ok = SecondInstall.at(c.there, fn -> Links.save(name, personal) end)
+    assert closed(browser) == {4404, "not_allowed"}
+    assert {:error, :not_allowed} = Linked.shown("annex", c.slug)
+
+    # The program runs on.
+    assert %{closed_at: nil} = Terminals.get(terminal.id)
+  end
+
+  test "a terminal of another thread or none is no such terminal", c do
+    page = signed_in!()
+    terminal = terminal!(c)
+    other = thread!("Quillfeather", :personal)
+    gone = {4404, "no_such_terminal"}
+    assert closed(connect(page, other.id, terminal.id)) == gone
+    assert closed(connect(page, c.slug, Ecto.UUID.generate())) == gone
+    assert {:error, :no_such_terminal} = Linked.close("annex", other.id, terminal.id)
+    assert Terminals.get(terminal.id)
+  end
+
+  test "a project that the owner only opened to the link gives no terminal", c do
+    name = Instances.name()
+    entry = %{SecondInstall.entry(name, "", ["personal"]) | shared_projects: "full"}
+    :ok = SecondInstall.at(c.there, fn -> Links.save(name, entry) end)
+    project = Projects.get(c.thread.project_id, as: :owner)
+    {:ok, _} = Projects.update_autonomy(:owner, project, %{"linked_messages" => true})
+    assert {:error, :not_allowed} = Linked.shown("annex", c.slug)
+  end
+
+  test "signing out here closes it, and a token counts for its device alone", c do
+    page = signed_in!()
+    terminal = terminal!(c)
+    browser = page |> connect(c.slug, terminal.id) |> until(%{"type" => "seed_end"})
+    OnticWeb.Endpoint.broadcast(Devices.topic(page.device), "disconnect", %{})
+    assert {4401, _} = closed(browser)
+    assert LinkedTerminalSocket.connect(%{params: %{"token" => "made up"}}) == :error
+  end
+
+  test "away, one way and an older Ontic are three answers", c do
+    page = signed_in!()
+    id = Ecto.UUID.generate()
+    Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 13))
+    assert {:error, :updating} = Linked.shown("annex", c.slug)
+    assert closed(connect(page, c.slug, id)) == {4404, "updating"}
+
+    stop_supervised!({Ontic.Fleet.Peer, "annex"})
+    assert {:error, :offline} = Linked.shown("annex", c.slug)
+    assert closed(connect(page, c.slug, id)) == {4404, "offline"}
+  end
+end

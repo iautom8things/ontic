@@ -55,6 +55,11 @@ defmodule OnticWeb.Endpoint do
     websocket: [compress: false, max_frame_size: 1_048_576],
     longpoll: false
 
+  # The same for a terminal of a linked machine (OnticWeb.LinkedTerminalSocket).
+  socket "/live/linked-terminal", OnticWeb.LinkedTerminalSocket,
+    websocket: [compress: false, max_frame_size: 1_048_576],
+    longpoll: false
+
   # Serve at "/" the static files from "priv/static" directory.
   #
   # When code reloading is disabled (e.g., in production),

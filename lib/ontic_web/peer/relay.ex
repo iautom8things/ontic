@@ -7,7 +7,7 @@ defmodule OnticWeb.Peer.Relay do
   It hands each frame on before it reads the next, so a slow side slows the other one and fills no
   memory.
 
-  It closes with the code that the other machine sent, after the frames that came before it, and
+  It closes with the code and the reason that the other machine sent, after the frames that came before it, and
   with 1012 when the way there broke. On 1000 LiveView loads its page again, and what the owner
   typed would be lost. A sign-out here closes it too, since that machine does not know who is signed
   in. Whether the link still allows it is asked there (`OnticWeb.Peer.LinkedSocket`).
@@ -67,8 +67,11 @@ defmodule OnticWeb.Peer.Relay do
           frames ++ for({kind, _} = frame when kind in [:text, :binary] <- before, do: frame)
 
         case rest do
-          [] -> take(state, parts, frames)
-          [{:close, code, _why} | _] -> {:stop, :normal, {code || @broken, ""}, frames, state}
+          [] ->
+            take(state, parts, frames)
+
+          [{:close, code, why} | _] ->
+            {:stop, :normal, {code || @broken, why || ""}, frames, state}
         end
 
       {:error, _websocket, _why} ->
