@@ -39,6 +39,9 @@ defmodule OnticWeb.TerminalComponents do
       wider: false,
       line: true,
       tired: false,
+      staged: nil,
+      keyboard: "agent",
+      unsent: false,
       out: false
     }
 
@@ -74,6 +77,7 @@ defmodule OnticWeb.TerminalComponents do
     </div>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".Terminals">
       import {addToDraft} from "@/js/stored_drafts.js"
+      import {codeText} from "@/js/code_text.js"
 
       // The script and the styles of a terminal come with the first one that opens.
       let bundle = null
@@ -105,6 +109,18 @@ defmodule OnticWeb.TerminalComponents do
           this.el.addEventListener("ontic:terminal", this.acts)
           this.windows()
           this.sync()
+          if (this.el.dataset.window !== undefined) return
+          // The messages offer a terminal for their code (app.css).
+          document.documentElement.dataset.terminals = ""
+          this.code = e => { const button = e.target.closest?.("#entries [data-run-code]"); if (button) this.run(button) }
+          document.addEventListener("click", this.code)
+        },
+        // The code of a message goes beside a terminal and waits there. The workbench opens for it.
+        async run(button) {
+          const body = this.body.dataset, text = codeText(button)
+          if (!("open" in body) || "under" in body) await this.pushEvent("open_workbench", {id: null}).catch(() => {})
+          this.asked = true
+          this.pushEventTo(this.el, "terminal_code", {text, lang: button.dataset.runCode})
         },
         updated() { this.sync() },
         reconnected() {
@@ -116,10 +132,14 @@ defmodule OnticWeb.TerminalComponents do
           this.views.forEach((_, id) => this.drop(id))
           this.room.disconnect()
           this.looks.disconnect()
+          if (this.code) {
+            document.removeEventListener("click", this.code)
+            delete document.documentElement.dataset.terminals
+          }
           this.channel.close()
           this.dark.removeEventListener("change", this.repaint)
         },
-        say(id, now) { this.pushEventTo(this.el, "terminal_now", {id, now}) },
+        say(id, now) { return this.pushEventTo(this.el, "terminal_now", {id, now}) },
 
         // A terminal stands in one window at a time. Its own window says that it is there, and
         // the panel then leaves the screen to it.
@@ -192,6 +212,9 @@ defmodule OnticWeb.TerminalComponents do
           }
           const said = kind === "state" ? {foreground: now.foreground, hidden_input: now.hidden_input}
             : kind === "size" ? {owner: now.owner, cols: now.cols, wider: now.wider}
+            : kind === "staged" ? {staged: now.staged}
+            : kind === "keyboard" ? {keyboard: now.who}
+            : kind === "unsent" ? {unsent: now.on}
             : kind === "line" ? {line: now.on, tired: !!now.tired} : {closed: true}
           if (kind === "size") {
             kept.host.toggleAttribute("data-wider", now.wider)
@@ -201,14 +224,22 @@ defmodule OnticWeb.TerminalComponents do
           const words = JSON.stringify(said)
           if (kept[kind] === words) return
           kept[kind] = words
-          this.say(id, said)
+          const told = this.say(id, said)
+          // They asked for it just now, or it did not run and waits on, so Enter is for it.
+          if (kind === "staged") {
+            if (now.staged && (this.asked || this.tried)) {
+              this.asked = false
+              told.then(() => document.getElementById("terminal-run")?.focus())
+            }
+            this.tried = false
+          }
         },
         focus(id) {
           this.wanted = id
           const view = this.views.get(id)?.view
           if (view) { this.wanted = null; view.focus() }
         },
-        act({act, id, key, text}) {
+        act({act, id, key, text, staged}) {
           const view = this.views.get(id)?.view
           if (act === "back") return this.channel.postMessage({back: id})
           if (act === "close") return window.close()
@@ -217,6 +248,10 @@ defmodule OnticWeb.TerminalComponents do
           if (!view) return
           if (act === "fit") view.ask("take")
           if (act === "clear") view.clear()
+          if (act === "run" || act === "dismiss") view.answer(staged, act)
+          if (act === "run") this.tried = !!document.querySelector("#terminal-tray[data-own]")
+          if (act === "take_over") view.takeOver()
+          if (act === "hand_back") view.handBack()
           if (act === "key") view.press(key)
           // Safari asks them first, and a No is an answer.
           if (act === "paste") navigator.clipboard?.readText().then(text => view.paste(text), () => {})
@@ -479,6 +514,7 @@ defmodule OnticWeb.TerminalComponents do
       </div>
       <div :if={!@now.out} id="terminal-room" class="min-h-0 flex-1 bg-shelf"></div>
       <.width_bar :if={!@now.out} terminal={@terminal} now={@now} phone={@phone} />
+      <.tray :if={!@now.out} terminal={@terminal} now={@now} />
       <.foot :if={!@now.out} {Map.take(assigns, [:terminal, :now, :agent, :phone, :target])} />
       <.keys :if={@phone and !@now.out and is_nil(@terminal.closed_at)} terminal={@terminal} />
     </section>
@@ -732,19 +768,19 @@ defmodule OnticWeb.TerminalComponents do
         Hide the list
       </:item>
       <:item
-        id="terminal-more-message"
-        icon="hero-chat-bubble-left-micro"
-        on_pick={act("message", @terminal)}
-      >
-        Add output to message
-      </:item>
-      <:item
         :if={is_nil(@terminal.closed_at) and Terminals.native?(@terminal)}
         id="terminal-more-native"
         icon="hero-computer-desktop-micro"
         on_pick={JS.push("terminal_native", target: @target, value: %{id: @terminal.id})}
       >
         Open in {Terminals.app(@terminal) || "its app"}
+      </:item>
+      <:item
+        id="terminal-more-message"
+        icon="hero-chat-bubble-left-micro"
+        on_pick={act("message", @terminal)}
+      >
+        Add output to message
       </:item>
       <:item
         :if={@phone}
@@ -858,13 +894,10 @@ defmodule OnticWeb.TerminalComponents do
     """
   end
 
-  # An agent that types has the live dot, the others the icon of their standing.
-  defp tab(%{closed_at: nil, access: :type} = terminal, _live),
-    do: %{value: terminal.id, label: terminal.title, live: true}
-
   defp tab(terminal, live) do
     {_standing, icon, words, _color} = standing_of(terminal, live)
-    %{value: terminal.id, label: terminal.title, icon: icon, title: words}
+    tab = %{value: terminal.id, label: terminal.title, title: words}
+    if icon == :live, do: Map.put(tab, :live, true), else: Map.put(tab, :icon, icon)
   end
 
   @doc "What a terminal is for an agent, and whether it goes on: an icon and a word."
@@ -885,7 +918,16 @@ defmodule OnticWeb.TerminalComponents do
         @class
       ]}
     >
-      <.icon :if={elem(@is, 1)} name={elem(@is, 1)} class="size-4 shrink-0" />{elem(@is, 2)}
+      <i
+        :if={elem(@is, 1) == :live}
+        class="o-live-dot size-2 shrink-0 rounded-round bg-live shadow-glow-live"
+      >
+      </i>
+      <.icon
+        :if={elem(@is, 1) not in [nil, :live]}
+        name={elem(@is, 1)}
+        class="size-4 shrink-0"
+      />{elem(@is, 2)}
     </span>
     """
   end
@@ -902,15 +944,88 @@ defmodule OnticWeb.TerminalComponents do
   defp standing_of(_terminal, %{hidden_input: true}),
     do: {"paused", "hero-pause-micro", "Paused", "text-ink-2"}
 
-  defp standing_of(%{access: :read}, _live),
-    do: {"read", "hero-eye-micro", "Read", "text-graphite"}
+  defp standing_of(%{access: :type, tainted_after_auth: false}, %{keyboard: "owner"}),
+    do: {"paused", "hero-pause-micro", "Paused", "text-ink-2"}
 
-  defp standing_of(_terminal, _live), do: nil
+  defp standing_of(%{access: :type, tainted_after_auth: false}, _live),
+    do: {"typing", :live, "Agent typing", "text-live-ink"}
+
+  defp standing_of(_terminal, _live), do: {"read", "hero-eye-micro", "Read", "text-graphite"}
 
   defp ended(nil), do: "Ended"
   defp ended(code), do: "Ended · Exit #{code}"
 
   ## Below the screen
+
+  attr :terminal, Terminal, required: true
+  attr :now, :map, required: true
+  attr :screens, :string, default: "#workbench-terminals", doc: "where its screen is"
+
+  @doc """
+  A command that waits for the owner, whole and as it is: one an agent proposes, or the code of a
+  message. Nothing runs before they say so.
+  """
+  def tray(assigns) do
+    ~H"""
+    <section
+      :if={@now.staged && is_nil(@terminal.closed_at) && @now.line}
+      id="terminal-tray"
+      aria-labelledby="terminal-tray-title"
+      data-own={@now.staged.own?}
+      class="flex shrink-0 flex-col gap-2 border-t border-line-strong bg-raised px-4 py-3"
+    >
+      <h3 id="terminal-tray-title" class="text-meta font-semibold text-ink">
+        <span :if={@now.staged.own?}>From the chat</span>
+        <OnticWeb.ShellComponents.lamp :if={!@now.staged.own?} kind="turn" variant={:text}>
+          {@now.staged.by} staged a command
+        </OnticWeb.ShellComponents.lamp>
+      </h3>
+      <pre
+        id="terminal-tray-command"
+        tabindex="0"
+        class="max-h-32 overflow-auto rounded-md bg-well px-3 py-2 font-mono text-caption whitespace-pre-wrap wrap-anywhere text-ink"
+      >{@now.staged.command}</pre>
+      <div class="flex flex-wrap items-center gap-2">
+        <p
+          id="terminal-tray-note"
+          role="status"
+          class={[
+            "min-w-40 flex-1 text-meta text-pretty",
+            if(@now.staged.why, do: "text-ink-2", else: "text-graphite")
+          ]}
+        >
+          {@now.staged.why ||
+            if(@now.staged.own?,
+              do: "Read it first. Nothing runs before you say so.",
+              else: "It cannot press Enter for you."
+            )}
+        </p>
+        <span class="ml-auto flex items-center gap-2">
+          <.button
+            id="terminal-dismiss"
+            type="button"
+            size="sm"
+            phx-click={answer("dismiss", @terminal, @now.staged, @screens)}
+          >
+            {if @now.staged.own?, do: "Cancel", else: "Dismiss"}
+          </.button>
+          <.button
+            id="terminal-run"
+            type="button"
+            intent={if @now.staged.own?, do: :primary, else: :irreversible}
+            size="sm"
+            phx-click={answer("run", @terminal, @now.staged, @screens)}
+          >
+            Run <span aria-hidden="true">↵</span>
+          </.button>
+        </span>
+      </div>
+    </section>
+    """
+  end
+
+  defp answer(act, %{id: id}, %{id: staged}, to),
+    do: JS.dispatch("ontic:terminal", to: to, detail: %{act: act, id: id, staged: staged})
 
   attr :terminal, Terminal, required: true
   attr :now, :map, required: true
@@ -997,7 +1112,7 @@ defmodule OnticWeb.TerminalComponents do
     ~H"""
     <div
       id="terminal-foot"
-      data-quiet={elem(@says, 0) in ["private", "read", "quiet"]}
+      data-quiet={elem(@says, 0) in ["private", "read", "typing", "keyboard"]}
       class={[
         "@container flex min-h-10 shrink-0 items-center gap-3 border-t border-line bg-raised px-4 max-desk:min-h-14 max-desk:pb-safe",
         @phone and elem(@says, 0) == "password" and "flex-wrap pt-2"
@@ -1043,6 +1158,26 @@ defmodule OnticWeb.TerminalComponents do
         phx-click={act("retry", @terminal, @screens)}
       >
         Try again
+      </.button>
+      <.button
+        :if={@phone and elem(@says, 0) == "typing"}
+        id="terminal-take-over"
+        type="button"
+        size="sm"
+        phx-click={act("take_over", @terminal, @screens)}
+      >
+        Take over
+      </.button>
+      <.button
+        :if={elem(@says, 0) == "keyboard"}
+        id="terminal-hand-back"
+        type="button"
+        size="sm"
+        disabled={@now.unsent}
+        title={@now.unsent && "Send or clear your line first"}
+        phx-click={act("hand_back", @terminal, @screens)}
+      >
+        Hand back
       </.button>
       <span
         :if={@terminal.closed_at && !@window}
@@ -1112,15 +1247,23 @@ defmodule OnticWeb.TerminalComponents do
       {"password", "Needs your password",
        "Nobody sees what you type, and agents see nothing here now"}
 
-  defp says(%{access: :read}, _now, agent),
+  # From the chat they asked for it and have its button under Enter.
+  defp says(_terminal, %{staged: %{own?: own?}}, _agent),
+    do: {"staged", if(own?, do: "Enter runs it", else: "Only you can run it"), nil}
+
+  defp says(%{access: :type, tainted_after_auth: false}, %{keyboard: "owner"}, _agent),
+    do: {"keyboard", "You have the keyboard", nil}
+
+  defp says(%{access: :type, tainted_after_auth: false}, _now, agent),
+    do: {"typing", "Any key takes over", "#{agent} has the keyboard. Any key of yours takes over"}
+
+  defp says(%{access: access}, _now, agent) when access in [:read, :type],
     do:
       {"read", "Reads and stages only",
        "#{agent} can read this and stage a command. Only you run one"}
 
   defp says(%{access: :private}, _now, _agent),
     do: {"private", "Only you see this", "Only you see this."}
-
-  defp says(_terminal, _now, _agent), do: {"quiet", "", nil}
 
   ## Words
 

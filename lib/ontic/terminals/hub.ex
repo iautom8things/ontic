@@ -156,6 +156,10 @@ defmodule Ontic.Terminals.Hub do
   @spec answer(pid(), String.t(), :run | :dismiss) :: :ok
   def answer(hub, staged, answer), do: GenServer.cast(hub, {:answer, staged, answer})
 
+  @doc "The owner takes the keyboard from the agent without typing."
+  @spec take_over(pid()) :: :ok
+  def take_over(hub), do: GenServer.cast(hub, :take_over)
+
   @doc "The owner gives the keyboard back to the agent."
   @spec hand_back(pid()) :: :ok
   def hand_back(hub), do: GenServer.cast(hub, :hand_back)
@@ -306,6 +310,8 @@ defmodule Ontic.Terminals.Hub do
   end
 
   def handle_cast({:answer, _another, _answer}, state), do: {:noreply, state}
+
+  def handle_cast(:take_over, state), do: {:noreply, take_keyboard(state)}
 
   def handle_cast(:hand_back, state) do
     if state.owner?, do: tell_all(state, {:keyboard, :agent})

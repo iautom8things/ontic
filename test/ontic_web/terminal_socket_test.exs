@@ -176,6 +176,18 @@ defmodule OnticWeb.TerminalSocketTest do
     assert {:paste, "mix test"} in Fake.inputs(c.ref)
   end
 
+  test "they take the keyboard of an agent's terminal without a key, and give it back", c do
+    browser = seeded(c)
+    Repo.update!(Ecto.Changeset.change(c.terminal, access: :type))
+    Ontic.Terminals.Hub.look_again(c.terminal.id)
+    assert {%{"type" => "state", "access" => "type"}, browser} = next(browser)
+    browser = say(browser, %{type: "take_over"})
+    assert {%{"type" => "keyboard", "who" => "owner"}, browser} = next(browser)
+    browser = say(browser, %{type: "hand_back"})
+    assert {%{"type" => "keyboard", "who" => "agent"}, _} = next(browser)
+    assert Fake.inputs(c.ref) == []
+  end
+
   test "signing the device out closes it at once, and its token opens nothing more", c do
     browser = seeded(c)
     :ok = Devices.sign_out(c.sign_in)

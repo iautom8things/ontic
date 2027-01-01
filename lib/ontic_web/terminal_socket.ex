@@ -14,7 +14,7 @@ defmodule OnticWeb.TerminalSocket do
       `state` (`access`, `foreground`, `hidden_input`, `viewers`),
       `staged` (`staged`: `id`, `command`, `by` and `why`, or null), `keyboard` (`who`: `owner` or `agent`)
     * from the page: `answer` (`id`, `answer`: `run` or `dismiss`) to a staged command,
-      `hand_back`, `ack` (`bytes`), `resize` (`cols`, `rows`, `mode`: `request` or `take`),
+      `take_over`, `hand_back`, `ack` (`bytes`), `resize` (`cols`, `rows`, `mode`: `request` or `take`),
       `paste` (`text`), and `ping`, since a page that says nothing for 60 seconds is cut off
 
   It closes with 4401 when the token or the sign-in no longer counts, 4404 when the terminal is
@@ -126,6 +126,7 @@ defmodule OnticWeb.TerminalSocket do
        when is_binary(id) and answer in ["run", "dismiss"],
        do: Hub.answer(hub, id, if(answer == "run", do: :run, else: :dismiss))
 
+  defp take(%{"type" => "take_over"}, hub), do: Hub.take_over(hub)
   defp take(%{"type" => "hand_back"}, hub), do: Hub.hand_back(hub)
   defp take(%{"type" => "ping"}, _hub), do: :ok
   defp take(_message, _hub), do: :error

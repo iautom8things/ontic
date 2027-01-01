@@ -178,6 +178,82 @@ defmodule OnticWeb.ThreadTerminalsTest do
     refute has_element?(view, "#terminal-taint")
   end
 
+  defp code(view, text, lang \\ "sh") do
+    view
+    |> element(".o-terminals")
+    |> render_hook("terminal_code", %{text: text, lang: lang})
+
+    render_async(view)
+  end
+
+  @tag spec: "ontic.terminals.page_chat"
+  test "the code of a message opens a terminal and waits beside it, then goes to the same one",
+       c do
+    view = page!(c)
+    code(view, "IO.puts(1)", "elixir")
+    assert Terminals.list(c.thread.id) == []
+
+    code(view, "mix test\n")
+
+    assert [%{title: "mix test", origin: :run_in_terminal} = terminal] =
+             Terminals.list(c.thread.id)
+
+    assert has_element?(view, "#workbench-terminals[data-open='#{terminal.id}']")
+    {:ok, _hub} = Ontic.Terminals.Hub.join(terminal.id)
+    assert_receive {:terminal, {:staged, %{command: "mix test", by: "From the chat"}}}
+
+    code(view, "$ git diff\n+ one", "console")
+    assert_receive {:terminal, {:staged, %{command: "git diff"}}}
+    assert [_one] = Terminals.list(c.thread.id)
+    assert Fake.inputs(terminal.backend_ref) == []
+  end
+
+  @tag spec: "ontic.terminals.page_tray"
+  test "a staged command shows whole with its reason, and whose it is", c do
+    terminal = open!(c)
+    view = page!(c)
+    view |> element("#terminal-row-#{terminal.id}") |> render_click()
+    staged = %{id: "1", command: "rm -rf build\nmake <all>", by: "From the chat", why: nil}
+    now(view, terminal.id, %{staged: staged})
+    assert has_element?(view, "#terminal-tray[data-own]", "Nothing runs before you say so")
+    assert has_element?(view, "#terminal-tray-command", "make <all>")
+    assert has_element?(view, "#terminal-says[data-says=staged]", "Enter runs it")
+
+    now(view, terminal.id, %{staged: %{staged | by: "Tide clerk", why: "A program runs."}})
+    assert has_element?(view, "#terminal-tray:not([data-own])", "Tide clerk staged a command")
+    assert has_element?(view, "#terminal-tray-note", "A program runs.")
+    now(view, terminal.id, %{staged: %{id: 1}})
+    assert has_element?(view, "#terminal-tray")
+    now(view, terminal.id, %{staged: nil})
+    refute has_element?(view, "#terminal-tray")
+  end
+
+  @tag spec: "ontic.terminals.page_keyboard"
+  test "the foot of an agent's terminal says who types, and gives the keyboard back", c do
+    terminal = open!(c, %{origin: :agent})
+    view = page!(c)
+    view |> element("#terminal-row-#{terminal.id}") |> render_click()
+
+    assert has_element?(
+             view,
+             "#terminal-row-#{terminal.id} [data-standing=typing]",
+             "Agent typing"
+           )
+
+    assert has_element?(view, "#terminal-says[data-says=typing]", "Any key takes over")
+    refute has_element?(view, "#terminal-access")
+
+    now(view, terminal.id, %{keyboard: "owner", unsent: true})
+    assert has_element?(view, "#terminal-says[data-says=keyboard]", "You have the keyboard")
+    assert has_element?(view, "#terminal-hand-back[disabled]")
+    now(view, terminal.id, %{unsent: false})
+    assert has_element?(view, "#terminal-hand-back:not([disabled])")
+
+    Terminals.taint(terminal.id)
+    render(view)
+    assert has_element?(view, "#terminal-says[data-says=read]")
+  end
+
   @tag spec: "ontic.terminals.page_end"
   test "a program that failed keeps its row until Close, one that ended well until they return",
        c do
