@@ -143,6 +143,7 @@ defmodule Ontic.PhoneProbes do
       "lineage-turn" => &turn_wave39/0,
       "seed-side-by-side" => fn -> seed_wave21("print-room", %{pace: true}) end,
       "ask-workbench" => &ask_wave35/0,
+      "ask-long-question" => &ask_wave70/0,
       "seed-pictures" => &seed_wave58/0,
       "seed-skyline" => &seed_wave57/0,
       "seed-move-there" => &seed_wave60/0,
@@ -2683,16 +2684,60 @@ defmodule Ontic.PhoneProbes do
     |> Ecto.Changeset.change(harness_session_id: id, pointer: pointer)
     |> Ontic.Repo.update!()
 
+    waits_far(session)
+  end
+
+  # What waits in the session waits on the linked thread too.
+  defp waits_far(session) do
     waiting =
       for %{"session_id" => id} = item <- OnticWeb.Peer.ReadController.build_snapshot()["waiting"],
           id == session.id,
           do: item |> Jason.encode!() |> Jason.decode!() |> Map.put("thread", "invoice-far")
 
     Store.update("sparebox", fn peer ->
-      update_in(peer.snapshot["waiting"], &(waiting ++ List.wrap(&1)))
+      update_in(peer.snapshot["waiting"], fn before ->
+        waiting ++ Enum.reject(List.wrap(before), &(&1["thread"] == "invoice-far"))
+      end)
     end)
 
     changed("sparebox")
+  end
+
+  # A question of a few paragraphs, with three answers and with one.
+  defp ask_wave70 do
+    import Ecto.Query, only: [from: 2]
+    %{id: desk} = Agents.get("invoice-desk")
+
+    session =
+      Ontic.Repo.one!(from s in Ontic.Sessions.Session, where: s.agent_id == ^desk, limit: 1)
+
+    question = """
+    Will you look at the new invoice before it goes out? It takes a minute. The first one goes to forty customers on Friday.
+
+    1. Open the sample. The address stands at the left now, and the total is in a box of its own.
+    2. Look at the dates. They read January 8 and no longer 01/08, since two customers took that for August.
+    3. Look at the last line. It says how to pay, and it names the bank.
+
+    What changes for the customers: the number of the invoice is longer. Whoever pays by hand has to type four digits more.
+    """
+
+    for {topic, options} <- [
+          {"The sample for Friday", ["Looks right", "Something is off", "Keep the old one"]},
+          {"Read the new invoice", ["I read it"]}
+        ] do
+      {:ok, _hold} =
+        Ontic.Holds.open_decision_ask(
+          %{agent_id: desk, session_id: session.id, project_id: nil, turn: 1},
+          %{
+            topic: topic,
+            question: question,
+            impact: "If you do nothing, the old one goes out on Friday.",
+            options: Enum.map(options, &%{"label" => &1})
+          }
+        )
+    end
+
+    waits_far(session)
   end
 
   defp cedar_tickets(limit) do

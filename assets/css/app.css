@@ -4817,6 +4817,16 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   background: var(--o-raised);
 }
 
+/* On the phone they never take the room of what is asked: where they would leave it less than half,
+   they stand at its end and scroll along (ontic.web.threads.req.workbench). */
+.o-workbench-stage[data-foot-flows] {
+  [data-card-foot],
+  [id$="-controls"]:not([data-card-foot] *),
+  [id$="-answered"] {
+    position: static;
+  }
+}
+
 .o-workbench-item > section > [id$="-controls"],
 .o-workbench-item > .o-reads-only > section > [id$="-controls"] {
   margin-inline: 0;

@@ -1049,6 +1049,8 @@ defmodule OnticWeb.ThreadPanel do
             this.rail()
             this.stand()
             this.shape("open" in this.el.dataset)
+            this.feet = new ResizeObserver(() => this.foot())
+            this.foot()
             this.still = swipeTabs()
           },
           // Where it stands. Every thread keeps the track from its first paint, by the mark of the
@@ -1160,6 +1162,17 @@ defmodule OnticWeb.ThreadPanel do
             if (at && at !== this.shaped) this.sheet.dispatchEvent(new CustomEvent("overlay:detent", {detail: {at}}))
             this.shaped = at
           },
+          // On the phone the buttons of a card stay in sight only where they leave at least half of
+          // its room to what is asked. While they write a note there they stay as they are.
+          foot() {
+            const stage = this.el.querySelector("#workbench-stage"), card = this.card()
+            const foot = card?.querySelector("[data-card-foot], [id$=-controls], [id$=-answered]")
+            for (const el of [stage, foot]) if (el) this.feet.observe(el)
+            if (!foot || foot.contains(document.activeElement)) return
+            const room = stage.clientHeight - (card.querySelector("[id$=-tray]")?.offsetHeight || 0)
+            const flows = matchMedia("(width < 47.5625rem)").matches && foot.offsetHeight > room / 2
+            flows ? this.js().setAttribute(stage, "data-foot-flows", "") : this.js().removeAttribute(stage, "data-foot-flows")
+          },
           // The page that comes back after a dropped line opens again what was open, as large as it was.
           disconnected() {
             this.lost = "open" in this.el.dataset ? {id: this.el.dataset.at || null, full: "full" in this.el.dataset} : null
@@ -1193,9 +1206,11 @@ defmodule OnticWeb.ThreadPanel do
             this.light()
             this.fill()
             this.rail()
+            this.foot()
           },
           destroyed() {
             this.still()
+            this.feet.disconnect()
             this.asks.disconnect()
             this.sizes.disconnect()
             this.sides.disconnect()
