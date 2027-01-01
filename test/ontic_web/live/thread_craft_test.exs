@@ -210,6 +210,14 @@ defmodule OnticWeb.ThreadCraftTest do
     # The strips step aside on any touch keyboard, landscape included. Where a new thread runs stays.
     assert css =~
              ~r/^:root\[data-keyboard-open\] :is\(#thread-autonomy-pill, #thread-guard, #thread-worker, #composer-above:not\(:has\(#new-where\)\), #command-test\),$/m
+
+    # Portrait resizes-content shrinks height below 500px; the landscape header hide stays off narrow phones.
+    assert css =~ "@media (pointer: coarse) and (width >= 35rem) and (height < 500px)"
+    assert css =~ ":root[data-keyboard-open] .pb-safe-sheet"
+
+    js = File.read!("assets/js/app.js")
+    assert js =~ "height >= 80"
+    assert js =~ ~s|new Event("ontic:viewport")|
   end
 
   @tag spec: ["ontic.web.threads.req.switch_dividers", "ontic.web.threads.req.copy_reply"]

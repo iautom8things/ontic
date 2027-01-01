@@ -1073,6 +1073,7 @@ defmodule OnticWeb.Components.Surfaces do
           if (!this.floating()) {
             window.visualViewport?.addEventListener("resize", this.onResize)
             window.visualViewport?.addEventListener("scroll", this.onResize)
+            window.addEventListener("ontic:viewport", this.onResize)
           }
           this.tab = this.lit()
           this.came = this.panel() && !!this.el.querySelector("[data-sheet-step]")
@@ -1101,6 +1102,7 @@ defmodule OnticWeb.Components.Surfaces do
           if (!this.floating()) {
             window.visualViewport?.removeEventListener("resize", this.onResize)
             window.visualViewport?.removeEventListener("scroll", this.onResize)
+            window.removeEventListener("ontic:viewport", this.onResize)
           }
           if (this.held()) for (const t of this.triggers()) this.js().setAttribute(t, "aria-expanded", "false")
           if (this.el.classList.contains("o-flow")) this.el.removeAttribute("role")
@@ -1372,8 +1374,10 @@ defmodule OnticWeb.Components.Surfaces do
             const viewport = window.visualViewport
             if (coarse() && viewport) css.bottom = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) + "px"
             if (headerClear) {
-              const top = Math.max(headerBottom(), viewport?.offsetTop ?? 0)
-              css["max-height"] = Math.max(0, Math.floor(vh() + (viewport?.offsetTop ?? 0) - top - GAP)) + "px"
+              const kb = document.documentElement.hasAttribute("data-keyboard-open")
+              const vvTop = viewport?.offsetTop ?? 0
+              const top = kb ? vvTop : Math.max(headerBottom(), vvTop)
+              css["max-height"] = Math.max(0, Math.floor(vh() + vvTop - top - GAP)) + "px"
             }
           }
           const anchor = this.anchor()

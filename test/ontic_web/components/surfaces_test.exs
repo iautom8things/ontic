@@ -664,6 +664,9 @@ defmodule OnticWeb.Components.SurfacesTest do
     refute "desk:animate-pop-in" in classes(html, "#watch")
 
     overlay = OnticWeb.HookSource.read!("lib/ontic_web/components/surfaces.ex", ".Overlay")
+    assert overlay =~ ~s|addEventListener("ontic:viewport", this.onResize)|
+    assert overlay =~ ~s|removeEventListener("ontic:viewport", this.onResize)|
+    assert overlay =~ ~s|const top = kb ? vvTop : Math.max(headerBottom(), vvTop)|
     assert overlay =~ ~s|if (getComputedStyle(this.el).position === "sticky") return|
     assert overlay =~ ~s|const alignEnd = this.el.dataset.align !== "start"|
     assert overlay =~ ~s|css.left = "auto"|

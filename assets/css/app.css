@@ -3016,6 +3016,10 @@ a:has(> .md-url-icon):focus-visible::before {
   padding-bottom: var(--o-sp-1);
 }
 
+:root[data-keyboard-open] .pb-safe-sheet {
+  padding-bottom: var(--o-sp-2_5);
+}
+
 :root[data-keyboard-open] #composer-grow > textarea,
 :root[data-keyboard-open] #composer-grow::after {
   max-height: calc(2 * var(--o-sp-1_5) + round(down,
@@ -3054,8 +3058,8 @@ a:has(> .md-url-icon):focus-visible::before {
 
 /* On its side the keyboard leaves about 190px. The thread's header and the row above the
    field step aside too, so the field shows three lines of what they type and the
-   conversation keeps the rest. */
-@media (pointer: coarse) and (height < 500px) {
+   conversation keeps the rest. Keep width >= 35rem so portrait resizes-content never trips it. */
+@media (pointer: coarse) and (width >= 35rem) and (height < 500px) {
   :root[data-keyboard-open][data-composer-focus] :is(#thread-top, #dock-band) {
     display: none;
   }

@@ -19,6 +19,7 @@ defmodule OnticWeb.LoginLiveTest do
   test "the form, the empty and wrong password lines, and Signing in while posting", %{conn: conn} do
     {:ok, lv, _html} = live(conn, ~p"/login")
 
+    assert has_element?(lv, "#login.in-data-keyboard-open\\:pt-3")
     assert has_element?(lv, "#login-form")
     assert has_element?(lv, "#login-email[readonly][value='owner@example.com']")
     assert has_element?(lv, "#login-message", "You stay signed in on this device for 60 days.")
