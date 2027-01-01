@@ -186,7 +186,8 @@ defmodule Ontic.Runtime.RestartTest do
 
     # It builds nothing, so it takes no build lock. Before Elixir 1.21 a program that gets
     # the port of an older lock file waits for itself, and never starts.
-    env = [{"MIX_ENV", "test"}, {"MIX_OS_CONCURRENCY_LOCK", "0"} | env]
+    # Its temporary files go with the folder of the test.
+    env = [{"MIX_ENV", "test"}, {"MIX_OS_CONCURRENCY_LOCK", "0"}, {"TMPDIR", dir} | env]
     env = for {k, v} <- env, do: {to_charlist(k), to_charlist(v)}
 
     Port.open(

@@ -61,7 +61,6 @@ config :ontic, Ontic.Mailer, adapter: Swoosh.Adapters.Test
 
 # The folders of a test run are in runtime.exs. Their names differ with each run, and a value here
 # that does so makes Mix compile the whole app again.
-config :ontic, Ontic.Runtime.SessionTmp, root: System.tmp_dir!()
 
 # No test waits for a scan of the repos, which finds none here.
 config :ontic, OnticWeb.LinkedRepos, scan_ms: 0
