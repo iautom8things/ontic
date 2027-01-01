@@ -268,7 +268,8 @@ defmodule Ontic.Activity do
             events.subscribe events.list events.recent events.update events.unsubscribe
             pr.watch pr.unwatch pr.status helpers.council
             decisions.ask decisions.withdraw commitments.track commitments.resolve routines.propose
-            routines.propose_command routines.list routines.read routines.control)
+            routines.propose_command routines.list routines.read routines.control
+            terminal.list terminal.open terminal.run terminal.read terminal.send terminal.close)
 
   defp ontic_known?(name), do: name in @ontic
 
@@ -731,6 +732,42 @@ defmodule Ontic.Activity do
       noun: "PRs",
       clause: "checked status",
       many: "checked status %n times"
+    )
+  end
+
+  defp describe({:ontic, "terminal." <> act}, input, _raw)
+       when act in ~w(list open run read send close) do
+    command = text(input["command"])
+
+    {verb, running, target, clause} =
+      case act do
+        "list" ->
+          {"Looked at the terminals", "Looking at the terminals", nil, "looked at the terminals"}
+
+        "open" ->
+          {"Opened a terminal", "Opening a terminal", text(input["title"]), "opened a terminal"}
+
+        "run" ->
+          {"Used a terminal", "Using a terminal", command && one_line(command), "used a terminal"}
+
+        "read" ->
+          {"Read a terminal", "Reading a terminal", nil, "read a terminal"}
+
+        "send" ->
+          {"Pressed keys in a terminal", "Pressing keys in a terminal", nil,
+           "pressed keys in a terminal"}
+
+        "close" ->
+          {"Ended a terminal", "Ending a terminal", nil, "ended a terminal"}
+      end
+
+    base(:terminal, "terminal." <> act, verb, running, "hero-command-line-micro",
+      write?: act not in ~w(list read),
+      prep: target && "for",
+      target: target,
+      mono?: act == "run",
+      clause: clause,
+      many: clause <> " %n times"
     )
   end
 

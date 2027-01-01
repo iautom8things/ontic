@@ -57,6 +57,14 @@ defmodule Ontic.Terminals.Hub do
           viewers: pos_integer()
         }
 
+  @typedoc "`:replaced` when another command took its place beside the terminal before it ran."
+  @type proposal :: %{
+          id: String.t(),
+          command: String.t(),
+          state: :waits | :dismissed | :replaced | :runs | :ended,
+          code: 0..255 | nil
+        }
+
   @flush_ms 8
   @flush_bytes 64 * 1024
   @credit 512 * 1024
@@ -149,8 +157,22 @@ defmodule Ontic.Terminals.Hub do
   Puts a proposed command beside the terminal, in place of one that waits there. Its id is also the
   `run` of the message about its end, once the owner ran it.
   """
-  @spec stage(Ecto.UUID.t(), String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def stage(id, command, by), do: ask(id, {:stage, command, by})
+  @spec stage(Ecto.UUID.t(), String.t(), String.t(), String.t() | nil) ::
+          {:ok, String.t()} | {:error, term()}
+  def stage(id, command, by, agent \\ nil), do: ask(id, {:stage, command, by, agent})
+
+  @doc """
+  What became of the last command that the agent with the id `agent` proposed in the terminal `id`,
+  or nil.
+  It starts no Hub, and the one that took the proposal stays for the answer.
+  """
+  @spec proposed(Ecto.UUID.t(), String.t()) :: proposal() | nil
+  def proposed(id, agent) do
+    with hub when is_pid(hub) <- Terminals.Supervisor.whereis(id),
+         do: GenServer.call(hub, {:proposed, agent}, 15_000)
+  catch
+    :exit, _ended -> nil
+  end
 
   @doc "The owner's answer to the proposed command `staged`. One that waits no more does nothing."
   @spec answer(pid(), String.t(), :run | :dismiss) :: :ok
@@ -214,6 +236,8 @@ defmodule Ontic.Terminals.Hub do
          viewers: %{},
          # The proposed command, whether the owner has the keyboard, and when an agent typed last.
          staged: nil,
+         # What each agent proposed last, by its id.
+         proposals: %{},
          owner?: false,
          agent_at: nil,
          idle: idle()
@@ -260,10 +284,17 @@ defmodule Ontic.Terminals.Hub do
     end
   end
 
-  def handle_call({:stage, command, by}, _from, state) do
+  def handle_call({:stage, command, by, agent}, _from, state) do
     id = Ecto.UUID.generate()
-    {:reply, {:ok, id}, stage_now(state, %{id: id, command: command, by: by, why: nil})}
+    state = if state.staged, do: became(state, state.staged.id, %{state: :replaced}), else: state
+    state = stage_now(state, %{id: id, command: command, by: by, why: nil})
+    proposal = %{id: id, command: command, state: :waits, code: nil}
+
+    {:reply, {:ok, id}, if(agent, do: put_in(state.proposals[agent], proposal), else: state)}
   end
+
+  def handle_call({:proposed, agent}, _from, state),
+    do: {:reply, state.proposals[agent], state}
 
   def handle_call({:run, command}, _from, state) do
     id = Ecto.UUID.generate()
@@ -300,11 +331,11 @@ defmodule Ontic.Terminals.Hub do
   end
 
   def handle_cast({:answer, id, :dismiss}, %{staged: %{id: id}} = state),
-    do: {:noreply, stage_now(state, nil)}
+    do: {:noreply, state |> stage_now(nil) |> became(id, %{state: :dismissed})}
 
   def handle_cast({:answer, id, :run}, %{staged: %{id: id} = staged} = state) do
     case run_now(state, id, staged.command) do
-      {:ok, state} -> {:noreply, stage_now(state, nil)}
+      {:ok, state} -> {:noreply, state |> stage_now(nil) |> became(id, %{state: :runs})}
       _not_at_its_prompt -> {:noreply, stage_now(state, %{staged | why: @not_idle})}
     end
   end
@@ -379,9 +410,13 @@ defmodule Ontic.Terminals.Hub do
   def handle_info({:DOWN, _monitor, :process, viewer, _why}, state),
     do: {:noreply, leave(state, viewer)}
 
-  # A proposed command waits here, and one that runs is followed, so this stays.
-  def handle_info(:idle, %{staged: staged, run: run, viewers: viewers} = state)
-      when map_size(viewers) == 0 and (staged != nil or run != nil),
+  # A proposed command waits here, one that runs is followed, and an agent asks later what became of
+  # its own, so this stays.
+  def handle_info(
+        :idle,
+        %{staged: staged, run: run, proposals: proposals, viewers: viewers} = state
+      )
+      when map_size(viewers) == 0 and (staged != nil or run != nil or proposals != %{}),
       do: {:noreply, %{state | idle: idle()}}
 
   def handle_info(:idle, %{viewers: viewers} = state) when map_size(viewers) == 0,
@@ -461,6 +496,16 @@ defmodule Ontic.Terminals.Hub do
     %{state | staged: staged}
   end
 
+  defp became(state, id, now) do
+    proposals =
+      Map.new(state.proposals, fn
+        {agent, %{id: ^id} = proposal} -> {agent, Map.merge(proposal, now)}
+        other -> other
+      end)
+
+    %{state | proposals: proposals}
+  end
+
   defp now, do: System.monotonic_time(:millisecond)
 
   ## The command that runs
@@ -531,7 +576,7 @@ defmodule Ontic.Terminals.Hub do
     )
 
     if run.tell, do: send(run.tell, {run.tell, {:ran, code}})
-    %{state | run: nil}
+    became(%{state | run: nil}, run.id, %{state: :ended, code: code})
   end
 
   ## Output

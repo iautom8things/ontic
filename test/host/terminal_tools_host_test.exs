@@ -73,4 +73,36 @@ defmodule Ontic.Host.TerminalToolsHostTest do
     assert eventually(fn -> Repo.get!(Terminal, terminal).tainted_after_auth end)
     assert {:ok, %{closed: true}} = Tool.call("terminal.close", %{"terminal" => terminal}, ctx)
   end
+
+  @tag spec: "ontic.terminals.proposals"
+  test "the exit code of a command that the owner ran for the agent comes back", %{seeded: s} do
+    bash = System.find_executable("bash")
+    before = System.get_env("SHELL")
+    System.put_env("SHELL", bash)
+
+    on_exit(fn ->
+      Tmux.Server.run(["kill-server"])
+      if before, do: System.put_env("SHELL", before), else: System.delete_env("SHELL")
+    end)
+
+    Ontic.TestEnv.put(Ontic.Terminals, backends: [{"tmux", Tmux}])
+    {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Terminals"}, by: :owner)
+    ctx = Context.for_session(Repo.get!(Session, start!(s.pm, thread_id: thread.id)))
+    {:ok, terminal} = Ontic.Terminals.create(thread, :work, %{origin: :human, cwd: "/tmp"})
+    Ontic.Terminals.share(terminal, :read)
+    args = %{"terminal" => terminal.id, "command" => "sleep 1; (exit 3)"}
+
+    assert eventually(fn ->
+             match?({:ok, %{idle_shell?: true}}, Tmux.facts(terminal.backend_ref))
+           end)
+
+    {:ok, hub} = Ontic.Terminals.Hub.join(terminal.id)
+    assert {:ok, %{proposed: _}} = Tool.call("terminal.run", args, ctx)
+    assert_receive {:terminal, {:staged, %{id: id}}}, 5_000
+    read = fn -> elem(Tool.call("terminal.read", args, ctx), 1).proposed end
+    assert %{state: "waits" <> _} = read.()
+    Ontic.Terminals.Hub.answer(hub, id, :run)
+    assert eventually(fn -> match?(%{exit_code: 3}, read.()) end)
+    :ok = Ontic.Terminals.close(terminal)
+  end
 end
