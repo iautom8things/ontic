@@ -1103,7 +1103,16 @@ defmodule Ontic.Harness.CodexTest do
   @tag spec: "ontic.harness.codex.usage"
   @tag spec: "ontic.harness.codex.scenario.usage_two_turns"
   test "usage records each turn's own tokens from thread totals, and the session sums its turns" do
-    fake_codex!(script!(records("usage_two_turns.jsonl")))
+    # Codex's own config can set a tier that nobody picked in Ontic.
+    fast = fn
+      %{"dir" => "in", "msg" => %{"result" => %{"thread" => _}}} = record ->
+        put_in(record, ["msg", "result", "serviceTier"], "priority")
+
+      record ->
+        record
+    end
+
+    fake_codex!(script!(Enum.map(records("usage_two_turns.jsonl"), fast)))
     id = start!(agent!())
     say!(id, "m-1", "What's open?")
     %{event: {:usage, first}} = await_event(id, {:usage, _})
@@ -1127,6 +1136,12 @@ defmodule Ontic.Harness.CodexTest do
 
     refute Map.has_key?(two.usage, "models")
     refute Map.has_key?(Repo.get!(Session, id).usage, "model")
+
+    # Each turn says the tier it ran at. The session's own stays what the thread picked,
+    # which decides whether it can resume.
+    assert one.usage["service_tier"] == "priority" and two.usage["service_tier"] == "priority"
+    assert %{service_tier: nil} = session = Repo.get!(Session, id)
+    refute Map.has_key?(session.usage, "service_tier")
   end
 
   @tag spec: "ontic.runtime.session.req.turn_model"
@@ -1707,9 +1722,12 @@ defmodule Ontic.Harness.CodexTest do
 
     assert call in child
 
+    # The turn counts the subagent's 42,864 tokens beside the session thread's 82,668.
     usage = for {:usage, u} <- events, do: u
     assert Enum.all?(usage, &(&1.input >= 0 and &1.cache_read >= 0 and &1.output >= 0))
-    assert usage |> Enum.map(&(&1.input + &1.cache_read + &1.output)) |> Enum.sum() == 82_668
+
+    assert usage |> Enum.map(&(&1.input + &1.cache_read + &1.output)) |> Enum.sum() ==
+             82_668 + 42_864
 
     # Spawn's model and effort reach the subagent's start.
     spawn = %{
@@ -1744,6 +1762,37 @@ defmodule Ontic.Harness.CodexTest do
 
     assert [{:work_started, %{work_id: @child, model: "gpt-6.2-sol", effort: "high"}}] =
              for({:work_started, _} = e <- spawn_events, do: e)
+  end
+
+  @tag spec: "ontic.harness.codex.usage"
+  test "what a subagent spends after the turn counts in the next one, and a repeated total counts nothing" do
+    spent = fn thread, total, last ->
+      counts = &%{"inputTokens" => &1, "cachedInputTokens" => 0, "outputTokens" => 0}
+
+      Jason.encode!(%{
+        "method" => "thread/tokenUsage/updated",
+        "params" => %{
+          "threadId" => thread,
+          "turnId" => "t",
+          "tokenUsage" => %{"total" => counts.(total), "last" => counts.(last)}
+        }
+      })
+    end
+
+    idle = %{ready() | thread: @own, turn: nil}
+    running = &%{&1 | turn: %{id: "t", seq: 1, cancel: nil}}
+
+    # A resumed Codex repeats what an earlier thread had spent.
+    {[], [], state} = Codex.handle_line(spent.(@child, 900, 100), idle)
+    # 50 more in the turn and 7 more after it.
+    {[], [], state} = Codex.handle_line(spent.(@child, 950, 50), running.(state))
+    {[], [], state} = Codex.handle_line(spent.(@child, 957, 7), %{state | turn: nil})
+
+    {[{:usage, %{input: 67}}], [], state} =
+      Codex.handle_line(spent.(@own, 10, 10), running.(state))
+
+    assert {[{:usage, %{input: 5}}], [], _state} =
+             Codex.handle_line(spent.(@own, 15, 5), state)
   end
 
   @tag spec: "ontic.harness.codex.child_threads"

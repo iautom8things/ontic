@@ -858,7 +858,7 @@ defmodule OnticWeb.UsageLive do
       </p>
       <%= if @summary.by_profile != [] do %>
         <div class="grid gap-px overflow-hidden rounded-xl border border-line bg-line">
-          <%!-- Where it is narrow Tokens takes its own row under Cost and Turns, so
+          <%!-- Where it is narrow Tokens takes its own row under API price and Turns, so
                its breakdown toggle keeps its words. --%>
           <dl id={@pre <> "totals"} class="grid grid-cols-2 gap-px @lg:grid-cols-3">
             <.total
@@ -1026,7 +1026,7 @@ defmodule OnticWeb.UsageLive do
       <h3 class="min-w-0 flex-1 font-semibold">{@title}</h3>
       <span class={["hidden @xl:block", turns_column()]} aria-hidden="true">Turns</span>
       <span class={["hidden @xl:block", sum_column()]} aria-hidden="true">Tokens</span>
-      <span class={["hidden @xl:block", sum_column()]} aria-hidden="true">Cost</span>
+      <span class={["hidden @xl:block", sum_column()]} aria-hidden="true">API price</span>
     </div>
     """
   end
@@ -1049,7 +1049,7 @@ defmodule OnticWeb.UsageLive do
         data-cost
         class={[sum_column(), if(@row.cost_usd, do: "font-semibold text-ink", else: quiet())]}
       >
-        <.figure_name name="Cost" /> {cost(@row)}
+        <.figure_name name="API price" /> {cost(@row)}
       </span>
     </span>
     """
@@ -1385,8 +1385,8 @@ defmodule OnticWeb.UsageLive do
   # that reported no cost, so both lists count.
   defp cost_label(%{totals: %{cost_usd: cost}, by_profile: profiles, by_project: projects}) do
     if cost && Enum.any?(profiles ++ projects, &is_nil(&1.cost_usd)),
-      do: "Reported cost",
-      else: "Cost"
+      do: "Reported API price",
+      else: "API price"
   end
 
   defp dom_id(profile),

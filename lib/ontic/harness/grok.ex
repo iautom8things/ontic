@@ -325,7 +325,7 @@ defmodule Ontic.Harness.Grok do
 
   defp usage(usage) do
     %{
-      "inputTokens" => usage["inputTokens"],
+      "inputTokens" => uncached(usage),
       "outputTokens" => usage["outputTokens"],
       "cachedReadTokens" => usage["cachedReadTokens"],
       "cachedWriteTokens" => usage["cacheCreationTokens"],
@@ -333,6 +333,18 @@ defmodule Ontic.Harness.Grok do
       "modelUsage" => usage["modelUsage"]
     }
   end
+
+  # Grok counts cached tokens inside inputTokens: its totalTokens is input plus
+  # output alone. Ontic's input is the uncached part, as Claude and agy report it.
+  # Reasoning sits inside outputTokens on both, so nothing adds it to the output.
+  defp uncached(
+         %{"inputTokens" => input, "outputTokens" => output, "totalTokens" => total} = usage
+       )
+       when is_integer(input) and is_integer(output) and total == input + output do
+    max(input - (usage["cachedReadTokens"] || 0) - (usage["cacheCreationTokens"] || 0), 0)
+  end
+
+  defp uncached(usage), do: usage["inputTokens"]
 
   defp instructed(prompt, state) do
     context = Enum.reject([state.instructions, Map.get(prompt, :context)], &(&1 in [nil, ""]))

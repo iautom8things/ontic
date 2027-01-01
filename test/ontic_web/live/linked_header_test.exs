@@ -142,7 +142,7 @@ defmodule OnticWeb.LinkedHeaderTest do
            )
 
     assert has_element?(view, "#session-info-plan", "Claude Code 2.1.9 has no step list")
-    assert has_element?(view, "#session-info-usage-line", "412k in, 38k out, $1.24")
+    assert has_element?(view, "#session-info-usage-line", "412k in, 38k out, $1.24 API price")
     assert has_element?(view, "#session-info-skills", "triage")
     assert has_element?(view, "#session-info-watches", "Look at the pump")
     refute has_element?(view, "#session-info-elsewhere")

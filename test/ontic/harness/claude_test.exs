@@ -411,8 +411,15 @@ defmodule Ontic.Harness.ClaudeTest do
              index.({:text_delta, %{message_id: @text_msg, text: "C2-ALPHA"}})
 
     assert {:usage,
-            %{input: 4, output: 99, cache_read: 28_601, cache_write: 28_727, cost_usd: cost}} =
-             Enum.find(events, &match?({:usage, _}, &1))
+            %{
+              input: 4,
+              output: 99,
+              cache_read: 28_601,
+              cache_write: 28_727,
+              cache_write_5m: 0,
+              cache_write_1h: 28_727,
+              cost_usd: cost
+            }} = Enum.find(events, &match?({:usage, _}, &1))
 
     assert_in_delta cost, 0.00608131, 1.0e-9
     assert List.last(events) == {:turn_done, %{stop: :end_turn}}

@@ -218,7 +218,7 @@ defmodule OnticWeb.UsageLiveTest do
     assert has_element?(view, "#usage-by-profile-claude-work-work", "$1.50")
     # Three tiles, and Tokens opens its breakdown on a tap.
     assert has_element?(view, "#usage-total-cost", "$1.50")
-    assert has_element?(view, "#usage-total-cost dt", ~r/^Cost$/)
+    assert has_element?(view, "#usage-total-cost dt", ~r/^API price$/)
     assert has_element?(view, "#usage-activity [data-instance='#{Ontic.Instances.name()}']")
     assert has_element?(view, "#usage-total-tokens", "1500")
     assert has_element?(view, "#usage-total-turns", "1")
@@ -250,7 +250,7 @@ defmodule OnticWeb.UsageLiveTest do
            )
 
     # The total leaves that login's cost out, and says so.
-    assert has_element?(view, "#usage-total-cost dt", ~r/^Reported cost$/)
+    assert has_element?(view, "#usage-total-cost dt", ~r/^Reported API price$/)
 
     DomainFocus.set(:work)
     render_async(view)
@@ -424,7 +424,7 @@ defmodule OnticWeb.UsageLiveTest do
     assert has_element?(view, "#usage-by-profile > li [data-cost]", "$1.50")
     refute has_element?(view, "#usage-by-profile [data-cost]", "Not reported")
     assert has_element?(view, "#usage-by-project-usage-no-cost [data-cost]", "Not reported")
-    assert has_element?(view, "#usage-total-cost dt", ~r/^Reported cost$/)
+    assert has_element?(view, "#usage-total-cost dt", ~r/^Reported API price$/)
   end
 
   @tag spec: ["ontic.web.shell.req.places_dock", "ontic.web.shell.req.usage_pace"]

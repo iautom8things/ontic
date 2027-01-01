@@ -79,6 +79,62 @@ defmodule Ontic.Runtime.RecoveryTest do
 
   defp ended(id), do: Repo.get!(Session, id) |> then(&{&1.status, &1.end_reason})
 
+  @tag spec: "ontic.runtime.session.req.cut_turn_usage"
+  test "a Claude turn that a restart cut keeps the usage its transcript holds", %{seeded: s} do
+    home = Ontic.TestTmp.dir!("cut-usage")
+    path = Path.join(home, "projects/cwd/cut.jsonl")
+    File.mkdir_p!(Path.dirname(path))
+
+    call = fn id, at, model, output ->
+      usage = %{
+        input_tokens: 2,
+        output_tokens: output,
+        cache_read_input_tokens: 100,
+        cache_creation_input_tokens: 30,
+        cache_creation: %{ephemeral_5m_input_tokens: 10, ephemeral_1h_input_tokens: 20}
+      }
+
+      message = %{id: id, model: model, content: [], usage: usage}
+      [Jason.encode!(%{type: "assistant", timestamp: at, message: message}), "\n"]
+    end
+
+    # The turn began at 09:00. One call before it, two in it, and the first wrote two records.
+    File.write!(path, [
+      call.("m0", "2026-12-04T08:59:00.000Z", "claude-opus-5-5", 999),
+      call.("m1", "2026-12-04T09:01:00.000Z", "claude-opus-5-5", 40),
+      call.("m1", "2026-12-04T09:01:01.000Z", "claude-opus-5-5", 40),
+      call.("m2", "2026-12-04T09:02:00.000Z", "claude-haiku-5-5", 5),
+      ~s({"type":"assistant","timest)
+    ])
+
+    row = s.pm |> row!(%{}) |> mid_turn!("cut")
+    pointer = %{"harness" => "claude", "id" => "cut", "home" => home, "store" => path}
+    Repo.update_all(from(s in Session, where: s.id == ^row.id), set: [pointer: pointer])
+
+    assert [{_id, :resumed}] = Recovery.run([Repo.reload!(row)], recorder(), now: @now)
+
+    numbers = %{
+      "input" => 4,
+      "output" => 45,
+      "cache_read" => 200,
+      "cache_write" => 60,
+      "cache_write_5m" => 20,
+      "cache_write_1h" => 40
+    }
+
+    turn = Repo.get_by!(Turn, session_id: row.id, seq: 1)
+    assert turn.stop_reason == "host_restarted"
+
+    assert turn.usage ==
+             Map.merge(numbers, %{
+               "model" => "claude-opus-5-5",
+               "models" => ["claude-opus-5-5", "claude-haiku-5-5"],
+               "model_confirmed" => true
+             })
+
+    assert Repo.reload!(row).usage == numbers
+  end
+
   @tag spec: "ontic.helpers.restart_ends_helper"
   @tag spec: "ontic.runtime.session.req.recovery"
   test "boot delivers a single helper answer after turn completion but before idle", ctx do

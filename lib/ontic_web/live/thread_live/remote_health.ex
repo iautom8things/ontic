@@ -23,7 +23,7 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   @commands_max 500
   @statuses ~w(connected needs_auth failed configured disabled error disconnected)a
   @kinds ~w(builtin skill command)a
-  @usage ~w(input cache_read cache_write output)
+  @usage ~w(input cache_read cache_write output thinking)
 
   @type health :: %{
           usage: map() | nil,
