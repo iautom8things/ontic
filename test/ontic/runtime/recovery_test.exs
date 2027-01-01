@@ -614,6 +614,19 @@ defmodule Ontic.Runtime.RecoveryTest do
              for(%{kind: :stuck_session} = r <- rows, do: r)
 
     assert id == own.id
+
+    # It went on, and a later restart stopped it again.
+    theirs
+    |> Ecto.Changeset.change(ended_at: DateTime.add(DateTime.utc_now(), 60))
+    |> Repo.update!()
+
+    :ok = Report.tell()
+    :ok = Report.tell()
+
+    assert Repo.aggregate(
+             from(r in Inbox.Row, where: like(r.message_id, "stands-still-%")),
+             :count
+           ) == 2
   end
 
   defp thread!(s, title) do

@@ -203,14 +203,14 @@ defmodule Ontic.Runtime.Recovery.Report do
 
   # Ontic could not start it, and the agent that started it can. Home shows the owner's own ones.
   defp tell_starter(session) do
-    with false <- MapSet.member?(told([session.id]), session.id),
+    with false <- MapSet.member?(told([session]), session.id),
          "" <> starter <- Starter.session_of(session),
          do:
            Notify.deliver_or_enqueue(
              starter,
              stands_still(session),
              "recovery",
-             told_id(session.id)
+             told_id(session)
            )
   end
 
@@ -225,14 +225,18 @@ defmodule Ontic.Runtime.Recovery.Report do
       "#{why(session.id)} Write in it with `messages_send` if its work is still needed."
   end
 
-  defp told_id(id), do: "stands-still-" <> id
+  # With its end, since one that goes on and stops again after a later restart is news.
+  defp told_id(%Session{id: id, ended_at: nil}), do: "stands-still-" <> id
 
-  @doc "Which of the sessions `ids` the agent that started them was told of."
-  @spec told([String.t()]) :: MapSet.t(String.t())
+  defp told_id(%Session{id: id, ended_at: at}),
+    do: "stands-still-#{id}-#{DateTime.to_unix(at, :microsecond)}"
+
+  @doc "The ids of those `sessions` whose last end the agent that started them was told of."
+  @spec told([Session.t()]) :: MapSet.t(String.t())
   def told([]), do: MapSet.new()
 
-  def told(ids) do
-    asked = Map.new(ids, &{told_id(&1), &1})
+  def told(sessions) do
+    asked = Map.new(sessions, &{told_id(&1), &1.id})
 
     from(r in Inbox.Row, where: r.message_id in ^Map.keys(asked), select: r.message_id)
     |> Repo.all()

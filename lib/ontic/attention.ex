@@ -1948,7 +1948,7 @@ defmodule Ontic.Attention do
 
   defp stuck_session_rows(sessions, who, names, threads, handled) do
     workers = stopped_workers(sessions)
-    told = Report.told(for %Session{end_reason: :error, id: id} <- sessions, do: id)
+    told = Report.told(Enum.filter(sessions, &(&1.end_reason == :error)))
 
     for session <- sessions,
         not MapSet.member?(handled, QuotaAck.turn_key(session.id)),
