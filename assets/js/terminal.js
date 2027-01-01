@@ -47,11 +47,16 @@ const look = () => {
   }
 }
 
+// What stands at the prompt after these keys: some send the line or clear it, some take from it.
+const left = (typed, keys) => [...keys].reduce((line, key) =>
+  /[\r\x03\x04\x15]/.test(key) ? "" : /[\b\x7f]/.test(key) ? [...line].slice(0, -1).join("")
+    : key === "\x17" ? line.replace(/\S*\s*$/, "") : key < " " ? line : line + key, typed)
+
 // One terminal in `host`. `token` answers `{token, url, far}` for each try, or `{ended}`. `tell` hears `state`, `size`,
 // `line` (`on`, and `tired` after some tries in vain) and `closed` when the program ended.
 class View {
   constructor(host, {token, phone, tell}) {
-    Object.assign(this, {host, token, phone, tell, tries: 0, told: {}, facts: {}, size: null, shown: false})
+    Object.assign(this, {host, token, phone, tell, tries: 0, told: {}, facts: {}, typed: "", size: null, shown: false})
     const css = getComputedStyle(document.documentElement)
     this.term = new Terminal({
       lineHeight: 1,
@@ -152,6 +157,8 @@ class View {
       case "pong":
         return this.tell("round", {ms: Math.max(1, Math.round(performance.now() - message.at))})
       case "state":
+        // A program that starts or ends leaves nothing of theirs at the prompt.
+        if (message.idle !== this.facts?.idle) this.begun("")
         this.facts = message
         this.tell("state", message)
         return this.settle()
@@ -176,7 +183,7 @@ class View {
 
   type(text) {
     // An escape sequence is a key that moves, or the mouse.
-    if (!text.startsWith("\x1b")) this.begun(!/[\r\x03\x04\x15]$/.test(text))
+    if (!text.startsWith("\x1b")) this.begun(left(this.typed, text))
     if (this.phone) text = text.replace(/[‘’“”–—…]/g, sign => PLAIN[sign])
     if (this.ctrl && text.length === 1) {
       text = text === "?" ? "\x7f" : String.fromCharCode(text.toUpperCase().charCodeAt(0) & 31)
@@ -201,12 +208,16 @@ class View {
 
   paste(text) {
     if (!text) return
-    this.begun(true)
+    this.begun(this.typed + text)
     this.say({type: "paste", text})
   }
 
   // Whether something of theirs stands at the prompt. A command of the agent would run with it.
-  begun(on) { this.tell("unsent", {on}) }
+  // While a program runs, the keys are for it.
+  begun(typed) {
+    this.typed = this.facts?.idle === false ? "" : typed
+    this.tell("unsent", {on: this.typed !== ""})
+  }
 
   // ## Two at one keyboard
 

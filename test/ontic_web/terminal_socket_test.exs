@@ -134,6 +134,7 @@ defmodule OnticWeb.TerminalSocketTest do
        "type" => "state",
        "access" => "private",
        "foreground" => "sh",
+       "idle" => true,
        "hidden_input" => false
      }, browser} = next(browser)
 

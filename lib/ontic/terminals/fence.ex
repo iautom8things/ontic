@@ -4,7 +4,14 @@ defmodule Ontic.Terminals.Fence do
   agent wrote it, so it is text that the owner reads first.
   """
 
+  alias Ontic.Runtime.Gate
+  alias Ontic.Runtime.Gate.{Normalize, Shell}
+  alias Ontic.Terminals.Policy
+
   @shells ~w(sh bash zsh shell console)
+  # What takes work away for good, and what runs text that nobody here has read.
+  @careful ~w(rm dd eval source . --force --hard)
+  @interpreters ~w(sh bash zsh fish python python3 perl ruby node)
   @most 8_000
 
   @doc "Whether a fence in `lang` holds commands."
@@ -32,6 +39,36 @@ defmodule Ontic.Terminals.Fence do
   end
 
   defp typed(text, _lang), do: text
+
+  @doc """
+  Whether a click may run `command` at once: one line that a shell reads as it stands here and
+  that asks for no password, takes nothing away for good and runs no text from elsewhere. Else
+  they read it in the terminal first.
+  """
+  @spec now?(String.t()) :: boolean()
+  def now?(command) do
+    with false <- command =~ "\n",
+         true <- Policy.literal?(command),
+         {:ok, [_ | _] = commands} <- Shell.parse(command) do
+      piped = commands |> tl() |> Enum.map(&List.first(&1.words))
+
+      not Enum.any?(piped, &(&1 == nil or Path.basename(&1.text) in @interpreters)) and
+        commands |> Enum.flat_map(& &1.words) |> Enum.all?(&plain?/1)
+    else
+      _other -> false
+    end
+  end
+
+  defp plain?(%{text: text, dynamic?: dynamic?}),
+    do: not (dynamic? or text in @careful or Policy.asks_secret?(text))
+
+  @doc "Whether `command` also passes the floor of an agent's shell call in the folder `cwd`."
+  @spec safe?(String.t(), String.t()) :: boolean()
+  def safe?(command, cwd) do
+    context = %{cwd: cwd, roots: [cwd]}
+    call = Normalize.call(%{"tool" => "Bash", "command" => command, "cwd" => cwd}, context)
+    now?(command) and Gate.classify(call, context) == :allow
+  end
 
   @doc "What a terminal is called that opens for `command`: how the command begins."
   @spec title(String.t()) :: String.t()

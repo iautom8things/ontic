@@ -178,10 +178,10 @@ defmodule OnticWeb.ThreadTerminalsTest do
     refute has_element?(view, "#terminal-taint")
   end
 
-  defp code(view, text, lang \\ "sh") do
+  defp code(view, text, lang \\ "sh", more \\ %{}) do
     view
     |> element(".o-terminals")
-    |> render_hook("terminal_code", %{text: text, lang: lang})
+    |> render_hook("terminal_code", Map.merge(%{text: text, lang: lang}, more))
 
     render_async(view)
   end
@@ -206,6 +206,46 @@ defmodule OnticWeb.ThreadTerminalsTest do
     assert_receive {:terminal, {:staged, %{command: "git diff"}}}
     assert [_one] = Terminals.list(c.thread.id)
     assert Fake.inputs(terminal.backend_ref) == []
+  end
+
+  @tag spec: "ontic.terminals.page_chat"
+  test "one plain line runs at once, and its bar says how it went", c do
+    terminal = open!(c, %{origin: :run_in_terminal})
+    view = page!(c)
+    at = %{now: true, key: "e-1 0"}
+    code(view, "mix test", "sh", at)
+    assert_push_event(view, "terminal_ran", %{key: "e-1 0", words: "Running"})
+    assert {:paste, "mix test"} in Fake.inputs(terminal.backend_ref)
+    assert_push_event(view, "terminal_ran", %{key: "e-1 0", words: words, failed: false}, 5_000)
+    assert words =~ ~r/^[\d.]+s$/
+
+    topic = Terminals.topic()
+    code(view, "make tides", "sh", %{at | now: false})
+    {:ok, hub} = Terminals.Hub.join(terminal.id)
+    assert_receive {:terminal, {:staged, %{id: run}}}
+    Terminals.Hub.answer(hub, run, :dismiss)
+    ran = %{terminal: terminal.id, run: run, code: 2, ms: 61_000}
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:terminal_ran, c.thread.id, ran})
+    assert_push_event(view, "terminal_ran", %{words: "Exit 2 · 1:01", failed: true})
+  end
+
+  @tag spec: "ontic.terminals.page_chat"
+  test "the page knows that a program runs where the code would go", c do
+    terminal = open!(c, %{origin: :run_in_terminal})
+    Fake.put_facts(terminal.backend_ref, idle_shell?: false)
+    view = page!(c)
+    assert soon(view, ".o-terminals[data-busy]")
+  end
+
+  @tag spec: "ontic.terminals.page_chat"
+  test "a line that cannot run at once waits instead", c do
+    terminal = open!(c, %{origin: :run_in_terminal})
+    view = page!(c)
+    {:ok, _hub} = Terminals.Hub.join(terminal.id)
+    code(view, "rm -rf ~/quay", "sh", %{now: true, key: "e-1 0"})
+    assert_receive {:terminal, {:staged, %{command: "rm -rf ~/quay"}}}
+    assert_push_event(view, "terminal_waits", %{})
+    refute {:paste, "rm -rf ~/quay"} in Fake.inputs(terminal.backend_ref)
   end
 
   @tag spec: "ontic.terminals.page_tray"
@@ -244,9 +284,10 @@ defmodule OnticWeb.ThreadTerminalsTest do
     refute has_element?(view, "#terminal-access")
 
     now(view, terminal.id, %{keyboard: "owner", unsent: true})
-    assert has_element?(view, "#terminal-says[data-says=keyboard]", "You have the keyboard")
+    assert has_element?(view, "#terminal-says", "Send or clear your line first")
     assert has_element?(view, "#terminal-hand-back[disabled]")
     now(view, terminal.id, %{unsent: false})
+    assert has_element?(view, "#terminal-says[data-says=keyboard]", "You have the keyboard")
     assert has_element?(view, "#terminal-hand-back:not([disabled])")
 
     Terminals.taint(terminal.id)

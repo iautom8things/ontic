@@ -1254,10 +1254,15 @@ defmodule OnticWeb.Markdown do
 
     # Shown where the page has terminals (app.css). One still being written is not whole yet.
     run =
-      if Ontic.Terminals.Fence.shell?(lang) and not open?,
-        do:
-          ~s(<button type="button" class="md-copy md-run" data-run-code="#{lang}">Paste in terminal</button>),
-        else: ""
+      if Ontic.Terminals.Fence.shell?(lang) and not open? do
+        now = if at_once?(unescape(body), lang), do: " data-now", else: ""
+
+        ~s(<button type="button" class="md-copy md-ran" data-ran-code></button>) <>
+          ~s(<button type="button" class="md-copy md-run" data-run-code="#{lang}"#{now}>) <>
+          ~s(<span class="md-run-now">Run in terminal</span><span class="md-run-wait">Paste in terminal</span></button>)
+      else
+        ""
+      end
 
     lang_class = if lang == "", do: "", else: ~s( class="language-#{lang}")
     marks = if(long?, do: " data-long", else: "") <> if(open?, do: " data-open", else: "")
@@ -1265,6 +1270,13 @@ defmodule OnticWeb.Markdown do
     ~s(<div class="md-code"#{marks}><div class="md-code-bar layer-sticky"><span>#{lang}</span>#{collapse}#{run}) <>
       ~s(<button type="button" class="md-copy" data-copy-code aria-label="Copy code"><span data-copy-label>Copy</span></button></div>) <>
       ~s(<pre><code#{lang_class}>#{spans}</code></pre>#{more}</div>)
+  end
+
+  defp at_once?(text, lang) do
+    case Ontic.Terminals.Fence.command(text, lang) do
+      {:ok, command} -> Ontic.Terminals.Fence.now?(command)
+      :error -> false
+    end
   end
 
   defp show_all(label),

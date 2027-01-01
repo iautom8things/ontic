@@ -59,6 +59,11 @@ defmodule OnticWeb.TerminalComponents do
     doc: "the slug, for the words that go to its message field"
 
   attr :place, :string, required: true, doc: "the path of the thread's page"
+
+  attr :busy, :boolean,
+    default: false,
+    doc: "whether a program runs in the terminal that the code of a message would go to"
+
   attr :window, :boolean, default: false, doc: "whether this is the terminal's own window"
   attr :linked, :boolean, default: false, doc: "whether a linked machine has them"
   attr :away, :boolean, default: false, doc: "whether the linked machine that has them is away"
@@ -79,6 +84,7 @@ defmodule OnticWeb.TerminalComponents do
       data-window={@window}
       data-linked={@linked}
       data-away={@away}
+      data-busy={@busy}
       data-script={OnticWeb.Endpoint.static_path("/assets/js/terminal.js")}
       data-style={OnticWeb.Endpoint.static_path("/assets/js/terminal.css")}
       class="o-terminals"
@@ -117,27 +123,64 @@ defmodule OnticWeb.TerminalComponents do
           this.acts = e => this.act(e.detail)
           this.el.addEventListener("ontic:terminal", this.acts)
           this.windows()
+          if (this.el.dataset.window === undefined) this.codes()
           this.sync()
-          if (this.el.dataset.window !== undefined) return
-          this.code = e => { const button = e.target.closest?.("#entries [data-run-code]"); if (button) this.run(button) }
-          document.addEventListener("click", this.code)
-          this.offer()
         },
         // The messages offer a terminal for their code (app.css), but for one on a linked machine.
         offer() {
-          if (this.code) document.documentElement.toggleAttribute("data-terminals", this.el.dataset.linked === undefined)
+          if (!this.code) return
+          const {linked, busy} = this.el.dataset, root = document.documentElement.dataset
+          if (linked !== undefined) delete root.terminals
+          else root.terminals = busy === undefined ? "" : "busy"
+        },
+        codes() {
+          this.ran = new Map()
+          this.code = async e => {
+            const button = e.target.closest?.("#entries :is([data-run-code], [data-ran-code])")
+            if (!button) return
+            if ("runCode" in button.dataset) return this.run(button)
+            const {terminal} = this.ran.get(this.whose(button)) || {}
+            await this.bench()
+            this.pushEventTo(this.el, "terminal", {id: terminal})
+          }
+          document.addEventListener("click", this.code)
+          this.handleEvent("terminal_ran", now => this.mark(now))
+          // It could not run at once after all and waits in its terminal.
+          this.handleEvent("terminal_waits", () => this.bench())
+          this.offer()
         },
         // The code of a message goes beside a terminal and waits there. The workbench opens for it.
         async run(button) {
-          const body = this.body.dataset, text = codeText(button)
-          if (!("open" in body) || "under" in body) await this.pushEvent("open_workbench", {id: null}).catch(() => {})
+          const root = document.documentElement.dataset, text = codeText(button)
+          const now = "now" in button.dataset && !("phoneKeys" in root) && root.terminals !== "busy"
+          if (!now) await this.bench()
           this.asked = true
-          this.pushEventTo(this.el, "terminal_code", {text, lang: button.dataset.runCode})
+          this.pushEventTo(this.el, "terminal_code", {text, lang: button.dataset.runCode, now, key: this.whose(button)})
+        },
+        async bench() {
+          const body = this.body.dataset
+          if (!("open" in body) || "under" in body) await this.pushEvent("open_workbench", {id: null}).catch(() => {})
+        },
+        // Which code of which message, so that what became of it finds its bar again.
+        whose(button) {
+          const entry = button.closest("#entries > *")
+          return entry.id + " " + [...entry.querySelectorAll(".md-code")].indexOf(button.closest(".md-code"))
+        },
+        mark({key, words, failed, terminal}) {
+          this.ran.set(key, {key, words, failed, terminal})
+          const at = key.lastIndexOf(" "), code = document.getElementById(key.slice(0, at))?.querySelectorAll(".md-code")[key.slice(at + 1)]
+          const button = code?.querySelector(".md-ran")
+          if (!button) return
+          const js = this.js()
+          js.setAttribute(button, "data-ran", "· " + words)
+          js.setAttribute(button, "aria-label", words + ". Open its terminal")
+          failed ? js.setAttribute(button, "data-failed", "") : js.removeAttribute(button, "data-failed")
         },
         updated() { this.offer(); this.sync() },
         reconnected() {
           this.out.forEach(id => this.say(id, {out: true}))
           this.views.forEach(({view}) => view?.connect())
+          this.ran?.forEach(now => this.mark(now))
         },
         destroyed() {
           if (this.el.dataset.window !== undefined) this.channel.postMessage({out: false, id: this.el.dataset.open})
@@ -231,7 +274,7 @@ defmodule OnticWeb.TerminalComponents do
           // How long the way to a linked machine is stays on the page alone.
           if (kind === "round") { kept.ms = now.ms; return this.rounds() }
           if (kind === "line" && !now.on) { kept.ms = null; this.rounds() }
-          const said = kind === "state" ? {foreground: now.foreground, hidden_input: now.hidden_input}
+          const said = kind === "state" ? {foreground: now.foreground, idle: now.idle, hidden_input: now.hidden_input}
             : kind === "size" ? {owner: now.owner, cols: now.cols, wider: now.wider}
             : kind === "staged" ? {staged: now.staged}
             : kind === "keyboard" ? {keyboard: now.who}
@@ -1433,7 +1476,6 @@ defmodule OnticWeb.TerminalComponents do
         type="button"
         size="sm"
         disabled={@now.unsent}
-        title={@now.unsent && "Send or clear your line first"}
         phx-click={act("hand_back", @terminal, @screens)}
       >
         Hand back
@@ -1514,8 +1556,14 @@ defmodule OnticWeb.TerminalComponents do
   defp says(_terminal, %{staged: %{own?: own?}}, _agent),
     do: {"staged", if(own?, do: "Enter runs it", else: "Only you can run it"), nil}
 
-  defp says(%{access: :type, tainted_after_auth: false}, %{keyboard: "owner"}, _agent),
-    do: {"keyboard", "You have the keyboard", nil}
+  defp says(
+         %{access: :type, tainted_after_auth: false},
+         %{keyboard: "owner", unsent: unsent?},
+         _
+       ),
+       do:
+         {"keyboard",
+          if(unsent?, do: "Send or clear your line first", else: "You have the keyboard"), nil}
 
   defp says(%{access: :type, tainted_after_auth: false}, _now, agent),
     do: {"typing", "Any key takes over", "#{agent} has the keyboard. Any key of yours takes over"}

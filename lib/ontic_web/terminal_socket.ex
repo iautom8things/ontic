@@ -11,7 +11,7 @@ defmodule OnticWeb.TerminalSocket do
   Binary frames are the terminal's bytes, both ways. Text frames are JSON with a `type`:
 
     * to the page: `seed_start` (`cols`, `rows`), `seed_end`, `size` (`cols`, `rows`, `owner`),
-      `state` (`access`, `foreground`, `hidden_input`, `viewers`), `pong` (`at`),
+      `state` (`access`, `foreground`, `idle`, `hidden_input`, `viewers`), `pong` (`at`),
       `staged` (`staged`: `id`, `command`, `by` and `why`, or null), `keyboard` (`who`: `owner` or `agent`)
     * from the page: `answer` (`id`, `answer`: `run` or `dismiss`) to a staged command,
       `take_over`, `hand_back`, `ack` (`bytes`), `resize` (`cols`, `rows`, `mode`: `request` or `take`),

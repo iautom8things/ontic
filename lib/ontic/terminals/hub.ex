@@ -56,6 +56,7 @@ defmodule Ontic.Terminals.Hub do
   @type state :: %{
           access: :private | :read | :type,
           foreground: String.t() | nil,
+          idle: boolean() | nil,
           hidden_input: boolean(),
           viewers: pos_integer()
         }
@@ -767,6 +768,8 @@ defmodule Ontic.Terminals.Hub do
       now = %{
         access: access,
         foreground: if(is_binary(facts.foreground), do: facts.foreground),
+        # Whether the shell stands at its prompt, and nil where the backend cannot say.
+        idle: if(is_boolean(facts.idle_shell?), do: facts.idle_shell?),
         hidden_input: Policy.hidden?(facts),
         viewers: map_size(state.viewers)
       }

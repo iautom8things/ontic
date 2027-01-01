@@ -225,6 +225,8 @@ defmodule OnticWeb.ThreadPanel do
   end
 
   @impl Phoenix.LiveComponent
+  def update(%{terminal_ran: ran}, socket), do: {:ok, ThreadTerminals.ran(ran, socket)}
+
   def update(%{terminals_changed: true}, socket),
     do: {:ok, if(socket.assigns.terminals, do: ThreadTerminals.read(socket, false), else: socket)}
 
@@ -682,6 +684,7 @@ defmodule OnticWeb.ThreadPanel do
             place={LinkedTerminals.place(@thread_key) || "/chat/" <> @owner}
             linked={@far != nil}
             away={@far != nil and @far.way == :offline}
+            busy={ThreadTerminals.busy?(assigns)}
             target={@myself}
           />
           <.phone_tabs

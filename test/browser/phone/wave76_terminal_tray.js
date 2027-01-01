@@ -49,7 +49,48 @@ async (page, {act}) => {
       const bar = await codes.nth(1).locator(".md-code-bar").boundingBox(), button = await codes.nth(1).locator(".md-run").boundingBox()
       want(button.x + button.width <= bar.x + bar.width, "the button leaves its bar")
       if (phone) want(button.height >= 44, "the button has " + button.height + " px")
+      const offers = await el("#entries .md-run").evaluateAll(all => all.map(b => b.innerText.trim()).join())
+      want(offers === (phone ? "Paste in terminal,Paste in terminal" : "Run in terminal,Paste in terminal"), "the code offers " + offers)
       await shot("code")
+
+      // One plain line runs at once, and its bar says how it went.
+      if (!phone) {
+        const code = codes.first(), ran = code.locator(".md-ran")
+        const says = async (wanted, what) => {
+          for (let n = 0; n < 60; n++) { if (wanted.test(await ran.getAttribute("data-ran") || "")) return; await tab.waitForTimeout(100) }
+          misses.push(at + " " + what + ": " + await ran.getAttribute("data-ran"))
+        }
+        const offer = async words => {
+          for (let n = 0; n < 40; n++) { if (await code.locator(".md-run").innerText() === words) return; await tab.waitForTimeout(100) }
+          misses.push(at + " the line does not offer " + words)
+        }
+        await code.locator(".md-run").click()
+        await says(/^· [\d.]+s$/, "without a code the bar says")
+        want(!(await el("#terminal-tray").count()), "a plain line waits")
+        await act("terminal-marks")
+        await tab.waitForTimeout(300)
+        for (const [end, words, name] of [["terminal-ends", /^· Exit 0 · [\d.]+s$/, "ran"], ["terminal-breaks", /^· Exit 2 · [\d.]+s$/, "failed"]]) {
+          await offer("Run in terminal")
+          await code.locator(".md-run").click()
+          await says(/Running/, "while it runs the bar says")
+          await act("terminal-starts")
+          await tab.waitForTimeout(400)
+          await act(end)
+          await says(words, "at its end the bar says")
+          await offer("Run in terminal")
+          await shot(name)
+        }
+        await ran.click()
+        await el("#workbench-terminal").waitFor()
+        want(await reads("1 failure"), "the bar does not lead to its terminal")
+        // While a program runs there, the same line waits.
+        await act("terminal-starts")
+        await offer("Paste in terminal")
+        await act("terminal-ends")
+        await offer("Run in terminal")
+        want(!(await tab.evaluate(() => window.sent.some(m => m.type === "resize" && !(m.cols > 20)))), "a hidden terminal took a size")
+        if (width === 1280) await el("#workbench-toggle").click()
+      }
 
       // The first one opens a terminal, and nothing runs until they say so. Enter is for it.
       phone ? await codes.nth(1).locator(".md-run").tap() : await codes.nth(1).locator(".md-run").click()
@@ -103,10 +144,12 @@ async (page, {act}) => {
       await el("#terminal-says[data-says=keyboard]").waitFor()
       if (!phone) {
         await el("#terminal-hand-back[disabled]").waitFor()
+        await el("#terminal-says", {hasText: "Send or clear your line first"}).waitFor()
         await shot("unsent")
-        await tab.keyboard.press("Control+c")
+        await tab.keyboard.press("Backspace")
       }
       await el("#terminal-hand-back:not([disabled])").waitFor()
+      await tab.waitForTimeout(300)
       await shot("paused")
       await press("#terminal-hand-back")
       await el("#terminal-says[data-says=typing]").waitFor()
