@@ -12,10 +12,12 @@ defmodule Ontic.Workers.Tickets do
   there and opens its Add this board item (ontic.tools.bw_configured_boards).
   Once the owner adds the board, the same call finds the ticket.
 
-  A private companion uses its linked project's checkout. Otherwise the
+  A private companion uses its linked project's checkout, and so does a board
+  in a repo of no project that the owner linked to one
+  (ontic.workers.linked_board_repo). Otherwise the
   repo is the board's own checkout, and the worktree root its parent
-  directory. The project is the one whose workdir is the board, else the
-  caller's. `config :ontic, Ontic.Workers, boards: %{path => opts}` can set
+  directory. The project is the one whose workdir is the board, else the one it is
+  linked to, else the caller's. `config :ontic, Ontic.Workers, boards: %{path => opts}` can set
   `:repo`, `:worktree_root` and `:project` (a slug) for a board.
   """
   import Ecto.Query, only: [from: 2]
@@ -23,9 +25,9 @@ defmodule Ontic.Workers.Tickets do
 
   require Logger
 
-  alias Ontic.{Bw, Projects, Repo}
+  alias Ontic.{Bw, Projects, Repo, Repos}
   alias Ontic.Ops.{Cmd, Disk}
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{BoardLink, Project}
 
   @type ticket :: %{
           ref: String.t(),
@@ -34,7 +36,8 @@ defmodule Ontic.Workers.Tickets do
           board: Path.t(),
           repo: Path.t(),
           root: Path.t(),
-          project: Project.t() | nil
+          project: Project.t() | nil,
+          repos: [{Project.t(), Path.t()}]
         }
 
   @doc """
@@ -182,7 +185,8 @@ defmodule Ontic.Workers.Tickets do
   defp own_board_first(boards, _fallback), do: boards
 
   defp ticket(ref, board, ticket, fallback) do
-    %{repo: repo, root: root} = locate(board)
+    {repo, project, repos} = place(board, fallback)
+    %{repo: repo, root: root} = locate(board, repo)
 
     %{
       ref: ref,
@@ -191,9 +195,75 @@ defmodule Ontic.Workers.Tickets do
       board: board,
       repo: repo,
       root: root,
-      project: board_project(board) || fallback
+      project: project,
+      repos: repos
     }
   end
+
+  # The repo and the project of a ticket on `board`. The repo is nil where `locate/2` knows it.
+  # The last are the choices when the board does not say which of several repos it means.
+  defp place(board, fallback) do
+    cond do
+      project = board_project(board) -> {nil, project, []}
+      board_opts(Path.expand(board))[:repo] || project_repo?(board) -> {nil, fallback, []}
+      true -> linked_place(board, fallback)
+    end
+  end
+
+  # A board can travel with the code of a project that works in another checkout of it.
+  defp project_repo?(board) do
+    with %{repo_key: "" <> key} <- Repos.by_path(board),
+         do: Repo.exists?(from p in Project, where: p.repo_key == ^key and is_nil(p.archived_at)),
+         else: (_ -> false)
+  end
+
+  defp linked_place(board, fallback) do
+    projects = linked_projects(board)
+    own = Enum.filter(projects, &(fallback && &1.id == fallback.id))
+    projects = if own == [], do: projects, else: own
+
+    case Enum.uniq_by(for(p <- projects, repo = checkout(p), do: {p, repo}), &elem(&1, 1)) do
+      [] -> {nil, fallback, []}
+      [{project, repo}] -> {repo, project, []}
+      several -> {nil, fallback, several}
+    end
+  end
+
+  # A link names a board by the path it was listed with, which can be another way to the folder.
+  # A personal project may show a work board, and its repo is no place for work.
+  defp linked_projects(board) do
+    domain = Bw.Boards.domain(board)
+    dir = Bw.Identity.common_dir(board)
+
+    from(l in BoardLink,
+      join: p in Project,
+      on: p.id == l.project_id,
+      where: is_nil(l.unlinked_at) and is_nil(p.archived_at) and p.domain == ^domain,
+      order_by: [asc: l.inserted_at],
+      select: {l.board_path, p}
+    )
+    |> Repo.all()
+    |> Enum.filter(fn {path, _project} -> Bw.Identity.common_dir(path) == dir end)
+    |> Enum.map(&elem(&1, 1))
+  end
+
+  defp checkout(%Project{repo_key: key, workdir: workdir}) do
+    case key && Repos.Catalog.by_key(key) do
+      %{path: path} -> path
+      _unlisted -> if is_binary(workdir) and File.exists?(Path.join(workdir, ".git")), do: workdir
+    end
+  end
+
+  @doc "Whether the ticket says which repo its work is in, or the sentence that names the choices."
+  @spec one_repo(ticket()) :: :ok | {:error, String.t()}
+  def one_repo(%{repos: [_, _ | _] = repos, ref: ref, board: board}) do
+    choices = Enum.map_join(repos, ", ", fn {p, repo} -> "#{p.name} (#{p.slug}) in #{repo}" end)
+
+    {:error,
+     "Nothing started, because #{ref} does not say which repo its work is in. Its board #{board} is linked to several projects: #{choices}. Start it from a thread of the right project."}
+  end
+
+  def one_repo(_ticket), do: :ok
 
   @doc "A board's repo and worktree root: config's, else the board's checkout and its parent."
   @spec locate(Path.t(), Path.t() | nil) :: %{repo: Path.t(), root: Path.t()}

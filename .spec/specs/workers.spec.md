@@ -152,6 +152,10 @@ decisions:
 - id: ontic.workers.configured_boards_only
   priority: must
   statement: "`workers.start` resolves a ticket's board and repo only from the configured board list visible to the calling profile. A bare ticket must belong to one visible board. A caller may specify the configured board path with or without a trailing slash. Validate the runtime and domain before recording a board identity or worker handle. Prefer the caller’s working folder among linked checkouts of one board. A complete current index can supply an active hit and rule out missing tickets on other boards. Ask bw show on every unresolved board and across the whole list when no index has a hit. An unreadable, symlinked or non-regular ref entry (packed-refs, refs/heads/beadwork, or intermediate refs/refs/heads components) or malformed packed entry on a visible board stops discovery before any ticket command; only genuine absence counts as missing. A loose branch takes precedence over a valid packed entry but never masks a symlink, non-regular file or malformed packed entry. A valid loose branch remains usable when a regular packed file exceeds the catalog read limit. An explicit path limits discovery to that board. A board read failure stops lookup before registry fallback even when there are no hits. Only an explicit missing-ticket response counts as absence. Read registry paths from the host's .bw file and infer prefixes from each board's beadwork config. Registry hints outside the profile's scope are discarded before probing disk or reporting board names. Skip registry paths under Documents so this lookup cannot stall on macOS folder access. A ticket found on no configured board returns an error naming the ticket and creates no worktree, no queue entry and no `sessions` row, and Ontic runs no bw command against a board outside the list. When bw's registry places the ticket on a board, the refusal opens the Add this board pending item `ontic.tools.bw_configured_boards` describes, and once the owner adds the board the same `workers.start` runs. A qualified worker keeps up to 26 bytes of its ticket id plus a hyphen and the full UUID."
+- id: ontic.workers.linked_board_repo
+  priority: must
+  statement: "A board can live in a repo that holds no code. When no project works in the board's own repo and the owner linked the board to a project (ontic.web.project.req.board_links), a worker on one of its tickets gets its worktree from that project's repo, at its default branch, and belongs to that project. Only links of the board's own domain count, and those of archived projects do not. With links to several projects in different repos, the project of the calling thread decides. When it is none of them, nothing starts, and the answer names each project with its repo. A board whose repo is a project's own stays with that repo, also when another project shows it. A :repo or :project that the config names for the board comes first. Retry keeps the repo that has the worker's worktree."
+  stability: evolving
 - id: ontic.workers.one_worker_per_ticket
   priority: must
   statement: "A ticket has at most one live or queued worker. `workers.start` for a ticket that already has one, from the PM or from the setup object, answers with that worker's state and creates no worktree, no queue entry and no `sessions` row, and starts no process, whatever harness or profile the call names."
@@ -817,6 +821,7 @@ decisions:
     - ontic.workers.effort
     - ontic.workers.linked_run_free
     - ontic.workers.configured_boards_only
+    - ontic.workers.linked_board_repo
     - ontic.workers.one_worker_per_ticket
     - ontic.workers.worktree_made_by_wt_or_git
     - ontic.workers.domain_rule_before_side_effects

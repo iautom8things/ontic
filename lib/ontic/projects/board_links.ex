@@ -7,7 +7,8 @@ defmodule Ontic.Projects.BoardLinks do
   working folder, the boards at its repo's checkouts in the repo catalog,
   and the boards `config :ontic, Ontic.Workers, boards:` names for its
   slug. Only listed boards count, each once, tagged `explicit?` when a link
-  row holds it. Worker routing still reads `Ontic.Workers.Tickets.board_project/1`.
+  row holds it. `Ontic.Workers.Tickets` also reads these rows, to find the repo of a
+  ticket whose board lives in a repo of no project (ontic.workers.linked_board_repo).
 
   A work project never links a personal board, since its agents could not read
   it on a work login; a personal project may link a work board.
