@@ -1049,15 +1049,17 @@ defmodule OnticWeb.Peer.ReadController do
     }
   end
 
-  # What the owner answered, without what this machine made of it. A decision's result holds the
-  # choice and the note too, so `words` cuts all three alike.
+  # What the owner answered and what Ontic did on it, without the refs and the path of this
+  # machine. A decision's result holds the choice and the note too, so `words` cuts all three alike.
   defp said(payload, words) do
     said = Map.take(payload, ~w(answers edited))
 
     case payload do
       %{"decision" => %{} = decision} ->
         decision =
-          decision |> Map.take(~w(choice note own)) |> Map.new(fn {k, v} -> {k, words.(v)} end)
+          decision
+          |> Map.take(~w(choice note own did))
+          |> Map.new(fn {k, v} -> {k, words.(v)} end)
 
         Map.put(said, "decision", decision)
 
