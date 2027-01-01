@@ -63,7 +63,7 @@ defmodule Ontic.Harness.Claude do
       script makes comes as a synthetic message with its own tool use, so
       it reads as a direct call (probe_cm_floor.jsonl);
     * `hook_callback` for the gate's PreToolUse callback, which Claude sends
-      before each Bash, Monitor, scheduler and MCP call but Ontic's own, a
+      before each Bash, Monitor, PowerShell, scheduler and MCP call but Ontic's own, a
       subagent's and a Code Mode script's included, whatever the permission mode
       (probe_hook_callback.jsonl, probe_hook_callback_cm.jsonl). It is
       answered at once from the gate's `answer/2`: `{}` when the call may
@@ -152,7 +152,7 @@ defmodule Ontic.Harness.Claude do
   @hooks %{
     "PreToolUse" => [
       %{
-        "matcher" => "Bash|Monitor|CronCreate|ScheduleWakeup|mcp__(?!ontic__).*",
+        "matcher" => "Bash|Monitor|PowerShell|CronCreate|ScheduleWakeup|mcp__(?!ontic__).*",
         "hookCallbackIds" => [@gate_hook]
       }
     ]
@@ -162,7 +162,8 @@ defmodule Ontic.Harness.Claude do
   @own_hooks %{
     "PreToolUse" => [
       %{
-        "matcher" => "Bash|Monitor|CronCreate|ScheduleWakeup|ReadMcpResourceTool|mcp__.*",
+        "matcher" =>
+          "Bash|Monitor|PowerShell|CronCreate|ScheduleWakeup|ReadMcpResourceTool|mcp__.*",
         "hookCallbackIds" => [@gate_hook]
       }
     ]

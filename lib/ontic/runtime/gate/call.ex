@@ -92,6 +92,10 @@ defmodule Ontic.Runtime.Gate.Call do
       when tool in ["Bash", "Monitor"] and cmds != [],
       do: hash([tool, call.words])
 
+  # The gate can't read a PowerShell command, so a yes to one covers only that exact text.
+  def session_key(%__MODULE__{tool: "PowerShell", command: command}),
+    do: hash(["PowerShell", command])
+
   def session_key(%__MODULE__{tool: tool}), do: hash([tool])
 
   defp hash(term),

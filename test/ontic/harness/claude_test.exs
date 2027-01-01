@@ -1507,8 +1507,12 @@ defmodule Ontic.Harness.ClaudeTest do
         assert %{"msg" => registered} =
                  Enum.find(records(probe), &(&1["dir"] == "out" and &1["msg"]["request_id"]))
 
-        # The recording is older than the scheduler tools in the matcher.
-        init = init |> IO.iodata_to_binary() |> String.replace("CronCreate|ScheduleWakeup|", "")
+        # The recording is older than PowerShell and the scheduler tools in the matcher.
+        init =
+          init
+          |> IO.iodata_to_binary()
+          |> String.replace("PowerShell|CronCreate|ScheduleWakeup|", "")
+
         assert Jason.decode!(init) == registered
 
         callbacks = callbacks(probe)
