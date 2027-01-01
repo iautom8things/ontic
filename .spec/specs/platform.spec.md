@@ -1176,7 +1176,10 @@ decisions:
     switches the link off in its entry, both or none, so a second tap ends what a broken
     one began. Nothing is deleted on either side. The link switched on again undoes it,
     and the next run tells the temporary machine. Keep using it on that machine's own
-    page undoes it there and leaves the link as it is.
+    page undoes it there and leaves the link as it is. Retired machines stand on
+    /instances in a list of their own, folded, each with how many of its sessions are kept
+    (#retired-machines). The other lists of machines, the sidebar and the choice of a Host
+    leave them out. A retired machine whose link is removed stays in that list.
   priority: must
   stability: evolving
 - id: ontic.platform.copy_keep_status

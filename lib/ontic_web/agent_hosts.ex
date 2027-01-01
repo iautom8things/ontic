@@ -9,6 +9,7 @@ defmodule OnticWeb.AgentHosts do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Instances, Repo}
+  alias Ontic.Fleet.Copies.Retire
   alias Ontic.Projects.Instance
 
   @other "another machine"
@@ -17,16 +18,19 @@ defmodule OnticWeb.AgentHosts do
 
   @type only :: :work | :personal | nil
 
-  @doc "The names of the machines known here, this one first, with `saved` among them."
+  @doc "The names of the machines known here, this one first, with `saved` among them and no retired one."
   @spec names(String.t() | nil) :: [String.t()]
   def names(saved) do
     known =
       Repo.all(from i in Instance, order_by: [desc: i.self, asc: i.name], select: i.name)
 
     linked = Enum.map(Ontic.Fleet.Store.list(), & &1.name)
+    retired = Enum.map(Retire.all(), & &1.name)
 
     ([Instances.name() | known] ++
-       linked ++ Ontic.Instances.Config.host().known_hosts() ++ [saved])
+       linked ++ Ontic.Instances.Config.host().known_hosts())
+    |> Enum.reject(&(&1 in retired))
+    |> Enum.concat([saved])
     |> Enum.filter(&(is_binary(&1) and String.trim(&1) != ""))
     |> Enum.uniq()
   end

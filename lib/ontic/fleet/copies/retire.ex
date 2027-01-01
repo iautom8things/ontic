@@ -10,6 +10,7 @@ defmodule Ontic.Fleet.Copies.Retire do
   """
   import Ecto.Query, only: [from: 2]
 
+  alias Ontic.Fleet.Copies.Kept
   alias Ontic.Fleet.Links
   alias Ontic.Projects.Instance
   alias Ontic.Repo
@@ -36,6 +37,50 @@ defmodule Ontic.Fleet.Copies.Retire do
   @doc "When `machine` was retired, or nil, also when its link was switched on again."
   @spec at(String.t()) :: DateTime.t() | nil
   def at(machine), do: if(not Links.on?(machine), do: written(machine))
+
+  @doc "The retired machines, the last one first, each with how many of its sessions are kept here."
+  @spec all() :: [%{name: String.t(), at: DateTime.t(), sessions: non_neg_integer()}]
+  def all do
+    retired =
+      Repo.all(
+        from i in Instance,
+          where: not i.self and not is_nil(i.retired_at),
+          order_by: [desc: i.retired_at, asc: i.name],
+          select: %{name: i.name, at: i.retired_at}
+      )
+      |> Enum.reject(&Links.on?(&1.name))
+
+    names = Enum.map(retired, & &1.name)
+
+    sessions =
+      from(k in Kept,
+        where: k.machine in ^names and k.kind == "session",
+        group_by: k.machine,
+        select: {k.machine, count(k.key)}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    for one <- retired, do: Map.put(one, :sessions, Map.get(sessions, one.name, 0))
+  end
+
+  @doc "The linked machines `peers` without the retired ones. Only one whose link is off can be one."
+  @spec without([peer]) :: [peer] when peer: map()
+  def without(peers) do
+    off = for %{enabled: false, name: name} <- peers, do: name
+
+    retired =
+      if off == [],
+        do: [],
+        else:
+          Repo.all(
+            from i in Instance,
+              where: i.name in ^off and not i.self and not is_nil(i.retired_at),
+              select: i.name
+          )
+
+    Enum.reject(peers, &(&1.name in retired))
+  end
 
   @doc "Tells a machine whose link is on again that it is not retired. A later run tries again."
   @spec undo(String.t()) :: :ok

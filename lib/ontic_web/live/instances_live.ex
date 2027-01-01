@@ -271,6 +271,9 @@ defmodule OnticWeb.InstancesLive do
   defp compared(%{peers: peers}), do: peers
 
   # Each machine with the domains its link has no agent key for. The components read no file.
+  # Read again when the list of machines is, since a tap changes both.
+  defp retired(_peers), do: Ontic.Fleet.Copies.Retire.all()
+
   defp peers,
     do: Enum.map(Store.list(), &Map.put(&1, :keyless, AgentRpc.missing_keys(&1)))
 
@@ -988,6 +991,7 @@ defmodule OnticWeb.InstancesLive do
           temporary?={@temporary?}
           outbox={@outbox}
           remote_watches={@remote_watches}
+          retired={retired(@peers)}
           item={@item}
           github={@github || github(@instance)}
           linking?={@link != nil}

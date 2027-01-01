@@ -501,7 +501,7 @@ defmodule Ontic.Instances do
   @doc """
   Makes the `self` false rows match `peers`: a row for each peer, named
   for it with its allowed domains, and no row for a machine the list
-  dropped unless a project or node still names it. The `self` row is never
+  dropped unless it was retired or a project or node still names it. The `self` row is never
   read for writing, so a peer can never change it. Answers the rows by
   peer name.
   """
@@ -538,7 +538,7 @@ defmodule Ontic.Instances do
     Repo.delete_all(
       from i in Instance,
         where:
-          not i.self and i.name not in ^names and
+          not i.self and i.name not in ^names and is_nil(i.retired_at) and
             i.id not in subquery(from p in Project, select: p.home_instance_id) and
             i.id not in subquery(from n in Node, select: n.home_instance_id)
     )

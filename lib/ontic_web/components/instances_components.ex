@@ -68,6 +68,7 @@ defmodule OnticWeb.InstancesComponents do
   attr :host, :map, required: true
   attr :mcpd, :any, required: true
   attr :peers, :list, default: []
+  attr :retired, :list, default: [], doc: "the retired ones, `Ontic.Fleet.Copies.Retire.all/0`"
   attr :outbox, :list, default: []
   attr :remote_watches, :list, default: []
   attr :weight, :atom, default: nil, doc: "how strong the owner says this machine is"
@@ -107,6 +108,7 @@ defmodule OnticWeb.InstancesComponents do
 
     assigns =
       assign(assigns,
+        others: Enum.reject(assigns.peers, fn peer -> retired?(peer, assigns.retired) end),
         profile_count: Enum.sum_by(assigns.harness_profiles, fn {_h, names} -> length(names) end)
       )
 
@@ -356,14 +358,14 @@ defmodule OnticWeb.InstancesComponents do
           <.icon name="hero-plus-mini" class="size-4" /> Link a machine
         </.button>
       </div>
-      <p :if={@peers == []} id="peer-instances-empty" class="px-1 text-body-sm text-graphite">
+      <p :if={@others == []} id="peer-instances-empty" class="px-1 text-body-sm text-graphite">
         Link another machine that runs Ontic to see its threads and workers here.
       </p>
       <ul
-        :if={@peers != []}
+        :if={@others != []}
         class={["divide-y divide-line", section_class()]}
       >
-        <li :for={peer <- @peers} class="flex min-w-0 flex-wrap items-center">
+        <li :for={peer <- @others} class="flex min-w-0 flex-wrap items-center">
           <.link
             patch={tab_path("machines", peer.name)}
             id={"peer-instance-" <> peer.name}
@@ -464,6 +466,7 @@ defmodule OnticWeb.InstancesComponents do
           </p>
         </li>
       </ul>
+      <.retired_machines :if={@retired != []} retired={@retired} peers={@peers} open={@open} />
     </section>
     <.fleet_queue
       :if={@outbox != [] or @remote_watches != [] or @peers != []}
@@ -474,6 +477,7 @@ defmodule OnticWeb.InstancesComponents do
     <.peer_problem :if={@problem_peer} peer={@problem_peer} />
     <.peer_sheet
       :if={@open && !@linking?}
+      retired?={retired?(@open, @retired)}
       peer={@open}
       local_build={@local_build}
       now={@now}
@@ -481,6 +485,60 @@ defmodule OnticWeb.InstancesComponents do
     />
     """
   end
+
+  attr :retired, :list, required: true, doc: "`Ontic.Fleet.Copies.Retire.all/0`"
+  attr :peers, :list, required: true
+  attr :open, :any, required: true, doc: "the machine whose sheet is open"
+
+  # Each opens its sheet, which says how to undo it, as long as its link is still listed.
+  defp retired_machines(assigns) do
+    ~H"""
+    <OnticWeb.Components.Controls.fold
+      id="retired-machines"
+      label={"Retired machines (#{length(@retired)})"}
+      open={@open != nil and retired?(@open, @retired)}
+    >
+      <ul class={["divide-y divide-line", section_class()]}>
+        <li :for={machine <- @retired} id={"retired-" <> machine.name} class="min-w-0">
+          <.link
+            :if={Enum.any?(@peers, &(&1.name == machine.name))}
+            patch={tab_path("machines", machine.name)}
+            id={"retired-" <> machine.name <> "-open"}
+            class="group flex min-h-(--o-row-lg) min-w-0 items-center gap-3 px-4 py-2.5 hover:bg-hover"
+          >
+            <.retired_line machine={machine} />
+            <.icon name="hero-chevron-right-mini" class="size-4 shrink-0 text-icon" />
+          </.link>
+          <div
+            :if={not Enum.any?(@peers, &(&1.name == machine.name))}
+            class="flex min-h-(--o-row-lg) min-w-0 items-center gap-3 px-4 py-2.5"
+          >
+            <.retired_line machine={machine} />
+          </div>
+        </li>
+      </ul>
+    </OnticWeb.Components.Controls.fold>
+    """
+  end
+
+  attr :machine, :map, required: true
+
+  defp retired_line(assigns) do
+    ~H"""
+    <.icon name="hero-archive-box" class="size-5 shrink-0 text-icon" />
+    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span class="text-body-sm font-semibold wrap-anywhere text-ink-2">{@machine.name}</span>
+      <span class="text-meta text-graphite tabular-nums">
+        {sessions(@machine.sessions)} kept on {Ontic.Instances.name()}
+      </span>
+    </span>
+    """
+  end
+
+  defp retired?(%{name: name}, retired), do: Enum.any?(retired, &(&1.name == name))
+
+  defp sessions(1), do: "1 session"
+  defp sessions(n), do: "#{n} sessions"
 
   attr :outbox, :list, required: true, doc: "`Ontic.Fleet.Outbox.unsent/0`"
   attr :remote_watches, :list, required: true
@@ -996,6 +1054,8 @@ defmodule OnticWeb.InstancesComponents do
   attr :now, :any, required: true
   attr :checking, :any, required: true, doc: "the names of the machines that check themselves now"
 
+  attr :retired?, :boolean, required: true, doc: "whether it is gone, so nothing stands about it"
+
   defp peer_sheet(assigns) do
     assigns =
       assign(assigns,
@@ -1057,135 +1117,141 @@ defmodule OnticWeb.InstancesComponents do
             Press Change this link and save a new shared key, then save the same key on {@peer.name}.
           </p>
         </section>
-        <section
-          :if={
-            is_map(@peer[:snapshot]) and (@peer[:status] == :online or HostMeters.any?(@peer.name))
-          }
-          class="grid grid-cols-1 gap-1.5"
-        >
-          <h3 class="text-meta font-semibold text-graphite">
-            {if @peer[:status] == :online, do: "Now", else: "Before it went"}
-          </h3>
-          <.live_component
-            module={HostMeters}
-            id={HostMeters.id("peer-sheet", @peer.name)}
-            dom_id={OnticWeb.MachineStrip.dom_id("peer-sheet", :meters, @peer.name)}
-            machine={@peer.name}
-            away?={@peer[:status] != :online}
+        <div :if={not @retired?} class="contents">
+          <section
+            :if={
+              is_map(@peer[:snapshot]) and (@peer[:status] == :online or HostMeters.any?(@peer.name))
+            }
+            class="grid grid-cols-1 gap-1.5"
           >
-            <:under :let={listed} :if={@peer[:status] == :online}>
-              <.peer_activity peer={@peer} listed={listed} id="peer-sheet-activity" />
-            </:under>
-          </.live_component>
-          <div
-            :if={@peer[:status] == :online}
-            class="flex flex-wrap items-center justify-between gap-2"
+            <h3 class="text-meta font-semibold text-graphite">
+              {if @peer[:status] == :online, do: "Now", else: "Before it went"}
+            </h3>
+            <.live_component
+              module={HostMeters}
+              id={HostMeters.id("peer-sheet", @peer.name)}
+              dom_id={OnticWeb.MachineStrip.dom_id("peer-sheet", :meters, @peer.name)}
+              machine={@peer.name}
+              away?={@peer[:status] != :online}
+            >
+              <:under :let={listed} :if={@peer[:status] == :online}>
+                <.peer_activity peer={@peer} listed={listed} id="peer-sheet-activity" />
+              </:under>
+            </.live_component>
+            <div
+              :if={@peer[:status] == :online}
+              class="flex flex-wrap items-center justify-between gap-2"
+            >
+              <span id="peer-sheet-counts" class="text-meta text-graphite tabular-nums">
+                {peer_counts_line(@peer)}
+              </span>
+              <.button
+                id="peer-sheet-workers"
+                intent={:secondary}
+                size="sm"
+                navigate={"/workers?instance=" <> URI.encode(@peer.name)}
+              >
+                View workers
+              </.button>
+            </div>
+            <p
+              :if={
+                @peer[:status] == :online and outbox_summary_line(@peer[:snapshot]["outbox_summary"])
+              }
+              id="peer-sheet-outbox"
+              class="text-meta text-graphite"
+            >
+              {outbox_summary_line(@peer[:snapshot]["outbox_summary"])}
+            </p>
+          </section>
+          <section :if={@kept} class="grid grid-cols-1 gap-1.5">
+            <h3 class="text-meta font-semibold text-graphite">Kept on its disk</h3>
+            <OnticWeb.KeptComponents.kept id="peer-sheet-kept" kept={@kept} />
+          </section>
+          <section
+            :if={@mcpd || @check? || @mounts != []}
+            id="peer-sheet-mcp"
+            class="grid grid-cols-1 gap-1.5"
           >
-            <span id="peer-sheet-counts" class="text-meta text-graphite tabular-nums">
-              {peer_counts_line(@peer)}
-            </span>
+            <h3 class="text-meta font-semibold text-graphite">MCP servers</h3>
+            <div :if={@mcpd} class="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span class="text-body-sm text-ink">mcpd</span>
+              <.lamp id="peer-sheet-mcpd" kind={mcpd_kind(@mcpd.state)} variant={:text}>
+                {mcpd_words(@mcpd.state)}
+              </.lamp>
+              <span :if={@mcpd.checked_at} class="text-meta text-graphite">
+                Last answered {Stamp.at(@mcpd.checked_at, @now)}
+              </span>
+            </div>
+            <p
+              :if={@mounts != []}
+              id="peer-sheet-mounts"
+              class="text-body-sm text-ink-2 wrap-anywhere"
+            >
+              {Enum.join(@mounts, ", ")}
+            </p>
             <.button
-              id="peer-sheet-workers"
+              :if={@check?}
+              id="peer-sheet-check"
               intent={:secondary}
               size="sm"
-              navigate={"/workers?instance=" <> URI.encode(@peer.name)}
+              phx-click="check-peer"
+              phx-value-name={@peer.name}
+              disabled={@checking? or Remote.down?(@peer)}
+              class="justify-self-start"
             >
-              View workers
+              {if @checking?, do: "Checking", else: "Check now"}
             </.button>
-          </div>
-          <p
-            :if={
-              @peer[:status] == :online and outbox_summary_line(@peer[:snapshot]["outbox_summary"])
-            }
-            id="peer-sheet-outbox"
-            class="text-meta text-graphite"
+          </section>
+          <section :if={@skills != []} class="grid grid-cols-1 gap-1.5">
+            <h3 class="text-meta font-semibold text-graphite">Shared skills</h3>
+            <p id="peer-sheet-skills" class="text-body-sm text-ink-2 wrap-anywhere">
+              {Enum.join(@skills, ", ")}
+            </p>
+          </section>
+          <section :if={@transcripts != []} class="grid grid-cols-1 gap-1.5">
+            <h3 class="text-meta font-semibold text-graphite">Transcripts</h3>
+            <.transcripts findings={@transcripts} id="peer-sheet-transcripts" />
+          </section>
+          <section class="grid grid-cols-1 gap-1.5">
+            <h3 class="text-meta font-semibold text-graphite">Shared domains</h3>
+            <div class="flex flex-wrap items-center gap-2">
+              <.domain_tag :for={domain <- @peer.allowed_domains} domain={domain} />
+            </div>
+          </section>
+          <section :if={one_way?(@peer)} id="peer-sheet-one-way" class="grid grid-cols-1 gap-1.5">
+            <h3 class="text-meta font-semibold text-graphite">Calls go one way</h3>
+            <p class="text-body-sm text-ink-2">
+              This machine calls {@peer.name} and shows what runs there. {@peer.name} can't call this
+              machine, and this machine takes no messages, facts or sessions from it.
+            </p>
+          </section>
+          <section
+            :if={!one_way?(@peer) and agents_may(@peer)}
+            id="peer-sheet-agents"
+            class="grid grid-cols-1 gap-1.5"
           >
-            {outbox_summary_line(@peer[:snapshot]["outbox_summary"])}
-          </p>
-        </section>
-        <section :if={@kept} class="grid grid-cols-1 gap-1.5">
-          <h3 class="text-meta font-semibold text-graphite">Kept on its disk</h3>
-          <OnticWeb.KeptComponents.kept id="peer-sheet-kept" kept={@kept} />
-        </section>
-        <section
-          :if={@mcpd || @check? || @mounts != []}
-          id="peer-sheet-mcp"
-          class="grid grid-cols-1 gap-1.5"
-        >
-          <h3 class="text-meta font-semibold text-graphite">MCP servers</h3>
-          <div :if={@mcpd} class="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span class="text-body-sm text-ink">mcpd</span>
-            <.lamp id="peer-sheet-mcpd" kind={mcpd_kind(@mcpd.state)} variant={:text}>
-              {mcpd_words(@mcpd.state)}
-            </.lamp>
-            <span :if={@mcpd.checked_at} class="text-meta text-graphite">
-              Last answered {Stamp.at(@mcpd.checked_at, @now)}
-            </span>
-          </div>
-          <p :if={@mounts != []} id="peer-sheet-mounts" class="text-body-sm text-ink-2 wrap-anywhere">
-            {Enum.join(@mounts, ", ")}
-          </p>
+            <h3 class="text-meta font-semibold text-graphite">Its agents here</h3>
+            <p class="text-body-sm text-ink-2">{agents_may(@peer)}</p>
+          </section>
+          <section :if={@target} id="peer-sheet-target" class="grid grid-cols-1 gap-1.5">
+            <h3 class="text-meta font-semibold text-graphite">SSH address</h3>
+            <p class="text-body-sm text-ink-2">
+              Not reached for over a day. Check that this address is still right.
+            </p>
+            <code class="font-mono text-body-sm break-all text-ink">{@target}</code>
+          </section>
           <.button
-            :if={@check?}
-            id="peer-sheet-check"
+            :if={Remote.can?(@peer, "settings")}
+            id="peer-sheet-settings"
             intent={:secondary}
             size="sm"
-            phx-click="check-peer"
-            phx-value-name={@peer.name}
-            disabled={@checking? or Remote.down?(@peer)}
-            class="justify-self-start"
+            navigate={OnticWeb.LinkedSettingsLive.path(@peer.name)}
+            class="justify-self-start self-start"
           >
-            {if @checking?, do: "Checking", else: "Check now"}
+            Settings of {@peer.name}
           </.button>
-        </section>
-        <section :if={@skills != []} class="grid grid-cols-1 gap-1.5">
-          <h3 class="text-meta font-semibold text-graphite">Shared skills</h3>
-          <p id="peer-sheet-skills" class="text-body-sm text-ink-2 wrap-anywhere">
-            {Enum.join(@skills, ", ")}
-          </p>
-        </section>
-        <section :if={@transcripts != []} class="grid grid-cols-1 gap-1.5">
-          <h3 class="text-meta font-semibold text-graphite">Transcripts</h3>
-          <.transcripts findings={@transcripts} id="peer-sheet-transcripts" />
-        </section>
-        <section class="grid grid-cols-1 gap-1.5">
-          <h3 class="text-meta font-semibold text-graphite">Shared domains</h3>
-          <div class="flex flex-wrap items-center gap-2">
-            <.domain_tag :for={domain <- @peer.allowed_domains} domain={domain} />
-          </div>
-        </section>
-        <section :if={one_way?(@peer)} id="peer-sheet-one-way" class="grid grid-cols-1 gap-1.5">
-          <h3 class="text-meta font-semibold text-graphite">Calls go one way</h3>
-          <p class="text-body-sm text-ink-2">
-            This machine calls {@peer.name} and shows what runs there. {@peer.name} can't call this
-            machine, and this machine takes no messages, facts or sessions from it.
-          </p>
-        </section>
-        <section
-          :if={!one_way?(@peer) and agents_may(@peer)}
-          id="peer-sheet-agents"
-          class="grid grid-cols-1 gap-1.5"
-        >
-          <h3 class="text-meta font-semibold text-graphite">Its agents here</h3>
-          <p class="text-body-sm text-ink-2">{agents_may(@peer)}</p>
-        </section>
-        <section :if={@target} id="peer-sheet-target" class="grid grid-cols-1 gap-1.5">
-          <h3 class="text-meta font-semibold text-graphite">SSH address</h3>
-          <p class="text-body-sm text-ink-2">
-            Not reached for over a day. Check that this address is still right.
-          </p>
-          <code class="font-mono text-body-sm break-all text-ink">{@target}</code>
-        </section>
-        <.button
-          :if={Remote.can?(@peer, "settings")}
-          id="peer-sheet-settings"
-          intent={:secondary}
-          size="sm"
-          navigate={OnticWeb.LinkedSettingsLive.path(@peer.name)}
-          class="justify-self-start self-start"
-        >
-          Settings of {@peer.name}
-        </.button>
+        </div>
         <.button
           id="peer-sheet-link"
           intent={:secondary}
