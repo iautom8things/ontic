@@ -284,6 +284,48 @@ defmodule OnticWeb.LinkedAnsweredCardsTest do
     refute render(view) =~ "Another thread's"
   end
 
+  @tag spec: "ontic.attention.answer_acts"
+  test "a card whose answer did the steps says so over the link, with no path of that machine",
+       %{conn: conn, s: s, id: id, row: row} do
+    Runtime.end_session(id)
+    board = "tickets-#{System.unique_integer([:positive])}"
+    :ok = Ontic.Bw.Store.put_for_test(%{path: "/linked-act/#{board}", domain: :work}, [])
+
+    act = %{
+      "do" => "link_board",
+      "project" => s.triage.id,
+      "slug" => board,
+      "board" => board,
+      "line" => "Ontic links it.",
+      "doing" => "Linking it"
+    }
+
+    {:ok, hold} =
+      Holds.open_decision_ask(row, %{
+        topic: "The board",
+        question: "Link it?",
+        options: [%{"label" => "Link it", "act" => act}, %{"label" => "Leave it"}]
+      })
+
+    {:ok, _kept} = Holds.answer_decision(hold.id, "Link it")
+    later = DateTime.add(DateTime.utc_now(), 60)
+    assert {:error, :acting} = Holds.send_answer(hold.id, later)
+    assert {:ok, _sent} = Holds.send_answer(hold.id, later)
+
+    history!([asked(hold)])
+    {:ok, here, _html} = live(conn, "/chat/triage-pm")
+    {:ok, there, _html} = live(conn, @path)
+    shows(there, "#entries " <> marker(hold), "Link it")
+    render_hook(here, "open_workbench", %{"id" => hold.id})
+    render_hook(there, "open_workbench", %{"id" => "peer-annex--decision-" <> hold.ref})
+    did = "#{board} is linked to #{s.triage.name}."
+    options = "decision-ask-" <> hold.ref <> "-options [data-chosen]"
+    shows(here, "#wb-" <> options, did)
+    shows(there, "#wb-object-peer-annex--" <> options, did)
+    assert has_element?(here, "#wb-" <> options <> " a", "Open")
+    refute has_element?(there, "#wb-object-peer-annex--" <> options <> " a", "Open")
+  end
+
   test "a link for one domain hears nothing of a card of the other", %{s: s, row: row} do
     personal = ToolsHelpers.env_project!()
     ours = row |> decision!("Rounding") |> decide!("Each line")
