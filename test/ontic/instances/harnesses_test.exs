@@ -166,12 +166,18 @@ defmodule Ontic.Instances.HarnessesTest do
 
   test "Ontic's own model and helpers stop at a program that is off, and say so" do
     host!([:claude, :codex], [:claude, :codex])
-    pick = %{harness: :codex, model: "gpt", profile: "work", saved?: true}
-    assert Ontic.House.serves?(pick, :work)
+
+    {:ok, _} =
+      Ontic.Ledger.transact(:owner, "Pick a model", fn _change ->
+        pick = %Ontic.JobModel{job: :small, domain: :work, harness: :codex}
+        {:ok, Ontic.Repo.insert!(%{pick | model: "gpt", profile: "work"})}
+      end)
+
+    assert %{harness: :codex} = Ontic.House.pick(:work)
 
     :ok = Harnesses.set(:owner, :codex, false)
-    refute Ontic.House.serves?(pick, :work)
-    assert Ontic.House.note(pick) =~ "Codex is off. Turn it on"
+    refute match?(%{harness: :codex}, Ontic.House.pick(:work))
+    assert Ontic.House.setting(:work).why =~ "Codex is off. Turn it on"
 
     assert {:error, "On " <> why} =
              Ontic.Workers.Admission.login(%{harness: :codex, profile: "work"}, "here")

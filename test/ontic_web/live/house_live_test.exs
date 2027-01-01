@@ -38,43 +38,70 @@ defmodule OnticWeb.HouseLiveTest do
     :ok
   end
 
-  @tag spec: "ontic.house.req.settings_card"
-  test "the card reads Default, tracks runs and failures, and saves a pick",
-       %{conn: conn} do
+  defp profiles(conn) do
     {:ok, view, _html} = live(conn, ~p"/instances?tab=profiles")
     render_async(view)
+    view
+  end
 
-    assert has_element?(view, "#profiles-tab > #house-card:first-of-type")
-    assert has_element?(view, "#house-pick [data-profile='personal']")
-    assert has_element?(view, "#house-default", "Default")
+  defp press(view, id), do: view |> element(id) |> render_click()
 
-    assert has_element?(
-             view,
-             "#house-caption",
-             "Names new threads and describes projects. No runs yet."
-           )
-
-    refute has_element?(view, "#house-note")
+  @tag spec: "ontic.house.req.settings_card"
+  test "each domain says what Automatic is, and takes a pick of its own or one for both", %{
+    conn: conn
+  } do
+    view = profiles(conn)
+    assert has_element?(view, "#profiles-tab > #job-models:first-of-type")
+    assert has_element?(view, "#job-small-work", "Haiku on work")
+    assert has_element?(view, "#job-small-personal", "Haiku on personal")
+    assert has_element?(view, "#house-caption", "No runs yet.")
 
     Repo.insert!(%Run{task: "name_thread", harness: :claude, model: "haiku", profile: "personal"})
     send(view.pid, {:house_ran, nil})
     assert has_element?(view, "#house-caption", "1 today, last at")
 
-    view |> element("#house-change") |> render_click()
-    assert has_element?(view, "#house-sheet")
+    press(view, "#job-small-work-change")
+    assert has_element?(view, "#house-automatic[data-state=checked]", "Haiku on work")
     assert has_element?(view, "#house-runs-on-claude-work")
-    assert has_element?(view, "#house-model-haiku")
+    refute has_element?(view, "#house-runs-on-claude-personal")
+    refute has_element?(view, "#house-model")
 
-    render_click(view, "house-profile", %{"harness" => "claude", "profile" => "work"})
-    view |> element("#house-save") |> render_click()
-
+    press(view, "#house-runs-on-claude-work-input")
+    assert has_element?(view, "#house-model-haiku[data-state=checked]")
+    press(view, "#house-model-sonnet-input")
+    assert has_element?(view, "#house-twin", "For both, Personal runs it on personal.")
+    press(view, "#house-save")
     refute has_element?(view, "#house-sheet")
-    refute has_element?(view, "#house-default")
-    assert has_element?(view, "#house-pick [data-profile='work']")
-    refute has_element?(view, "#house-note")
-    assert %{profile: "work", saved?: true} = House.pick()
+    assert has_element?(view, "#job-small-work [data-profile='work']")
+    assert has_element?(view, "#job-small-personal", "Automatic")
+    assert %{profile: "work", model: "sonnet", saved?: true} = House.pick(:work)
+    assert %{saved?: false} = House.pick(:personal)
 
-    # A failed last run renders Diagnose, and a work-only host offers every profile.
+    press(view, "#job-small-work-change")
+    press(view, "#house-save-both")
+    assert %{profile: "personal", model: "sonnet", saved?: true} = House.pick(:personal)
+
+    # Codex has no work login here, so there is no such pick for both.
+    press(view, "#job-small-personal-change")
+    press(view, "#house-runs-on-codex-personal-input")
+    refute has_element?(view, "#house-save-both")
+    press(view, "#house-automatic-input")
+    press(view, "#house-save-both")
+    assert [%{saved: nil}, %{saved: nil}] = House.settings()
+  end
+
+  @tag spec: "ontic.house.req.settings_card"
+  test "the card says why a pick waits, what became of an older one, and what failed", %{
+    conn: conn
+  } do
+    {:ok, _} =
+      Ontic.Ledger.transact(:owner, "A pick from before", fn _change ->
+        pick = %{harness: :claude, model: "sonnet", profile: "work", from_before: true}
+
+        {:ok,
+         Repo.insert!(struct!(Ontic.JobModel, Map.merge(pick, %{job: :small, domain: :work})))}
+      end)
+
     Repo.insert!(%Run{
       task: "describe_project",
       harness: :claude,
@@ -83,9 +110,13 @@ defmodule OnticWeb.HouseLiveTest do
       error: "it gave no answer within 60 seconds"
     })
 
-    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work])
-    {:ok, view, _html} = live(conn, ~p"/instances?tab=profiles")
-    render_async(view)
+    view = profiles(conn)
+
+    assert has_element?(
+             view,
+             "#job-small-from-before",
+             "Your pick from before stays for Work. Personal is on Automatic now."
+           )
 
     assert has_element?(
              view,
@@ -95,8 +126,34 @@ defmodule OnticWeb.HouseLiveTest do
 
     assert has_element?(view, "#house-failure-diagnose")
 
-    view |> element("#house-change") |> render_click()
-    refute has_element?(view, "#house-sheet input[disabled]")
+    signed_out = %{signed_in?: false, name: nil, at: DateTime.utc_now()}
+    Ontic.HostCatalog.put_for_test(%{accounts: %{{:claude, "work"} => signed_out}})
+    view = profiles(conn)
+    assert has_element?(view, "#job-small-work", "Automatic")
+    assert has_element?(view, "#job-small-work-why", "is signed out.")
+
+    press(view, "#job-small-personal-change")
+    press(view, "#house-save")
+    refute has_element?(view, "#job-small-from-before")
+
+    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work])
+    view = profiles(conn)
+    refute has_element?(view, "#job-small-personal")
+    press(view, "#job-small-work-change")
+    assert has_element?(view, "#house-runs-on-claude-personal")
+    refute has_element?(view, "#house-save-both")
+  end
+
+  @tag spec: "ontic.house.req.settings_card"
+  test "without a login for personal text the card says which threads get a name", %{conn: conn} do
+    registry = Ontic.Env.get(Ontic.Runtime.Profiles)[:root]
+    config = Path.join(registry, "claude-profiles/config.json")
+    File.write!(config, Jason.encode!(%{"profiles" => %{"work" => %{"config_dir" => registry}}}))
+    Ontic.TestEnv.put(Ontic.Domains, defaults: %{personal: {:codex, "gpt-6-luna", "personal"}})
+
+    view = profiles(conn)
+    assert has_element?(view, "#job-small-personal", "No Claude login for personal")
+    assert has_element?(view, "#job-small-personal-none", "that run on a work login")
   end
 
   @tag spec: "ontic.house.req.suggest_name"

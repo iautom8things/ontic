@@ -459,10 +459,9 @@ defmodule Ontic.HouseTest do
     Ontic.TestEnv.put(Ontic.Runtime.Profiles, check_installed: false)
     pair = {:claude, "trial"}
     {:ok, _} = Ontic.Domains.set_profile_domain(:owner, pair, :personal)
-    assert %{profile: "trial"} = pick = House.default_pick()
+    assert %{profile: "trial"} = House.pick(:personal)
     {:ok, _} = Ontic.Domains.set_profile_disabled(:owner, pair, true)
-    refute House.serves?(pick, :work)
-    refute House.default_pick().profile == "trial"
+    refute match?(%{profile: "trial"}, House.pick(:personal))
   end
 
   @tag spec: "ontic.house.req.daily_cap"

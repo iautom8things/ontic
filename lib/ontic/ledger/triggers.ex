@@ -60,6 +60,7 @@ defmodule Ontic.Ledger.Triggers do
     "holds" => [exclude: ~w(payload answer)],
     "house_model" => [],
     "image_gen" => [],
+    "job_models" => [],
     "kinds" => [],
     "link_kinds" => [],
     "look_preset_revisions" => [refuse_updates: true],

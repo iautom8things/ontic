@@ -1,14 +1,14 @@
 defmodule Ontic.HouseDomainsTest do
   # The domain guard of Ontic's own model against a test registry of
-  # Claude and Codex profiles: the owner's saved pick
-  # serves both domains, whatever its mark. Every thread and
+  # Claude and Codex profiles: each domain's own pick,
+  # Automatic, and what a work login may read. Every thread and
   # project is new to this test.
   use Ontic.DataCase, async: true
   use Oban.Testing, repo: Ontic.Repo
 
   @moduletag :domains
 
-  alias Ontic.{Agents, ClaudeTranscript, Domains, House, Projects, Repo, Threads}
+  alias Ontic.{Agents, ClaudeTranscript, Domains, HostCatalog, House, Projects, Repo, Threads}
   alias Ontic.Jobs.House, as: HouseJob
   alias Ontic.Sessions.Session
 
@@ -44,7 +44,11 @@ defmodule Ontic.HouseDomainsTest do
     registry!(root, claude: [work], codex: [personal])
     {:ok, _} = Domains.set_profile_domain(:owner, {:claude, work}, :work)
     {:ok, _} = Domains.set_profile_domain(:owner, {:codex, personal}, :personal)
-    Ontic.TestEnv.put(Domains, defaults: %{personal: {:codex, "gpt-6-luna", personal}})
+
+    Ontic.TestEnv.put(Domains,
+      defaults: %{work: {:claude, "opus", work}, personal: {:codex, "gpt-6-luna", personal}}
+    )
+
     %{work: {:claude, work}, personal: {:codex, personal}}
   end
 
@@ -86,17 +90,97 @@ defmodule Ontic.HouseDomainsTest do
     project
   end
 
-  @tag spec: "ontic.house.req.domain_guard"
-  test "a saved pick on a work profile reads work and personal alike" do
-    assert {:ok, pick} = House.save_pick(:claude, "work", "haiku")
-    assert pick.saved?
-    assert House.note(pick) == nil
+  # Two Claude logins and one of Codex, each with a mark of its own.
+  defp two_sides!(root) do
+    [work, home] = for kind <- ~w(work home), do: "#{kind}-#{Ecto.UUID.generate()}"
+    registry!(root, claude: [work, home], codex: [home])
+    {:ok, _} = Domains.set_profile_domain(:owner, {:claude, work}, :work)
+    {:ok, _} = Domains.set_profile_domain(:owner, {:claude, home}, :personal)
+    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, home}, :personal)
 
-    for domain <- [:personal, :work] do
-      project = project!(domain)
-      assert :ok = perform_job(HouseJob, %{task: "describe_project", id: project.id})
-      assert_received {:ran, %{profile: "work"}}
+    Ontic.TestEnv.put(Domains,
+      defaults: %{work: {:claude, "opus", work}, personal: {:claude, "opus", home}}
+    )
+
+    %{work: work, home: home}
+  end
+
+  defp named_by(thread) do
+    assert :ok = perform_job(HouseJob, %{task: "name_thread", id: thread.id})
+    assert_received {:ran, _pick}
+    run = Repo.get_by!(House.Run, subject_id: thread.id)
+    {run.harness, run.profile, run.model}
+  end
+
+  @tag spec: ["ontic.house.req.domain_guard", "ontic.house.req.pick"]
+  test "a thread is named by the pick of its own domain, and by Automatic without one", %{
+    root: root
+  } do
+    %{work: work, home: home} = two_sides!(root)
+
+    thread = fn domain, login ->
+      thread = thread!(project!(domain), login)
+      chat!(thread, login)
+      thread
     end
+
+    assert named_by(thread.(:work, {:claude, work})) == {:claude, work, "haiku"}
+    assert named_by(thread.(:personal, {:claude, home})) == {:claude, home, "haiku"}
+
+    assert :ok = House.save_pick(:work, :claude, work, "sonnet")
+    assert :ok = House.save_pick(:personal, "codex", home, "gpt-6-luna")
+    assert named_by(thread.(:work, {:claude, work})) == {:claude, work, "sonnet"}
+    assert named_by(thread.(:personal, {:claude, home})) == {:codex, home, "gpt-6-luna"}
+    # A personal pick is there, so the work one does not read what ran on a work login.
+    assert named_by(thread.(:personal, {:claude, work})) == {:codex, home, "gpt-6-luna"}
+
+    assert :ok = House.save_picks(work: :automatic, personal: :automatic)
+    assert %{saved: nil, now: %{model: "haiku", profile: ^home}} = House.setting(:personal)
+  end
+
+  @tag spec: "ontic.house.req.pick"
+  test "a domain takes no login that is marked with the other one", %{root: root} do
+    %{work: work, home: home} = two_sides!(root)
+    offered = fn domain -> for c <- House.choices_for(domain), do: {c.harness, c.profile} end
+    assert offered.(:work) == [{:claude, work}]
+    assert Enum.sort(offered.(:personal)) == [{:claude, home}, {:codex, home}]
+
+    assert {:error, "That profile is not one" <> _} =
+             House.save_picks([
+               {:work, {:claude, work, "haiku"}},
+               {:personal, {:claude, work, "haiku"}}
+             ])
+
+    assert House.setting(:work).saved == nil
+
+    # A machine with one domain marks nothing.
+    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work])
+    assert [%{domain: :work}] = House.settings()
+    assert {:claude, home} in offered.(:work)
+  end
+
+  @tag spec: "ontic.house.req.pick"
+  test "a pick whose login cannot run gives way to Automatic, and says why", %{root: root} do
+    %{work: work, home: home} = two_sides!(root)
+    assert :ok = House.save_pick(:personal, :codex, home, "gpt-6-luna")
+    automatic = %{harness: :claude, profile: home, model: "haiku", saved?: false}
+
+    {:ok, _} = Domains.set_profile_disabled(:owner, {:codex, home}, true)
+    assert %{saved: %{model: "gpt-6-luna"}, why: why, now: ^automatic} = House.setting(:personal)
+    assert why =~ "is disabled"
+    {:ok, _} = Domains.set_profile_disabled(:owner, {:codex, home}, false)
+    assert %{why: nil, now: %{harness: :codex}} = House.setting(:personal)
+
+    account = %{name: nil, signed_in?: false, at: DateTime.utc_now()}
+    HostCatalog.put_for_test(%{accounts: %{{:codex, home} => account}})
+    assert %{why: why, now: ^automatic} = House.setting(:personal)
+    assert why == "Codex #{home} is signed out."
+    HostCatalog.put_for_test(%{accounts: %{}})
+
+    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, home}, :work)
+    assert %{why: why, now: ^automatic} = House.setting(:personal)
+    assert why =~ "is not marked personal any more."
+    assert House.pick(:work).profile == work
   end
 
   @tag spec: "ontic.house.req.domain_guard"
@@ -104,7 +188,8 @@ defmodule Ontic.HouseDomainsTest do
     root: root
   } do
     %{work: {_, name} = work, personal: personal} = work_default!(root)
-    assert %{harness: :claude, profile: ^name, saved?: false} = House.pick()
+    assert %{harness: :claude, profile: ^name, saved?: false} = House.pick(:work)
+    assert House.pick(:personal) == nil
     project = project!(:personal)
 
     thread = thread!(project, work)
@@ -129,22 +214,24 @@ defmodule Ontic.HouseDomainsTest do
       assert %{title: nil, description: nil} = Repo.reload!(thread)
     end
 
-    assert {:error, "Pick a profile" <> _} = House.name_thread(at_home, force: true)
+    assert {:error, "Ontic has no model for personal threads" <> _} =
+             House.name_thread(at_home, force: true)
+
     assert :ok = perform_job(HouseJob, %{task: "describe_project", id: project.id})
     refute_received {:ran, _pick}
 
-    assert {:ok, _} = House.save_pick(:claude, name, "haiku")
+    # A pick for work reads no more than its default did.
+    assert :ok = House.save_pick(:work, :claude, name, "haiku")
     assert :ok = perform_job(HouseJob, %{task: "name_thread", id: at_home.id})
-    assert_received {:ran, %{profile: ^name}}
+    refute_received {:ran, _pick}
   end
 
   @tag spec: "ontic.house.req.pick"
   test "only Claude and Codex are offered, and a pick saves as one ledger change by the owner" do
     assert Enum.all?(House.choices(), &(&1.harness in [:claude, :codex]))
-    assert {:error, _} = House.save_pick(:grok, "personal", "grok-4.7")
-
-    assert {:ok, %{harness: :codex, model: "gpt-6-luna"}} =
-             House.save_pick("codex", "personal", "gpt-6-luna")
+    assert {:error, _} = House.save_pick(:personal, :grok, "personal", "grok-4.7")
+    assert {:error, "Pick a model."} = House.save_pick(:personal, :codex, "personal", " ")
+    assert :ok = House.save_pick(:personal, "codex", "personal", "gpt-6-luna")
 
     change =
       Repo.one!(

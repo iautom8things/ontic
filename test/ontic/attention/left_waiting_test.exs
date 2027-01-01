@@ -322,12 +322,14 @@ defmodule Ontic.Attention.LeftWaitingTest do
   end
 
   @tag spec: "ontic.house.req.reads_reply"
-  test "a login of the other domain reads nothing, also when the owner picked it", c do
+  test "each domain's own model reads the reply, never that of the other one", c do
     model(%{answer: "yes", sentence: "It waits for your review."})
-    {:ok, _pick} = Ontic.House.save_pick(:claude, "work", "haiku")
+    :ok = Ontic.House.save_pick(:work, :claude, "work", "haiku")
     personal = %{c.session | domain: :personal, profile: "personal"}
-    assert Ontic.House.Waits.ask(personal, @reply, :owner) == nil
+    Ontic.House.Waits.ask(personal, @reply, :owner)
+    refute_received {:read, %{profile: "work"}, _input}
     assert {:yes, _sentence} = Ontic.House.Waits.ask(c.session, @reply, :owner)
+    assert_received {:read, %{profile: "work"}, _input}
   end
 
   defp thread!(project) do

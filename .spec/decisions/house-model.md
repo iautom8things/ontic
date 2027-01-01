@@ -23,3 +23,7 @@ Amended 2027-01-01 (ontic.house.req.reads_reply): the same model also reads the 
 ## Consequences
 
 A title costs under 2,000 input tokens. Existing titles count as the owner's. Codex still fires its own hooks on `exec`: the flag that skips them also skips the user's config, which the owner's shell rules refuse.
+
+## Changed on 2027-01-01
+
+A saved pick read both domains, whatever its login was marked, and nobody could set one for each. The owner now picks a model for Work and one for Personal, in `job_models`, one row per job and domain, so that other jobs can follow. A login marked with the other domain is not offered. Without a pick, or while its login cannot run, a domain is on Automatic, so nothing stops. The old pick stays for the domain of its login. `house_model` is kept unread for an Ontic that goes back.

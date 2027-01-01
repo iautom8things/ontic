@@ -141,7 +141,7 @@ defmodule Ontic.HelpersTest do
     assert [job] = all_enqueued(worker: Ontic.Jobs.House, args: %{task: "name_session"})
     assert job.args["id"] == unnamed
     refute inspect(job.args) =~ "Review the migration"
-    assert {:ok, _} = Ontic.House.save_pick(:claude, "work", "haiku")
+    assert :ok = Ontic.House.save_pick(:work, :claude, "work", "haiku")
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Agents.Presence.topic())
     assert :ok = Ontic.Jobs.House.perform(job)
     assert_received {:naming, "work", input}
