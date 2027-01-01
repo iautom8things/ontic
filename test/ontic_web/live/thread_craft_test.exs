@@ -236,7 +236,11 @@ defmodule OnticWeb.ThreadCraftTest do
 
     assert css =~ ~r/@media \(height < 32rem\) \{\s*:root\[data-room="over"\] \.o-panel-bar \{/
 
-    assert has_element?(view, "#rail-toolbar.phone-side\\:overflow-y-auto")
+    # Keep #instance-menu and #rail-settings-sheet outside the narrow landscape scroller.
+    refute has_element?(view, "#rail-toolbar.phone-side\\:overflow-y-auto")
+    assert has_element?(view, "#rail-toolbar-scroll.phone-side\\:overflow-y-auto")
+    refute has_element?(view, "#rail-toolbar-scroll #instance-menu")
+    refute has_element?(view, "#rail-toolbar-scroll #rail-settings")
 
     ask_pill =
       OnticWeb.HookSource.read!("lib/ontic_web/components/thread_components.ex", ".AskPill")

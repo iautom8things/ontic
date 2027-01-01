@@ -930,7 +930,7 @@ defmodule OnticWeb.Rail do
     >
       <div
         id="rail-toolbar"
-        class="absolute inset-y-0 right-full flex w-(--o-sp-14) flex-col items-center gap-1 border-r border-line bg-shelf py-2 phone-side:overflow-y-auto phone-side:overscroll-contain"
+        class="absolute inset-y-0 right-full flex w-(--o-sp-14) flex-col items-center gap-1 border-r border-line bg-shelf py-2 phone-side:gap-0.5 phone-side:py-1"
       >
         <.menu id="instance-menu" label="Instances">
           <:trigger
@@ -1016,42 +1016,47 @@ defmodule OnticWeb.Rail do
             </span>
           </:note>
         </.menu>
-        <.icon_button
-          {thread_link(@nav_active, Nav.place(:home).path)}
-          id="toolbar-home"
-          label="Home"
-          title="Home"
-          icon="hero-home"
-          tone={if @nav_active == :home, do: :primary, else: :quiet}
-        />
-        <.icon_button
-          id="rail-open"
-          label="Threads"
-          icon="hero-bars-3"
-          class="hidden! phone-side:grid!"
-          aria-expanded="false"
-          aria-controls="rail"
-          phx-click={
-            JS.toggle_attribute({"data-open", "true"}, to: "#rail")
-            |> JS.toggle_attribute({"aria-expanded", "true", "false"})
-          }
-        />
-        <.places_dock
-          places={@shown_places}
-          nav_active={@nav_active}
-          counts={@counts}
-          look_version={@look_version}
-        />
-        <.live_component
-          module={OnticWeb.UsageStrip}
-          id="toolbar-rings"
-          current={@nav_active == :usage}
-          placement={if open_thread(@nav_active), do: :thread, else: :link}
-          cap?={Enum.any?(@peers, &(&1[:enabled] != false))}
-          machine={@ring_machine}
-          theirs={@theirs}
-          away={away(@ring_machine, @peers)}
-        />
+        <div
+          id="rail-toolbar-scroll"
+          class="contents phone-side:flex phone-side:min-h-0 phone-side:w-full phone-side:flex-1 phone-side:flex-col phone-side:items-center phone-side:gap-0.5 phone-side:overflow-y-auto phone-side:overscroll-contain phone-side:scrollbar-hidden phone-side:*:shrink-0"
+        >
+          <.icon_button
+            {thread_link(@nav_active, Nav.place(:home).path)}
+            id="toolbar-home"
+            label="Home"
+            title="Home"
+            icon="hero-home"
+            tone={if @nav_active == :home, do: :primary, else: :quiet}
+          />
+          <.icon_button
+            id="rail-open"
+            label="Threads"
+            icon="hero-bars-3"
+            class="hidden! phone-side:grid!"
+            aria-expanded="false"
+            aria-controls="rail"
+            phx-click={
+              JS.toggle_attribute({"data-open", "true"}, to: "#rail")
+              |> JS.toggle_attribute({"aria-expanded", "true", "false"})
+            }
+          />
+          <.places_dock
+            places={@shown_places}
+            nav_active={@nav_active}
+            counts={@counts}
+            look_version={@look_version}
+          />
+          <.live_component
+            module={OnticWeb.UsageStrip}
+            id="toolbar-rings"
+            current={@nav_active == :usage}
+            placement={if open_thread(@nav_active), do: :thread, else: :link}
+            cap?={Enum.any?(@peers, &(&1[:enabled] != false))}
+            machine={@ring_machine}
+            theirs={@theirs}
+            away={away(@ring_machine, @peers)}
+          />
+        </div>
         <div class="flex shrink-0 flex-col items-center gap-1">
           <.icon_button
             id="toolbar-search"
