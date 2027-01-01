@@ -1,24 +1,23 @@
 defmodule Ontic.Attention.LeftWaiting do
   @moduledoc """
-  A thread that waits on the owner in its words alone (ontic.attention.left_waiting).
+  A reply that leaves something to the owner in its words alone (ontic.attention.left_waiting).
 
   A chat or a worker can end its turn with "waiting on you" and open no card, and then nobody
-  sees it. This puts the thread on Home with the sentence, as a pending `:report` item whose
-  `refs` say `"about" => "waits"`, the `"thread"` it is about (`Ontic.Threads.Starter.key/1`) and
-  the list under the sentence as `"more"`. Plain words pick the few replies worth a look
-  (`Ontic.Turns.Waits`), and Ontic's own model says whether one means it (`Ontic.House.Waits`).
-  A thread has one such item at most, for its newest words.
+  sees it. Plain words pick the few replies worth a look (`Ontic.Turns.Waits`), and Ontic's own
+  model says whether one means it (`Ontic.House.Waits`). That is a guess, so it shows nowhere.
+  It goes to an agent as one question: open a card, or say that nothing waits. The agent that
+  started a worker is asked about it, since the reply was a report to that agent. Any other
+  thread is asked itself.
 
-  The item leaves when the owner writes in the thread, puts it away or says that nothing waits, and
-  when the thread opens a card. The agent is asked once to open one or to say that nothing waits,
-  and its "Nothing waits." takes the thread off too. All of it runs beside the turn and the message: what breaks here
-  is logged, and holds nothing up.
+  The same sentence of a thread brings no second question until the owner writes there. All of it
+  runs beside the turn: what breaks here is logged, and holds nothing up.
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Attention, House, Identity, Ledger, Pending, Repo, Runtime}
+  alias Ontic.{Agents, Attention, House, Identity, Messages, Pending, Repo, Workers}
   alias Ontic.Attention.Row
-  alias Ontic.Holds.Hold
+  alias Ontic.Fleet.Outbox
+  alias Ontic.Holds.{Hold, Notify}
   alias Ontic.Pending.Item
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.{Session, Turn}
@@ -29,18 +28,17 @@ defmodule Ontic.Attention.LeftWaiting do
 
   @about "waits"
   @tasks Ontic.Attention.Tasks
-  # A sentence that holds a secret is not stored.
-  @unsaid "It says that something waits on you."
-  # How the one question to the agent comes to it. The turn it starts is never asked again.
+  # How the one question comes to an agent. The turn it starts is never read.
   @via "Waiting on you"
-  @nothing "It said that nothing waits."
-  @anew "It said so anew."
+  @id "msg-waits-"
+  # Within this many seconds, a card is the answer to the question.
+  @soon 600
 
   @doc "The last message of a turn's `events`, when its words can mean that something waits, or nil."
   @spec said(Session.t(), [map()]) :: String.t() | nil
   def said(%Session{kind: kind}, events) when kind in [:chat, :worker] do
     reply = last_message(events)
-    if Waits.hint(reply, Identity.display_name()) || Waits.nothing?(reply), do: reply
+    if Waits.hint(reply, Identity.display_name()), do: reply
   end
 
   def said(_session, _events), do: nil
@@ -56,44 +54,77 @@ defmodule Ontic.Attention.LeftWaiting do
     |> Enum.map_join(&elem(&1, 1))
   end
 
-  @doc "Puts the thread of `session` on Home after turn `seq`, when nothing else shows it there."
+  @doc "Asks an agent about turn `seq` of `session`, when its `reply` leaves something without a card."
   @spec turn_ended(Session.t(), pos_integer(), String.t() | nil) :: :ok
   def turn_ended(_session, _seq, nil), do: :ok
-  def turn_ended(session, seq, reply), do: aside(fn -> put(session, seq, reply) end)
+  def turn_ended(session, seq, reply), do: aside(fn -> read(session, seq, reply) end)
 
-  defp put(session, seq, reply) do
+  defp read(session, seq, reply) do
     key = Starter.key(session.id)
     turn = Repo.get_by!(Turn, session_id: session.id, seq: seq)
+    asker = asker(session, turn)
 
-    cond do
-      key == nil -> :ok
-      turn.via != @via -> read(session, turn, key, reply)
-      Waits.nothing?(reply) -> take_off(open(key), {:system, :runtime}, @nothing)
-      true -> :ok
-    end
-  end
-
-  defp read(session, %{seq: seq} = turn, key, reply) do
-    with true <- hinted?(reply) and left?(session, seq, key, reply),
-         %{} = said <- judge(session, turn, reply),
+    with true <- key != nil and turn.via != @via and left?(session, seq, key, reply),
+         %{} = said <- judge(session, asker, reply),
          # The model took its time, and the owner or a card can have come meanwhile.
          true <- left?(session, seq, key, reply),
-         false <- project_card?(session.project_id, said) do
-      {:ok, {_change, kept}} =
-        with {:error, reason} <- write(session, seq, key, said) do
-          Logger.warning("A waiting thread's words were not kept: #{kind(reason)}")
-          write(session, seq, key, nil)
-        end
+         false <- project_card?(session.project_id, said),
+         do: ask(session, asker, message_id(key, said))
+  end
 
-      Attention.broadcast()
-      if kept == :new, do: remind(session.id)
+  # A worker that answers the owner is asked itself. Else its reply is a report to its starter.
+  defp ask(%{kind: :worker} = session, asker, id) when asker != :owner do
+    worker = Workers.get(session.ticket_ref)
+
+    case {Workers.starter_session(worker), worker} do
+      {"" <> starter, _worker} -> send_once(starter, about(session.ticket_ref), id)
+      {nil, %{started_by_remote: %{} = by}} -> ask_away(session, by, id)
+      _nobody -> send_once(session.id, reminder(), id)
     end
   end
 
-  defp hinted?(reply), do: Waits.hint(reply, Identity.display_name()) != nil
+  defp ask(session, _asker, id), do: send_once(session.id, reminder(), id)
 
-  # A session that has ended meanwhile is not started for it. Its thread stands on Home.
-  defp remind(session_id), do: Runtime.send_system(session_id, reminder(), @via)
+  # An agent on a linked machine started it. Without a way there, the worker is asked.
+  defp ask_away(session, %{"peer" => machine, "session_id" => "" <> starter}, id) do
+    agent = session.agent_id && Agents.get(session.agent_id)
+
+    with nil <- Outbox.get(machine, id),
+         {:error, _reason} <-
+           Messages.pass_on(%{
+             message_id: id,
+             sender_session_id: session.id,
+             sender_agent_id: session.agent_id,
+             sender_name: Inbox.shown_name(agent && agent.name),
+             sender_domain: Messages.session_domain(session),
+             target_instance: machine,
+             target_ref: starter,
+             via: @via,
+             body: about(session.ticket_ref)
+           }),
+         do: send_once(session.id, reminder(), id)
+  end
+
+  defp ask_away(session, _by, id), do: send_once(session.id, reminder(), id)
+
+  # A session that ended meanwhile is resumed for it, as for the answer to a card.
+  defp send_once(session_id, text, id) do
+    if not Repo.exists?(from r in Inbox.Row, where: r.message_id == ^id),
+      do: Notify.deliver_or_enqueue(session_id, text, @via, id)
+  end
+
+  # The same words are the same question until the owner writes in the thread.
+  defp message_id(key, said) do
+    wrote =
+      Repo.one(
+        from t in Turn,
+          where: t.session_id in subquery(sessions(key)) and t.by == :owner,
+          select: max(t.started_at)
+      )
+
+    hash = :crypto.hash(:sha256, :erlang.term_to_binary({key, said.says, said.more, wrote}))
+    @id <> (hash |> Base.encode16(case: :lower) |> binary_part(0, 48))
+  end
 
   # copy: agent
   defp reminder do
@@ -104,30 +135,27 @@ defmodule Ontic.Attention.LeftWaiting do
       "If nothing does, or a card elsewhere asks for it already, answer only: Nothing waits."
   end
 
-  # Ontic's own model reads the reply. When it is unsure, or gives no answer, the thread goes on
-  # Home all the same: to miss one that waits is worse than one row too many.
-  defp judge(session, turn, reply) do
+  # copy: agent
+  defp about(ref) do
     name = Identity.display_name()
-    asker = asker(session, turn)
+
+    "The last reply of the worker #{ref} says that something waits on #{name}, and it has no open card for it. " <>
+      "That worker reports to you, so #{name} was not told. Read the reply with `workers_read`. " <>
+      "Open a card with `decisions_ask` for each thing that waits on #{name}. " <>
+      "If nothing does, or a card asks for it already, answer only: Nothing waits."
+  end
+
+  # Ontic's own model reads the reply. When it is unsure, or gives no answer, the words decide.
+  defp judge(session, asker, reply) do
+    name = Identity.display_name()
     hint = Waits.find(reply, name, asker == :agent) || Waits.hint(reply, name)
 
     case House.Waits.ask(session, reply, asker) do
-      {:yes, sentence} ->
-        reply |> Waits.quoted(sentence) |> Kernel.||(hint) |> by_model("yes")
-
-      :no ->
-        nil
-
-      unsure ->
-        if asker != :agent or Waits.names?(hint.says, name), do: by_model(hint, how(unsure))
+      {:yes, sentence} -> Waits.quoted(reply, sentence) || hint
+      :no -> nil
+      _unsure -> if asker != :agent or Waits.names?(hint.says, name), do: hint
     end
   end
-
-  # How the row came, for the count.
-  defp by_model(said, how), do: Map.put(said, :read, how)
-
-  defp how(:unsure), do: "unsure"
-  defp how(nil), do: "none"
 
   # Whom the reply answers, which is whom its "you" means. A worker's brief has the words of
   # whoever started it, so only a later message of the owner makes them its "you".
@@ -139,11 +167,6 @@ defmodule Ontic.Attention.LeftWaiting do
       true -> :ontic
     end
   end
-
-  # The reason of a screen can hold the words it refused.
-  defp kind(reason) when is_tuple(reason), do: reason |> elem(0) |> kind()
-  defp kind(reason) when is_atom(reason), do: reason
-  defp kind(_reason), do: :unknown
 
   # One the owner wrote after, sent or not, has their eyes on the thread.
   defp left?(session, seq, key, reply) do
@@ -168,58 +191,6 @@ defmodule Ontic.Attention.LeftWaiting do
   defp project_card?(project_id, said) do
     "#{said.says}\n#{said.more}" =~ ~r/\bcards?\b/i and
       Repo.exists?(from h in Hold, where: ^Hold.waiting(), where: h.project_id == ^project_id)
-  end
-
-  # Ontic's own words need no screen, so they stand also while none can run.
-  defp write(session, _seq, key, nil),
-    do: write(session, key, {:system, :runtime}, %{}, fn _change -> {@unsaid, %{}} end)
-
-  defp write(session, seq, key, said) do
-    texts = %{
-      summary: {Item, :summary, said.says},
-      refs: {Item, :refs, if(said.more, do: %{"more" => said.more}, else: %{})}
-    }
-
-    read = %{"read" => said.read}
-    actor = {:agent, session.agent_id, session.id, seq}
-    write(session, key, actor, texts, &{&1.texts.summary, Map.merge(&1.texts.refs, read)})
-  end
-
-  defp write(session, key, actor, texts, words) do
-    Ledger.transact(
-      actor,
-      "Left something waiting without a card",
-      fn change ->
-        Repo.advisory_lock!("waits:" <> key)
-        {summary, refs} = words.(change)
-        open = open(key)
-
-        if not card?(key) and Enum.all?(open, &(&1.summary != summary)) do
-          for item <- open, do: Pending.settle!(change, item, @anew)
-
-          Pending.open!(actor, %{
-            kind: :report,
-            summary: summary,
-            refs:
-              Map.merge(refs, %{
-                "about" => @about,
-                "thread" => key,
-                "session_id" => session.id,
-                "harness" => to_string(session.harness),
-                "asked" => Runtime.whereis(session.id) != nil
-              }),
-            project_id: session.project_id,
-            agent_id: session.agent_id
-          })
-
-          {:ok, :new}
-        else
-          {:ok, :same}
-        end
-      end,
-      texts: texts,
-      screen_reason: false
-    )
   end
 
   # Whether the thread has a card, draft, question or held call, one of its helpers' too.
@@ -294,18 +265,13 @@ defmodule Ontic.Attention.LeftWaiting do
   end
 
   @doc """
-  How it went since `since`, by the program of the thread: how often a thread came on Home
-  (`rows`) and its agent was asked (`asked`), what the model said of all it read, and how the
-  threads left. `tapped` is the owner's Nothing waits. Where the agent said that nothing waits
-  though the model had said yes, the words name both.
+  How it went since `since`, by the program of the session: what the model said of the replies it
+  read, how often an agent was asked (`asked`), and how often that one opened a card within ten
+  minutes (`card`).
   """
   @spec counts(DateTime.t()) :: %{String.t() => %{String.t() => pos_integer()}}
   def counts(since) do
-    items =
-      Repo.all(from i in Item, where: i.kind == :report and i.inserted_at >= ^since)
-      |> Enum.filter(&item?/1)
-
-    runs =
+    read =
       Repo.all(
         from r in House.Run,
           join: s in Session,
@@ -314,32 +280,28 @@ defmodule Ontic.Attention.LeftWaiting do
           select: {s.harness, r.answer}
       )
 
-    rows =
-      for %{refs: refs} = item <- items,
-          what <- ["rows", refs["asked"] && "asked", left(item)],
-          what,
-          do: {refs["harness"] || "unknown", what}
+    asked =
+      Repo.all(
+        from r in Inbox.Row,
+          join: s in Session,
+          on: s.id == r.session_id,
+          left_join: h in Hold,
+          on: h.session_id == s.id and h.inserted_at >= r.inserted_at,
+          where: r.via == @via and r.inserted_at >= ^since,
+          group_by: [r.id, r.inserted_at, s.harness],
+          select: {s.harness, r.inserted_at, min(h.inserted_at)}
+      )
 
-    read = for {harness, answer} <- runs, do: {to_string(harness), "model " <> (answer || "none")}
+    whats =
+      for({harness, answer} <- read, do: {to_string(harness), "model " <> (answer || "none")}) ++
+        for {harness, at, card} <- asked,
+            what <- ["asked", card && DateTime.diff(card, at) <= @soon && "card"],
+            what,
+            do: {to_string(harness), what}
 
-    (rows ++ read)
+    whats
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> Map.new(fn {harness, whats} -> {harness, Enum.frequencies(whats)} end)
-  end
-
-  defp left(%{status: :open}), do: "still open"
-
-  defp left(%{receipt: receipt, refs: refs}) do
-    cond do
-      receipt == receipt(:card) -> "card"
-      receipt == receipt(:wrote) -> "owner wrote"
-      receipt == receipt(:away) -> "put away"
-      # The two disagree here: one of them is wrong.
-      receipt == @nothing and refs["read"] == "yes" -> "agent said nothing, model yes"
-      receipt == @nothing -> "agent said nothing"
-      receipt == @anew -> "said anew"
-      true -> "tapped"
-    end
   end
 
   @doc "Writes `counts/1` of the last 14 days to the log, one line for each program."
@@ -347,7 +309,7 @@ defmodule Ontic.Attention.LeftWaiting do
   def log_counts(now \\ DateTime.utc_now()) do
     for {harness, counts} <- now |> DateTime.add(-14, :day) |> counts() |> Enum.sort() do
       words = counts |> Enum.sort() |> Enum.map_join("; ", fn {what, n} -> "#{what}: #{n}" end)
-      Logger.info("Threads that said they wait, 14 days, #{harness}: #{words}")
+      Logger.info("Replies that seemed to wait, 14 days, #{harness}: #{words}")
     end
 
     :ok

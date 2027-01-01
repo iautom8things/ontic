@@ -8,7 +8,8 @@ defmodule Ontic.Pending.Over do
     * a project rule is again as a patch expected it;
     * a loop of links is broken;
     * the quota that a backfill waited for is back;
-    * a day went by since Ontic, or its database, started again.
+    * a day went by since Ontic, or its database, started again;
+    * the note was only a guess that a reply waits on the owner.
   """
   import Ecto.Query, only: [from: 2]
 
@@ -60,6 +61,10 @@ defmodule Ontic.Pending.Over do
   defp receipt(%Item{refs: %{"about" => about}, inserted_at: at}, now, _taken)
        when about in ["restart_storm", "database_started"],
        do: if(DateTime.diff(now, at) >= @day, do: "A day went by since.")
+
+  # From a release that showed what Ontic only guessed (ontic.attention.left_waiting).
+  defp receipt(%Item{refs: %{"about" => "waits"}}, _now, _taken),
+    do: "Ontic asks the agent instead."
 
   defp receipt(_item, _now, _taken), do: nil
 

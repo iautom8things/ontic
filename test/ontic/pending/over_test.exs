@@ -31,9 +31,10 @@ defmodule Ontic.Pending.OverTest do
     storm = note!(%{"about" => "restart_storm"})
     database = note!(%{"about" => "database_started"})
     made = note!(%{"agent_id" => Ecto.UUID.generate()})
+    guess = note!(%{"about" => "waits", "thread" => "chat:" <> Ecto.UUID.generate()})
 
-    assert Over.settle(now) == 2
-    refute open?(well) or open?(goes_on)
+    assert Over.settle(now) == 3
+    refute open?(well) or open?(goes_on) or open?(guess)
 
     assert Over.settle(DateTime.add(now, 700)) == 1
     refute open?(quota)

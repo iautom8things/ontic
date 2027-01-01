@@ -2554,6 +2554,21 @@ defmodule Ontic.Workers do
     end
   end
 
+  @doc """
+  The session that hears of `worker` as its starter does, or nil when no agent here started it.
+  """
+  @spec starter_session(Worker.t() | nil) :: String.t() | nil
+  def starter_session(%Worker{started_by_session_id: "" <> id} = worker) do
+    with %Session{} = starter <- asker(id) do
+      case resolve_notice_target(worker, starter) do
+        {:session, id} -> id
+        target -> (Ontic.Watches.Deliver.newest(target) || starter).id
+      end
+    end
+  end
+
+  def starter_session(_worker), do: nil
+
   # The session that started the worker. When that is a helper that ended, the
   # agent that asked it hears the notice.
   defp asker(id) do
