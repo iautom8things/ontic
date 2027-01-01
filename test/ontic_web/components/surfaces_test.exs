@@ -672,7 +672,8 @@ defmodule OnticWeb.Components.SurfacesTest do
 
     overlay = OnticWeb.HookSource.read!("lib/ontic_web/components/surfaces.ex", ".Overlay")
     assert overlay =~ ~s|const live = !!viewport && viewport.height >= 80|
-    assert overlay =~ ~s|const zoomed = !!viewport && viewport.scale > 1.05|
+    assert overlay =~ ~s|const zoomed = !!viewport && viewport.scale > 1.01|
+    assert overlay =~ ~s|if (unzoomed?.kb && !editing()) unzoomed = null|
 
     assert overlay =~
              ~s|if (unzoomed && unzoomed.docW === docW) return unzoomed|
@@ -680,7 +681,7 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert overlay =~ ~s|const layoutH = docH >= 80 ? docH : fallbackH|
 
     assert overlay =~
-             ~s|const trackViewport = () => { if ((window.visualViewport?.scale ?? 1) <= 1.05) metrics() }|
+             ~s|const trackViewport = () => { if ((window.visualViewport?.scale ?? 1) <= 1.01) metrics() }|
 
     assert overlay =~ ~s|window.addEventListener("ontic:viewport", trackViewport)|
 
@@ -691,6 +692,8 @@ defmodule OnticWeb.Components.SurfacesTest do
     assert overlay =~ ~s|removeEventListener("ontic:viewport", this.onResize)|
     assert overlay =~ ~s|this.el.addEventListener("focusin", this.onFocusIn)|
     assert overlay =~ ~s|this.el.removeEventListener("focusin", this.onFocusIn)|
+    assert overlay =~ ~s|document.addEventListener("focusout", this.onFocusOut)|
+    assert overlay =~ ~s|document.removeEventListener("focusout", this.onFocusOut)|
     assert overlay =~ ~s|const top = kb ? vvTop : Math.max(headerBottom(), vvTop)|
 
     assert overlay =~

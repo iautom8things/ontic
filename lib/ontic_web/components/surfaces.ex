@@ -606,6 +606,10 @@ defmodule OnticWeb.Components.Surfaces do
       const phone = () => window.matchMedia("(width < 47.5625rem)").matches
       const coarse = () => window.matchMedia("(hover: none) and (pointer: coarse)").matches
       const ctxSheet = () => phone() || (coarse() && window.innerHeight < 500)
+      const editing = () => {
+        const active = document.activeElement
+        return !!(active?.matches("textarea:read-write, input:read-write") || active?.isContentEditable)
+      }
       // Preserve the last unzoomed viewport metrics while pinch-zoomed so open sheets
       // neither shrink nor jump during two-finger zoom, and sheets opened while zoomed size cleanly.
       // Compare layout clientWidth rather than window.innerWidth because iOS Safari shrinks
@@ -614,7 +618,7 @@ defmodule OnticWeb.Components.Surfaces do
       const metrics = () => {
         const viewport = window.visualViewport
         const live = !!viewport && viewport.height >= 80
-        const zoomed = !!viewport && viewport.scale > 1.05
+        const zoomed = !!viewport && viewport.scale > 1.01
         const docW = document.documentElement.clientWidth || 0
         const docH = document.documentElement.clientHeight || 0
         const fallbackH = window.innerHeight >= 80 ? window.innerHeight : docH
@@ -625,13 +629,14 @@ defmodule OnticWeb.Components.Surfaces do
           unzoomed = {height, offsetTop, innerHeight: window.innerHeight, docW, live, kb}
           return unzoomed
         }
+        if (unzoomed?.kb && !editing()) unzoomed = null
         if (unzoomed && unzoomed.docW === docW) return unzoomed
         const layoutH = docH >= 80 ? docH : fallbackH
         return {height: layoutH, offsetTop: 0, innerHeight: layoutH, docW, live: false, kb: false}
       }
       const vh = () => metrics().height
       metrics()
-      const trackViewport = () => { if ((window.visualViewport?.scale ?? 1) <= 1.05) metrics() }
+      const trackViewport = () => { if ((window.visualViewport?.scale ?? 1) <= 1.01) metrics() }
       window.addEventListener("resize", trackViewport)
       window.addEventListener("ontic:viewport", trackViewport)
       window.visualViewport?.addEventListener("resize", trackViewport)
@@ -885,6 +890,11 @@ defmodule OnticWeb.Components.Surfaces do
           this.el.addEventListener("overlay:layout", () => { if (this.isOpen) this.layout() })
           this.onDown = e => this.pointerdown(e)
           this.onFocusIn = () => this.revealFocused()
+          this.onFocusOut = () => {
+            if ((window.visualViewport?.scale ?? 1) > 1.01) {
+              requestAnimationFrame(() => { if (this.isOpen) this.layout() })
+            }
+          }
           this.onResize = () => {
             this.responsiveTrigger()
             this.layout()
@@ -1114,6 +1124,7 @@ defmodule OnticWeb.Components.Surfaces do
           if (this.menu()) document.addEventListener("scroll", this.onScroll, {capture: true, passive: true})
           if (!this.floating()) {
             this.el.addEventListener("focusin", this.onFocusIn)
+            document.addEventListener("focusout", this.onFocusOut)
             window.visualViewport?.addEventListener("resize", this.onResize)
             window.visualViewport?.addEventListener("scroll", this.onResize)
             window.addEventListener("ontic:viewport", this.onResize)
@@ -1145,6 +1156,7 @@ defmodule OnticWeb.Components.Surfaces do
           if (this.menu()) document.removeEventListener("scroll", this.onScroll, true)
           if (!this.floating()) {
             this.el.removeEventListener("focusin", this.onFocusIn)
+            document.removeEventListener("focusout", this.onFocusOut)
             this.kbdField = this.kbdKey = null
             window.visualViewport?.removeEventListener("resize", this.onResize)
             window.visualViewport?.removeEventListener("scroll", this.onResize)
