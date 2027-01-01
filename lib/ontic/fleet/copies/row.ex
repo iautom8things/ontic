@@ -1,7 +1,8 @@
 defmodule Ontic.Fleet.Copies.Row do
   @moduledoc """
   What the kinds of record that are rows of a table have in common
-  (`Ontic.Fleet.Copies.ThreadRecord`, `SessionRecord`, `HoldRecord` and `ArtifactRecord`).
+  (`Ontic.Fleet.Copies.ThreadRecord`, `SessionRecord`, `HoldRecord`, `ArtifactRecord`,
+  `CheckpointRecord`, `WorkerRecord`, `SwarmRecord` and `SwarmPostRecord`).
 
   A row goes by its id. Its version has its domain too, so one that turns personal goes again
   although nothing else of it changed.
@@ -15,11 +16,15 @@ defmodule Ontic.Fleet.Copies.Row do
   @doc """
   The rows of `query` that are of `domain`, as `Ontic.Fleet.Copies.Kind` wants them. `personal`
   says which are personal, and all others are work. So no row is of none and left out unseen.
-  `more` is a number that grows with what the row's own time does not tell.
+  Options: `more`, which changes with what the row's own time does not tell, and is never nil,
+  and `at`, the field with that time.
   """
-  @spec rows(Ecto.Query.t(), Ecto.Query.dynamic_expr(), Served.domain(), term()) ::
+  @spec rows(Ecto.Query.t(), Ecto.Query.dynamic_expr(), Served.domain(), keyword()) ::
           Ecto.Query.t()
-  def rows(query, personal, domain, more \\ dynamic(fragment("0"))) do
+  def rows(query, personal, domain, opts \\ []) do
+    more = Keyword.get(opts, :more, dynamic(fragment("0")))
+    at = Keyword.get(opts, :at, :updated_at)
+
     of =
       if domain == :personal,
         do: dynamic(coalesce(^personal, false)),
@@ -31,7 +36,7 @@ defmodule Ontic.Fleet.Copies.Row do
         type(
           fragment(
             "CAST(? AS TEXT) || ? || CAST(? AS TEXT)",
-            row.updated_at,
+            field(row, ^at),
             ^" #{domain} ",
             ^more
           ),

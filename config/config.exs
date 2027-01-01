@@ -78,7 +78,11 @@ config :ontic, Ontic.Fleet.Copies,
     Ontic.Fleet.Copies.SessionRecord,
     Ontic.Fleet.Copies.TurnUse,
     Ontic.Fleet.Copies.HoldRecord,
-    Ontic.Fleet.Copies.ArtifactRecord
+    Ontic.Fleet.Copies.ArtifactRecord,
+    Ontic.Fleet.Copies.CheckpointRecord,
+    Ontic.Fleet.Copies.WorkerRecord,
+    Ontic.Fleet.Copies.SwarmRecord,
+    Ontic.Fleet.Copies.SwarmPostRecord
   ]
 
 # Claude sessions run in Code Mode: the model batches tool calls into one

@@ -12,7 +12,10 @@ defmodule Ontic.Fleet.Copies.RecordsTest do
   alias Ontic.{Agents, Instances, Ledger, Ontology, Projects, Repo, TestEnv, Threads}
   alias Ontic.Artifacts.Membership
   alias Ontic.Fleet.Copies.Receipts
-  alias Ontic.Holds.Hold
+  alias Ontic.Context.Checkpoint
+  alias Ontic.Holds.{Delivery, DraftRevision, Hold}
+  alias Ontic.Swarms.{Member, Post, Swarm}
+  alias Ontic.Workers.Worker
 
   setup do
     Ontic.ToolsHelpers.clean_secrets(%{})
@@ -156,6 +159,104 @@ defmodule Ontic.Fleet.Copies.RecordsTest do
     # Where there is one domain, nothing is left out for want of a name.
     TestEnv.put(Instances.Config, domains: [:work], lifetime: :temporary)
     assert is_map_key(waiting("hold", :work), hold.id)
+  end
+
+  @tag spec: "ontic.platform.copy_more_records"
+  test "a draft goes with each text it had and the receipt of who delivered it", ctx do
+    hold =
+      write!(fn ->
+        Repo.insert!(%Hold{
+          n: System.unique_integer([:positive]),
+          ref: "h-#{System.unique_integer([:positive])}",
+          kind: :draft,
+          backend: "mcpd",
+          agent_id: ctx.agent.id,
+          project_id: ctx.work.id,
+          payload: %{"text" => "Green"},
+          status: :sent
+        })
+      end)
+
+    assert {_row, %{"versions" => [], "sent" => nil}} = one = waiting("hold", :work)[hold.id]
+    confirm!(one)
+
+    write!(fn ->
+      Repo.insert!(%DraftRevision{
+        hold_id: hold.id,
+        n: 0,
+        by: :agent,
+        fields: %{"text" => "Blue"}
+      })
+    end)
+
+    assert {_row, %{"versions" => [version]}} = two = waiting("hold", :work)[hold.id]
+    assert %{"n" => 0, "by" => "agent", "fields" => %{"text" => "Blue"}} = version
+    confirm!(two)
+    write!(fn -> Repo.insert!(%Delivery{hold_id: hold.id, receipt: "taken"}) end)
+    assert {_row, %{"sent" => %{"receipt" => "taken"}}} = waiting("hold", :work)[hold.id]
+  end
+
+  @tag spec: "ontic.platform.copy_more_records"
+  test "the summary of a session goes, and is personal as its session is", ctx do
+    session = session!(ctx.agent, %{domain: :work, turn: 0})
+    {:ok, one} = Checkpoint.record(session, trigger: :ended, summary: "Blue it is.")
+    assert {_row, %{"summary" => "Blue it is."}} = waiting("checkpoint", :work)[one.id]
+
+    at_home = session!(ctx.agent, %{domain: :personal, turn: 0})
+    {:ok, other} = Checkpoint.record(at_home, trigger: :ended, summary: "Green.", domain: :work)
+    refute is_map_key(waiting("checkpoint", :work), other.id)
+    assert is_map_key(waiting("checkpoint", :personal), other.id)
+  end
+
+  @tag spec: "ontic.platform.copy_more_records"
+  test "a worker goes with its ticket and pull request, without the log of its setup", ctx do
+    attrs = %{
+      ticket_ref: "birch-#{System.unique_integer([:positive])}",
+      title: "Paint it",
+      repo: "northwind/birch",
+      harness: :claude,
+      permission: :ask,
+      status: :started,
+      pr_number: 12,
+      setup_log: "crane",
+      project_id: ctx.work.id
+    }
+
+    worker = write!(fn -> Repo.insert!(struct!(Worker, attrs)) end)
+    assert {row, %{"pr_number" => 12} = body} = waiting("worker", :work)[worker.id]
+    assert body["ticket_ref"] == worker.ticket_ref
+    assert body["project"]["slug"] == ctx.work.slug
+    refute row.body =~ "crane"
+  end
+
+  @tag spec: "ontic.platform.copy_more_records"
+  test "a swarm goes with its members, and each post by itself" do
+    swarm = Repo.insert!(%Swarm{goal: "Ship the importer", domain: :personal})
+    assert {_row, %{"members" => []}} = one = waiting("swarm", :personal)[swarm.id]
+    confirm!(one)
+
+    member =
+      Repo.insert!(%Member{
+        swarm_id: swarm.id,
+        handle: "author",
+        role: :author,
+        target_type: :worker
+      })
+
+    assert {_row, %{"goal" => "Ship the importer", "members" => [%{"handle" => "author"}]}} =
+             waiting("swarm", :personal)[swarm.id]
+
+    post =
+      Repo.insert!(%Post{
+        swarm_id: swarm.id,
+        n: 1,
+        by: :member,
+        member_id: member.id,
+        text: "Done."
+      })
+
+    assert {_row, %{"text" => "Done.", "n" => 1}} = waiting("swarm_post", :personal)[post.id]
+    refute is_map_key(waiting("swarm_post", :work), post.id)
   end
 
   test "an artifact goes with its name and the sessions that made it", ctx do

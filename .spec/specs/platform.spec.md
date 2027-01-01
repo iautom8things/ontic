@@ -111,6 +111,10 @@ surface:
   - lib/ontic/fleet/copies/session_record.ex
   - lib/ontic/fleet/copies/hold_record.ex
   - lib/ontic/fleet/copies/artifact_record.ex
+  - lib/ontic/fleet/copies/checkpoint_record.ex
+  - lib/ontic/fleet/copies/worker_record.ex
+  - lib/ontic/fleet/copies/swarm_record.ex
+  - lib/ontic/fleet/copies/swarm_post_record.ex
   - lib/ontic/fleet/copies/pieces.ex
   - lib/ontic/fleet/copies/check.ex
   - lib/ontic/fleet/copies/inventory.ex
@@ -894,7 +898,8 @@ decisions:
   stability: evolving
 - id: ontic.platform.copy_records
   statement: >-
-    A temporary machine gives five kinds of record. thread has the title, description,
+    A temporary machine gives these kinds of record, and those of
+    ontic.platform.copy_more_records. thread has the title, description,
     project, agent, picks, pin and settled mark of each thread. session has the program's
     own id of the conversation, which names its transcript, with its thread, parents and
     what it ran on, but no answer in a council, no last output of a failed program and no
@@ -909,6 +914,18 @@ decisions:
     machine has both, so none is left out unseen. While one of them waits, the machine is
     not safe to tear down. When the machine that keeps copies asks for fewer kinds, as an
     older Ontic does, the check says to update it first.
+  priority: must
+  stability: evolving
+- id: ontic.platform.copy_more_records
+  statement: >-
+    A temporary machine also gives checkpoint, the summary kept of a session, which
+    Antigravity and Grok go on from; worker, with its ticket, branch, pull request and
+    how it ended, but not the log of its setup; swarm with its members, and swarm_post
+    for each post on its board. hold also has each version of a draft's text and the
+    receipt of whoever delivered it, and turn_use the facts the turn cited, each with the
+    digest of the version it was given. The rules are those of
+    ontic.platform.copy_records: a checkpoint or a worker is personal also when its
+    session or project is, and a post when its swarm is.
   priority: must
   stability: evolving
 - id: ontic.platform.copy_transcripts
