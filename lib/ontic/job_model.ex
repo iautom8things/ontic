@@ -10,19 +10,21 @@ defmodule Ontic.JobModel do
   use Ontic, :schema
 
   use Ontic.Ledger.Schema,
-    system_only: [:job, :domain, :harness, :model, :profile, :effort, :from_before],
+    system_only: [:job, :domain, :harness, :model, :profile, :effort, :off, :from_before],
     topics: ["house"]
 
   @type t :: %__MODULE__{}
 
   schema "job_models" do
-    field :job, Ecto.Enum, values: [:small, :start, :ask]
+    field :job, Ecto.Enum, values: [:small, :start, :ask, :pictures]
     field :domain, Ecto.Enum, values: [:work, :personal]
     field :harness, Ecto.Enum, values: [:claude, :codex, :antigravity, :grok]
     field :model, :string
     field :profile, :string
     # Only what starts a session takes one; nil runs at the program's default.
     field :effort, Ecto.Enum, values: [:low, :medium, :high, :xhigh, :max, :ultra, :persistent]
+    # Only pictures can be off.
+    field :off, :boolean, default: false
     field :from_before, :boolean, default: false
     timestamps()
   end

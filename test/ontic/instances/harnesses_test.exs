@@ -119,13 +119,11 @@ defmodule Ontic.Instances.HarnessesTest do
       %{harness: harness, profile: "work", domain: :work, automatic?: true, found?: found?}
     end
 
-    auto = %{mode: :auto}
-
     assert %{harness: :grok} =
-             ImageGen.resolve(:work, auto, [choice.(:codex, true), choice.(:grok, false)])
+             ImageGen.automatic(:work, [choice.(:codex, true), choice.(:grok, false)])
 
-    assert %{harness: :codex} = ImageGen.resolve(:work, auto, [choice.(:codex, true)])
-    assert nil == ImageGen.resolve(:work, auto, [%{choice.(:codex, true) | automatic?: false}])
+    assert %{harness: :codex} = ImageGen.automatic(:work, [choice.(:codex, true)])
+    assert nil == ImageGen.automatic(:work, [%{choice.(:codex, true) | automatic?: false}])
   end
 
   test "a shim without its program is not an installed program" do

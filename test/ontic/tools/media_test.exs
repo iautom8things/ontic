@@ -115,7 +115,7 @@ defmodule Ontic.Tools.MediaTest do
     refute listed?(ctx)
 
     # With image generation off, the tool is unlisted and calls are refused.
-    {:ok, _off} = ImageGen.save(:off)
+    :ok = ImageGen.save_picks(personal: :off)
     refute listed?(ctx)
     refute Tools.Media.available?("media.generate_image", ctx)
 

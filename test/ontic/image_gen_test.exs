@@ -1,7 +1,7 @@
 defmodule Ontic.ImageGenTest do
   # Where media.generate_image runs, against a test registry of Codex and
-  # Grok profiles: Auto takes Codex first, then Grok, and never a work
-  # profile for a personal thread; a custom pick and Off override it.
+  # Grok profiles: Automatic takes Codex first, then Grok, and never a work
+  # profile for a personal thread; each domain's pick and Off override it.
   use Ontic.DataCase, async: true, group: :logins
 
   @moduletag :tools
@@ -33,12 +33,10 @@ defmodule Ontic.ImageGenTest do
   end
 
   @tag spec: "ontic.tools.image_gen_setting"
-  test "Auto picks Codex by domain, falls back to Grok, and skips disabled profiles" do
-    setting = ImageGen.setting()
-    assert %{mode: :auto, saved?: false} = setting
-    assert %{harness: :codex, profile: "home"} = ImageGen.resolve(:personal)
+  test "Automatic picks Codex by domain, falls back to Grok, and skips disabled profiles" do
+    assert [%{domain: :work, saved: nil}, %{domain: :personal, saved: nil}] = ImageGen.settings()
+    assert %{harness: :codex, profile: "home", model: nil} = ImageGen.resolve(:personal)
     assert %{harness: :codex, profile: "acme"} = ImageGen.resolve(:work)
-    assert ImageGen.label(setting) == "Auto (Codex · home)"
 
     {:ok, _row} = Domains.set_profile_disabled(:owner, {:codex, "home"}, true)
     assert %{harness: :grok, profile: "home"} = ImageGen.resolve(:personal)
@@ -46,35 +44,35 @@ defmodule Ontic.ImageGenTest do
   end
 
   @tag spec: "ontic.tools.image_gen_setting"
-  test "a custom pick serves both domains, and Off turns it all off" do
-    assert {:ok, %{mode: :custom, harness: :grok, saved?: true} = setting} =
-             ImageGen.save({"grok", "home"})
-
+  test "each domain has its own pick, and Off is for one domain or both" do
+    pick = {"grok", "home", ImageGen.model()}
+    assert :ok = ImageGen.save_picks(personal: pick)
     assert %{harness: :grok, profile: "home", model: nil} = ImageGen.resolve(:personal)
-
-    # One audited singleton row, so each save is one ledger change by the owner.
-    assert Ontic.ImageGen.Pick.__ledger__(:audited?)
-    assert %{mode: :custom, harness: :grok} = Ontic.Repo.get!(Ontic.ImageGen.Pick, true)
-    assert ImageGen.label(setting) == "Grok · home"
-
-    assert {:ok, _work} = ImageGen.save({:codex, "acme"})
-    assert %{harness: :codex, profile: "acme"} = ImageGen.resolve(:personal)
     assert %{harness: :codex, profile: "acme"} = ImageGen.resolve(:work)
 
-    assert {:ok, off} = ImageGen.save(:off)
-    assert ImageGen.label(off) == "Off"
-    assert ImageGen.resolve(:work) == nil
+    # A login of the other domain, and one that makes no pictures.
+    assert {:error, "That profile is not one" <> _} = ImageGen.save_picks(work: pick)
+
+    assert {:error, "That profile is not one" <> _} =
+             ImageGen.save_picks(personal: {:claude, "home", ImageGen.model()})
+
+    assert :ok = ImageGen.save_picks(work: :off)
+    assert %{turned_off?: true, saved: nil, now: nil} = ImageGen.setting(:work)
+    refute ImageGen.available?(:work)
+    assert ImageGen.available?(:personal)
+
+    assert :ok = ImageGen.save_picks(work: :automatic, personal: :off)
+    assert ImageGen.available?(:work)
     refute ImageGen.available?(:personal)
+  end
 
-    assert {:error, "That profile cannot make images here."} = ImageGen.save({:claude, "home"})
-    assert {:ok, %{mode: :auto}} = ImageGen.save(:auto)
-
-    # The table itself refuses a custom pick that names no profile.
-    assert {:error, _reason} =
-             Ontic.Ledger.transact(:owner, "A custom pick with no profile", fn _change ->
-               Ontic.Repo.get!(Ontic.ImageGen.Pick, true)
-               |> Ontic.ImageGen.Pick.change(:custom, nil, nil)
-               |> Ontic.Repo.update()
-             end)
+  @tag spec: "ontic.tools.image_gen_setting"
+  test "a pick that cannot run gives way to Automatic, and says why" do
+    assert :ok = ImageGen.save_picks(personal: {:grok, "home", ImageGen.model()})
+    {:ok, _row} = Domains.set_profile_disabled(:owner, {:grok, "home"}, true)
+    assert %{saved: %{harness: :grok}, why: why, now: now} = ImageGen.setting(:personal)
+    assert why == "Grok home is disabled."
+    assert %{harness: :codex, profile: "home"} = now
+    assert %{harness: :codex} = ImageGen.resolve(:personal)
   end
 end

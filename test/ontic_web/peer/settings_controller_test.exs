@@ -85,7 +85,7 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
        settings["model"]["seen"],
        fn -> match?(%{profile: "acme", saved?: true}, House.pick(:work)) end},
       {%{"set" => "images", "mode" => "off"}, settings["images"]["seen"],
-       fn -> ImageGen.setting().mode == :off end},
+       fn -> Enum.all?(ImageGen.settings(), & &1.turned_off?) end},
       {%{"set" => "weight", "weight" => "beefy"}, settings["weight"]["seen"],
        fn -> Weight.saved() == :beefy end}
     ]
@@ -169,6 +169,13 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
     assert %{"domain" => "work", "saved" => nil, "choices" => [_ | _]} = work
     assert %{"start" => [%{"domain" => "work", "agents" => %{"own" => _}}]} = Jason.decode!(body)
     assert %{"saved" => false, "choices" => [_ | _]} = model
+
+    # An older Ontic there sets one login for pictures, which counts for the domain of its link.
+    assert %{"pictures" => [%{"domain" => "work"}], "images" => images} = Jason.decode!(body)
+    pick = %{"set" => "images", "mode" => "custom", "harness" => "codex", "profile" => "acme"}
+    assert :post |> ask(Map.put(pick, "seen", images["seen"])) |> json_response(200)
+    assert %{saved: %{profile: "acme"}} = ImageGen.setting(:work)
+    assert %{saved: nil} = ImageGen.setting(:personal)
 
     refused = [Map.put(personal, "harness", "claude")]
     tap = %{"set" => "models", "picks" => refused}

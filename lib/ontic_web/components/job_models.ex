@@ -6,7 +6,7 @@ defmodule OnticWeb.JobModels do
   """
   use OnticWeb, :html
 
-  alias Ontic.{House, Instances, Logins}
+  alias Ontic.{House, ImageGen, Instances, Logins}
   alias Ontic.Harness.Models
 
   @type pick :: %{
@@ -18,12 +18,13 @@ defmodule OnticWeb.JobModels do
           account: String.t() | nil
         }
   @type part :: %{
-          job: :start | :small | :ask,
+          job: :start | :small | :ask | :pictures,
           domain: :work | :personal,
           saved: pick() | nil,
           why: String.t() | nil,
           automatic: pick() | nil,
           off?: boolean(),
+          turned_off?: boolean(),
           from_before?: boolean(),
           agents: %{follow: non_neg_integer(), own: non_neg_integer()} | nil
         }
@@ -32,20 +33,25 @@ defmodule OnticWeb.JobModels do
   @spec part(atom(), House.setting(), map() | nil) :: part()
   def part(job, setting, agents \\ nil) do
     setting
-    |> Map.take([:domain, :why, :from_before?])
+    |> Map.take([:domain, :why, :from_before?, :turned_off?])
     |> Map.merge(%{
       job: job,
       agents: agents,
-      saved: shown(setting.saved),
-      automatic: shown(setting.automatic),
+      saved: shown(job, setting.saved),
+      automatic: shown(job, setting.automatic),
       off?: Instances.starter?()
     })
   end
 
-  defp shown(nil), do: nil
+  defp shown(_job, nil), do: nil
 
-  defp shown(%{harness: harness, profile: profile, model: model} = pick) do
-    label = Models.label(harness, profile, model)
+  defp shown(job, %{harness: harness, profile: profile, model: model} = pick) do
+    # A login makes pictures with its program's own model.
+    label =
+      if job == :pictures,
+        do: harness_text(harness),
+        else: Models.label(harness, profile, model)
+
     effort = pick[:effort]
 
     %{
@@ -58,7 +64,11 @@ defmodule OnticWeb.JobModels do
     }
   end
 
-  @type row :: %{job: :start | :small | :ask, parts: [part()], choices: %{atom() => [map()]}}
+  @type row :: %{
+          job: :start | :small | :ask | :pictures,
+          parts: [part()],
+          choices: %{atom() => [map()]}
+        }
 
   @doc "The row of `job`: its `settings`, what `choices_for` offers each domain and the agents of each."
   @spec row(atom(), [House.setting()], (atom() -> [map()]), map()) :: row()
@@ -68,35 +78,43 @@ defmodule OnticWeb.JobModels do
     %{
       job: job,
       parts: for(setting <- settings, do: part(job, setting, agents[setting.domain] || none)),
-      choices: Map.new(settings, &{&1.domain, choices(choices_for.(&1.domain), &1.saved)})
+      choices: Map.new(settings, &{&1.domain, choices(job, choices_for.(&1.domain), &1.saved)})
     }
   end
 
-  @doc "The logins of `choices`, each account once, with what each can run."
-  @spec choices([map()], map() | nil) :: [map()]
-  def choices(choices, saved) do
+  # The logins of `choices`, each account once, with what each can run.
+  defp choices(job, choices, saved) do
     picked = if saved, do: {saved.harness, saved.profile}
 
     for %{harness: harness, profile: profile} = choice <- Logins.one_each(choices, picked) do
-      models =
-        for %{id: id, label: label} <- Models.entries(harness, profile),
-            do: %{id: id, label: label, efforts: Models.efforts(harness, profile, id)}
-
-      Map.merge(choice, %{account: Logins.name({harness, profile}), models: models})
+      Map.merge(choice, %{
+        account: Logins.name({harness, profile}),
+        models: run(job, harness, profile)
+      })
     end
   end
 
+  defp run(:pictures, harness, _profile),
+    do: [%{id: ImageGen.model(), label: harness_text(harness), efforts: []}]
+
+  defp run(_job, harness, profile) do
+    for %{id: id, label: label} <- Models.entries(harness, profile),
+        do: %{id: id, label: label, efforts: Models.efforts(harness, profile, id)}
+  end
+
   @doc "What a job is called."
-  @spec title(:start | :small | :ask) :: String.t()
+  @spec title(:start | :small | :ask | :pictures) :: String.t()
   def title(:start), do: "New threads and workers"
   def title(:small), do: "Small jobs"
   def title(:ask), do: "Questions on a card"
+  def title(:pictures), do: "Pictures"
 
   @doc "What Automatic runs, in words."
   @spec automatic(part()) :: String.t()
   def automatic(%{job: :start}), do: "Each agent's own model"
   def automatic(%{job: :ask}), do: "The model of the card's agent"
   def automatic(%{automatic: %{} = pick}), do: "#{pick.label} on #{pick.account || pick.profile}"
+  def automatic(%{job: :pictures}), do: "No login can make pictures yet"
   def automatic(%{off?: true}), do: "Off until you pick a model"
   def automatic(%{domain: domain}), do: "No Claude login for #{domain}"
 
@@ -115,11 +133,15 @@ defmodule OnticWeb.JobModels do
     ~H"""
     <div id={@id} class={["grid min-w-0 gap-1", @class]}>
       <p class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-body-sm">
-        <%= if @part.saved && !@part.why do %>
-          <.saved_pick part={@part} />
-        <% else %>
-          <span class="font-semibold text-ink">Automatic</span>
-          <span class="min-w-0 wrap-anywhere text-graphite">{automatic(@part)}</span>
+        <%= cond do %>
+          <% @part.turned_off? -> %>
+            <span class="font-semibold text-ink">Off</span>
+            <span class="min-w-0 text-graphite">Agents cannot make pictures</span>
+          <% @part.saved && !@part.why -> %>
+            <.saved_pick part={@part} />
+          <% true -> %>
+            <span class="font-semibold text-ink">Automatic</span>
+            <span class="min-w-0 wrap-anywhere text-graphite">{automatic(@part)}</span>
         <% end %>
       </p>
       <p :if={@part.why} id={@id <> "-why"} class="text-meta text-pretty text-ink-2">
@@ -154,10 +176,10 @@ defmodule OnticWeb.JobModels do
   defp nothing(%{job: :small}, _domain), do: nil
 
   defp nothing(%{job: job, choices: choices}, domain) do
-    login = if job == :ask, do: "Claude or Codex login", else: "login"
+    login = %{ask: "Claude or Codex login", pictures: "Codex or Grok login"}[job] || "login"
 
     if choices[domain] == [],
-      do: "No #{login} here is for #{domain_word(domain)}, so there is nothing to pick."
+      do: "No #{login} here is for #{domain_word(domain)}, so there is none to pick."
   end
 
   defp agents(%{agents: %{follow: follow, own: own}} = part) do
@@ -189,15 +211,16 @@ defmodule OnticWeb.JobModels do
 
   ## Changing one
 
-  @automatic %{harness: nil, profile: nil, model: nil, effort: nil}
+  @automatic %{harness: nil, profile: nil, model: nil, effort: nil, off: false}
 
   @doc "What the sheet of a job's domain starts with, or nil where `jobs` has none such."
   @spec edit([map()], map()) :: map() | nil
   def edit(jobs, %{"job" => job, "domain" => domain}) do
     with %{} = job <- Enum.find(jobs, &(to_string(&1.job) == job)),
          %{} = part <- Enum.find(job.parts, &(to_string(&1.domain) == domain)) do
-      pick = Map.take(part.saved || @automatic, Map.keys(@automatic))
-      Map.merge(pick, %{job: job.job, domain: part.domain, was: part[:seen]})
+      @automatic
+      |> Map.merge(Map.take(part.saved || %{}, Map.keys(@automatic)))
+      |> Map.merge(%{off: part.turned_off?, job: job.job, domain: part.domain, was: part[:seen]})
     end
   end
 
@@ -205,7 +228,7 @@ defmodule OnticWeb.JobModels do
   @spec job([map()], map()) :: map()
   def job(jobs, edit), do: Enum.find(jobs, &(&1.job == edit.job))
 
-  @doc "`edit` on the login they tapped, with its model when that one has it too, or on Automatic."
+  @doc "`edit` on the login they tapped, with its model when that one has it too, on Automatic or Off."
   @spec change(map(), map(), map()) :: map()
   def change(edit, small, %{"harness" => harness, "profile" => profile}) do
     case Enum.find(
@@ -219,7 +242,7 @@ defmodule OnticWeb.JobModels do
           edit.job == :small && choice.harness == :claude &&
             Enum.find(models, &(&1.id == "haiku"))
 
-        edit = %{edit | harness: choice.harness, profile: choice.profile}
+        edit = %{edit | harness: choice.harness, profile: choice.profile, off: false}
         on_model(edit, kept || smallest || first)
 
       _gone ->
@@ -236,6 +259,9 @@ defmodule OnticWeb.JobModels do
 
   def change(edit, small, %{"effort" => effort}),
     do: %{edit | effort: Enum.find(efforts(small, edit), &(&1 == effort))}
+
+  def change(%{job: :pictures} = edit, _small, %{"off" => true}),
+    do: Map.merge(edit, %{@automatic | off: true})
 
   def change(edit, _small, _automatic), do: Map.merge(edit, @automatic)
 
@@ -260,9 +286,9 @@ defmodule OnticWeb.JobModels do
   defp efforts(_small, _edit), do: []
 
   @doc "What Save writes: the pick of the open sheet and, for both domains, the other one's too."
-  @spec picks(map(), map(), boolean()) :: [{:work | :personal, map() | :automatic}]
+  @spec picks(map(), map(), boolean()) :: [{:work | :personal, map() | :automatic | :off}]
   def picks(edit, small, both?) do
-    own = if edit.profile, do: edit, else: :automatic
+    own = if edit.profile, do: edit, else: none(edit)
     twin = if both?, do: twin(edit, small)
 
     for {domain, pick} <- [{edit.domain, own}, {other(edit, small), twin}], pick do
@@ -273,12 +299,15 @@ defmodule OnticWeb.JobModels do
     end
   end
 
+  defp none(%{off: true}), do: :off
+  defp none(_edit), do: :automatic
+
   defp other(edit, small),
     do: Enum.find_value(small.parts, &(&1.domain != edit.domain && &1.domain))
 
   # Where the other domain runs the pick when it is saved for both: on the same login if that
   # domain may use it, else on the first of the same program that has the model.
-  defp twin(%{profile: nil} = edit, small), do: if(other(edit, small), do: :automatic)
+  defp twin(%{profile: nil} = edit, small), do: if(other(edit, small), do: none(edit))
 
   defp twin(edit, small) do
     for(
@@ -496,7 +525,7 @@ defmodule OnticWeb.JobModels do
         part: Enum.find(small.parts, &(&1.domain == editing.domain)),
         other: other(editing, small),
         choices: Enum.sort_by(small.choices[editing.domain], & &1.harness),
-        models: models(small, editing),
+        models: if(small.job == :pictures, do: [], else: models(small, editing)),
         efforts: efforts(small, editing),
         name: title(small.job),
         none: nothing(small, editing.domain),
@@ -541,7 +570,7 @@ defmodule OnticWeb.JobModels do
             value="automatic"
             label="Automatic"
             description={automatic(@part)}
-            checked={@editing.profile == nil}
+            checked={@editing.profile == nil and !@editing.off}
             in_list
             phx-click="house-automatic"
           />
@@ -566,6 +595,17 @@ defmodule OnticWeb.JobModels do
               domain={choice.domain}
             />
           </.radio_card>
+          <.radio_card
+            :if={@editing.job == :pictures}
+            id="house-off"
+            name="house-runs-on"
+            value="off"
+            label="Off"
+            description="Agents cannot make pictures"
+            checked={@editing.off}
+            in_list
+            phx-click={JS.push("house-off", value: %{off: true})}
+          />
         </.radio_list>
         <p :if={@none} id="house-no-login" class="text-meta text-pretty text-graphite">{@none}</p>
         <.radio_list :if={@models != []} id="house-model" legend="Model">

@@ -8,10 +8,14 @@ defmodule Ontic.JobModels do
 
   alias Ontic.{Domains, HostCatalog, Instances, JobModel, Ledger, Logins, Repo}
   alias Ontic.Harness.Models
+  alias Ontic.Runtime.Profiles
+
+  @automatic %{harness: nil, model: nil, profile: nil, effort: nil, off: false}
 
   @typedoc "A pick to save: `{harness, profile, model}`, with an effort where the job takes one."
   @type wanted ::
           :automatic
+          | :off
           | {atom() | String.t(), String.t(), String.t()}
           | {atom() | String.t(), String.t(), String.t(), String.t() | atom() | nil}
 
@@ -28,6 +32,7 @@ defmodule Ontic.JobModels do
       domain: domain,
       saved: saved,
       why: saved && why_not(saved, domain, marks),
+      turned_off?: row != nil and row.off,
       from_before?: row != nil and row.from_before
     }
   end
@@ -48,6 +53,9 @@ defmodule Ontic.JobModels do
 
       not offered?(marks, domain, login) ->
         "#{name} is not marked #{domain} any more."
+
+      not Profiles.installed?(harness, profile) ->
+        "#{name} is not on this machine any more."
 
       true ->
         nil
@@ -103,7 +111,9 @@ defmodule Ontic.JobModels do
   end
 
   defp checked(:automatic, _domain, _choices_for),
-    do: {:ok, %{harness: nil, model: nil, profile: nil, effort: nil}}
+    do: {:ok, @automatic}
+
+  defp checked(:off, _domain, _choices_for), do: {:ok, %{@automatic | off: true}}
 
   defp checked({harness, profile, model}, domain, choices_for),
     do: checked({harness, profile, model, nil}, domain, choices_for)
@@ -118,7 +128,7 @@ defmodule Ontic.JobModels do
 
       choice =
           Enum.find(choices_for.(domain), &({to_string(&1.harness), &1.profile} == wanted)) ->
-        pick = %{harness: choice.harness, model: model, profile: profile}
+        pick = %{harness: choice.harness, model: model, profile: profile, off: false}
         with {:ok, effort} <- effort(pick, effort), do: {:ok, Map.put(pick, :effort, effort)}
 
       true ->
@@ -134,6 +144,7 @@ defmodule Ontic.JobModels do
       else: {:error, "That model has no such effort level."}
   end
 
+  defp said(name, domain, {:ok, %{off: true}}), do: "#{name} for #{domain} to Off"
   defp said(name, domain, {:ok, %{harness: nil}}), do: "#{name} for #{domain} to Automatic"
 
   defp said(name, domain, {:ok, pick}) do

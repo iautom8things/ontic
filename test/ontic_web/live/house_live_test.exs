@@ -105,6 +105,30 @@ defmodule OnticWeb.HouseLiveTest do
     assert %{profile: "work", model: "sonnet"} = Ontic.Cards.Model.setting(:work).now
   end
 
+  @tag spec: "ontic.tools.image_gen_setting"
+  test "pictures take a login of each domain, or are off", %{conn: conn} do
+    view = profiles(conn)
+    assert has_element?(view, "#job-pictures-personal", "Automatic")
+    press(view, "#job-pictures-personal-change")
+    press(view, "#house-runs-on-codex-personal-input")
+    refute has_element?(view, "#house-model")
+    press(view, "#house-save")
+    assert has_element?(view, "#job-pictures-personal [data-profile=personal]")
+
+    press(view, "#job-pictures-personal-change")
+    press(view, "#house-off-input")
+    assert has_element?(view, "#house-off[data-state=checked]")
+    press(view, "#house-save-both")
+    assert has_element?(view, "#job-pictures-personal", "Off")
+    assert has_element?(view, "#job-pictures-work", "Off")
+    assert Enum.all?(Ontic.ImageGen.settings(), & &1.turned_off?)
+
+    press(view, "#job-pictures-work-change")
+    press(view, "#house-automatic-input")
+    press(view, "#house-save")
+    assert has_element?(view, "#job-pictures-work", "Automatic")
+  end
+
   @tag spec: "ontic.agents.follows_pick"
   test "new threads and workers take a model and an effort, and the row says who follows", %{
     conn: conn
@@ -218,7 +242,7 @@ defmodule OnticWeb.HouseLiveTest do
     assert has_element?(view, "#job-start-personal-no-login", "No login here is for Personal")
     refute has_element?(view, "#job-start-personal-agents")
     press(view, "#job-start-personal-change")
-    assert has_element?(view, "#house-no-login", "nothing to pick")
+    assert has_element?(view, "#house-no-login", "none to pick")
   end
 
   @tag spec: "ontic.house.req.suggest_name"

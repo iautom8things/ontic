@@ -138,11 +138,15 @@ defmodule OnticWeb.LinkedSettingsTest do
     assert_receive {:tapped, %{"job" => "ask", "picks" => [%{"profile" => "home"}]}}
     assert %{profile: "home"} = Ontic.Cards.Model.setting(:personal).now
 
-    press(view, "#linked-images-change")
-    press(view, "#linked-images-off-input")
-    press(view, "#linked-images-save")
-    assert_receive {:tapped, %{"set" => "images", "mode" => "off"}}
-    assert has_element?(view, "#linked-images", "Off")
+    press(view, "#job-pictures-work-change")
+    press(view, "#house-off-input")
+    press(view, "#house-save-both")
+
+    assert_receive {:tapped,
+                    %{"job" => "pictures", "picks" => [%{"off" => true}, %{"off" => true}]}}
+
+    assert has_element?(view, "#job-pictures-work", "Off")
+    assert has_element?(view, "#job-pictures-personal", "Off")
 
     press(view, "#linked-weight-beefy")
     assert_receive {:tapped, %{"set" => "weight", "weight" => "beefy"}}
@@ -300,8 +304,6 @@ defmodule OnticWeb.LinkedSettingsTest do
     view |> form("#linked-login-#{@home}-form", note: "Weekend") |> render_change()
     press(view, "#job-small-work-change")
     press(view, "#house-runs-on-claude-acme-input")
-    press(view, "#linked-images-change")
-    press(view, "#linked-images-off-input")
 
     kept? = fn ->
       for {key, text} <- typed,
@@ -309,7 +311,6 @@ defmodule OnticWeb.LinkedSettingsTest do
 
       assert has_element?(view, "#linked-login-#{@home}-text[value='Weekend']")
       assert has_element?(view, "#house-runs-on-claude-acme[data-state=checked]")
-      assert has_element?(view, "#linked-images-off[data-state=checked]")
     end
 
     press(view, "#linked-login-#{@home}-switch button[aria-checked=false]")
@@ -333,7 +334,6 @@ defmodule OnticWeb.LinkedSettingsTest do
     render_async(view)
     refute has_element?(view, "#linked-login-#{@home}-form")
     assert has_element?(view, "#limits_worker_cap[value='3']")
-    assert has_element?(view, "#linked-images-off[data-state=checked]")
   end
 
   test "an older Ontic and one out of reach say why", %{conn: conn} do
