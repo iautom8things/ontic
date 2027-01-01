@@ -19,7 +19,8 @@ defmodule Ontic.Terminals.Backend do
       escape sequence or a character. Framing of the backend's own is taken out.
     * `{:terminal_seed, {:ok, seed} | {:error, why}}` - the answer to `c:seed/2`, in order with the
       bytes. The seed covers every `:terminal_bytes` before this message and none after it. So a new
-      viewer gets the seed and then only what follows.
+      viewer gets the seed and then only what follows. A backend that could not tell exactly sends a
+      second one by itself once the output pauses, and every viewer begins again with that.
     * `{:terminal_size, cols, rows, owner}` - the size changed, or who decides it did.
     * `{:terminal_exit, code}` - the program ended. `code` is nil when the backend cannot tell.
       No other message follows.

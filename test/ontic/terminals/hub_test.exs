@@ -18,7 +18,14 @@ defmodule Ontic.Terminals.HubTest do
     row = %Thread{agent_id: agent.id, harness: :claude, profile: "work", permission: :ask}
     thread = Repo.insert!(row)
     {:ok, terminal} = Terminals.create(thread, :work, %{origin: :human, cwd: "/work/app"})
+    on_exit(fn -> stop_hub(terminal.id) end)
     %{thread: thread, terminal: terminal, ref: terminal.backend_ref}
+  end
+
+  # It outlives the viewers by a minute, and the test's database by as much.
+  defp stop_hub(id) do
+    for {pid, _} <- Registry.lookup(Ontic.Terminals.Registry, id),
+        do: DynamicSupervisor.terminate_child(Ontic.Terminals.Hubs, pid)
   end
 
   # What a viewer got until now. The Hub answers a call after all it was sent before, and a seed it
@@ -136,16 +143,36 @@ defmodule Ontic.Terminals.HubTest do
   end
 
   @tag spec: "ontic.terminals.hub"
+  test "a seed nobody asked for starts every viewer again", c do
+    {:ok, hub} = Hub.join(c.terminal.id)
+    Fake.print(c.ref, "screen")
+    got(hub)
+    :ok = Fake.seed(c.ref, 1_000)
+    assert [{:seed_start, _}, {:output, "screen"}, :seed_end | _] = got(hub)
+  end
+
+  @tag spec: "ontic.terminals.prefer"
+  test "a host can prefer another backend, and gets the next one when that is away", c do
+    defmodule NotThere do
+      def available?, do: false
+    end
+
+    Ontic.TestEnv.put(Ontic.Terminals, backends: [{"fake", Fake}, {"tmux", Fake}])
+    create = fn -> Terminals.create(c.thread, :work, %{origin: :human, cwd: "/"}) end
+    assert {:ok, %{backend: "fake"}} = create.()
+    Ontic.TestEnv.put(:host_file, %{terminals: %{backend: "tmux"}})
+    assert {:ok, %{backend: "tmux"}} = create.()
+    Ontic.TestEnv.put(Ontic.Terminals, backends: [{"fake", Fake}, {"tmux", NotThere}])
+    assert {:ok, %{backend: "fake"}} = create.()
+  end
+
+  @tag spec: "ontic.terminals.hub"
   test "what follows the seed at once reaches the new viewer", c do
     {:ok, hub} = Hub.join(c.terminal.id)
     got(hub)
     viewer = spawn(fn -> receive(do: (:never -> :ok)) end)
     {:ok, ^hub} = Hub.join(c.terminal.id, viewer)
-    # The seed and the bytes after it wait in the Hub's mailbox together.
-    :sys.suspend(hub)
-    :ok = Fake.seed(c.ref, 1_000)
     Fake.print(c.ref, "after")
-    :sys.resume(hub)
     flush(hub)
     {:messages, messages} = Process.info(viewer, :messages)
     assert "after" == output(for {:terminal, event} <- messages, do: event)

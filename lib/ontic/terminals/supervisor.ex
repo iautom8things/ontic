@@ -32,6 +32,8 @@ defmodule Ontic.Terminals.Supervisor do
   def init(nil) do
     children = [
       {Registry, keys: :unique, name: @registry},
+      # It connects with the first request.
+      Ontic.Terminals.Backend.Rex.Link,
       {DynamicSupervisor, name: @hubs, strategy: :one_for_one}
     ]
 

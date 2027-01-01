@@ -1,0 +1,158 @@
+{
+ "replies": {
+  "blob_read": {
+   "data": "\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\u001b[3;3H\u001b[0m",
+   "eof": true,
+   "id": 1,
+   "total": 81
+  },
+  "data.connect": {
+   "expires_in_ms": 60000,
+   "ticket": "AAECAwQFBgcICQoLDA0ODw"
+  },
+  "format": {
+   "content": "$ echo hi\r\nhi\r\n$ \r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\r\n\u001b[3;3H\u001b[0m",
+   "eof": true,
+   "total": 81
+  },
+  "gone": {
+   "error": {
+    "code": "not_found",
+    "message": "block not found",
+    "status": 404
+   }
+  },
+  "input_mode": {
+   "canonical": true,
+   "echo": true,
+   "signals": true
+  },
+  "process": {
+   "child": {
+    "argv0": "/bin/sh",
+    "cwd": "/",
+    "invoked_path": "/bin/sh",
+    "name": "dash",
+    "path": "/usr/bin/dash",
+    "pid": 100,
+    "user": "me",
+    "user_id": 1000
+   },
+   "foreground": {
+    "argv0": "/bin/sh",
+    "cwd": "/",
+    "invoked_path": "/bin/sh",
+    "name": "dash",
+    "path": "/usr/bin/dash",
+    "pid": 100,
+    "user": "me",
+    "user_id": 1000
+   },
+   "home": "/home/me",
+   "last_exit": null
+  },
+  "resize": {},
+  "session.attach": {
+   "client_id": "client:00000000-0000-7000-8000-000000000001"
+  },
+  "session.create": {
+   "session_id": "session:00000000-0000-7000-8000-000000000002"
+  },
+  "session.list": {
+   "sessions": [
+    {
+     "label": "ontic-work",
+     "session_id": "session:00000000-0000-7000-8000-000000000002"
+    }
+   ]
+  },
+  "session.new_window": {
+   "block_ids": [
+    "block:00000000-0000-7000-8000-000000000003"
+   ],
+   "revision": 1,
+   "window_id": "window:00000000-0000-7000-8000-000000000004"
+  },
+  "session.own_block": {
+   "blocks": [
+    {
+     "block_id": "block:00000000-0000-7000-8000-000000000003",
+     "owner": "client:00000000-0000-7000-8000-000000000001"
+    }
+   ]
+  },
+  "size": {
+   "cell_height_px": 16,
+   "cell_width_px": 8,
+   "columns": 100,
+   "desired": [
+    {
+     "client_id": "client:00000000-0000-7000-8000-000000000001",
+     "columns": 100,
+     "rows": 30,
+     "updated_at": "2027-01-01T00:00:00Z"
+    }
+   ],
+   "owner": "client:00000000-0000-7000-8000-000000000001",
+   "rows": 30
+  },
+  "text": {
+   "content": "$ echo hi\nhi\n$",
+   "eof": true,
+   "total": 14
+  },
+  "write": {
+   "bytes_written": 7
+  }
+ },
+ "stream": {
+  "exit": [
+   {
+    "data": "ZXhpdCAzDQo=",
+    "op": "binary"
+   },
+   {
+    "data": "G19yZXgxOzEyOTM1NjM0ODg2MjUyMDYwMjQ0O3sidHlwZSI6ImNoaWxkX2V4aXRlZCIsImV4aXRfY29kZSI6M30bXA==",
+    "op": "binary"
+   },
+   {
+    "data": "D6BibG9jayBjbG9zZWQ=",
+    "op": "close"
+   }
+  ],
+  "open": [
+   {
+    "data": "gQlFx3jXzpjQn9zieYKemnAAAABg6gAAVF40o2SbhLM=",
+    "op": "binary"
+   },
+   {
+    "data": "R0hPU1RTTlABAAEAmQMAAFu0qLhQABgAgAIAAIABAAAAABcAAABPAAAAAAEAIAAAAAEBAQEAAAAACAAEIgBkQAAAAAQiAGQAAAAABCIAZEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAP//////////AAEBAQEBAQEBAR0fIcxmZrW9aPDGdIGivrKUu4q+t8XIxmZmZtVOU7nKSufFR3qm2sOX2HDAserq6gAAAAAAXwAAhwAArwAA1wAA/wBfAABfXwBfhwBfrwBf1wBf/wCHAACHXwCHhwCHrwCH1wCH/wCvAACvXwCvhwCvrwCv1wCv/wDXAADXXwDXhwDXrwDX1wDX/wD/AAD/XwD/hwD/rwD/1wD//18AAF8AX18Ah18Ar18A118A/19fAF9fX19fh19fr19f119f/1+HAF+HX1+Hh1+Hr1+H11+H/1+vAF+vX1+vh1+vr1+v11+v/1/XAF/XX1/Xh1/Xr1/X11/X/1//AF//X1//h1//r1//11///4cAAIcAX4cAh4cAr4cA14cA/4dfAIdfX4dfh4dfr4df14df/4eHAIeHX4eHh4eHr4eH14eH/4evAIevX4evh4evr4ev14ev/4fXAIfXX4fXh4fXr4fX14fX/4f/AIf/X4f/h4f/r4f/14f//68AAK8AX68Ah68Ar68A168A/69fAK9fX69fh69fr69f169f/6+HAK+HX6+Hh6+Hr6+H16+H/6+vAK+vX6+vh6+vr6+v16+v/6/XAK/XX6/Xh6/Xr6/X16/X/6//AK//X6//h6//r6//16///9cAANcAX9cAh9cAr9cA19cA/9dfANdfX9dfh9dfr9df19df/9eHANeHX9eHh9eHr9eH19eH/9evANevX9evh9evr9ev19ev/9fXANfXX9fXh9fXr9fX19fX/9f/ANf/X9f/h9f/r9f/19f///8AAP8AX/8Ah/8Ar/8A1/8A//9fAP9fX/9fh/9fr/9f1/9f//+HAP+HX/+Hh/+Hr/+H1/+H//+vAP+vX/+vh/+vr/+v1/+v///XAP/XX//Xh//Xr//X1//X////AP//X///h///r///1////wgICBISEhwcHCYmJjAwMDo6OkRERE5OTlhYWGJiYmxsbHZ2doCAgIqKipSUlJ6enqioqLKysry8vMbGxtDQ0Nra2uTk5O7u7gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACADYAAACBCIqtAAABAAAAAAAAAAAAAgAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAwBiAAAAFqEfrVAAGAAAAAAAgADAAAAgAAAACAAAAAIAJCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABwAAAAAAJ4Bj0QUAAAAAAOQg7woEAAYAAAChEYpeAAAAAAAABgAAAAAAPutTPhtfcmV4MTsxMjkzNTYzNDg4NjI1MjA2MDI0NDt7InR5cGUiOiJyZXNpemUiLCJjb2xzIjo4MCwicm93cyI6MjQsImNlbGxfd2lkdGhfcHgiOjgsImNlbGxfaGVpZ2h0X3B4IjoxNiwib3duZXIiOiJjbGllbnQ6MDAwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIn0bXA==",
+    "op": "binary"
+   }
+  ],
+  "output": [
+   {
+    "data": "ZWNobyBoaQ0KaGkNCiQg",
+    "op": "binary"
+   }
+  ],
+  "resize": [
+   {
+    "data": "G19yZXgxOzEyOTM1NjM0ODg2MjUyMDYwMjQ0O3sidHlwZSI6InJlc2l6ZSIsImNvbHMiOjEwMCwicm93cyI6MzAsImNlbGxfd2lkdGhfcHgiOjgsImNlbGxfaGVpZ2h0X3B4IjoxNiwib3duZXIiOiJjbGllbnQ6MDAwMDAwMDAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIn0bXA==",
+    "op": "binary"
+   }
+  ]
+ },
+ "welcome": {
+  "api_revision": 31,
+  "api_server_revision": 31,
+  "client": {
+   "id": "client:00000000-0000-7000-8000-000000000001"
+  },
+  "limits": {
+   "max_message_bytes": 1048576
+  },
+  "protocol": "rex.control.v1",
+  "type": "welcome"
+ }
+}
