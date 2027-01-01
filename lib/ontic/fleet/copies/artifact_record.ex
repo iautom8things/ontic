@@ -52,7 +52,7 @@ defmodule Ontic.Fleet.Copies.ArtifactRecord do
     made =
       from(m in Membership,
         where: m.artifact_id in ^keys,
-        order_by: m.id,
+        order_by: [m.turn, m.session_id],
         select: {m.artifact_id, map(m, [:session_id, :turn])}
       )
       |> Repo.all()
