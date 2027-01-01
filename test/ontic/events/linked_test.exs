@@ -385,7 +385,6 @@ defmodule Ontic.Events.LinkedTest do
 
   @tag spec: "ontic.events.crossing"
   test "work reaches a personal place over a link that serves both domains alone", ctx do
-    connect!()
     {:ok, thread} = Ontic.Threads.create(env_project!(), %{title: "Garden"}, by: :owner)
     target = {:thread, thread.id}
     wish = Map.merge(@wish, %{"workspace" => "northstar", "crossing" => true})
@@ -395,7 +394,9 @@ defmodule Ontic.Events.LinkedTest do
     assert {:error, "work reaches a personal place only" <> _} =
              Events.subscribe(target, :owner, wish)
 
+    # Before the link opens, or what it asks first brings back what the entry said.
     entry!(%{"allowed_domains" => ["work", "personal"]})
+    connect!()
     assert {:error, "An agent cannot point" <> _} = Events.subscribe(session, wish)
     assert {:ok, subscription} = Events.subscribe(target, :owner, wish)
     for source <- [there(), here(), there()], do: Events.read(source.id)
