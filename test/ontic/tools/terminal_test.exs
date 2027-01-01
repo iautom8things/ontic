@@ -35,11 +35,19 @@ defmodule Ontic.Tools.TerminalTest do
     {:ok, %{terminal: %{id: id}}} = Tool.call("terminal.open", %{"title" => "server"}, ctx)
     terminal = Repo.get!(Terminal, id)
     Fake.put_facts(terminal.backend_ref, cwd: "/tmp", echo?: false)
+    on_exit(fn -> stop_hub(id) end)
     terminal
+  end
+
+  # It follows a command that runs, and the test's database is gone by then.
+  defp stop_hub(id) do
+    for {pid, _} <- Registry.lookup(Ontic.Terminals.Registry, id),
+        do: DynamicSupervisor.terminate_child(Ontic.Terminals.Hubs, pid)
   end
 
   defp owned!(c, access) do
     {:ok, terminal} = Terminals.create(c.thread, :work, %{origin: :human, cwd: "/tmp"})
+    on_exit(fn -> stop_hub(terminal.id) end)
     terminal |> Ecto.Changeset.change(access: access) |> Repo.update!()
   end
 
@@ -75,6 +83,25 @@ defmodule Ontic.Tools.TerminalTest do
 
     assert {:error, "keys takes only" <> _} =
              call("send", terminal, %{"keys" => ["ctrl_r"]}, c.ctx)
+  end
+
+  @tag spec: "ontic.terminals.codes"
+  test "a shell with marks tells the agent the exit code, and one without tells none", c do
+    terminal = open!(c.ctx)
+    {:ok, hub} = Hub.join(terminal.id)
+    args = %{"command" => "mix test", "wait_ms" => 5_000}
+    ran = Task.async(fn -> call("run", terminal, args, c.ctx) end)
+    assert eventually(fn -> :sys.get_state(hub).run != nil end)
+    Fake.put_facts(terminal.backend_ref, idle_shell?: false)
+    Fake.print(terminal.backend_ref, "\e]133;C;aid=#{terminal.id}\a2 failures\r\n")
+    Fake.print(terminal.backend_ref, "\e]133;D;2;aid=#{terminal.id}\a")
+    assert {:ok, %{finished: true, exit_code: 2}} = Task.await(ran)
+
+    Fake.put_facts(terminal.backend_ref, idle_shell?: true)
+    {:ok, other} = Terminals.create(c.thread, :work, %{origin: :agent, cwd: "/tmp"})
+    on_exit(fn -> stop_hub(other.id) end)
+    assert {:ok, %{finished: true} = answer} = call("run", other, args, c.ctx)
+    refute is_map_key(answer, :exit_code)
   end
 
   @tag spec: "ontic.terminals.tools"

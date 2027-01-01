@@ -12,6 +12,7 @@ defmodule Ontic.Terminals.Backend.Rex do
   @behaviour Ontic.Terminals.Backend
 
   alias Ontic.Terminals.Backend.Rex.{Link, Stream}
+  alias Ontic.Terminals.ShellMarks
 
   @terminal "com.superlogical.terminal."
   # The most Rex answers at once.
@@ -69,8 +70,11 @@ defmodule Ontic.Terminals.Backend.Rex do
 
     options =
       case spec.launch do
-        :shell -> options
-        {:command, command} -> Map.put(options, :command, command)
+        :shell ->
+          with_marks(options, ShellMarks.env(ShellMarks.account_shell(), spec.idempotency_key))
+
+        {:command, command} ->
+          Map.put(options, :command, command)
       end
 
     with {:ok, session} <- session("ontic-#{spec.domain}"),
@@ -85,6 +89,9 @@ defmodule Ontic.Terminals.Backend.Rex do
       {:ok, %{"session" => session, "block" => block}}
     end
   end
+
+  defp with_marks(options, []), do: options
+  defp with_marks(options, env), do: Map.put(options, :env, Map.new(env))
 
   # The key makes one session of two that are asked for together.
   defp session(label) do

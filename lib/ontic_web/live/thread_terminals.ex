@@ -42,6 +42,8 @@ defmodule OnticWeb.ThreadTerminals do
     {:halt, socket}
   end
 
+  # How a command of Ontic's ended (`Ontic.Terminals.Hub`).
+  defp told({:terminal_ran, _thread_id, _ran}, socket), do: {:halt, socket}
   defp told(_message, socket), do: {:cont, socket}
 
   @doc "Reads the terminals of the thread the panel shows. `anew?` when it is another thread."

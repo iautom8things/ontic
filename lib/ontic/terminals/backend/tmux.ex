@@ -15,6 +15,7 @@ defmodule Ontic.Terminals.Backend.Tmux do
 
   alias Ontic.Ops.Cmd
   alias Ontic.Terminals.Backend.Tmux.{Conn, Server}
+  alias Ontic.Terminals.ShellMarks
 
   @oldest {3, 2}
   @key ~r/\A[A-Za-z0-9_-]+\z/
@@ -82,7 +83,10 @@ defmodule Ontic.Terminals.Backend.Tmux do
   end
 
   @doc false
-  def new_session_args(session, %{cwd: cwd, launch: launch, size: {cols, rows}}) do
+  def new_session_args(session, %{cwd: cwd, size: {cols, rows}} = spec) do
+    {program, env} = program(spec)
+    env = [{"COLORTERM", "truecolor"} | env]
+
     # tmux reads the folder as a format, in which #(command) runs a command.
     cwd = String.replace(cwd, "#", "##")
     size = ["-x", to_string(cols), "-y", to_string(rows)]
@@ -90,17 +94,26 @@ defmodule Ontic.Terminals.Backend.Tmux do
     # Never for all windows: with that, tmux 3.4 crashes at the next new-session.
     ["new-session", "-d", "-s", session, "-c", cwd] ++
       size ++
-      ["-e", "COLORTERM=truecolor"] ++
-      program(launch) ++
+      Enum.flat_map(env, fn {name, value} -> ["-e", name <> "=" <> value] end) ++
+      program ++
       [";", "set-option", "-s", "exit-empty", "on"] ++
       [";", "set-option", "-w", "-t", "=#{session}:", "window-size", "manual"]
   end
 
-  # One argument is a line for a shell. More are a program and what it gets.
-  defp program(:shell),
-    do: [Enum.join(["exec /usr/bin/env" | @unset], " ") <> ~s( "$SHELL" -l)]
+  # One argument is a line for a shell, which would take the hook of the marks for itself. More are
+  # a program and what it gets.
+  defp program(%{launch: :shell, idempotency_key: id}) do
+    case ShellMarks.shell() do
+      nil ->
+        {[Enum.join(["exec /usr/bin/env" | @unset], " ") <> ~s( "$SHELL" -l)], []}
 
-  defp program({:command, command}), do: ["/usr/bin/env"] ++ @unset ++ command
+      shell ->
+        {["/usr/bin/env"] ++ @unset ++ [shell, "-l"],
+         ShellMarks.env(shell, id, Map.new(Server.environment()))}
+    end
+  end
+
+  defp program(%{launch: {:command, command}}), do: {["/usr/bin/env"] ++ @unset ++ command, []}
 
   @impl true
   def open(ref, sink) do

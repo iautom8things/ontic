@@ -5,6 +5,7 @@ defmodule Ontic.Terminals.RexTest do
   alias Ontic.RexReplay
   alias Ontic.Terminals.Backend.Rex
   alias Ontic.Terminals.Backend.Rex.Framing
+  alias Ontic.Terminals.ShellMarks
 
   @moduletag :runtime
   @moduletag spec: "ontic.terminals.rex"
@@ -41,7 +42,9 @@ defmodule Ontic.Terminals.RexTest do
     assert_received {:rex, :asked, "session.new_window", args}
     assert %{"focus" => false, "idempotency_key" => "one", "session_id" => session} = args
     assert session == ref["session"]
-    options = args["layout"]["block"]["options"]
+    {env, options} = Map.pop(args["layout"]["block"]["options"], "env", %{})
+    # The hook for the shell of whoever runs this, with the key as its id.
+    assert env == Map.new(ShellMarks.env(ShellMarks.account_shell(), "one"))
     assert options == %{"cwd" => "/", "size" => %{"columns" => 80, "rows" => 24}}
     refute_received {:rex, :asked, "session.create", _}
   end
