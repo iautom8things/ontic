@@ -296,6 +296,123 @@ defmodule Ontic.Updates.EverywhereTest do
     shows!(&(&1.show == :done))
   end
 
+  test "a build that failed here is not tried again for a plain ask, only for Retry here", %{
+    dir: dir
+  } do
+    link!("annex", there("0.2.50"))
+    UpdaterStub.says!(dir, "approve", UpdaterStub.failure())
+    UpdaterStub.says!(dir, "now", ran())
+    Machine.ask()
+    UpdaterStub.everywhere!()
+    shows!(&(&1.show == :offer))
+    changes = [%{"commit" => UpdaterStub.commit(), "files" => @files}]
+
+    take =
+      &Everywhere.take("annex", %{version: &1, changes: changes, now: false, retry: nil}, :owner)
+
+    once = ["approve " <> UpdaterStub.commit()]
+
+    assert take.("0.2.51") == :ok
+    assert eventually(fn -> Everywhere.here()["stage"] == "failed" end)
+    assert {:error, {:refused, why}} = take.("0.2.51")
+    assert why == "0.2.51 did not answer, so 0.2.50 runs again. It waits for a newer build."
+
+    # Some minutes later its updater says that it skips the build.
+    skipped = %{waiting: %{why: "skipped", text: "0.2.51 is skipped: it did not start."}}
+    UpdaterStub.says!(dir, "status", Map.merge(UpdaterStub.failure(), skipped))
+    Machine.ask()
+    assert eventually(fn -> match?(%{why: :skipped}, Machine.status().waiting) end)
+    assert {:error, {:refused, ^why}} = take.("0.2.51")
+    shows!(&Enum.any?(&1.machines, fn machine -> machine.peer == nil and machine.why == why end))
+    assert UpdaterStub.asked(dir) == once
+
+    # This machine goes after the others, so annex is through first.
+    says!("annex", there("0.2.51"))
+    assert {:ok, _state} = Everywhere.retry(me())
+    assert eventually(fn -> UpdaterStub.asked(dir) == once ++ ["now"] end)
+  end
+
+  test "after a build that failed here a linked machine can ask for a newer one", %{dir: dir} do
+    link!("annex", there("0.2.50"))
+    skipped = %{waiting: %{why: "skipped", text: "0.2.51 is skipped: it did not start."}}
+    UpdaterStub.says!(dir, "status", Map.merge(UpdaterStub.failure(), skipped))
+    Machine.ask()
+    assert eventually(fn -> match?(%{why: :skipped}, Machine.status().waiting) end)
+    UpdaterStub.everywhere!()
+
+    assert Everywhere.take(
+             "annex",
+             %{version: "0.2.52", changes: [], now: false, retry: nil},
+             :owner
+           ) == :ok
+
+    assert eventually(fn -> UpdaterStub.asked(dir) == ["now"] end)
+  end
+
+  test "Retry on a linked machine tries the failed build once, also when its ask comes again", %{
+    dir: dir
+  } do
+    link!("annex", there("0.2.50"))
+    failed = Map.merge(UpdaterStub.failure(), skipped())
+    UpdaterStub.says!(dir, "status", failed)
+    # Each try fails, at a time of its own.
+    UpdaterStub.says!(dir, "now", put_in(failed.last.at, "2026-12-20T10:00:00Z"))
+    Machine.ask()
+    assert eventually(fn -> match?(%{why: :skipped}, Machine.status().waiting) end)
+    UpdaterStub.everywhere!()
+
+    ask = %{version: "0.2.51", changes: [], now: false, retry: nil}
+    take = &Everywhere.take("annex", %{ask | retry: &1}, :owner)
+    {tap, next} = {Ecto.UUID.generate(), Ecto.UUID.generate()}
+    assert {:error, {:refused, _why}} = take.(nil)
+    assert UpdaterStub.asked(dir) == []
+
+    assert take.(tap) == :ok
+    assert eventually(fn -> Everywhere.here()["stage"] == "failed" end)
+    assert UpdaterStub.asked(dir) == ["now"]
+
+    # Its answer was lost, so the same ask comes again.
+    assert {:error, {:refused, "0.2.51 did not answer" <> _}} = take.(tap)
+    assert {:error, {:refused, _why}} = take.(nil)
+    assert UpdaterStub.asked(dir) == ["now"]
+
+    # Another tap is another try, and the first one stays known.
+    UpdaterStub.says!(dir, "now", put_in(failed.last.at, "2026-12-20T11:00:00Z"))
+    assert take.(next) == :ok
+    assert eventually(fn -> UpdaterStub.asked(dir) == ["now", "now"] end)
+    assert eventually(fn -> Everywhere.here()["stage"] == "failed" end)
+    assert {:error, {:refused, _why}} = take.(tap)
+    assert UpdaterStub.asked(dir) == ["now", "now"]
+  end
+
+  test "only Retry marks its ask, and the ask that Ontic repeats has the same mark", c do
+    test = self()
+
+    FleetStub.online!("annex", %{"updates" => json(there("0.2.50"))}, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      if conn.request_path =~ "operator/updates", do: send(test, {:body, Jason.decode!(body)})
+      conn |> Plug.Conn.put_status(503) |> Req.Test.json(%{})
+    end)
+
+    server = UpdaterStub.everywhere!()
+    UpdaterStub.says!(c.dir, "approve", ran())
+    tap!()
+    assert_receive {:body, %{"ask" => "update"} = plain}, 2_000
+    refute is_map_key(plain, "retry")
+    assert eventually(fn -> :sys.get_state(server).paused["annex"] != nil end)
+
+    assert {:ok, _state} = Everywhere.retry("annex")
+    assert_receive {:body, %{"retry" => "" <> _ = tap}}, 2_000
+    assert eventually(fn -> :sys.get_state(server).paused["annex"] != nil end)
+    now = System.monotonic_time(:millisecond)
+    :sys.replace_state(server, &put_in(&1.paused["annex"], {1, now}))
+    changed("annex")
+    assert_receive {:body, %{"retry" => ^tap}}, 2_000
+  end
+
+  defp skipped,
+    do: %{waiting: %{why: "skipped", text: "0.2.51 is skipped: it did not start."}}
+
   test "what was dismissed stays away, also after a restart, until a newer version or a tap", c do
     skipped = &%{waiting: %{why: "skipped", version: &1}}
     failed = &UpdaterStub.says!(c.dir, "status", Map.merge(UpdaterStub.failure(), skipped.(&1)))
@@ -384,8 +501,8 @@ defmodule Ontic.Updates.EverywhereTest do
     UpdaterStub.says!(dir, "approve", UpdaterStub.failure())
     changes = [%{"commit" => UpdaterStub.commit(), "files" => @files}]
 
-    assert Everywhere.take("annex", %{version: "0.2.51", changes: changes, now: false}, :owner) ==
-             :ok
+    seen = %{version: "0.2.51", changes: changes, now: false, retry: nil}
+    assert Everywhere.take("annex", seen, :owner) == :ok
 
     assert eventually(fn -> Everywhere.here()["stage"] == "failed" end)
     assert UpdaterStub.asked(dir) == ["approve " <> UpdaterStub.commit()]

@@ -484,6 +484,17 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
       assert UpdaterStub.asked(dir) == ["pause 24", "pause"]
     end
 
+    @tag spec: "ontic.web.shell.req.update_everywhere"
+    test "a tap there on this machine's row tries a build again that failed here", %{dir: dir} do
+      skipped = %{waiting: %{why: "skipped", text: "0.2.51 is skipped: it did not start."}}
+      UpdaterStub.says!(dir, "status", Map.merge(UpdaterStub.failure(), skipped))
+      Machine.ask()
+      assert eventually(fn -> match?(%{why: :skipped}, Machine.status().waiting) end)
+
+      assert {200, _} = ask_updater("/updates", %{ask: "now"})
+      assert UpdaterStub.asked(dir) == ["now"]
+    end
+
     @tag spec: ["ontic.attention.machine_updates", "ontic.web.shell.req.linked_updates"]
     test "Home there approves the build that waits here and clears the failure", %{dir: dir} do
       rows = Map.new(Remote.rows([updating_peer()]), &{&1.kind, &1})

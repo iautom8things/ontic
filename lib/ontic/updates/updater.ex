@@ -230,6 +230,21 @@ defmodule Ontic.Updates.Updater do
   def stage(%{waiting: %{why: :quiet}}), do: :quiet
   def stage(_status), do: nil
 
+  @doc """
+  The build that failed on this machine and that its updater skips since, with the words for it,
+  or nil. One that the owner skipped or went back from did not fail.
+  """
+  @spec failed(status()) :: %{version: String.t(), why: String.t()} | nil
+  def failed(%{last: %{ok: false} = last, waiting: %{why: :skipped, version: "" <> _ = version}}),
+    do: %{version: version, why: stays_failed(last)}
+
+  def failed(_status), do: nil
+
+  @doc "What a page says of a build that failed, by the `last` of a status."
+  @spec stays_failed(map()) :: String.t()
+  def stays_failed(last),
+    do: "#{last.text || "The old build runs again."} It waits for a newer build."
+
   @doc "The version that goes in next or just did, or nil when nobody said."
   @spec next(status()) :: String.t() | nil
   def next(%{waiting: %{version: version}}) when version != nil, do: version

@@ -156,7 +156,8 @@ defmodule Ontic.Updates.Everywhere do
   @doc """
   The tap of the owner on the linked machine `from`, for this machine alone. `seen` is
   `Ontic.Updates.Wish.read/1` of its request. This machine's own updater still finds, checks and
-  compares the build.
+  compares the build. One that failed here is refused with the reason. Only a newer build or the
+  owner's Retry tries again: here, or on the other machine, whose ask then has `retry`.
   """
   @spec take(String.t(), map(), Ontic.Ledger.actor()) :: :ok | {:error, term()}
   def take(from, seen, actor), do: ask({:take, from, seen, actor}, {:error, :timeout})
@@ -386,7 +387,7 @@ defmodule Ontic.Updates.Everywhere do
   # One that is on its way goes on.
   defp again(%{"theirs" => true}), do: %{}
   defp again(%{"stage" => stage} = entry) when stage in ["updating", "done"], do: entry
-  defp again(entry), do: Map.take(entry, ["first"])
+  defp again(entry), do: Map.take(entry, ["first", "retried"])
 
   defp together(changes, more), do: Enum.uniq_by(more ++ changes, & &1["commit"])
 
@@ -402,24 +403,38 @@ defmodule Ontic.Updates.Everywhere do
         {:error, "There is nothing to update."}
 
       wish && not Wish.newer?(version, wish.version) ->
-        Wish.update(:owner, wish, %{machines: Map.put(wish.machines, name, fresh(name))})
+        Wish.update(:owner, wish, %{machines: Map.put(wish.machines, name, anew(wish, name))})
 
       true ->
-        machines = wish |> unfinished() |> Map.put(name, fresh(name))
+        machines = wish |> unfinished() |> Map.put(name, anew(wish, name))
         changes = if wish, do: wish.changes, else: []
         Wish.put(:owner, wish, %{version: version, changes: changes, machines: machines})
     end
   end
 
+  # Retry of a linked machine goes along with the ask, and only that has it try a failed build again.
+  defp anew(wish, name) do
+    if name == Instances.name(),
+      do: Map.merge(fresh(name), taps(wish && wish.machines[name])),
+      else: Wish.retry()
+  end
+
+  # The taps on Retry that came here stay known, so that none counts twice.
+  defp taps(entry), do: Map.take(entry || %{}, ["retried"])
+
   defp taken(wish, from, seen, actor) do
     me = Instances.name()
+    mine = (wish && wish.machines[me]) || %{}
 
     cond do
       Machine.status() == nil ->
         {:error, :no_updater}
 
+      why = failed_here(Machine.status(), wish, seen) ->
+        {:error, {:refused, why}}
+
       wish && not Wish.newer?(seen.version, wish.version) ->
-        entry = first(again(wish.machines[me] || %{}), seen)
+        entry = mine |> again() |> asked_by_them(mine, seen)
         changes = together(wish.changes, seen.changes)
         Wish.update(actor, wish, %{changes: changes, machines: Map.put(wish.machines, me, entry)})
 
@@ -431,15 +446,49 @@ defmodule Ontic.Updates.Everywhere do
               into: %{},
               do: {machine.name, %{"theirs" => true}}
 
-        machines = theirs |> Map.merge(unfinished(wish)) |> Map.put(me, first(%{}, seen))
+        machines =
+          theirs |> Map.merge(unfinished(wish)) |> Map.put(me, asked_by_them(%{}, mine, seen))
+
         changes = together(if(wish, do: wish.changes, else: []), seen.changes)
         fields = %{version: seen.version, changes: changes, machines: machines, asked_by: from}
         Wish.put(actor, wish, fields)
     end
   end
 
-  defp first(entry, seen) do
-    entry = Map.put(entry, "first", true)
+  # An ask would have the updater take the build that it skips since it failed. Each try restarts
+  # this machine and copies its whole database.
+  defp failed_here(status, wish, %{version: version, retry: retry}) do
+    mine = (wish && wish.machines[Instances.name()]) || %{}
+
+    cond do
+      # An ask comes again when its answer was lost. Its tap counts for one try.
+      retry != nil and retry in (mine["retried"] || []) ->
+        if mine["stage"] in ["failed", "asks"], do: mine["why"] || "The old build runs again."
+
+      # A try is on its way, so this ask joins it.
+      retry != nil or mine["stage"] == "updating" ->
+        nil
+
+      failed = Updater.failed(status) ->
+        if not Wish.newer?(version, failed.version), do: failed.why
+
+      # The updater says for a few minutes only that it failed, and then that it skips the build.
+      match?(%{last: %{ok: false}, waiting: nil}, status) and mine["stage"] == "failed" and
+        mine["why"] == status.last.text and not Wish.newer?(version, wish.version) ->
+        Updater.stays_failed(status.last)
+
+      true ->
+        nil
+    end
+  end
+
+  defp asked_by_them(entry, before, seen) do
+    entry =
+      entry
+      |> Map.merge(taps(before))
+      |> Map.put("first", true)
+      |> Wish.retried(seen.retry)
+
     if seen.now, do: Wish.hurry(entry), else: entry
   end
 
@@ -451,7 +500,7 @@ defmodule Ontic.Updates.Everywhere do
     for {name, entry} <- wish.machines,
         entry["stage"] != "done" and entry["theirs"] != true,
         into: %{},
-        do: {name, fresh(name)}
+        do: {name, Map.merge(fresh(name), taps(entry))}
   end
 
   ## One step
@@ -659,11 +708,9 @@ defmodule Ontic.Updates.Everywhere do
   defp run(nil, action, _wish), do: Machine.run(action)
 
   defp run(peer, :update, wish),
-    do: Remote.operate_update(peer, {:update, wish.version, wish.changes, now?(wish, peer)})
+    do: Remote.operate_update(peer, {:update, wish.version, wish.changes, wish.machines[peer]})
 
   defp run(peer, action, _wish), do: Remote.operate_update(peer, action)
-
-  defp now?(wish, name), do: wish.machines[name]["now"] == true
 
   # An action that was taken shows in what the updater says next.
   defp answered(state, {name, _action}, {:ok, _status}),

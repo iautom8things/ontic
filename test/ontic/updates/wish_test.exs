@@ -7,6 +7,7 @@ defmodule Ontic.Updates.WishTest do
   @moduletag spec: "ontic.web.shell.req.update_everywhere"
 
   @seen String.duplicate("a", 40)
+  @id "0197a000-0000-7000-8000-00000000000a"
   @newer String.duplicate("d", 40)
   @now ~U[2026-12-20 10:00:00Z]
 
@@ -174,10 +175,13 @@ defmodule Ontic.Updates.WishTest do
     assert Wish.read(good) == %{
              version: "0.2.51",
              changes: [%{"commit" => @seen, "files" => ["bin/a"]}],
-             now: false
+             now: false,
+             retry: nil
            }
 
     assert %{now: true} = Wish.read(Map.put(good, "now", true))
+    assert %{retry: @id} = Wish.read(Map.put(good, "retry", @id))
+    assert %{retry: nil} = Wish.read(Map.put(good, "retry", true))
 
     for bad <- [
           %{good | "version" => "--help"},

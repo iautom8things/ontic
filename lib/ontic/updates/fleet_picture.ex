@@ -41,9 +41,7 @@ defmodule Ontic.Updates.FleetPicture do
   defp next(%{waiting: %{why: why, version: version}}) when why in [:approval, :quiet, :ready],
     do: version
 
-  defp next(%{waiting: %{why: :skipped, version: version}, last: %{ok: false}}), do: version
-
-  defp next(_status), do: nil
+  defp next(status), do: with(%{version: version} <- Updater.failed(status), do: version)
 
   @doc "The page's state. `settled` is for how many seconds nothing of the wish was on its way."
   @spec draw([machine()], Wish.t() | nil, DateTime.t(), non_neg_integer()) :: Everywhere.t()
@@ -139,6 +137,9 @@ defmodule Ontic.Updates.FleetPicture do
       entry["stage"] in ["failed", "asks"] and Wish.newer?(newest, wish.version) ->
         stand(machine, newest, nil, nil, settled, now)
 
+      entry["stage"] == "failed" ->
+        {:failed, failed(machine.status, newest) || entry["why"]}
+
       true ->
         {word(entry["stage"]), entry["why"]}
     end
@@ -155,10 +156,10 @@ defmodule Ontic.Updates.FleetPicture do
   end
 
   # An update that failed without a tap. A newer build is worth a new try.
-  defp failed(%{last: %{ok: false} = last, waiting: %{why: :skipped, version: version}}, newest),
-    do: if(not Wish.newer?(newest, version), do: last.text || "The old build runs again.")
-
-  defp failed(_status, _newest), do: nil
+  defp failed(status, newest) do
+    with %{version: version, why: why} <- Updater.failed(status),
+         do: if(not Wish.newer?(newest, version), do: why)
+  end
 
   defp word("updating"), do: :updating
   defp word("done"), do: :done
