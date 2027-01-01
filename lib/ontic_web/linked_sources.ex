@@ -108,6 +108,7 @@ defmodule OnticWeb.LinkedSources do
          %Source{} = source <- Repo.get(Source, id),
          from = source.project_id && Projects.get(source.project_id, as: :owner),
          true <- only == nil or (from != nil and match?({:ok, _}, seen(from, only))),
+         true <- not match?({:opened, _}, only) or Facts.seen_source_ids([id], only) == [id],
          {:ok, file} <- Files.resolve(id),
          true <- Enum.all?(folders(from, file.path), &Scope.folder?(only, &1)) do
       {:ok, file}

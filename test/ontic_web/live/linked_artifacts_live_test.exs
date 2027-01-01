@@ -135,6 +135,32 @@ defmodule OnticWeb.LinkedArtifactsLiveTest do
     assert has_element?(view, "#artifact-go-to-turn", "Open thread")
   end
 
+  @tag spec: "ontic.access.req.shared_project"
+  test "a row of a project that the machine opened shows, one it does not mark does not", %{
+    conn: conn
+  } do
+    annex!(fn nil ->
+      opened = sent("Herb bed", 2, %{key: "n-2", domain: :personal, shared: true})
+      %{rows: [opened, sent("Diary", 3, %{key: "n-3", domain: :personal})], next: nil}
+    end)
+
+    assert order(open!(conn)) == ["annex--n-2"]
+    assert_received {:asked, %{"domain" => "work", "shared" => "1"}}
+  end
+
+  @tag spec: "ontic.access.req.shared_project"
+  test "under the other domain a machine is asked only when it opened a whole project of it" do
+    lead = %{"slug" => "larkspur", "domain" => "personal", "shared" => true}
+
+    for {name, lead, asked} <- [
+          {"annex", Map.put(lead, "whole", true), [{"annex", nil}]},
+          {"attic", lead, [{"annex", nil}]}
+        ] do
+      FleetStub.online!(name, %{"leads" => [lead]}, &Plug.Conn.send_resp(&1, 404, ""))
+      assert OnticWeb.LinkedArtifacts.machines({:domain, :personal}) == asked
+    end
+  end
+
   test "a row opens the turn that made it, in its thread there", %{conn: conn} do
     session = Ecto.UUID.generate()
     turn = %{session_id: session, turn_seq: 3}

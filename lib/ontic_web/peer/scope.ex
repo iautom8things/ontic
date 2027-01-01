@@ -284,7 +284,7 @@ defmodule OnticWeb.Peer.Scope do
   # (ontic.access.req.shared_project), by what the link's entry in peers.json says of it
   # (`Ontic.Instances.shared_projects/1`). `:messages` is to read a thread, follow it, write,
   # attach files and take that back. `:files` is its changed files and council rooms too, and `:full`
-  # what an agent did in a turn. What no
+  # what an agent did in a turn and the artifacts it made. What no
   # link gets is `:closed`. A route without a line is closed as well, and a test asks for its line.
   @shares %{
     {OperatorController, :thread} => :messages,
@@ -326,9 +326,10 @@ defmodule OnticWeb.Peer.Scope do
     {ThreadTabsController, :context} => :closed,
     {ThreadTabsController, :preview} => :full,
     {ThreadFilesController, :marks} => :full,
-    {ThreadFilesController, :artifacts} => :closed,
-    {ThreadFilesController, :artifact} => :closed,
-    {ThreadFilesController, :artifact_image} => :closed,
+    # Without what a project that stays closed made too (`artifacts/2`).
+    {ThreadFilesController, :artifacts} => :full,
+    {ThreadFilesController, :artifact} => :full,
+    {ThreadFilesController, :artifact_image} => :full,
     {ThreadFilesController, :shown} => :messages,
     {ThreadFilesController, :shown_content} => :messages,
     {MoveController, :conversation} => :closed,
@@ -1190,17 +1191,29 @@ defmodule OnticWeb.Peer.Scope do
   end
 
   @doc """
-  Those of the artifact `nodes` that a link for `only` one domain may see. An artifact belongs to
-  its project and to every session and project that made it, whatever login they ran on, and each
-  of them has to be of that domain. One that nothing here tells the maker of has no domain, and
-  neither has what Ontic's own agents made. What a project made that the owner opened to the
-  link stays here, as the artifacts of its threads do (ontic.access.req.shared_project).
+  Those of the artifact `nodes` that a link for one domain may see, which reads by `reach`. An
+  artifact belongs to its project and to every session and project that made it, whatever login
+  they ran on, and each of them has to be of that domain. For `{:opened, domain}` each may also be
+  of a project that the owner opened to the link (ontic.access.req.shared_project), so what a
+  closed project made too stays here. One that nothing here tells the maker of has no domain, and
+  neither has what Ontic's own agents made.
   """
-  @spec artifacts([Ontic.Ontology.Node.t()], domain()) :: [Ontic.Ontology.Node.t()]
-  def artifacts(nodes, only) do
+  @spec artifacts([Ontic.Ontology.Node.t()], domain() | {:opened, domain()}) ::
+          [Ontic.Ontology.Node.t()]
+  def artifacts(nodes, {:opened, only}) do
+    own = nodes |> Enum.filter(&(&1.domain == only)) |> artifacts(only) |> MapSet.new(& &1.id)
+    rest = Enum.reject(nodes, &(&1.id in own))
+    # A thread can move, so the project that the session was in then counts too.
+    open = rest |> made_by(&makers/1, {:opened, only}) |> MapSet.new(& &1.id)
+    Enum.filter(nodes, &(&1.id in own or &1.id in open))
+  end
+
+  def artifacts(nodes, only), do: made_by(nodes, &[maker(&1)], only)
+
+  defp made_by(nodes, makers, reach) do
     ids = Enum.map(nodes, & &1.id)
     made = Repo.all(from m in Membership, where: m.artifact_id in ^ids)
-    by_node = Enum.group_by(made, & &1.artifact_id, &maker/1)
+    by_node = Enum.group_by(made, & &1.artifact_id, makers)
 
     makers =
       Map.new(nodes, fn node ->
@@ -1208,21 +1221,42 @@ defmodule OnticWeb.Peer.Scope do
           for key <- ~w(session_id created_session_id), id = node.props[key], do: {:session, id}
 
         own = if node.project_id, do: [{:project, node.project_id}], else: []
-        {node.id, Enum.uniq(own ++ named ++ Map.get(by_node, node.id, []))}
+        recorded = by_node |> Map.get(node.id, []) |> List.flatten()
+        {node.id, Enum.uniq(own ++ named ++ recorded)}
       end)
 
-    domains = makers |> Map.values() |> List.flatten() |> Enum.uniq() |> maker_domains()
+    known = makers |> Map.values() |> List.flatten() |> Enum.uniq() |> known_makers(reach)
 
     Enum.filter(nodes, fn node ->
       made = makers[node.id]
-      made != [] and Enum.all?(made, &(domains[&1] == only))
+      made != [] and Enum.all?(made, &(&1 in known))
     end)
   end
+
+  defp makers(%Membership{session_id: "" <> _, project_id: "" <> _ = id} = made),
+    do: [maker(made), {:project, id}]
+
+  defp makers(made), do: [maker(made)]
 
   # One from before memberships has a credit instead of its session.
   defp maker(%Membership{session_id: "" <> _ = id}), do: {:session, id}
   defp maker(%Membership{project_id: "" <> _ = id}), do: {:project, id}
   defp maker(%Membership{agent_id: id}), do: {:agent, id}
+
+  defp known_makers(makers, {:opened, only}) do
+    own = known_makers(makers, only)
+    shared = Shared.with_link(only)
+    rest = MapSet.difference(MapSet.new(makers), own)
+
+    for kind <- [:session, :project],
+        ids = for({^kind, id} <- rest, {:ok, id} <- [Ecto.UUID.cast(id)], do: id),
+        id <- Shared.open(shared, kind, ids),
+        into: own,
+        do: {kind, id}
+  end
+
+  defp known_makers(makers, only),
+    do: for({maker, ^only} <- maker_domains(makers), into: MapSet.new(), do: maker)
 
   defp maker_domains(makers) do
     sessions =

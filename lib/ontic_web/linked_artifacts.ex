@@ -4,8 +4,8 @@ defmodule OnticWeb.LinkedArtifacts do
   (ontic.artifacts.linked_library).
 
   The machine that has them answers a page (`page_json/2`), one of them with what it shows
-  (`item_json/3`) and an image's bytes (`image/2`), always out of what `seen/1` leaves for the
-  domains the link serves. The machine the owner looks from asks (`read/3`, `open/2`) and gets
+  (`item_json/3`) and an image's bytes (`image/2`), always out of what `seen/1` leaves for
+  what the link may read. The machine the owner looks from asks (`read/3`, `open/2`) and gets
   rows and previews as `Ontic.Artifacts` answers them for its own, with the machine's name as
   `instance` and in the key.
   """
@@ -13,6 +13,7 @@ defmodule OnticWeb.LinkedArtifacts do
   alias Ontic.{Artifacts, Instances, Projects}
   alias Ontic.Artifacts.Thumbs
   alias Ontic.Fleet.{Remote, Shown}
+  alias Ontic.Projects.Shared
   alias OnticWeb.Components.Marks
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.Remote, as: Page
@@ -25,44 +26,57 @@ defmodule OnticWeb.LinkedArtifacts do
   @filters ~w(q kind source project agent)a
 
   @type domain :: :work | :personal
+
+  @typedoc """
+  The domains a link serves, or `{:opened, domain}` for one with a single domain that also gets all
+  of the projects the owner opened to it (`OnticWeb.Peer.Scope.wide_reach/1`).
+  """
+  @type reach :: [domain()] | {:opened, domain()}
   @type page :: %{rows: [Artifacts.row()], next_cursor: String.t() | nil}
 
   ## The machine that answers
 
-  @doc "A page of what agents made here, as a link for `domains` may see it, with no count of the rest."
-  @spec page_json(map(), [domain()]) :: map()
-  def page_json(params, domains) do
+  @doc """
+  A page of what agents made here, as a link that reads by `reach` may see it, with no count of the
+  rest. What is of opened projects goes along for a machine that asks with `shared=1`.
+  """
+  @spec page_json(map(), reach()) :: map()
+  def page_json(params, reach) do
     filters = for key <- @filters, "" <> _ = text <- [params[to_string(key)]], do: {key, text}
     opts = [limit: limit(params["limit"]), cursor: cursor(params["cursor"])] ++ filters
 
-    case seen(asked(params, domains)) do
+    case seen(asked(params, reach)) do
       nil ->
         %{"rows" => [], "next" => nil}
 
       seen ->
         page = Artifacts.library(opts ++ seen)
-        %{"rows" => Enum.map(page.rows, &row_json/1), "next" => sent_cursor(page.next_cursor)}
+
+        %{
+          "rows" => Enum.map(page.rows, &row_json(&1, reach)),
+          "next" => sent_cursor(page.next_cursor)
+        }
     end
   end
 
   @doc "The artifact `key` and what it shows, or nil when the link may not see it or it is gone."
-  @spec item_json(String.t(), map(), [domain()]) :: map() | nil
-  def item_json(key, params, domains) do
-    if row = item(key, asked(params, domains)) do
+  @spec item_json(String.t(), map(), reach()) :: map() | nil
+  def item_json(key, params, reach) do
+    if row = item(key, asked(params, reach)) do
       shows =
         case RemoteArtifacts.preview_json(row) do
           {:ok, preview} -> %{"preview" => preview}
           {:error, words} -> %{"failed" => words}
         end
 
-      Map.put(shows, "row", row_json(row))
+      Map.put(shows, "row", row_json(row, reach))
     end
   end
 
   @doc "The image the artifact `key` is, for a link that may see it."
-  @spec image(String.t(), [domain()]) :: {:ok, map()} | {:error, :not_found}
-  def image(key, domains) do
-    with "n-" <> id <- key, %{} <- item(key, domains, versions: false) do
+  @spec image(String.t(), reach()) :: {:ok, map()} | {:error, :not_found}
+  def image(key, reach) do
+    with "n-" <> id <- key, %{} <- item(key, reach, versions: false) do
       Artifacts.read_image(id)
     else
       _none -> {:error, :not_found}
@@ -73,10 +87,10 @@ defmodule OnticWeb.LinkedArtifacts do
   The picture of an artifact's tile, for a link that may see it: its file, or the image itself
   when it is small. One that is not drawn yet is queued and not found.
   """
-  @spec thumb(String.t(), Thumbs.theme(), [domain()]) ::
+  @spec thumb(String.t(), Thumbs.theme(), reach()) ::
           {:ok, Path.t() | map()} | {:error, :not_found}
-  def thumb(key, theme, domains) do
-    with "n-" <> id <- key, %{} = row <- item(key, domains, versions: false) do
+  def thumb(key, theme, reach) do
+    with "n-" <> id <- key, %{} = row <- item(key, reach, versions: false) do
       case Thumbs.find([row], theme, &Thread.stored_call/2)[Thumbs.stamp(row)] do
         nil -> {:error, :not_found}
         :original -> Artifacts.read_image(id)
@@ -88,10 +102,10 @@ defmodule OnticWeb.LinkedArtifacts do
   end
 
   # `Ontic.Artifacts.get/2` reads whatever the focus hides, so it is never asked here.
-  defp item(key, domains, opts \\ [])
+  defp item(key, asked, opts \\ [])
 
-  defp item("n-" <> id, domains, opts) do
-    if seen = seen(domains) do
+  defp item("n-" <> id, asked, opts) do
+    if seen = seen(asked) do
       ([id: id, limit: 1] ++ opts ++ seen)
       |> Artifacts.library()
       |> Map.fetch!(:rows)
@@ -99,14 +113,24 @@ defmodule OnticWeb.LinkedArtifacts do
     end
   end
 
-  defp item("p-" <> _ = ref, domains, opts) do
-    if key = Artifacts.node_key(ref), do: item(key, domains, opts)
+  defp item("p-" <> _ = ref, asked, opts) do
+    if key = Artifacts.node_key(ref), do: item(key, asked, opts)
   end
 
-  defp item(_key, _domains, _opts), do: nil
+  defp item(_key, _asked, _opts), do: nil
 
   # What `Ontic.Artifacts.library/1` may answer for the domains a link serves. One domain asks
-  # `Scope` for each artifact. A machine with none known sees nothing.
+  # `Scope` for each artifact. A machine with none known sees nothing. `{:opened_alone, only}` is
+  # what is of opened projects without the link's own.
+  defp seen({:opened, only} = reach),
+    do: [focus: opened(only), keep: &Scope.artifacts(&1, reach)]
+
+  defp seen({:opened_alone, only}),
+    do: [
+      focus: opened(only),
+      keep: &(Scope.artifacts(&1, {:opened, only}) -- Scope.artifacts(&1, only))
+    ]
+
   defp seen(domains) do
     case Enum.uniq(domains) do
       [] -> nil
@@ -115,7 +139,19 @@ defmodule OnticWeb.LinkedArtifacts do
     end
   end
 
-  # The other machine may ask for less than its link serves.
+  defp opened(only), do: {:opened, only, Map.keys(Shared.with_link(only).projects)}
+
+  # The other machine may ask for less than its link serves. An older one cannot read a row of an
+  # opened project, so it asks for none.
+  defp asked(%{"shared" => "1"} = params, {:opened, only} = reach) do
+    case params["domain"] do
+      nil -> reach
+      domain -> if domain == to_string(only), do: reach, else: {:opened_alone, only}
+    end
+  end
+
+  defp asked(params, {:opened, only}), do: asked(params, [only])
+
   defp asked(params, domains) do
     case params["domain"] do
       nil -> domains
@@ -148,7 +184,7 @@ defmodule OnticWeb.LinkedArtifacts do
   defp cursor(_none), do: nil
 
   # A thread that `Ontic.Artifacts` may not name is left out of the row there.
-  defp row_json(row) do
+  defp row_json(row, reach) do
     thread = row.thread
 
     # What its tile says there until it has a picture.
@@ -158,7 +194,14 @@ defmodule OnticWeb.LinkedArtifacts do
     |> RemoteArtifacts.row_json(thread && thread.slug, thread && thread.project_id)
     |> Map.put(:thread, thread && thread_json(thread, row))
     |> Map.put(:pictured, Thumbs.stamp(row) != nil)
+    |> shared_json(reach)
   end
+
+  # A row of the other domain is of an opened project, or the link would not see it.
+  defp shared_json(%{domain: domain} = json, {:opened, only}) when domain not in [nil, only],
+    do: Map.put(json, :shared, true)
+
+  defp shared_json(json, _reach), do: json
 
   # The mark of its agent, so the tile there looks as the thread does in the sidebar.
   defp thread_json(thread, row) do
@@ -189,7 +232,7 @@ defmodule OnticWeb.LinkedArtifacts do
   def machines(focus) do
     for peer <- Shown.list(),
         peer.enabled or Instances.connects?(peer),
-        shows?(peer.allowed_domains, focus),
+        shows?(peer.allowed_domains, focus) or shares?(peer, focus),
         do: {peer.name, silent(peer)}
   end
 
@@ -197,6 +240,12 @@ defmodule OnticWeb.LinkedArtifacts do
   defp shows?(domains, :all), do: domains != []
   defp shows?(domains, {:domain, domain}), do: domain in domains
   defp shows?(_domains, {:space, _id}), do: false
+
+  # A machine that opened a whole project of the other domain to this one has its artifacts too.
+  defp shares?(%{name: name, allowed_domains: [only]}, {:domain, domain}) when domain != only,
+    do: Remote.shares_whole?(name)
+
+  defp shares?(_peer, _focus), do: false
 
   defp silent(%{enabled: false, name: name}),
     do: "This machine cannot connect to #{name}, so its artifacts are not shown."
@@ -211,8 +260,8 @@ defmodule OnticWeb.LinkedArtifacts do
   defp away(name), do: "#{name} is out of reach, so its artifacts are not shown."
 
   @doc """
-  The linked machines that have `project` too and whose link serves its domain, as `machines/1`
-  tells them.
+  The linked machines that have `project` too and whose link serves its domain or opened the
+  project, as `machines/1` tells them.
   """
   @spec places(Projects.Project.t()) :: [{String.t(), String.t() | nil}]
   def places(project) do
@@ -267,7 +316,7 @@ defmodule OnticWeb.LinkedArtifacts do
     with %{allowed_domains: allowed} <- Shown.get(name),
          domains = narrowed(allowed, focus),
          {:ok, %{"rows" => rows} = json} when is_list(rows) <-
-           Remote.list_library(name, params ++ domain_param(domains), @wait_ms) do
+           Remote.list_library(name, params ++ asks(allowed, focus), @wait_ms) do
       rows = Enum.flat_map(rows, &List.wrap(row(&1, name, domains)))
       next = json["next"]
       {:ok, %{rows: rows, next_cursor: if(is_binary(next) and rows != [], do: next)}}
@@ -311,7 +360,7 @@ defmodule OnticWeb.LinkedArtifacts do
           {:ok, Artifacts.row(), {:ok, map()} | {:error, String.t()}} | {:error, String.t()} | nil
   def open(key) do
     with {name, sent} <- split(key), %{allowed_domains: domains} <- Shown.get(name) do
-      with {:ok, json} <- Remote.read_library(name, sent, domain_param(domains)),
+      with {:ok, json} <- Remote.read_library(name, sent, asks(domains, :all)),
            %{} = row <- row(json["row"], name, domains) do
         {:ok, row, shown(json, row)}
       else
@@ -345,15 +394,19 @@ defmodule OnticWeb.LinkedArtifacts do
   defp narrowed(allowed, {:domain, domain}), do: Enum.filter(allowed, &(&1 == domain))
   defp narrowed(allowed, _all), do: allowed
 
-  # Asking for the one domain leaves out a personal project's work on a work login.
-  defp domain_param([domain]), do: [domain: domain]
-  defp domain_param(_both), do: []
+  # Asking for the one domain leaves out a personal project's work on a work login. What that
+  # machine opened of the other domain shows under All and under that domain.
+  defp asks([only], :all), do: [domain: only, shared: 1]
+  defp asks([only], {:domain, domain}) when domain != only, do: [domain: domain, shared: 1]
+  defp asks(_allowed, {:domain, domain}), do: [domain: domain]
+  defp asks(_both, _all), do: []
 
   # One without a domain is of Ontic's own agents, which a machine sends only over a link for both.
+  # One of a project that the machine opened says so.
   defp row(json, name, domains) do
     row = RemoteArtifacts.row(json)
 
-    if row && (row.domain in domains or (row.domain == nil and length(domains) > 1)) do
+    if row && (row.domain in domains or shared?(row, json) or none?(row, domains)) do
       row
       |> RemoteArtifacts.each_version(&%{&1 | key: Remote.key(name, &1.key)})
       |> Map.put(:thread, thread(json["thread"], name))
@@ -361,6 +414,9 @@ defmodule OnticWeb.LinkedArtifacts do
       |> Map.merge(turn(json["thread"], name))
     end
   end
+
+  defp shared?(row, json), do: row.domain != nil and json["shared"] == true
+  defp none?(row, domains), do: row.domain == nil and length(domains) > 1
 
   # An older Ontic names no turn and cannot open its thread at one.
   defp turn(%{"session_id" => id, "turn_seq" => seq}, name) when is_integer(seq) do

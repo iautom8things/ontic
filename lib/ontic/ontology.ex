@@ -4443,7 +4443,7 @@ defmodule Ontic.Ontology do
 
   `{:opened, domain}` is a link that gets all of the projects the owner opened to it
   (`Ontic.Projects.Shared`). It also sees the facts of those, but none about a thing of a project
-  that stays closed.
+  that stays closed, or about an artifact that one made too.
   """
   @spec of_domain(Ecto.Queryable.t(), :work | :personal | nil | {:opened, :work | :personal}) ::
           Ecto.Queryable.t()
@@ -4458,13 +4458,18 @@ defmodule Ontic.Ontology do
         where: p.domain == ^domain or p.id in ^opened,
         select: p.id
 
+    kept = Ontic.Artifacts.made_outside(seen)
+
     from [fact: f, subject: s, object: o] in query,
       where:
         f.project_id in ^opened or
           (f.project_id in subquery(open) and s.domain == ^domain and
              (is_nil(o.id) or o.domain == ^domain)),
       where: is_nil(s.project_id) or s.project_id in subquery(seen),
-      where: is_nil(o.project_id) or o.project_id in subquery(seen)
+      where: is_nil(o.project_id) or o.project_id in subquery(seen),
+      where:
+        f.project_id not in ^opened or
+          (s.id not in subquery(kept) and (is_nil(o.id) or o.id not in subquery(kept)))
   end
 
   def of_domain(query, domain) do

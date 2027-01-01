@@ -67,7 +67,8 @@ defmodule OnticWeb.ThreadLive.Marks do
 
   For another machine, `domains` are those its link serves. It hears of no artifact of another
   domain, and of the turns alone that its pages reach (`Remote.earlier/5`). In a thread the owner
-  opened to a link, `{:opened, domain}` (`OnticWeb.Peer.Scope.reach/1`), it hears of no artifact.
+  opened to a link, `{:opened, domain}` (`OnticWeb.Peer.Scope.reach/1`), it hears of no artifact
+  that a closed project made too.
   """
   @spec page(
           Thread.t(),
@@ -409,8 +410,7 @@ defmodule OnticWeb.ThreadLive.Marks do
   end
 
   defp rows(thread, :all), do: Artifacts.list({:thread, thread.key})
-  defp rows(_thread, {:opened, _only}), do: []
-  defp rows(thread, domains), do: RemoteArtifacts.rows(thread, domains)
+  defp rows(thread, reach), do: RemoteArtifacts.rows(thread, reach)
 
   defp made_in(%{created_session_id: id, created_turn_seq: seq}) when is_binary(id), do: {id, seq}
   defp made_in(row), do: {row[:session_id], row[:turn_seq]}

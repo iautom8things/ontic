@@ -1144,6 +1144,35 @@ defmodule Ontic.Night.Seed do
     %{thread: council!(project, title, root, bind: bind, calls: wrote).id}
   end
 
+  # A page and a picture of a thread, and a page that the closed project made too.
+  def run(%{"made" => thread}) do
+    root = Path.dirname(Repo.config()[:database])
+    page = Path.join(root, "beds.html")
+    picture = Path.join(root, "beds.png")
+    File.write!(page, "<h1>Beds for spring</h1><p>Roses by the wall, herbs at the door.</p>")
+    File.cp!(Application.app_dir(:ontic, "priv/static/images/icon-192.png"), picture)
+    newest = &(from(s in Session, where: s.thread_id == ^&1, limit: 1) |> Repo.one!())
+    closed = newest.(Repo.get_by!(Threads.Thread, title: "Quillfeather lead").id)
+    session = newest.(thread)
+
+    for {name, type, path, sessions} <- [
+          {"Beds for spring", "html", page, [session]},
+          {"Plan of the beds", "image", picture, [session]},
+          {"Quillfeather beds", "html", page, [session, closed]}
+        ] do
+      at = DateTime.to_iso8601(DateTime.utc_now())
+      props = %{"provider" => "file", "content_type" => type, "path" => path}
+      # A page in a temporary folder counts as a draft unless somebody linked it.
+      props = Map.merge(props, %{"last_published_at" => at, "linked" => true})
+      props = Map.put(props, "session_id", session.id)
+      attrs = %{kind: "artifact", name: name, props: props, domain: :personal}
+      {:ok, node} = Ontic.Ontology.create_node({:system, :night}, attrs)
+      for session <- sessions, do: Ontic.Artifacts.Membership.record(node, session, 1)
+    end
+
+    %{}
+  end
+
   def run(%{"share" => on?}) do
     project = Projects.get_by_slug("larkspur", as: :owner)
     {:ok, _} = Projects.update_autonomy(:owner, project, %{"linked_messages" => on?})

@@ -197,13 +197,16 @@ defmodule OnticWeb.ArtifactsDrawer do
 
   defp key(nil), do: nil
   defp key({:thread, thread}), do: {:thread, thread.key}
-  defp key({:linked, of}), do: {:linked, of.instance, of.slug}
+  defp key({:linked, of}), do: {:linked, of.instance, of.slug, of[:stays?] == true}
   defp key({kind, %{id: id}}), do: {kind, id}
 
   # A thread's pane sits in its Inspector, wherever the thread runs.
   defp thread?(of), do: match?({kind, _subject} when kind in [:thread, :linked], of)
 
   defp linked?({kind, _subject}), do: kind == :linked
+
+  # Its machine shares the thread and keeps what it made, so nothing is asked for.
+  defp stays?(of), do: match?({:linked, %{stays?: true}}, of)
 
   # The machine whose own thread the listed rows are of. Those of its library name it themselves.
   defp from(%{of: {:linked, of}, scope: "thread"}), do: of.instance
@@ -226,6 +229,9 @@ defmodule OnticWeb.ArtifactsDrawer do
   defp scopes({:linked, %{instance: instance} = of} = scope) do
     wider =
       case of do
+        %{stays?: true} ->
+          []
+
         # Without a slug the library would answer with the artifacts of every project.
         %{project: %{slug: "" <> _ = slug}} ->
           [whole_project({:library, instance, project: slug})]
@@ -254,7 +260,7 @@ defmodule OnticWeb.ArtifactsDrawer do
   # Nobody opened the pane yet, so a linked machine is asked for one page only.
   # The first scope is never a library of another machine, which `count_of/1` cannot count.
   defp count(socket) do
-    if connected?(socket) do
+    if connected?(socket) and not stays?(socket.assigns.of) do
       scope = hd(scopes(socket.assigns.of)).scope
       start_async(socket, :count, fn -> count_of(scope) end)
     else
@@ -321,17 +327,21 @@ defmodule OnticWeb.ArtifactsDrawer do
   end
 
   defp load(socket) do
-    scope = scope(socket)
-    seq = socket.assigns.load_seq + 1
+    if stays?(socket.assigns.of) do
+      assign(socket, seek: nil)
+    else
+      scope = scope(socket)
+      seq = socket.assigns.load_seq + 1
 
-    socket
-    |> assign(
-      load_seq: seq,
-      rows: socket.assigns.rows || AsyncResult.loading(),
-      older?: true,
-      ctx: nil
-    )
-    |> start_async({:rows, seq}, fn -> {scope, rows_of(scope)} end)
+      socket
+      |> assign(
+        load_seq: seq,
+        rows: socket.assigns.rows || AsyncResult.loading(),
+        older?: true,
+        ctx: nil
+      )
+      |> start_async({:rows, seq}, fn -> {scope, rows_of(scope)} end)
+    end
   end
 
   @impl Phoenix.LiveComponent
@@ -486,6 +496,8 @@ defmodule OnticWeb.ArtifactsDrawer do
   # The artifact a link named can be of this thread or of the whole project. The page of all
   # artifacts has what neither list does.
   defp seek(%{assigns: %{seek: nil}} = socket), do: socket
+
+  defp seek(%{assigns: %{of: {:linked, %{stays?: true}}}} = socket), do: assign(socket, seek: nil)
 
   defp seek(%{assigns: %{seek: item, of: of, scope: scope} = a} = socket) do
     wider = of |> scopes() |> Enum.drop_while(&(&1.value != scope)) |> Enum.at(1)
@@ -816,7 +828,7 @@ defmodule OnticWeb.ArtifactsDrawer do
           @row && "invisible absolute inset-0"
         ]}
       >
-        <header class="grid shrink-0 grid-cols-1 gap-3 px-3 py-2">
+        <header :if={!stays?(@of)} class="grid shrink-0 grid-cols-1 gap-3 px-3 py-2">
           <div class="flex min-w-0 items-center justify-between gap-2">
             <.whose {assigns} />
             <.icon_button
@@ -1166,8 +1178,11 @@ defmodule OnticWeb.ArtifactsDrawer do
       text={why}
       class="px-4 pt-3"
     />
+    <p :if={stays?(@of)} id="artifacts-stay" class="px-4 pt-3 text-body-sm text-graphite">
+      The artifacts of this thread stay on {elem(@of, 1).instance}.
+    </p>
     <p
-      :if={match?({:linked, %{agent: :older}}, @of)}
+      :if={match?({:linked, %{agent: :older}}, @of) and not stays?(@of)}
       id="artifacts-older-ontic"
       class="px-4 pt-3 text-meta text-graphite"
     >

@@ -41,10 +41,17 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     {:ok, work: world!("Oakfield", :work), personal: world!("Quillfeather", :personal)}
   end
 
-  defp link!(domains) do
+  defp link!(domains, shares \\ "messages") do
     path = Instances.peers_path()
     File.mkdir_p!(Path.dirname(path))
-    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: domains}
+
+    entry = %{
+      name: "annex",
+      ssh_target: "me@annex",
+      allowed_domains: domains,
+      shared_projects: shares
+    }
+
     File.write!(path, Jason.encode!([entry]))
     File.chmod!(path, 0o600)
   end
@@ -328,13 +335,145 @@ defmodule OnticWeb.Peer.ArtifactsControllerTest do
     refute list() |> Jason.encode!() |> String.downcase() =~ "quillfeather"
   end
 
-  test "what the owner opened to the link keeps its artifacts here", c do
-    node!("Diary", [c.personal.session])
+  describe "a personal project that the owner opened to the link" do
+    @describetag spec: "ontic.access.req.shared_project"
 
-    {:ok, _} =
-      Projects.update_autonomy(:owner, c.personal.project, %{"linked_messages" => true})
+    setup c do
+      closed = world!("Wrenfield", :personal)
 
-    assert list() == %{"rows" => [], "next" => nil}
+      {:ok, _} =
+        Projects.update_autonomy(:owner, c.personal.project, %{"linked_messages" => true})
+
+      path = Path.join(Ontic.TestTmp.dir!("opened-artifacts"), "dot.png")
+      File.write!(path, @png)
+      props = %{"provider" => "file", "content_type" => "image", "path" => path}
+      make = &node!(&1, &2, %{domain: :personal, props: props})
+      both = [c.personal.session, closed.session]
+
+      {:ok,
+       closed: closed,
+       own: c.work.project,
+       work: node!("Work report", [c.work.session]),
+       opened: make.("Herb bed", [c.personal.session]),
+       both: make.("Diary", both),
+       alone: make.("Letter", [closed.session]),
+       thread: c.personal.thread.id}
+    end
+
+    test "has its artifacts, one of them and its picture there at full", c do
+      link!(["work"], "full")
+      key = "/n-" <> c.opened.id
+
+      # In its thread, under its key, as an image and as a tile.
+      assert %{"rows" => [%{"name" => "Herb bed"}]} = json_response(of_thread(c.thread), 200)
+      assert call(key).status == 404
+
+      assert %{"preview" => %{"kind" => "image"}} =
+               json_response(call(key, %{"shared" => "1"}), 200)
+
+      assert %{"kind" => "image"} = json_response(of_thread(c.thread, key), 200)
+
+      for answer <- [
+            of_thread(c.thread, key <> "/image"),
+            call(key <> "/image"),
+            call(key <> "/thumb")
+          ],
+          do: assert({answer.status, answer.resp_body} == {200, @png})
+
+      # In the library beside the link's own for a machine that asks for it.
+      assert names() == ["Work report"]
+      assert Enum.sort(names(%{"shared" => "1"})) == ["Herb bed", "Work report"]
+
+      assert Enum.sort(names(%{"shared" => "1", "domain" => "work"})) == [
+               "Herb bed",
+               "Work report"
+             ]
+
+      assert [row] = list(%{"shared" => "1", "domain" => "personal"})["rows"]
+      assert %{"name" => "Herb bed", "shared" => true, "domain" => "personal"} = row
+      assert row["thread"]["name"] == "Quillfeather plan"
+      assert names(%{"shared" => "1", "project" => "quillfeather"}) == ["Herb bed"]
+      assert names(%{"shared" => "1", "agent" => "quillfeather-pm"}) == ["Herb bed"]
+
+      for asked <- [
+            %{"project" => "wrenfield"},
+            %{"agent" => "wrenfield-pm"},
+            %{"q" => "wrenfield"}
+          ],
+          do: assert(names(Map.put(asked, "shared", "1")) == [])
+    end
+
+    test "keeps here what a closed project made too, in each list and under its key", c do
+      link!(["work"], "full")
+      thread = c.thread
+
+      for node <- [c.both, c.alone], key = "/n-" <> node.id do
+        for rest <- ["", "/image", "/thumb"],
+            do: assert(call(key <> rest, %{"shared" => "1"}).status == 404, rest)
+
+        for rest <- ["", "/image"], do: assert(of_thread(thread, key <> rest).status == 404, rest)
+      end
+
+      told = [list(%{"shared" => "1"}), json_response(of_thread(thread), 200)]
+      refute told |> Jason.encode!() |> String.downcase() =~ ~r/diary|letter|wrenfield/
+      assert of_thread(c.closed.thread.id).status == 403
+    end
+
+    test "keeps what a closed project made too after its thread moved to the link's own domain",
+         c do
+      link!(["work"], "full")
+      {:ok, _} = Threads.attach_project(c.closed.thread, c.own)
+      assert call("/n-" <> c.both.id, %{"shared" => "1"}).status == 404
+      assert call("/n-" <> c.alone.id, %{"shared" => "1"}).status == 404
+      assert Enum.sort(names(%{"shared" => "1"})) == ["Herb bed", "Work report"]
+      assert names() == ["Work report"]
+    end
+
+    test "names it in no fact and no source of the opened project either", c do
+      for node <- [c.opened, c.both] do
+        {:ok, _} =
+          Ontology.assert(
+            {:system, :test},
+            %{
+              subject_id: node.id,
+              predicate: "belongs_to",
+              object_id: c.personal.project.node_id,
+              project_id: c.personal.project.id,
+              sources: [
+                %{kind: :artifact, locator: %{"path" => "/gone/#{node.name}"}, title: node.name}
+              ]
+            },
+            by_itself: true
+          )
+      end
+
+      told = fn reach ->
+        facts = Ontology.project_truth(c.personal.project, nil, reach)
+        sources = OnticWeb.ProjectLive.Facts.sources_page(c.personal.project, nil, 50, reach)
+
+        Enum.sort(
+          for(f <- facts, do: f.subject.name) ++ for(%{source: s} <- sources, do: s.title)
+        )
+      end
+
+      assert told.(nil) == ["Diary", "Diary", "Herb bed", "Herb bed"]
+      assert told.({:opened, :work}) == ["Herb bed", "Herb bed"]
+    end
+
+    test "keeps them all here below full", c do
+      for shares <- ["messages", "files"] do
+        link!(["work"], shares)
+        key = "/n-" <> c.opened.id
+        assert names(%{"shared" => "1"}) == ["Work report"]
+        assert names(%{"shared" => "1", "domain" => "personal"}) == []
+
+        for rest <- ["", "/image", "/thumb"],
+            do: assert(call(key <> rest, %{"shared" => "1"}).status == 404, rest)
+
+        for rest <- ["", key, key <> "/image"],
+            do: assert(of_thread(c.thread, rest).status == 403, rest)
+      end
+    end
   end
 
   test "pages are filled past what is left out, and the cursor names a row that was sent", c do
