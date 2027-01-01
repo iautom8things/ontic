@@ -4,9 +4,10 @@ defmodule Ontic.Fleet.MachineNames do
 
   Each machine has its own names for the others, so a name that an agent wrote is one of the
   machine it runs on. A snapshot brings these names with the id of the machine each stands for,
-  and the id alone says which one it is here.
+  and the id alone says which one it is here. A machine that only connects here says its id on the
+  stream it opens, since this one may have no snapshot of it (`Ontic.Fleet.Line`).
   """
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.{Line, Store}
   alias Ontic.Instances
 
   @doc """
@@ -56,5 +57,5 @@ defmodule Ontic.Fleet.MachineNames do
   defp by_id(_none), do: nil
 
   defp id(%{snapshot: %{"instance_id" => "" <> _ = id}}), do: id
-  defp id(_peer), do: nil
+  defp id(%{name: name}), do: Line.id(name)
 end
