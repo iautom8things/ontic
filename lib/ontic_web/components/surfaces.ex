@@ -1340,6 +1340,12 @@ defmodule OnticWeb.Components.Surfaces do
           if (this.sheetDrag && !this.sheetDrag.grab.contains(t)) return this.sheetDrag.cancel()
           // The tabs that a finger moves lie over their sheet (assets/js/panel_slide.js).
           if (!(t instanceof Element) || this.el.contains(t) || t.closest("#toasts, .o-slide")) return
+          // A tap inside a layer stacked above this one, or on an upper modal sheet's scrim,
+          // belongs to that layer and never closes a lower sheet out from under it.
+          const at = open.indexOf(this)
+          if (at >= 0 && open.slice(at + 1).some(above =>
+            above.el.contains(t) || (!above.floating() && !above.inline() && shown(above.el))
+          )) return
           // A tap in or around the palette is never outside what lies under it.
           const host = t.closest("dialog[data-top-layer]")
           if (host && host !== this.host) return

@@ -392,9 +392,9 @@ defmodule OnticWeb.AboutSheet do
         aria-labelledby="about-name"
         trigger={~s([id="#{@from}"])}
         close={JS.push("close", target: @myself)}
-        class="o-wide-drawer"
+        class="o-wide-drawer overscroll-x-contain"
       >
-        <header class="flex shrink-0 items-center gap-2 border-b border-line px-4 pt-2 pb-3 desk:pt-4">
+        <header class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-0 border-b border-line px-4 pt-1.5 pb-1.5 desk:flex-nowrap desk:gap-y-1 desk:pt-4 desk:pb-3">
           <h2
             id="about-name"
             class="min-w-0 flex-1 truncate text-body leading-body-sm font-semibold text-ink"
@@ -410,7 +410,11 @@ defmodule OnticWeb.AboutSheet do
             src={image_href(@item, @row)}
             name={@item["name"]}
           />
-          <div :if={@count > 1} class="flex shrink-0 items-center gap-1">
+          <div
+            :if={@count > 1}
+            id="about-nav"
+            class="flex shrink-0 items-center gap-1 max-desk:order-last max-desk:basis-full max-desk:justify-center max-desk:gap-3"
+          >
             <.icon_button
               id="about-before"
               icon="hero-chevron-left-mini"
@@ -421,7 +425,9 @@ defmodule OnticWeb.AboutSheet do
               phx-value-n={@before}
               phx-target={@myself}
             />
-            <span class="text-meta text-graphite tabular-nums">{@place} of {@count}</span>
+            <span id="about-place" class="text-meta text-graphite tabular-nums">
+              {@place} / {@count}
+            </span>
             <.icon_button
               id="about-next"
               icon="hero-chevron-right-mini"
@@ -442,7 +448,14 @@ defmodule OnticWeb.AboutSheet do
             class="-mr-2"
           />
         </header>
-        <div id="about-body" class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-4">
+        <div
+          id="about-body"
+          phx-hook=".AboutGallery"
+          data-kind={if @shown == :image, do: "image", else: "other"}
+          data-place={@place}
+          data-count={@count}
+          class="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-3 desk:p-4"
+        >
           <p
             :if={@now? and not match?({:error, _words}, @shown)}
             id="about-now"
@@ -565,6 +578,15 @@ defmodule OnticWeb.AboutSheet do
             </.button>
           <% end %>
         </footer>
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".AboutGallery">
+          import {attachAboutGallery} from "@/js/image_gallery.js"
+
+          export default {
+            mounted() { this.gallery = attachAboutGallery(this.el) },
+            updated() { this.gallery?.sync() },
+            destroyed() { this.gallery?.destroy() }
+          }
+        </script>
       </.sheet>
     </div>
     """

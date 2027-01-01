@@ -10,6 +10,7 @@ defmodule OnticWeb.ThreadComponentsTest do
 
   alias OnticWeb.{HookSource, ThreadComponents}
 
+  @node System.find_executable("node")
   @thread %{name: "Diagnose", mark: %{shape: 2, hue: 3, dup: false}}
   @at ~U[2026-12-07 06:26:34Z]
 
@@ -289,6 +290,60 @@ defmodule OnticWeb.ThreadComponentsTest do
       end
 
     assert Enum.uniq(ids) == ids
+
+    multi = [
+      %{id: "img-a", name: "First.png", mime: "image/png", width: 320, height: 200},
+      %{id: "img-b", name: "Second.png", mime: "image/png", width: 320, height: 200},
+      %{id: "img-c", name: "Third.png", mime: "image/png", width: 320, height: 200}
+    ]
+
+    gallery =
+      (&ThreadComponents.image_list/1)
+      |> render_component(id: "msg-multi", images: multi)
+      |> LazyHTML.from_fragment()
+
+    assert Enum.count(LazyHTML.query(gallery, "[data-image-gallery]")) == 1
+    assert Enum.count(LazyHTML.query(gallery, "button[data-lightbox-open]")) == 3
+
+    places =
+      gallery
+      |> LazyHTML.query("[id$='-place']")
+      |> Enum.map(&String.trim(LazyHTML.text(&1)))
+
+    assert places == ["1 / 3", "2 / 3", "3 / 3"]
+    assert Enum.count(LazyHTML.query(gallery, "[id$='-nav'][hidden]")) == 0
+    assert Enum.count(LazyHTML.query(gallery, "[id$='-prev'][disabled]")) == 1
+    assert Enum.count(LazyHTML.query(gallery, "[id$='-next'][disabled]")) == 1
+    assert Enum.count(LazyHTML.query(gallery, "[role=dialog].overscroll-x-contain")) == 3
+
+    single =
+      (&ThreadComponents.image_list/1)
+      |> render_component(id: "msg-one", images: [image])
+      |> LazyHTML.from_fragment()
+
+    assert Enum.count(LazyHTML.query(single, "[id$='-nav'][hidden]")) == 1
+
+    gallery_js = File.read!("assets/js/image_gallery.js")
+    assert gallery_js =~ ~r/addEventListener\(\s*"gesturestart"/
+    assert gallery_js =~ ~r/addEventListener\(\s*"touchmove"/
+    assert gallery_js =~ ~s|"wheel"|
+    assert gallery_js =~ ~s|"pointerdown"|
+    assert gallery_js =~ ~s|"ArrowLeft"|
+    assert gallery_js =~ ~s|"ArrowRight"|
+
+    panel_js = File.read!("assets/js/panel_swipe.js")
+    assert panel_js =~ ~s|"pointerdown"|
+    assert panel_js =~ ~s|hitText|
+    assert panel_js =~ ~s|.o-panel-bar|
+  end
+
+  @tag spec: "ontic.web.threads.req.image_attachments"
+  @tag skip: is_nil(@node) && "needs node"
+  test "image gallery handles slow pinch, trackpad accumulation, wheel axis lock and pan listener cleanup" do
+    {out, status} =
+      System.cmd(@node, ["--test", "test/browser/image_gallery.mjs"], stderr_to_stdout: true)
+
+    assert status == 0, out
   end
 
   @tag spec: ["ontic.web.threads.req.thread_lane", "ontic.web.threads.req.paced_page"]
