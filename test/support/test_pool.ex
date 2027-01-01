@@ -13,6 +13,7 @@ defmodule Ontic.TestPool do
   @behaviour DBConnection.Pool
 
   alias DBConnection.{ConnectionPool, SensitiveData}
+  alias Exqlite.Sqlite3
   alias Ontic.Repo
   alias Ontic.Repo.Pool
 
@@ -48,7 +49,15 @@ defmodule Ontic.TestPool do
   def template!(name, fun) do
     fun.()
     Repo.query!("VACUUM INTO ?", [template(name)], write: true)
-    :ok
+    wal!(template(name))
+  end
+
+  # A copy that VACUUM makes is not in WAL mode. Each test's writer would then change that while
+  # the test reads already, and a reader waits for such a writer and fails as busy after 5 seconds.
+  defp wal!(path) do
+    {:ok, db} = Sqlite3.open(path)
+    :ok = Sqlite3.execute(db, "PRAGMA journal_mode = wal")
+    :ok = Sqlite3.close(db)
   end
 
   @doc "Leaves the first database, so a process with no test behind it is refused from here on."
