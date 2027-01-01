@@ -24,6 +24,8 @@ defmodule Ontic.Composer.Chip do
       and, in place of `part` and `width`, the page's `path`, `fresh` when
       its snapshot is a fresh render, `full` when it holds the whole page,
       and in dev the `source` file and line of the component that drew it;
+    * `:output` - the last lines of a terminal, `label` its title, `body` the
+      lines and `meta.lines` how many (ontic.terminals.page_output);
     * `:page` - an Ontic page the owner snapped with nothing picked, `label`
       its title and `meta` its `path`, `viewport`, `theme`, `fresh` and
       `full`.
@@ -37,7 +39,7 @@ defmodule Ontic.Composer.Chip do
   @enforce_keys [:id, :kind, :label]
   defstruct [:id, :kind, :label, body: nil, meta: %{}]
 
-  @type kind :: :quote | :file | :diff_line | :element | :page
+  @type kind :: :quote | :file | :diff_line | :element | :output | :page
   @type t :: %__MODULE__{
           id: String.t(),
           kind: kind(),
@@ -48,6 +50,7 @@ defmodule Ontic.Composer.Chip do
 
   @max_quote_bytes 8_192
   @max_label 80
+  @output_lines 20
 
   def max_quote_bytes, do: @max_quote_bytes
 
@@ -120,6 +123,21 @@ defmodule Ontic.Composer.Chip do
   def new(kind, %{"path" => path} = params) when kind in ["page", :page] and is_binary(path) do
     with {:ok, where} <- where(params),
          do: {:ok, chip(:page, label(params["label"], "Page"), nil, Map.delete(where, :source))}
+  end
+
+  # Programs wrote it, so a character that no screen shows is left out. Of too much the end stays.
+  def new(kind, %{"body" => body} = params)
+      when kind in ["output", :output] and is_binary(body) do
+    with true <- String.valid?(body),
+         text = body |> String.replace(~r/[^\P{C}\n\t]/u, "") |> String.trim_trailing(),
+         lines = text |> String.split("\n") |> Enum.take(-@output_lines),
+         body = lines |> Enum.join("\n") |> tail(@max_quote_bytes),
+         true <- String.trim(body) != "" do
+      meta = %{lines: body |> String.split("\n") |> length()}
+      {:ok, chip(:output, label(params["label"], "Terminal"), body, meta)}
+    else
+      _ -> :error
+    end
   end
 
   def new(_kind, _params), do: :error
@@ -247,6 +265,8 @@ defmodule Ontic.Composer.Chip do
   end
 
   defp line(_n), do: :error
+
+  defp tail(text, max), do: text |> String.reverse() |> cut(max) |> String.reverse()
 
   # Cuts at a character boundary so a quote never ends in half a character.
   defp cut(text, max) when byte_size(text) <= max, do: text

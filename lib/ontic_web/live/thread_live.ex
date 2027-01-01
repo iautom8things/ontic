@@ -5669,7 +5669,7 @@ defmodule OnticWeb.ThreadLive do
   # A chip above the composer: a quote from the selection's Quote pill,
   # later a diff line (ontic.web.threads.req.composer_chips).
   def handle_event("chip-add", %{"kind" => kind} = params, socket)
-      when kind in ["quote", "diff_line", "element", "page"] do
+      when kind in ["quote", "diff_line", "element", "output", "page"] do
     case Composer.Chip.new(kind, params) do
       {:ok, chip} -> {:noreply, add_chip(socket, chip)}
       :error -> {:noreply, socket}

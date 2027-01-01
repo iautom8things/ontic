@@ -2089,6 +2089,7 @@ defmodule OnticWeb.Components.Controls do
   end
 
   defp chip_icon(%{kind: :diff_line}), do: "hero-code-bracket"
+  defp chip_icon(%{kind: :output}), do: "hero-command-line"
   defp chip_icon(%{kind: :page}), do: "hero-camera"
   defp chip_icon(%{kind: :element}), do: "hero-cursor-arrow-rays"
   defp chip_icon(%{kind: :file, meta: %{mime: mime}}), do: file_icon(mime)
@@ -2105,6 +2106,8 @@ defmodule OnticWeb.Components.Controls do
   defp chip_detail(%{kind: :page, meta: %{viewport: %{w: w}, theme: theme, fresh: fresh?}}),
     do: "#{w} px, #{theme}" <> if(fresh?, do: " (reloaded)", else: "")
 
+  defp chip_detail(%{kind: :output, meta: %{lines: 1}}), do: "last line"
+  defp chip_detail(%{kind: :output, meta: %{lines: lines}}), do: "last #{lines} lines"
   defp chip_detail(%{body: body}) when is_binary(body), do: first_line(body)
   defp chip_detail(_chip), do: ""
 
@@ -2116,6 +2119,7 @@ defmodule OnticWeb.Components.Controls do
   defp chip_remove_label(%{kind: :element, label: label}),
     do: "Remove the comment on #{label}"
 
+  defp chip_remove_label(%{kind: :output, label: label}), do: "Remove the output of #{label}"
   defp chip_remove_label(%{label: label}), do: "Remove #{label}"
 
   @doc "The icon for a file of type `mime`."
