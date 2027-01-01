@@ -9,7 +9,7 @@ const PANEL = "#thread-workbench, .o-inspector"
 const EDGE = 32
 const FINGER = 56, TRACKPAD = 90
 // The wheel runs on after the fingers left. Its next turn starts once it was still.
-const STILL_MS = 180
+const STILL_MS = 300
 
 const seen = el => !!el?.checkVisibility?.({visibilityProperty: true})
 
@@ -33,7 +33,10 @@ const tabsAt = target => {
   return panel === first ? tabs.filter(tab => ["work", "decisions"].includes(tab.dataset.value)) : []
 }
 
-const turn = (tabs, by) => tabs[tabs.findIndex(tab => tab.ariaChecked === "true") + by]?.click()
+const beside = (tabs, by) => {
+  const lit = tabs.findIndex(tab => tab.ariaChecked === "true")
+  return lit < 0 ? undefined : tabs[lit + by]
+}
 
 export const swipeTabs = () => {
   const gone = new AbortController(), on = (name, act) => document.addEventListener(name, act, {passive: true, signal: gone.signal})
@@ -50,22 +53,41 @@ export const swipeTabs = () => {
     // It scrolls, zooms, or moves the end of a selection.
     if (e.touches.length > 1 || Math.abs(y) > Math.max(16, Math.abs(x) / 2) || !getSelection().isCollapsed) return touch = null
     if (Math.abs(x) < FINGER) return
-    turn(touch.tabs, x < 0 ? 1 : -1)
+    beside(touch.tabs, x < 0 ? 1 : -1)?.click()
     touch = null
   })
 
+  // Two fingers sideways are also the browser's Back and Forward. Where a tab lies that way the
+  // panel takes the whole swipe, from its first event until the wheel is still. Where none does the
+  // browser keeps it.
   let run = null
-  on("wheel", e => {
+  const wheel = e => {
     if (run && e.timeStamp - run.at > STILL_MS) run = null
     if (run) run.at = e.timeStamp
     if (Math.abs(e.deltaX) <= Math.abs(e.deltaY) || e.shiftKey || e.ctrlKey) return
-    run ||= {at: e.timeStamp, way: 0, tabs: tabsAt(e.target)}
-    if (!run.tabs.length) return
-    run.way += e.deltaX
-    if (Math.abs(run.way) < TRACKPAD) return
-    turn(run.tabs, run.way > 0 ? 1 : -1)
-    run.tabs = []
-  })
+    const by = e.deltaX > 0 ? 1 : -1
+    // A swipe that began as a scroll belongs to the browser already, which then says so.
+    run ||= {at: e.timeStamp, way: 0, by, tab: e.cancelable && beside(tabsAt(e.target), by)}
+    if (!run.tab) return
+    e.preventDefault()
+    run.way += e.deltaX * run.by
+    if (run.turned || run.way < TRACKPAD) return
+    run.turned = true
+    run.tab.click()
+  }
+  // A listener that can take an event makes the scroll under it wait for the answer. So only the
+  // panel has it, and nothing else of the page.
+  const held = new WeakSet()
+  const hold = () => {
+    for (const panel of document.querySelectorAll(PANEL)) {
+      if (held.has(panel)) continue
+      held.add(panel)
+      panel.addEventListener("wheel", wheel, {passive: false, signal: gone.signal})
+    }
+  }
+  const sheets = new MutationObserver(hold)
+  sheets.observe(document.getElementById("page-overlays"), {childList: true, subtree: true})
+  hold()
 
-  return () => gone.abort()
+  return () => { gone.abort(); sheets.disconnect() }
 }

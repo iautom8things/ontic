@@ -27,7 +27,7 @@ async (page, {act}) => {
       }, Array.from({length: steps + 1}, (_, n) => point(n)))
     }
     const pad = async (x, y, dx, dy, times = 6) => {
-      await tab.waitForTimeout(250)
+      await tab.waitForTimeout(400)
       await tab.mouse.move(x, y)
       for (let n = 0; n < times; n++) await tab.mouse.wheel(dx / 6, dy / 6)
     }
@@ -90,6 +90,27 @@ async (page, {act}) => {
         if (phone) {
           await swipe(far, {from: 12})
           want(await lit() === "Artifacts", "a swipe from the edge leads to " + await lit())
+        }
+        if (!phone) {
+          // Where a tab lies that way the browser never hears of the swipe, or it would go back too.
+          const taken = (dx, dy) => tab.evaluate(async ([dx, dy]) => {
+            await new Promise(done => setTimeout(done, 400))
+            const on = [...document.querySelectorAll("#thread-workbench:not([data-under]), .o-inspector")].filter(el => el.checkVisibility()).at(-1).querySelector(".overflow-y-auto")
+            return [1, 2, 3].map(() => !on.dispatchEvent(new WheelEvent("wheel", {deltaX: dx, deltaY: dy, bubbles: true, cancelable: true}))).join()
+          }, [dx, dy])
+          const all = "true,true,true", none = "false,false,false"
+          want(await taken(-10, 2) === all, "the browser hears of a swipe to the tab before")
+          want(await taken(10, 2) === all, "the browser hears of a swipe to the next tab")
+          want(await taken(0, 40) === none && await taken(8, 40) === none, "the panel takes a scroll")
+          await el("#panel-tabs-work").click()
+          await el("#thread-workbench:not([data-under])").waitFor()
+          await tab.waitForTimeout(500)
+          want(await taken(-10, 2) === none, "the panel takes a swipe with no tab that way")
+          want(await taken(10, 2) === all, "the browser hears of a swipe from the first tab")
+          want(await lit() === "Workbench", "a few px lead to " + await lit())
+          await el("#panel-tabs-artifacts").click()
+          await el("#artifacts-rows > li").first().waitFor()
+          await tab.waitForTimeout(500)
         }
         // What moves sideways itself keeps its touches.
         await el("#artifacts-list").evaluate(list => {
