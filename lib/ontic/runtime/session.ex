@@ -381,6 +381,16 @@ defmodule Ontic.Runtime.Session do
     reply(s, result)
   end
 
+  # One that the harness holds already is read with the step that runs, so it stays.
+  def handle_call({:drop_peer, mid}, _from, s) do
+    with {%{id: id}, core} <- Core.withdraw(s.core, mid, :peer),
+         true <- Inbox.drop_peer(s.session.id, id) do
+      reply(%{s | core: core}, :ok)
+    else
+      _ -> reply(s, :gone)
+    end
+  end
+
   def handle_call({:message, msg}, _from, s) do
     refs = Map.get(msg, :attachments, [])
 

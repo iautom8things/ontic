@@ -153,7 +153,7 @@ defmodule Ontic.Runtime.Session.Core do
   # Wakes an agent may read and leave without a word.
   # What every harness's words for a turn that failed hold.
   @failed_words "ended the turn with an error"
-  @silent_wakes ["watches", "pr.watch", "command.routine", "workers.notify", "swarm", "events"]
+  @silent_wakes ~w(watches pr.watch command.routine workers.notify swarm events terminal.run)
 
   @defaults %{
     idle_ms: 60 * 60_000,
@@ -451,12 +451,13 @@ defmodule Ontic.Runtime.Session.Core do
   @spec ring(t()) :: [Event.stamped()]
   def ring(%__MODULE__{ring: ring}), do: Enum.reverse(ring)
 
-  @doc "Take a waiting owner message and retire its ID as for a finished turn."
-  def withdraw(s, mid) when is_map_key(s.steering, mid), do: :gone
+  @doc "Take a waiting message of `by` and retire its ID as for a finished turn."
+  def withdraw(s, mid, by \\ :owner)
+  def withdraw(s, mid, _by) when is_map_key(s.steering, mid), do: :gone
 
-  def withdraw(s, mid) do
+  def withdraw(s, mid, by) do
     case Enum.split_with(s.queue, &(&1.message_id == mid)) do
-      {[%{by: :owner} = msg], rest} ->
+      {[%{by: ^by} = msg], rest} ->
         {msg, remember_finished(%{s | queue: rest}, mid)}
 
       _ ->

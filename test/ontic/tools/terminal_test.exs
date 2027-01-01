@@ -7,7 +7,9 @@ defmodule Ontic.Tools.TerminalTest do
   import Phoenix.ConnTest, only: [get: 2]
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Repo, Terminals, Tools}
+  alias Ontic.{FakeHarness, Repo, Runtime, Terminals, Tools}
+  alias Ontic.Jobs.ProposalEnded
+  alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Terminals.{Hub, Terminal}
   alias Ontic.Tools.Context
@@ -144,6 +146,129 @@ defmodule Ontic.Tools.TerminalTest do
     # It waits for the agent's question with nobody at the page.
     send(hub, :idle)
     assert %{exit_code: 2} = read.(c.ctx)
+  end
+
+  # Proposes `command`, and the owner runs it. Answers the id of the run.
+  defp proposed!(c, terminal, command) do
+    {:ok, hub} = Hub.join(terminal.id)
+    assert {:ok, %{proposed: ^command}} = run(terminal, command, c.ctx)
+    assert_receive {:terminal, {:staged, %{id: id, command: ^command}}}
+    Hub.answer(hub, id, :run)
+    :sys.get_state(hub)
+    id
+  end
+
+  defp ends(terminal, code) do
+    mark = &"\e]133;#{&1};aid=#{terminal.id}\a"
+    Fake.print(terminal.backend_ref, mark.("C") <> "2 failures\r\n" <> mark.("D;#{code}"))
+    terminal.id |> Terminals.Supervisor.whereis() |> :sys.get_state()
+  end
+
+  defp jobs,
+    do: Repo.all(from j in Oban.Job, where: j.worker == ^inspect(ProposalEnded), order_by: j.id)
+
+  defp rows(c),
+    do: Repo.all(from r in Inbox.Row, where: r.session_id == ^c.ctx.session.id)
+
+  @tag spec: "ontic.terminals.proposals"
+  test "the end of a proposed command wakes its agent once, with the code and no output", c do
+    Ontic.TestEnv.put(Ontic.Watches, ready: true)
+    shared = owned!(c, :read)
+    id = proposed!(c, shared, "mix test\n--failed")
+    # It proposes another one meanwhile, which changes nothing for the first.
+    assert {:ok, _} = run(shared, "make", c.ctx)
+    assert jobs() == []
+    ends(shared, 2)
+
+    # Of several lines the last one counts, so the prompt has to come back first.
+    assert eventually(fn -> jobs() != [] end)
+    assert [job] = jobs()
+    assert :ok = ProposalEnded.perform(job)
+    await_status(c.ctx.session.id, :idle)
+    assert :ok = ProposalEnded.perform(job)
+
+    assert [%{"text" => text}] = FakeHarness.prompts(c.log)
+    assert text =~ "sent this with terminal.run."
+    assert text =~ "terminal #{shared.id} has ended, with exit code 2: mix test …\n"
+    refute text =~ "2 failures"
+    assert [%{message_id: message_id}] = rows(c)
+    assert message_id == ProposalEnded.message_id(id)
+  end
+
+  @tag spec: "ontic.terminals.proposals"
+  test "without a code the message says so, and an archived thread gets none", c do
+    Ontic.TestEnv.put(Ontic.Watches, ready: true)
+    shared = owned!(c, :read)
+    proposed!(c, shared, "exit")
+    hub = Terminals.Supervisor.whereis(shared.id)
+    ref = Process.monitor(hub)
+    send(hub, {:terminal_exit, 0})
+    assert_receive {:DOWN, ^ref, :process, ^hub, :normal}
+    assert [job] = jobs()
+    assert :ok = ProposalEnded.perform(job)
+    await_status(c.ctx.session.id, :idle)
+    assert [%{"text" => text}] = FakeHarness.prompts(c.log)
+    assert text =~ "has ended, and the shell told no exit code: exit\n\nThe terminal is closed."
+
+    c.thread |> Ecto.Changeset.change(archived_at: DateTime.utc_now()) |> Repo.update!()
+    other = put_in(job.args["run"], Ecto.UUID.generate())
+    assert :ok = ProposalEnded.perform(other)
+    assert [_one] = rows(c)
+  end
+
+  @tag spec: "ontic.terminals.proposals"
+  test "no message comes for a command that did not run, or whose end the agent has read", c do
+    Ontic.TestEnv.put(Ontic.Watches, ready: true)
+    shared = owned!(c, :read)
+    {:ok, hub} = Hub.join(shared.id)
+    assert {:ok, _} = run(shared, "make", c.ctx)
+    assert {:ok, _} = run(shared, "ls", c.ctx)
+    assert_receive {:terminal, {:staged, %{id: id, command: "ls"}}}
+    Hub.answer(hub, id, :dismiss)
+    :sys.get_state(hub)
+    assert jobs() == []
+
+    # It read the end before the message went out.
+    proposed!(c, shared, "one")
+    ends(shared, 0)
+    assert {:ok, %{proposed: %{exit_code: 0}}} = call("read", shared, c.ctx)
+    assert [first] = jobs()
+    assert :ok = ProposalEnded.perform(first)
+    assert rows(c) == []
+
+    # It reads the end while the message waits behind its turn.
+    session = c.ctx.session.id
+    say!(session, "m", "!hang")
+    await_event(session, {:turn_started, _})
+    proposed!(c, shared, "two")
+    ends(shared, 1)
+    assert :ok = ProposalEnded.perform(List.last(jobs()))
+    assert [%{via: "terminal.run"}] = Inbox.waiting(session)
+    assert {:ok, %{proposed: %{exit_code: 1}}} = call("read", shared, c.ctx)
+    assert Inbox.waiting(session) == []
+    :ok = Runtime.stop_turn(session)
+    await_status(session, :idle)
+    assert [%{"id" => "m"}] = FakeHarness.prompts(c.log)
+  end
+
+  @tag spec: "ontic.terminals.proposals"
+  test "a turn that runs gets the message", c do
+    Ontic.TestEnv.put(Ontic.Watches, ready: true)
+    FakeHarness.put_env(FakeHarness, steers: :turn)
+    thread = thread!(c.seeded)
+    c = %{c | ctx: ctx(c.seeded, thread, :run_free), thread: thread}
+    shared = owned!(c, :read)
+    session = c.ctx.session.id
+    say!(session, "m", "!hang")
+    await_event(session, {:turn_started, _})
+    proposed!(c, shared, "mix test")
+    ends(shared, 2)
+    assert [job] = jobs()
+    assert :ok = ProposalEnded.perform(job)
+    assert_receive {:session, ^session, {:inbox_delivered, %{by: :peer}}}, 5_000
+    assert [%{"text" => text}] = FakeHarness.entries(c.log, "steer")
+    assert text =~ "with exit code 2: mix test"
+    assert [%{"id" => "m"}] = FakeHarness.prompts(c.log)
   end
 
   @tag spec: "ontic.terminals.tools"
