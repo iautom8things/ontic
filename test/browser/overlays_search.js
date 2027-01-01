@@ -190,10 +190,12 @@ async page => {
       document.getElementById("toasts").append(toast)
     })
     await frame()
+    // The sheet takes all the height over the keyboard. Its search field has the cursor.
     const toast = await tab.locator("#toasts").boundingBox()
-    const sheet = await tab.locator(ticket).boundingBox()
-    check(toast.height >= 44 && toast.y >= 0 && toast.y + toast.height <= Math.min(sheet.y, 460),
-      "Toast overlaps sheet or keyboard")
+    const close = await tab.locator("#bwq-close").boundingBox()
+    const field = await tab.locator("#bwq-filters-q").boundingBox()
+    check(toast.height >= 44 && toast.y >= Math.max(close.y + close.height, field.y + field.height) && toast.y + toast.height <= 460,
+      "Toast overlaps the sheet's top row, its field or the keyboard")
     await tab.evaluate(() => {
       delete visualViewport.height
       visualViewport.dispatchEvent(new Event("resize"))
