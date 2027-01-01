@@ -11,7 +11,9 @@ defmodule OnticWeb.ThreadTerminals do
   require Logger
 
   import Phoenix.Component, only: [assign: 2, update: 3]
-  import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1, send_update: 2, start_async: 3]
+
+  import Phoenix.LiveView,
+    only: [attach_hook: 4, connected?: 1, push_event: 3, send_update: 2, start_async: 3]
 
   alias Ontic.{Instances, Terminals, Threads}
   alias Ontic.Terminals.{Fence, Hub, Setup}
@@ -35,7 +37,8 @@ defmodule OnticWeb.ThreadTerminals do
         term_live: %{},
         term_failed: nil,
         term_taints: [],
-        term_native: nil
+        term_native: nil,
+        term_runs: %{}
       ] ++ LinkedTerminals.none()
 
   @doc "Tells the panel of a thread page when a terminal of its thread came, ended or was shared."
@@ -56,7 +59,13 @@ defmodule OnticWeb.ThreadTerminals do
   end
 
   # How a command of Ontic's ended (`Ontic.Terminals.Hub`).
-  defp told({:terminal_ran, _thread_id, _ran}, socket), do: {:halt, socket}
+  defp told({:terminal_ran, id, ran}, socket) do
+    with %{thread: %{record: %{id: ^id}, slug: slug}} <- socket.assigns,
+         do: send_update(ThreadPanel, id: "workbench-" <> slug, terminal_ran: ran)
+
+    {:halt, socket}
+  end
+
   defp told(_message, socket), do: {:cont, socket}
 
   @doc "Reads the terminals of the thread the panel shows. `anew?` when it is another thread."
@@ -141,7 +150,9 @@ defmodule OnticWeb.ThreadTerminals do
 
   # The code of a message goes beside the terminal they are in, or else the last one that is
   # theirs, and a first one opens for it. There it waits until they run it.
-  def event("terminal_code", %{"text" => text, "lang" => lang}, socket)
+  #
+  # One plain line runs at once. Where it cannot, it waits as the rest does.
+  def event("terminal_code", %{"text" => text, "lang" => lang} = params, socket)
       when is_binary(text) and is_binary(lang) do
     with true <- is_list(socket.assigns.terminals),
          {:ok, command} <- Fence.command(text, lang) do
@@ -151,7 +162,8 @@ defmodule OnticWeb.ThreadTerminals do
           terminal -> open(socket, terminal.id)
         end
 
-      {:noreply, stage(socket, theirs(socket.assigns), command)}
+      key = if is_binary(params["key"]), do: params["key"]
+      {:noreply, send_code(socket, theirs(socket.assigns), command, key, params["now"] == true)}
     else
       _no_command -> {:noreply, socket}
     end
@@ -234,14 +246,10 @@ defmodule OnticWeb.ThreadTerminals do
 
   # What the browser sees of an open terminal. The end comes from the row, which has the code.
   def event("terminal_now", %{"id" => id, "now" => now}, socket) when is_map(now) do
-    with_one(socket, id, fn terminal ->
+    with_one(socket, id, fn _terminal ->
       socket = say(socket, id, heard(now))
 
-      cond do
-        is_map_key(now, "closed") -> read(socket, false)
-        is_map_key(now, "foreground") -> read_facts(socket, [terminal])
-        true -> socket
-      end
+      if is_map_key(now, "closed"), do: read(socket, false), else: socket
     end)
   end
 
@@ -251,6 +259,7 @@ defmodule OnticWeb.ThreadTerminals do
   def heard(now) do
     for {name, key, ok?} <- [
           {"foreground", :foreground, &(is_binary(&1) or is_nil(&1))},
+          {"idle", :idle?, &is_boolean/1},
           {"hidden_input", :hidden_input, &is_boolean/1},
           {"owner", :owner, &(&1 in ["ontic", "other", nil])},
           {"cols", :cols, &is_integer/1},
@@ -289,16 +298,78 @@ defmodule OnticWeb.ThreadTerminals do
   end
 
   # The reason that none opened stands in the list already.
-  defp stage(socket, nil, _command), do: socket
+  defp send_code(socket, nil, _command, _key, _now?), do: socket
 
-  defp stage(socket, %{id: id}, command) do
-    start_async(socket, :terminal_code, fn -> Hub.stage(id, command, @from_chat) end)
+  defp send_code(socket, terminal, command, key, now?) do
+    start_async(socket, :terminal_code, fn ->
+      ran = if now? and Fence.safe?(command, cwd(terminal)), do: Hub.run(terminal.id, command)
+
+      case ran do
+        {:ok, run} -> {:ran, run, key, terminal.id}
+        _it_waits -> {:waits, Hub.stage(terminal.id, command, @from_chat), key, terminal.id, now?}
+      end
+    end)
   end
 
-  @doc "Whether the code of a message reached its terminal."
-  def code({:ok, {:error, why}}, socket), do: not_staged(socket, why)
+  defp cwd(terminal) do
+    case Terminals.facts(terminal) do
+      {:ok, %{cwd: "/" <> _ = cwd}} -> cwd
+      _unknown -> terminal.cwd
+    end
+  end
+
+  @doc "Whether the code of a message reached its terminal, and runs there or waits."
+  def code({:ok, {:ran, run, key, id}}, socket),
+    do: socket |> mark(key, id, "Running", false) |> follow(run, key, id)
+
+  def code({:ok, {:waits, {:ok, run}, key, id, now?}}, socket) do
+    socket = follow(socket, run, key, id)
+    if now?, do: push_event(socket, "terminal_waits", %{}), else: socket
+  end
+
+  def code({:ok, {:waits, {:error, why}, _key, _id, _now?}}, socket), do: not_staged(socket, why)
   def code({:exit, why}, socket), do: not_staged(socket, why)
-  def code({:ok, _staged}, socket), do: socket
+
+  # A quick command can end before this page knows its run.
+  defp follow(%{assigns: %{term_runs: runs}} = socket, run, key, id) do
+    case runs do
+      %{^run => %{ms: _} = ran} -> ended(socket, ran, key, id)
+      _runs -> assign(socket, term_runs: Map.put(runs, run, {key, id}))
+    end
+  end
+
+  @doc "A command that Ontic ran in a terminal of this thread has ended."
+  def ran(%{run: run} = ran, %{assigns: %{term_runs: runs}} = socket) do
+    case runs do
+      %{^run => {key, id}} -> ended(socket, ran, key, id)
+      _runs -> assign(socket, term_runs: Map.put(runs, run, ran))
+    end
+  end
+
+  # Without a code the time stands alone: nobody knows then how it went.
+  defp ended(socket, %{run: run, code: code, ms: ms}, key, id) do
+    words =
+      Enum.join(if(code, do: ["Exit #{code}"], else: []) ++ [Ontic.Activity.duration(ms)], " · ")
+
+    socket
+    |> update(:term_runs, &Map.delete(&1, run))
+    |> mark(key, id, words, code not in [0, nil])
+  end
+
+  defp mark(socket, nil, _id, _words, _failed?), do: socket
+
+  defp mark(socket, key, id, words, failed?) do
+    now = %{key: key, terminal: id, words: words, failed: failed?}
+    push_event(socket, "terminal_ran", now)
+  end
+
+  @doc "Whether a program runs in the terminal that the code of a message would go to."
+  def busy?(%{terminals: nil}), do: false
+
+  def busy?(%{term_live: live} = assigns) do
+    terminal = theirs(assigns)
+    terminal != nil and TerminalComponents.now(live, terminal).idle? == false
+  end
 
   defp not_staged(socket, why) do
     words = "The code did not reach the terminal. Try again."

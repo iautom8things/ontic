@@ -73,6 +73,10 @@ defmodule Ontic.Terminals.Policy do
       (facts.foreground in @secret_prompts and facts.echo? != true)
   end
 
+  @doc "Whether `program` is one that asks for a secret."
+  @spec asks_secret?(String.t()) :: boolean()
+  def asks_secret?(program), do: Path.basename(program) in @secret_prompts
+
   @doc """
   Whether `command` is one a shell runs as the gate reads it. A control character can be a key of
   the line editor, and `!` or a leading `^` bring in text of an earlier command.

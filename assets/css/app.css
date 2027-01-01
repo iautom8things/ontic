@@ -1186,6 +1186,33 @@ a:has(> .md-url-icon):focus-visible::before {
   }
 }
 
+/* One plain line runs at once, but on a phone, and while a program runs there, it waits. */
+.md-run:not([data-now]) .md-run-now,
+:root:is([data-phone-keys], [data-terminals="busy"]) .md-run-now,
+:root:not([data-phone-keys], [data-terminals="busy"]) .md-run[data-now] .md-run-wait,
+.md-ran:not([data-ran]) {
+  display: none;
+}
+
+/* How it went stands beside the language. */
+.md-ran::after {
+  content: attr(data-ran);
+}
+
+.md-prose .md-copy.md-ran {
+  margin-inline: calc(-1 * var(--o-sp-2)) auto;
+  color: var(--o-graphite);
+  font-weight: var(--o-weight-regular);
+
+  &[data-failed] {
+    color: var(--o-stuck-ink);
+  }
+}
+
+.md-code-bar > span:first-child:has(+ .md-ran[data-ran], + [data-collapse-code] + .md-ran[data-ran]) {
+  margin-inline-end: 0;
+}
+
 .md-prose .md-code[data-long] {
   padding-bottom: var(--o-sp-1);
 }

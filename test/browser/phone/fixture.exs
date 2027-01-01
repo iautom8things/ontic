@@ -182,6 +182,22 @@ defmodule Ontic.PhoneProbes do
       end,
       "terminal-busy" => fn -> busy_wave76(false) end,
       "terminal-idle" => fn -> busy_wave76(true) end,
+      "terminal-marks" => fn ->
+        mark_wave76("C")
+        mark_wave76("D;0")
+      end,
+      "terminal-starts" => fn ->
+        busy_wave76(false)
+        mark_wave76("C", "mix test test/quay/moon_test.exs\r\n")
+      end,
+      "terminal-ends" => fn ->
+        mark_wave76("D;0", "26 tests, 0 failures\r\n$ ")
+        busy_wave76(true)
+      end,
+      "terminal-breaks" => fn ->
+        mark_wave76("D;2", "26 tests, 1 failure\r\n$ ")
+        busy_wave76(true)
+      end,
       "terminal-long" => fn -> long_wave73() end,
       "terminal-fails" => fn -> Ontic.FakeTerminals.exit_program(ref_wave73("checks"), 2) end,
       "terminals-no-tmux" => &no_tmux_wave73/0,
@@ -2103,6 +2119,13 @@ defmodule Ontic.PhoneProbes do
     thread = :persistent_term.get(:wave73)
     %{id: id} = Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == "checks"))
     Ontic.Terminals.Hub.stage(id, command, "Tide clerk")
+  end
+
+  # What the shell of the first terminal says of its commands (Ontic.Terminals.ShellMarks).
+  defp mark_wave76(mark, output \\ "") do
+    thread = :persistent_term.get(:wave73)
+    [%{id: id, backend_ref: ref} | _] = Ontic.Terminals.list(thread.id)
+    Ontic.FakeTerminals.print(ref, output <> "\e]133;#{mark};aid=#{id}\a")
   end
 
   defp busy_wave76(idle?) do
