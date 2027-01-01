@@ -39,7 +39,8 @@ defmodule Ontic.Fleet.Copies.Files do
   @callback key?(String.t()) :: boolean()
 
   @doc "The file of `key`. It is closed when its domain is not one of `domains`."
-  @callback find(String.t(), [Served.domain()]) :: {:ok, found()} | {:error, :gone | :closed}
+  @callback find(String.t(), [Served.domain()]) ::
+              {:ok, found()} | {:error, :gone | :closed | :unknown}
 
   @doc "The key of the next file that waits, `:late` once `late?/1` says so, or nil."
   @callback next(ask()) :: String.t() | :late | nil
@@ -53,7 +54,7 @@ defmodule Ontic.Fleet.Copies.Files do
   def kind(key), do: if(source = source(key), do: source.kind())
 
   @doc "The file of `key`."
-  @spec find(term(), [Served.domain()]) :: {:ok, found()} | {:error, :gone | :closed}
+  @spec find(term(), [Served.domain()]) :: {:ok, found()} | {:error, :gone | :closed | :unknown}
   def find(key, domains) do
     case source(key) do
       nil -> {:error, :gone}

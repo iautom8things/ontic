@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.Transcripts do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.{Conversations, Files, Receipts}
+  alias Ontic.Fleet.Copies.{Conversations, Files, Outside, Receipts}
   alias Ontic.Fleet.Served
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.Grok
@@ -41,38 +41,48 @@ defmodule Ontic.Fleet.Copies.Transcripts do
   a domain outside `domains`, the file is closed.
   """
   @impl true
-  @spec find(String.t(), [Served.domain()]) :: {:ok, Files.found()} | {:error, :gone | :closed}
+  @spec find(String.t(), [Served.domain()]) ::
+          {:ok, Files.found()} | {:error, :gone | :closed | :unknown}
   def find(key, domains) do
-    with [harness, id] <- String.split(key, ":"),
-         [_ | _] = sessions <- sessions(harness, id),
+    with [_ | _] = sessions <- sessions(key),
          of = Enum.uniq(Enum.map(sessions, & &1.domain)),
          {:open, true} <- {:open, of -- domains == []},
          path when is_binary(path) <- Enum.find_value(sessions, &path/1) do
       domain = if :personal in of, do: :personal, else: :work
       {:ok, %{path: path, domain: domain}}
     else
+      [] -> Outside.find(key, domains)
       {:open, false} -> {:error, :closed}
-      _unknown_or_gone -> {:error, :gone}
+      nil -> {:error, :gone}
     end
   end
 
-  @doc "The transcript that waits, the one used last first."
+  @doc "The domains of the sessions here that name the conversation `key`."
+  @spec domains(String.t()) :: [Served.domain()]
+  def domains(key), do: key |> sessions() |> Enum.map(& &1.domain) |> Enum.uniq()
+
+  @doc "The transcript that waits, the one used last first, and then those no session names."
   @impl true
   def next(ask) do
-    Conversations.first(ask, @kind, @harnesses, fn row ->
-      if row.key not in ask.skip and waits?(ask, row), do: row.key
-    end)
+    look = fn row -> if row.key not in ask.skip and waits?(ask, row), do: row.key end
+
+    Conversations.first(ask, @kind, @harnesses, look) ||
+      Outside.first(ask, @kind, @harnesses, &(&1.version == &1.size), look)
   end
 
-  defp waits?(%{keeper: keeper, domains: domains}, %{key: key, version: version}) do
+  defp waits?(%{keeper: keeper, domains: domains}, %{key: key, version: version} = row) do
     at = Receipts.looked_at()
 
-    with {:ok, %{path: path}} <- find(key, domains),
+    found = if row[:outside?], do: Outside.found(row, domains), else: find(key, domains)
+
+    with {:ok, %{path: path}} <- found,
          {:ok, %File.Stat{type: :regular, size: size}} <- File.stat(path) do
       if to_string(size) == version, do: Receipts.looked(keeper, @kind, key, version, at)
       to_string(size) != version
     else
-      {:error, :closed} ->
+      # Of a session's conversation nothing would say when the link gets its domain.
+      {:error, why} when why in [:closed, :unknown] ->
+        if row[:outside?], do: Receipts.looked(keeper, @kind, key, to_string(why), at)
         false
 
       _gone ->
@@ -81,7 +91,8 @@ defmodule Ontic.Fleet.Copies.Transcripts do
     end
   end
 
-  defp sessions(harness, id) do
+  defp sessions(key) do
+    [harness, id] = String.split(key, ":")
     harness = String.to_existing_atom(harness)
 
     Repo.all(

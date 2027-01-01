@@ -109,6 +109,19 @@ defmodule Ontic.Fleet.Copies.Receipts do
     end
   end
 
+  @doc "Notes a look at the files `keys`, which have receipts and did not change."
+  @spec looked_all(String.t(), String.t(), [String.t()], DateTime.t()) :: :ok
+  def looked_all(keeper, kind, keys, at) do
+    for some <- Enum.chunk_every(keys, 500) do
+      Repo.update_all(
+        from(r in Receipt, where: r.keeper == ^keeper and r.kind == ^kind and r.key in ^some),
+        set: [at: at]
+      )
+    end
+
+    :ok
+  end
+
   @doc "Whether `keeper` has the file `key`."
   @spec kept?(String.t(), String.t(), String.t()) :: boolean()
   def kept?(keeper, kind, key) do

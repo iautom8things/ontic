@@ -14,7 +14,7 @@ defmodule Ontic.Fleet.Copies.SessionFiles do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.{Conversations, Receipt, Receipts, Transcripts}
+  alias Ontic.Fleet.Copies.{Conversations, Outside, Receipt, Receipts, Transcripts}
   alias Ontic.Harness.Subagent
   alias Ontic.Repo
 
@@ -39,19 +39,27 @@ defmodule Ontic.Fleet.Copies.SessionFiles do
          {:ok, path} <- Subagent.contained_file(Path.join(folder, name), [folder]) do
       {:ok, %{path: path, domain: domain}}
     else
-      {:error, :closed} -> {:error, :closed}
+      {:error, why} when why in [:closed, :unknown] -> {:error, why}
       _gone -> {:error, :gone}
     end
   end
 
   @doc "The file that waits, of the conversation used last first."
   @impl true
-  def next(ask), do: Conversations.first(ask, @kind, [:claude], &waits(ask, &1))
+  def next(ask) do
+    look = &waits(ask, &1)
 
-  defp waits(%{keeper: keeper, domains: domains, skip: skip}, %{key: "claude:" <> id = key}) do
+    Conversations.first(ask, @kind, [:claude], look) ||
+      Outside.first(ask, @kind, [:claude], &alone?/1, look)
+  end
+
+  defp waits(%{keeper: keeper, domains: domains, skip: skip}, %{key: "claude:" <> id = key} = row) do
     at = Receipts.looked_at()
 
-    case Transcripts.find(key, domains) do
+    found =
+      if row[:outside?], do: Outside.found(row, domains), else: Transcripts.find(key, domains)
+
+    case found do
       {:ok, %{path: transcript}} ->
         prefix = "claude-file:#{id}:"
         {files, others?} = files(Path.rootname(transcript), "")
@@ -63,14 +71,17 @@ defmodule Ontic.Fleet.Copies.SessionFiles do
 
         Enum.find(waiting, &(&1 not in skip))
 
-      {:error, :closed} ->
-        nil
+      {:error, why} ->
+        if row[:outside?] || why == :gone,
+          do: Receipts.looked(keeper, @kind, key, to_string(why), at)
 
-      {:error, :gone} ->
-        Receipts.looked(keeper, @kind, key, "gone", at)
         nil
     end
   end
+
+  # A conversation with nothing beside it, as the last look found too.
+  defp alone?(%{path: path, version: version}),
+    do: version == "seen" and not File.dir?(Path.rootname(path))
 
   # The files under `folder` with their sizes, and whether there is something else too.
   defp files(folder, above) do
