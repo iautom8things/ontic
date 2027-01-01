@@ -1324,7 +1324,9 @@ defmodule Ontic.Runtime do
   defp check_chat_thread(_, nil, nil), do: :ok
 
   defp check_chat_thread(agent_id, id, %Thread{id: id, agent_id: agent_id} = thread) do
-    if thread.archived_at, do: {:error, :archived}, else: :ok
+    if thread.archived_at || Ontic.Fleet.Copies.Archive.machine(thread),
+      do: {:error, :archived},
+      else: :ok
   end
 
   defp check_chat_thread(_, _, _), do: {:error, :no_thread}

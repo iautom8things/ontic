@@ -34,6 +34,7 @@ defmodule Ontic.Artifacts do
   alias Ontic.Agents.{Agent, Icon, Version}
   alias Ontic.Artifacts.{Cache, Capture, Exoterm, KeptInputs, Versions}
   alias Ontic.Domains.ProfileDomain
+  alias Ontic.Fleet.Copies.Unpacked
   alias Ontic.Ontology.{Fact, Node}
   alias Ontic.Artifacts.Membership
   alias Ontic.Projects
@@ -68,7 +69,7 @@ defmodule Ontic.Artifacts do
 
   @keys ~w(provider content_type path url external_id title version summary
            thread_id session_id turn_seq call_id part_ref source last_published_at updated
-           created_session_id created_turn_seq linked)a
+           created_session_id created_turn_seq linked kept_from)a
 
   @filters [
     {"all", "All", nil},
@@ -1219,7 +1220,7 @@ defmodule Ontic.Artifacts do
     source =
       with %{"path" => path, "sha256" => sha} <- row[:source], do: %{path: path, sha256: sha}
 
-    with %Session{} = session <- Repo.get(Session, id) do
+    with %Session{} = session <- Repo.get(Session, id) |> Unpacked.file() do
       case call(session, call_id, stored_call) do
         %{input: %{} = input} when input != %{} ->
           {:ok, %{kind: :part, entry: %{ref: %{id: ref, source: source}, input: input}}}
@@ -1435,6 +1436,8 @@ defmodule Ontic.Artifacts do
   end
 
   defp read_source(path, ext, spec) do
+    Unpacked.at(path)
+
     case Ontic.Parts.Source.read(path, [],
            exts: [ext],
            kind: spec.kind,

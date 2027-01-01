@@ -8428,6 +8428,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   WentOn.line?(@remote.thread[:record], @running, assigns[:go_on_here])
               }
               record={@remote.thread.record}
+              here?={false}
             />
             <.composer
               :if={

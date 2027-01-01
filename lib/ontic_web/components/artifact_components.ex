@@ -188,7 +188,8 @@ defmodule OnticWeb.ArtifactComponents do
         <.fact :if={@row[:instance]} label="On">
           <.instance_tag name={@row.instance} variant={:pill} />
         </.fact>
-        <.fact :if={@row[:path]} label="File">
+        <.fact :if={@row[:kept_from]} label="File">{from_copy()}</.fact>
+        <.fact :if={@row[:path] && !@row[:kept_from]} label="File">
           <span class="font-mono text-caption wrap-anywhere">{Ontic.Paths.condense(@row.path)}</span>
         </.fact>
       </dl>
@@ -571,8 +572,14 @@ defmodule OnticWeb.ArtifactComponents do
 
   @doc "What Copy puts on the clipboard, and what it is called."
   def place(%{url: "" <> url}), do: {"link", url}
+  # Where its copy is unpacked is Ontic's own.
+  def place(%{kept_from: _machine}), do: nil
   def place(%{path: "" <> path}), do: {"path", path}
   def place(_row), do: nil
+
+  @doc "What an artifact of a retired machine says in place of its path."
+  @spec from_copy() :: String.t()
+  def from_copy, do: "Opens from the copy on #{Ontic.Instances.name()}"
 
   @doc "The page says what was copied. The sheet's own hook writes the text inside the click."
   def copied({what, _text}), do: JS.push("shell_copied", value: %{what: what})

@@ -37,7 +37,11 @@ defmodule OnticWeb.InstancesComponents do
   ## Machines
 
   defp copies_line do
-    size = OnticWeb.MachineView.memory(Ontic.Fleet.Copies.KeptFile.total())
+    size =
+      OnticWeb.MachineView.memory(
+        Ontic.Fleet.Copies.KeptFile.total(Ontic.Fleet.Copies.Files.kinds())
+      )
+
     "#{size} from temporary machines. Ontic keeps at least 15 GB free."
   end
 

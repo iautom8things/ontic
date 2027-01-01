@@ -10,7 +10,7 @@ defmodule Ontic.Fleet.Copies.KeptFile do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.{Files, Kept, Pieces}
+  alias Ontic.Fleet.Copies.{Kept, Pieces}
   alias Ontic.{Paths, Repo}
   alias Ontic.Repo.Dialect
 
@@ -91,22 +91,22 @@ defmodule Ontic.Fleet.Copies.KeptFile do
     sha
   end
 
-  @doc "How many bytes the files are that this machine keeps for others, before it packed them."
-  @spec total() :: non_neg_integer()
-  def total do
+  @doc "How many bytes the files of `kinds` are that this machine keeps for others, before it packed them."
+  @spec total([String.t()]) :: non_neg_integer()
+  def total(kinds) do
     Repo.one(
       from k in Kept,
-        where: k.kind in ^Files.kinds(),
+        where: k.kind in ^kinds,
         select: type(sum(fragment("CAST(? AS BIGINT)", k.version)), :integer)
     ) || 0
   end
 
-  @doc "As `total/0`, for each machine whose files or records are kept here."
-  @spec by_machine() :: [{String.t(), non_neg_integer()}]
-  def by_machine do
+  @doc "As `total/1`, for each machine whose files or records are kept here."
+  @spec by_machine([String.t()]) :: [{String.t(), non_neg_integer()}]
+  def by_machine(kinds) do
     files =
       from(k in Kept,
-        where: k.kind in ^Files.kinds(),
+        where: k.kind in ^kinds,
         group_by: k.machine,
         select: {k.machine, type(sum(fragment("CAST(? AS BIGINT)", k.version)), :integer)}
       )

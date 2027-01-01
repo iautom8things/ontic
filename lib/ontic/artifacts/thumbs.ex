@@ -214,6 +214,8 @@ defmodule Ontic.Artifacts.Thumbs do
   end
 
   defp stat(source, row) when source in [:file, :note, :image] do
+    Ontic.Fleet.Copies.Unpacked.at(row.path)
+
     case Disk.stat(row.path) do
       {:ok, %File.Stat{type: :regular} = stat} -> stat
       _gone -> nil

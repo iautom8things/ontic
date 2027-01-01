@@ -10,8 +10,9 @@ defmodule Ontic.Fleet.Copies.Retire do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.Fleet.Copies.Kept
+  alias Ontic.Fleet.Copies.{Archive, Kept}
   alias Ontic.Fleet.Links
+  alias Ontic.Jobs.KeptThreads
   alias Ontic.Projects.Instance
   alias Ontic.Repo
   alias OnticWeb.LinkedTeardown
@@ -23,7 +24,9 @@ defmodule Ontic.Fleet.Copies.Retire do
       Repo.transaction(fn ->
         {count, _rows} = Repo.update_all(row(machine), set: [retired_at: at])
 
-        with 1 <- count, :ok <- Links.switch_off(machine) do
+        with 1 <- count,
+             {:ok, _job} <- KeptThreads.start(machine),
+             :ok <- Links.switch_off(machine) do
           :ok
         else
           0 -> Repo.rollback("This machine has no link to #{machine}.")
@@ -88,6 +91,7 @@ defmodule Ontic.Fleet.Copies.Retire do
     # The entry and not what is connected, since `keep/2` writes it together with the record.
     with %DateTime{} <- written(machine),
          true <- Links.on?(machine),
+         :ok <- Archive.hide(machine),
          {:ok, %{state: :off}} <- LinkedTeardown.ask(machine, %{"set" => "stop"}) do
       Repo.update_all(row(machine), set: [retired_at: nil])
     end

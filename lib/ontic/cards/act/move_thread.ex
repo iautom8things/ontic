@@ -129,6 +129,9 @@ defmodule Ontic.Cards.Act.MoveThread do
   defp free(%Thread{away: %{"state" => "gone", "instance" => there}}),
     do: {:error, "It moved to #{there} already."}
 
+  defp free(%Thread{away: %{"state" => "kept", "instance" => there}}),
+    do: {:error, "It is kept from #{there} and can only be read."}
+
   defp free(_thread), do: :ok
 
   # Asks no other machine, since a tap waits for it. `start/1` asks.

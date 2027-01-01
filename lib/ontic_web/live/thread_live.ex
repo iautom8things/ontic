@@ -4546,6 +4546,15 @@ defmodule OnticWeb.ThreadLive do
 
   # The start's own thread: what was sent into it goes to the session.
   @impl Phoenix.LiveView
+  def handle_async(:kept_continue, {:ok, {:ok, thread}}, socket),
+    do: {:noreply, push_navigate(socket, to: "/chat/" <> thread.id)}
+
+  def handle_async(:kept_continue, result, socket) do
+    words = with {:ok, {:error, words}} <- result, do: words, else: (_exit -> "Try again.")
+    socket = assign(socket, continuing?: false)
+    {:noreply, put_flash(socket, :error, "The thread did not go on. #{words}")}
+  end
+
   def handle_async({:excerpt, token}, result, %{assigns: %{preview: %{token: token}}} = socket) do
     excerpt =
       case result do
@@ -6889,6 +6898,16 @@ defmodule OnticWeb.ThreadLive do
     else
       {:noreply, socket}
     end
+  end
+
+  # It writes the whole conversation where its program reads it, so off the page's process.
+  def handle_event("kept_continue", _params, socket) do
+    %{thread: %{record: record}} = socket.assigns
+
+    {:noreply,
+     socket
+     |> assign(continuing?: true)
+     |> start_async(:kept_continue, fn -> Ontic.Fleet.Copies.Archive.go_on(record) end)}
   end
 
   def handle_event("go_on_here", _params, socket),
@@ -12888,6 +12907,7 @@ defmodule OnticWeb.ThreadLive do
                   WentOn.line?(@thread.record, @status in [:running, :waiting], assigns[:go_on_here])
               }
               record={@thread.record}
+              continuing?={assigns[:continuing?] == true}
             />
             <.composer
               :if={

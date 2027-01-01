@@ -18,6 +18,7 @@ defmodule OnticWeb.ThreadComponents do
 
   alias Ontic.Activity
   alias Ontic.Agents.Presence
+  alias Ontic.Fleet.Copies.Archive
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Harness.Models
   alias Ontic.Holds.About
@@ -153,6 +154,7 @@ defmodule OnticWeb.ThreadComponents do
     assigns =
       assign(assigns,
         state?: assigns.thread != nil and not quiet_start?(assigns),
+        kept: assigns.thread && Archive.machine(Map.get(assigns.thread, :record)),
         wakes?: Wakes.line(assigns.guard) != nil
       )
 
@@ -237,11 +239,16 @@ defmodule OnticWeb.ThreadComponents do
           :if={@thread}
           class="flex min-w-0 items-center gap-x-1.5 overflow-x-clip text-meta text-graphite desk:order-last desk:basis-full @3xl:desk:pl-10 @max-3xl:desk:gap-x-1 @max-3xl:desk:text-caption max-desk:overflow-hidden max-desk:text-caption"
         >
-          <.head_state :if={@state?} presence={@presence} class="max-desk:shrink max-desk:truncate" />
+          <span :if={@kept} id="thread-kept" class="shrink-0">Archived</span>
+          <.head_state
+            :if={@state? && !@kept}
+            presence={@presence}
+            class="max-desk:shrink max-desk:truncate"
+          />
           <span
-            :if={@state? && (@thread.record || @thread.helper_title)}
+            :if={(@state? || @kept) && (@thread.record || @thread.helper_title)}
             aria-hidden="true"
-            class={same_name?(@thread) && "max-desk:hidden"}
+            class={(same_name?(@thread) or @kept) && "max-desk:hidden"}
           >
             ·
           </span>
@@ -250,7 +257,10 @@ defmodule OnticWeb.ThreadComponents do
           </span>
           <span
             :if={@thread && @thread.record}
-            class="flex min-w-0 items-center gap-0.5 desk:max-w-1/4 desk:shrink-0 panel:@max-3xl:max-w-1/5"
+            class={[
+              "flex min-w-0 items-center gap-0.5 desk:max-w-1/4 desk:shrink-0 panel:@max-3xl:max-w-1/5",
+              @kept && "max-desk:hidden"
+            ]}
           >
             <span
               :if={!same_name?(@thread)}
@@ -291,21 +301,23 @@ defmodule OnticWeb.ThreadComponents do
             <span class="truncate">{@thread.project.name}</span>
           </.link>
           <span
-            :if={@thread && @thread.record && @thread.record.archived_at}
+            :if={@thread && @thread.record && @thread.record.archived_at && !@kept}
             aria-hidden="true"
           >
             ·
           </span>
           <span
-            :if={@thread && @thread.record && @thread.record.archived_at}
+            :if={@thread && @thread.record && @thread.record.archived_at && !@kept}
             id="thread-archived"
             class="shrink-0"
           >
             Archived
           </span>
-          <span :if={tuck_words(@thread)} aria-hidden="true" class="max-desk:hidden">·</span>
+          <span :if={!@kept && tuck_words(@thread)} aria-hidden="true" class="max-desk:hidden">
+            ·
+          </span>
           <ShellComponents.lamp
-            :if={tuck = tuck_words(@thread)}
+            :if={tuck = !@kept && tuck_words(@thread)}
             id="thread-tucked"
             kind={tuck_kind(@thread)}
             variant={:text}
@@ -322,7 +334,7 @@ defmodule OnticWeb.ThreadComponents do
           </span>
           <.guard_line guard={@guard} />
           <span
-            :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
+            :if={@autonomy_pill && @thread && !@kept && @thread.kind in [:chat, :helper]}
             data-pill-dot
             aria-hidden="true"
             class="max-desk:hidden panel:@max-3xl:hidden"
@@ -330,7 +342,7 @@ defmodule OnticWeb.ThreadComponents do
             ·
           </span>
           <.autonomy_button
-            :if={@autonomy_pill && @thread && @thread.kind in [:chat, :helper]}
+            :if={@autonomy_pill && @thread && !@kept && @thread.kind in [:chat, :helper]}
             pill={@autonomy_pill}
             open={@inspector_tab == "context"}
           />
@@ -342,9 +354,10 @@ defmodule OnticWeb.ThreadComponents do
           <.instance_tag
             :if={@thread && @instance}
             id="thread-machine"
-            name={@instance}
-            class="shrink-0 max-panel:hidden"
+            name={@kept || @instance}
+            class={["shrink-0", !@kept && "max-panel:hidden"]}
           />
+          <span :if={@kept} id="thread-retired" class="shrink-0">Retired</span>
           <span :if={@thread && @cwd} aria-hidden="true" class="@max-4xl:hidden max-panel:hidden">
             ·
           </span>
@@ -378,7 +391,7 @@ defmodule OnticWeb.ThreadComponents do
         </div>
       </div>
       <.permission_toggle
-        :if={@thread && @thread.version}
+        :if={@thread && permission?(@thread)}
         id="permission-switch"
         thread={@thread}
         mode={@mode}
@@ -825,7 +838,7 @@ defmodule OnticWeb.ThreadComponents do
           sheet="thread-more"
         />
         <.permission_toggle
-          :if={@thread && @thread.version}
+          :if={@thread && permission?(@thread)}
           id="more-permission-switch"
           class="min-h-(--o-hit) w-full justify-between pl-10 pr-4"
           thread={@thread}
@@ -2791,6 +2804,10 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
+  # A thread of a retired machine is only read here.
+  defp permission?(thread),
+    do: !!thread.version and is_nil(Archive.machine(Map.get(thread, :record)))
+
   @doc """
   Whether a thread runs free: its live session's mode (gate-answered counts,
   since Ontic answers each request), else its definition's permission.
@@ -3164,7 +3181,7 @@ defmodule OnticWeb.ThreadComponents do
           </dd>
         </dl>
         <.permission_toggle
-          :if={@thread.version}
+          :if={permission?(@thread)}
           id="permission-switch-phone"
           thread={@thread}
           mode={@mode}

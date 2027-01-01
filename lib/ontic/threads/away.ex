@@ -27,7 +27,9 @@ defmodule Ontic.Threads.Away do
   alias Ontic.Backfill.Tail
   alias Ontic.Context.{Checkpoint, Handoff}
   alias Ontic.Events.Along
+  alias Ontic.Fleet.Copies.Archive
   alias Ontic.Fleet.Remote
+  alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.History
   alias Ontic.Projects.{Lead, Project}
   alias Ontic.Repo.Dialect
@@ -36,6 +38,9 @@ defmodule Ontic.Threads.Away do
   alias Ontic.Threads.{Lifecycle, Place, Starter, Thread}
 
   @files ~w(claude codex)a
+  # The database of Antigravity comes only from the copies of a retired machine, where nothing
+  # writes to it any more (`Ontic.Fleet.Copies.Archive`).
+  @arrives [:antigravity | @files]
   @harnesses ~w(claude codex antigravity grok)
   @cancelled {:error, "This move was taken back."}
   # Longer than one attempt of `Ontic.Jobs.ThreadAway` and the wait for the next.
@@ -60,6 +65,9 @@ defmodule Ontic.Threads.Away do
     cond do
       moving?(thread) ->
         {:error, "This thread is moving to #{thread.away["instance"]} already."}
+
+      machine = Archive.machine(thread) ->
+        {:error, "This thread is kept from #{machine} and can only be read. Continue it first."}
 
       match?(%{"state" => "gone", "instance" => ^instance}, thread.away) ->
         {:error, "It runs on #{instance} now."}
@@ -516,9 +524,9 @@ defmodule Ontic.Threads.Away do
   defp keep(_harness, _thread, _was, nil), do: {:ok, {nil, %{}}}
 
   defp keep(harness, thread, %{"id" => id, "file" => name} = was, file)
-       when harness in @files and is_binary(id) and is_binary(name) do
+       when harness in @arrives and is_binary(id) and is_binary(name) do
     with true <- plain?(harness, id, name) || {:error, "The conversation has no plain name."},
-         {:ok, %{home: "/" <> _ = home}} <- Profiles.fetch(harness, thread.profile) do
+         {:ok, "/" <> _ = home} <- home(harness, thread.profile) do
       pointer = %{"harness" => to_string(harness), "id" => id, "home" => home}
 
       with true <- resumes?(harness, thread, was, file),
@@ -534,7 +542,15 @@ defmodule Ontic.Threads.Away do
     end
   end
 
-  defp keep(_harness, _thread, _was, _file), do: {:ok, {nil, %{}}}
+  # Ontic reads the file for the handoff.
+  defp keep(harness, thread, _was, file),
+    do: {:ok, {nil, %{"harness" => to_string(harness), "external_path" => aside(thread, file)}}}
+
+  # Antigravity has one home for all its logins.
+  defp home(:antigravity, _profile), do: {:ok, Harness.Antigravity.home()}
+
+  defp home(harness, profile),
+    do: with({:ok, %{home: home}} <- Profiles.fetch(harness, profile), do: {:ok, home})
 
   # The names come from another machine, and make paths here.
   defp plain?(:claude, id, name),
@@ -545,10 +561,13 @@ defmodule Ontic.Threads.Away do
       id =~ ~r/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/ and
         name =~ ~r/\Arollout-[A-Za-z0-9_-]+\.jsonl\z/ and String.ends_with?(name, "-#{id}.jsonl")
 
+  defp plain?(:antigravity, id, name),
+    do: id =~ ~r/\A[A-Za-z0-9][A-Za-z0-9-]*\z/ and name == id <> ".db"
+
   # Codex seals its reasoning in some conversations, and only their own account reads those.
   defp resumes?(harness, thread, was, file) do
     harness == thread.harness and
-      (harness == :claude or same_account?(thread, was) or not sealed?(file))
+      (harness in [:claude, :antigravity] or same_account?(thread, was) or not sealed?(file))
   end
 
   defp same_account?(thread, %{"account" => account}) when is_binary(account),
@@ -558,6 +577,12 @@ defmodule Ontic.Threads.Away do
 
   defp sealed?(file),
     do: file |> File.stream!() |> Enum.any?(&String.contains?(&1, ~s("encrypted_content":")))
+
+  # A database does not only grow, so one that is here stays as it is.
+  defp store(:antigravity, %{"home" => home, "id" => id}, _cwd, _name, file) do
+    here = AgyStore.path(home, id)
+    if File.exists?(here), do: :apart, else: put_file(file, here)
+  end
 
   # A conversation that was here before comes back longer. One that went on here since is
   # another one, and stays as it is.
@@ -608,7 +633,8 @@ defmodule Ontic.Threads.Away do
   end
 
   defp aside(thread, file) do
-    {:ok, path} = put_file(file, Path.join([Paths.state_dir(), "arrived", thread.id <> ".jsonl"]))
+    ending = if Path.extname(file) == ".db", do: ".db", else: ".jsonl"
+    {:ok, path} = put_file(file, Path.join([Paths.state_dir(), "arrived", thread.id <> ending]))
     path
   end
 
