@@ -7005,7 +7005,7 @@ defmodule OnticWeb.ThreadComponents do
             <span class="grid min-w-0 flex-1 gap-0.5">
               <span class="truncate text-body-sm text-ink">{turn_words(run, calls)}</span>
               <span class="truncate text-caption text-graphite tabular-nums">
-                {run.at && Stamp.stamp(run.at)}<.run_meta calls={calls} lead={run.at && " · "} />
+                {at_steps(run, calls)}<.run_meta calls={calls} lead=" · " />
               </span>
             </span>
             <.icon name="hero-chevron-right-micro" class="size-4 shrink-0 text-icon" />
@@ -7037,7 +7037,28 @@ defmodule OnticWeb.ThreadComponents do
     end
   end
 
-  defp turn_words(_run, calls), do: Activity.run_text(calls)
+  # The step that failed, else the first that is not routine, in the words of its own line.
+  defp turn_words(_run, calls) do
+    ran = calls |> Activity.named() |> Enum.filter(&Activity.ran?/1)
+
+    case Enum.find(ran, &(&1.status == :failed)) || Enum.find(ran, &(not routine?(&1))) do
+      nil -> Activity.run_text(calls)
+      call -> step_words(call)
+    end
+  end
+
+  # When it ran, and how many steps the thread counts for it when one alone is named.
+  defp at_steps(run, calls) do
+    steps = calls |> Activity.named() |> length()
+
+    [run.at && Stamp.stamp(run.at), steps > 1 && "#{steps} steps"]
+    |> Enum.filter(& &1)
+    |> Enum.join(" · ")
+  end
+
+  # A described command reads as its description, and its line adds the command itself.
+  defp step_words(%{shell?: true, said: "" <> _} = call), do: Activity.verb(call)
+  defp step_words(call), do: Activity.words(call)
 
   @doc """
   Leaves Logs for the address `to`, on which no turn is open. The diff can wait under the turn,
