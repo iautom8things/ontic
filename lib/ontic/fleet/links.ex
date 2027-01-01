@@ -75,6 +75,21 @@ defmodule Ontic.Fleet.Links do
     end
   end
 
+  @doc """
+  Changes what the entry of `name` says of terminals here, and reconnects. It is the same as a
+  save of the form with that box alone: false is the owner's off, and nil takes their word away.
+  """
+  @spec set_terminals(String.t(), boolean() | nil) :: :ok | {:error, String.t()}
+  def set_terminals(name, on?) do
+    box = terminals(%{may_terminal_here: on?})
+
+    with :ok <-
+           HostFiles.update_json(Instances.peers_path(), [], fn entries ->
+             {:ok, Enum.map(entries, &if(named?(&1, name), do: change(&1, box), else: &1))}
+           end),
+         do: Manager.check_now(name)
+  end
+
   @doc "Switches the link to `name` off in its entry, which stays. `reconnect/1` makes it count."
   @spec switch_off(String.t()) :: :ok | {:error, String.t()}
   def switch_off(name) do

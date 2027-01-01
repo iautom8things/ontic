@@ -274,7 +274,7 @@ defmodule OnticWeb.Agent.McpTest do
 
       all = Ontic.Tools.list(Agents.current_version(agent))
       assert length(all) == length(dotted)
-      assert tools == Enum.reject(all, &(&1["name"] == "workers_propose"))
+      assert tools == Enum.reject(all, &(&1["name"] in ~w(workers_propose machine_switches)))
       refute Enum.any?(tools, &(&1["name"] == "workers_propose"))
       assert "ontology_search" in Enum.map(tools, & &1["name"])
 

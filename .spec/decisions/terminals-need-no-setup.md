@@ -5,6 +5,7 @@ date: 2027-01-01
 affects:
   - ontic.terminals
   - ontic.platform
+  - ontic.tools
 ---
 
 # Terminals work without any setup
@@ -21,6 +22,8 @@ The switch on the link was off because a terminal is a shell. But a machine that
 - **A link has them where the other machine can run work here already.** It may call here, and it may start work here or manages this machine. One that only reads or writes messages has none.
 - **The owner's word wins.** Both switches stay. An off stays off, whatever else changes on the link, and a yes opens terminals to a link that would not have them.
 - **No word is stored until there is one.** The entry of a link says something of terminals only once the owner ticked or unticked the box. So a link that loses the right to start work loses its terminals with it.
+
+- **An agent sets them when the owner asks.** The lead of a project, the chief of staff and the Operator have a tool for these two switches. It asks for no approval, since the owner just asked. It gives a link no right that the link does not have: terminals for one that may not start work are for the owner to tick.
 
 ## Consequences
 

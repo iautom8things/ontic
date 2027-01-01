@@ -498,7 +498,9 @@ defmodule Ontic.Instances do
     end
   end
 
-  defp runs_here?(peer),
+  @doc "Whether a linked machine, as `read_peers/1` gives it, may start work here or manages this one."
+  @spec runs_here?(peer()) :: boolean()
+  def runs_here?(peer),
     do: peer.may_call_here and (peer.may_start_here or peer.whole_machine)
 
   @doc """

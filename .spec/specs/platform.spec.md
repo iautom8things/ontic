@@ -1344,8 +1344,9 @@ decisions:
     that the account can. Until the owner ticks or unticks it, it is on while
     that machine may start work here or manages this one. It goes off with the
     right to connect, and one the owner unticked does not come back with it. The box stands in the setup frame of a machine that
-    manages this one too, since that one can run commands here already. No tool
-    and no route of an agent sets it. Ontic.Fleet.Links writes
+    manages this one too, since that one can run commands here already. An agent
+    sets it only with machine.switches (ontic.tools.machine_switches).
+    Ontic.Fleet.Links writes
     peers.json and the operator key, derives an agent key from the shared key
     for each domain that machine may see and for no other, so one key typed on
     both machines makes them match, makes

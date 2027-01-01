@@ -42,22 +42,22 @@ defmodule Ontic.Terminals do
   end
 
   @doc """
-  Turns terminals on or off for this machine. Only the owner can, and no agent's tool reaches it.
-  It ends no terminal: what runs in one goes on.
+  Turns terminals on or off for this machine. The owner can, and an agent they asked, through
+  `Ontic.Tools.Machine`. It ends no terminal: what runs in one goes on.
   """
   @spec switch(Ontic.Ledger.actor(), boolean()) :: :ok | {:error, term()}
-  def switch(:owner, on?) when is_boolean(on?) do
-    with {:ok, _} <- save(on?, 2), do: Settings.Resolve.catch_up()
+  def switch(actor, on?) when is_boolean(on?) do
+    if Settings.switches?(actor),
+      do: with({:ok, _} <- save(actor, on?, 2), do: Settings.Resolve.catch_up()),
+      else: {:error, :owner_only}
   end
 
-  def switch(_agent_or_system, _on?), do: {:error, :owner_only}
-
   # Another change of the settings can land between the read and the write.
-  defp save(on?, tries) do
+  defp save(actor, on?, tries) do
     head = Settings.current(:workspace)
 
-    case Settings.put(:owner, :workspace, "terminals", on?, (head && head.version) || 0) do
-      {:error, {:stale, _}} when tries > 1 -> save(on?, tries - 1)
+    case Settings.put(actor, :workspace, "terminals", on?, (head && head.version) || 0) do
+      {:error, {:stale, _}} when tries > 1 -> save(actor, on?, tries - 1)
       result -> result
     end
   end
