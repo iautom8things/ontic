@@ -21,6 +21,8 @@ try {
   // The workbench's width, in the bounds its grip has (ontic.web.threads.req.workbench_place).
   const bench = Number(localStorage.getItem("ontic:workbench-width"))
   if (bench > 0 && Number.isFinite(bench)) root.style.setProperty("--o-wb-want", Math.min(560, Math.max(360, Math.round(bench))) + "px")
+  // One card beside a thread, where two have room (ontic.web.threads.req.two_cards).
+  if (localStorage.getItem("ontic:panel-cards") === "one") root.dataset.cards = "one"
   // The desk's sidebar stays away until they bring it back (ontic.web.shell.req.hide_sidebar).
   if (localStorage.getItem("ontic:sidebar") === "hidden") root.dataset.sidebar = "hidden"
   const share = Number(localStorage.getItem("ontic:rail-projects"))

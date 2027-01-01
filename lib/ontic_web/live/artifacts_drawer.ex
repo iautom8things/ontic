@@ -724,6 +724,7 @@ defmodule OnticWeb.ArtifactsDrawer do
       ]}
     >
       <h2 id="artifacts-title" class="min-w-0 flex-1 text-body font-semibold text-ink">Artifacts</h2>
+      <OnticWeb.ThreadPanel.cards_button :if={!@wide} id="artifacts-cards" />
       <.icon_button
         id="artifacts-full"
         data-escape={@wide}

@@ -5789,6 +5789,9 @@ defmodule OnticWeb.ThreadLive.Remote do
     {:noreply, if(socket.assigns.both?, do: socket, else: leave_activity(socket, remote))}
   end
 
+  def handle_event("one_card", _params, %{assigns: %{remote: remote}} = socket),
+    do: {:noreply, leave_activity(clear_side(socket), remote)}
+
   # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
     do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}

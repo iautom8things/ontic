@@ -6090,6 +6090,8 @@ defmodule OnticWeb.ThreadLive do
     {:noreply, update(socket, :workbench, &Map.put(&1, :view, view))}
   end
 
+  def handle_event("one_card", _params, socket), do: {:noreply, clear_side(socket)}
+
   # Beside the text it stays.
   def handle_event("close_workbench", _params, socket),
     do: {:noreply, if(socket.assigns.stands?, do: socket, else: shut_workbench(socket))}

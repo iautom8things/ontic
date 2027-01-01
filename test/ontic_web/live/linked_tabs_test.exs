@@ -646,6 +646,7 @@ defmodule OnticWeb.LinkedTabsTest do
     "last_sent_missing" => %{"why" => "none"},
     "msg_ctx_open" => %{"kind" => "you", "id" => "m-hook"},
     "palette-scope" => %{"all" => false},
+    "panel_tab" => %{"tab" => "logs"},
     "shown_near" => %{"id" => "part-hook"},
     "workbench_room" => %{"room" => "both"}
   }

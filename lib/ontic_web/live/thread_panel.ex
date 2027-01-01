@@ -123,6 +123,27 @@ defmodule OnticWeb.ThreadPanel do
     """
   end
 
+  @doc """
+  Puts a second card beside the first, or takes it away (ontic.web.threads.req.two_cards). It is
+  Logs or Artifacts beside the workbench. The .Workbench hook makes the room for it.
+  """
+  attr :id, :string, required: true
+  attr :two, :boolean, default: false, doc: "whether both stand there"
+
+  def cards_button(assigns) do
+    ~H"""
+    <.icon_button
+      id={@id}
+      icon="hero-two-cards-mini"
+      label="Two cards"
+      title={if @two, do: "One card", else: "Two cards"}
+      pressed={@two}
+      phx-click={JS.dispatch("ontic:cards", to: "#workbench-body", detail: %{two: !@two})}
+      class="o-panel-cards max-desk:hidden"
+    />
+    """
+  end
+
   @doc "The way in from More, for a header with no room for one more button."
   def from_more(assigns) do
     ~H"""
@@ -682,6 +703,11 @@ defmodule OnticWeb.ThreadPanel do
               />
             </span>
             <span class={["flex items-center gap-1", !@full? && "o-panel-acts"]}>
+              <.cards_button
+                :if={!@full?}
+                id="workbench-cards"
+                two={!@covers and (@logs == :open or @artifacts == :open)}
+              />
               <.icon_button
                 id="workbench-full"
                 data-escape={@full?}
@@ -965,7 +991,7 @@ defmodule OnticWeb.ThreadPanel do
         />
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".Workbench">
-        import {workbenchRoom} from "@/js/workbench_room.js"
+        import {canPair, fitPair, keepCards, workbenchRoom} from "@/js/workbench_room.js"
 
         // The thread keeps its place while the width beside it changes. on: true goes out with
         // the tap, before the patch, and always ends, also when no patch comes.
@@ -1025,6 +1051,9 @@ defmodule OnticWeb.ThreadPanel do
             const overlays = document.getElementById("page-overlays")
             this.js().ignoreAttributes(overlays, ["style"])
             const measure = () => {
+              // A window made narrower, or a sidebar they brought back, can end two cards.
+              if ("pair" in root.dataset && !fitPair()) this.unpair()
+              root.toggleAttribute("data-can-pair", canPair())
               const room = workbenchRoom()
               const top = document.getElementById("thread-top"), dock = document.getElementById("composer-dock")
               const from = top?.getBoundingClientRect().bottom, to = dock && innerHeight - dock.getBoundingClientRect().top
@@ -1047,6 +1076,7 @@ defmodule OnticWeb.ThreadPanel do
             window.addEventListener("resize", this.resized)
             this.resized()
             root.dataset.track = "on"
+            this.el.addEventListener("ontic:cards", e => e.detail.two ? this.two() : this.one())
             this.looks = () => this.pushEventTo(this.el, "seen", {on: !document.hidden})
             document.addEventListener("visibilitychange", this.looks)
             if (document.hidden) this.looks()
@@ -1065,11 +1095,55 @@ defmodule OnticWeb.ThreadPanel do
             }
           },
           // The server opens it where it has room beside the text.
-          tell(room) { this.pushEvent("workbench_room", {room, item: !!this.el.dataset.at || "full" in this.el.dataset}) },
+          tell(room, stay) { this.pushEvent("workbench_room", {room, item: stay || !!this.el.dataset.at || "full" in this.el.dataset}) },
+          side() {
+            const {inspectorOpen, diffBeside} = document.getElementById("thread").dataset
+            return inspectorOpen !== undefined || diffBeside !== undefined
+          },
+          // Two cards (ontic.web.threads.req.two_cards). Where they do not fit beside the sidebar it
+          // folds, and it is back when the second one closes.
+          two() {
+            window.dispatchEvent(new CustomEvent("ontic:interaction", {detail: {reason: "workbench", on: true}}))
+            keepCards(false)
+            if (!fitPair()) {
+              if (root.dataset.sidebar !== "hidden") this.fold()
+              if (!fitPair()) return this.unpair()
+            }
+            this.room = root.dataset.room = "both"
+            this.tell("both", true)
+            if (this.side()) return
+            this.waits = true
+            this.pushEvent("panel_tab", {tab: "logs"})
+            setTimeout(() => { if (this.waits) { this.waits = false; this.beside() } }, 5000)
+          },
+          // In a window with room for both beside the sidebar their choice holds from then on.
+          one() {
+            this.picked = root.dataset.pair !== "tight" && !("pairFold" in root.dataset)
+            this.pushEvent("one_card", {})
+          },
+          fold() { window.dispatchEvent(new CustomEvent("ontic:toggle-sidebar", {detail: {pair: true}})) },
+          unpair() {
+            delete root.dataset.pair
+            if ("pairFold" in root.dataset) this.fold()
+            this.room = root.dataset.room = workbenchRoom()
+            this.tell(this.room, true)
+          },
+          // The second card closed. One that changes its tab can be away for a moment.
+          closed() {
+            clearTimeout(this.closing)
+            if (!this.picked && !("pair" in root.dataset)) return
+            this.closing = setTimeout(() => {
+              if (this.waits || this.side()) return
+              if (this.picked) keepCards(true)
+              this.picked = false
+              this.unpair()
+            }, 60)
+          },
           // What stands at the thread's right, for all that is no part of the thread.
           beside() {
-            const {workbenchOpen, inspectorOpen, diffBeside} = document.getElementById("thread").dataset
-            const side = inspectorOpen !== undefined || diffBeside !== undefined
+            const {workbenchOpen} = document.getElementById("thread").dataset
+            const side = this.side()
+            side ? this.waits = false : this.closed()
             const bench = workbenchOpen === undefined ? null : "under" in this.el.dataset ? "under" : side ? "beside" : "open"
             if (bench === (root.dataset.bench ?? null)) return
             bench ? root.dataset.bench = bench : delete root.dataset.bench
@@ -1123,7 +1197,11 @@ defmodule OnticWeb.ThreadPanel do
             root.removeAttribute("data-bench-full")
             // The next thread's is here already when one page turns to another.
             const next = document.getElementById("workbench-body")
-            if (!next || next === this.el) for (const mark of ["track", "room", "bench"]) delete root.dataset[mark]
+            clearTimeout(this.closing)
+            if (!next || next === this.el) {
+              for (const mark of ["track", "room", "bench", "pair", "canPair"]) delete root.dataset[mark]
+              if ("pairFold" in root.dataset) for (const mark of ["sidebar", "pairFold"]) delete root.dataset[mark]
+            }
             clearInterval(this.watch)
             this.free()
             for (const el of document.querySelectorAll("[data-marker] > button[aria-current]"))

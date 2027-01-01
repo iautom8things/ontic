@@ -308,6 +308,29 @@ defmodule OnticWeb.ThreadPanelTest do
     assert has_element?(view, @under)
   end
 
+  @tag spec: "ontic.web.threads.req.two_cards"
+  test "the button for two cards says whether both stand, and one card is the workbench",
+       %{conn: conn, at: at} do
+    decision!(at, "The bridge")
+    view = thread!(conn)
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    assert has_element?(view, "#workbench-cards[aria-pressed=false][title='Two cards']")
+    press(view, "#panel-tabs-logs")
+    render_async(view)
+    assert has_element?(view, "#thread-inspector #logs-cards")
+    assert has_element?(view, @under)
+
+    # The browser made the room.
+    render_hook(view, "workbench_room", %{"room" => "both"})
+    assert has_element?(view, "#{@open}:not([data-under])")
+    assert has_element?(view, "#workbench-cards[aria-pressed=true][title='One card']")
+
+    render_hook(view, "one_card", %{})
+    refute has_element?(view, "#thread-inspector")
+    assert has_element?(view, "#{@open}:not([data-under])")
+    assert has_element?(view, "#workbench-cards[aria-pressed=false]")
+  end
+
   @tag spec: "ontic.web.threads.req.workbench_place"
   test "every thread has it open in its place from the first paint, and Home has none",
        %{conn: conn} do
