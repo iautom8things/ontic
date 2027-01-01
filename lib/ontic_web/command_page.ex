@@ -43,7 +43,7 @@ defmodule OnticWeb.CommandPage do
         usual_ms: CommandRoutines.usual_ms(id),
         people: people(routine, List.wrap(run) ++ runs),
         paused_by: paused_by(routine),
-        updating?: Quiet.draining?()
+        updating?: Quiet.updating?()
       }
 
       {page, run && tail(run, earlier?)}

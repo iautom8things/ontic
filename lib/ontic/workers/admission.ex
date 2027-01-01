@@ -99,7 +99,8 @@ defmodule Ontic.Workers.Admission do
     cond do
       opts[:place] == nil -> nil
       queue? -> "#{Instances.name()} has no free place for a worker."
-      Ops.Quiet.draining?() -> "#{Instances.name()} waits to restart for an update."
+      Ops.Quiet.updating?() -> "#{Instances.name()} waits to restart for an update."
+      Ops.Quiet.draining?() -> "#{Instances.name()} is being prepared for teardown."
       setups() >= @setups -> "#{Instances.name()} is still setting up #{@setups} workers."
       low_disks() != [] -> "A disk of #{Instances.name()} is almost full."
       opts[:work] == "light" -> nil

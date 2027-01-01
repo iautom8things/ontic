@@ -44,6 +44,7 @@ defmodule Ontic.Ops.Quiet do
 
   alias Ontic.{Evals, Helpers, Repo, Runtime}
   alias Ontic.Agents.Presence
+  alias Ontic.Fleet.Copies.Preparing
   alias Ontic.Runtime.Inbox
   alias Ontic.Sessions.Session
   alias Ontic.Workers.Worker
@@ -65,13 +66,15 @@ defmodule Ontic.Ops.Quiet do
 
   # Register before inspecting the launcher’s atomic marker. Once the marker
   # exists, a quiet check sees either the admission or its committed session.
-  def admit(fun, deferred) do
+  # Before an update an answer of the owner waits too. While a machine is prepared for its end it
+  # does not, since a turn that runs may need it: pass `&updating?/0` for that.
+  def admit(fun, deferred, waits? \\ &draining?/0) do
     key = Ontic.Env.test_topic("turn-admission")
     ref = make_ref()
     {:ok, _} = Registry.register(__MODULE__, key, ref)
 
     try do
-      if draining?(), do: deferred.(), else: fun.()
+      if waits?.(), do: deferred.(), else: fun.()
     after
       Registry.unregister_match(__MODULE__, key, ref)
     end
@@ -82,7 +85,24 @@ defmodule Ontic.Ops.Quiet do
   def deploy_drain_file(deploy_id) when is_binary(deploy_id),
     do: Path.join(Ontic.Paths.state_dir(), "update-drain-deploy-#{deploy_id}")
 
-  def draining? do
+  @doc """
+  Whether nothing new may start: Ontic waits to restart for an update, or the owner prepares
+  this temporary machine for its end (`Ontic.Fleet.Copies.Preparing`).
+  """
+  @spec draining?() :: boolean()
+  def draining?, do: updating?() or Preparing.on?()
+
+  @doc "When what waits now goes on, for the end of a sentence."
+  @spec resumes() :: String.t()
+  def resumes do
+    if not updating?() and Preparing.on?(),
+      do: "when preparing for teardown stops",
+      else: "after the update"
+  end
+
+  @doc "Whether Ontic waits to restart for an update."
+  @spec updating?() :: boolean()
+  def updating? do
     case File.stat(drain_file()) do
       {:ok, _} -> true
       {:error, :enoent} -> deploy_draining?()

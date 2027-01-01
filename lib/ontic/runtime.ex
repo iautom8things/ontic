@@ -40,6 +40,7 @@ defmodule Ontic.Runtime do
   @resume_after ~w(idle crashed hung host_restarted quota login_expired harness_switched)a
 
   @updating "Ontic is restarting for an update. Try again shortly."
+  @preparing "This machine is being prepared for teardown, so nothing new starts here."
 
   @doc """
   Starts a session of `agent` (a struct, id or slug), the only launch path
@@ -216,9 +217,13 @@ defmodule Ontic.Runtime do
     end
   end
 
-  @doc "Whether a start failed only because Ontic is updating, so it works after the restart."
+  @doc """
+  Whether a start failed only because Ontic is updating, so it works after the restart, or
+  because this machine is prepared for its end, so it works when the owner stops that.
+  """
   @spec updating?(term()) :: boolean()
-  def updating?(reason), do: reason in [{:refused, @updating}, :deploy_verifying]
+  def updating?(reason),
+    do: reason in [{:refused, @updating}, {:refused, @preparing}, :deploy_verifying]
 
   @doc "Runs `fun` under the logical-key launch lock shared with `start_session/2`."
   @spec with_launch_lock(term(), (-> result)) :: result when result: var
@@ -1395,7 +1400,8 @@ defmodule Ontic.Runtime do
       fn ->
         if opts[:pm_instruction_id],
           do: {:error, :pm_defer},
-          else: {:error, {:refused, @updating}}
+          else:
+            {:error, {:refused, if(Ontic.Ops.Quiet.updating?(), do: @updating, else: @preparing)}}
       end
     )
   end

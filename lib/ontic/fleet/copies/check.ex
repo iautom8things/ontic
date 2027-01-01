@@ -17,7 +17,7 @@ defmodule Ontic.Fleet.Copies.Check do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.Copies
-  alias Ontic.Fleet.Copies.{Files, Inventory, Receipt, Receipts}
+  alias Ontic.Fleet.Copies.{Files, Inventory, Preparing, Receipt, Receipts}
   alias Ontic.Repo
 
   # New files are looked for this often while a check is on.
@@ -220,20 +220,27 @@ defmodule Ontic.Fleet.Copies.Check do
     Ontic.Env.adopt_callers(Keyword.get(opts, :callers, []))
     Phoenix.PubSub.subscribe(Ontic.PubSub, Copies.topic())
     tasks = Keyword.get(opts, :tasks, Copies.Runner.Tasks)
-    {:ok, %{data: nil, task: nil, timer: nil, tasks: tasks}}
+    state = %{data: nil, task: nil, timer: nil, tasks: tasks}
+    # After a restart it starts from the beginning.
+    {:ok, state, {:continue, :preparing}}
   end
 
   @impl GenServer
-  def handle_call(:start, _from, %{data: nil} = state) do
-    data = %{id: Ecto.UUID.generate(), read: %{}, answers: %{}, failed: %{}}
-    Copies.changed()
-    {:reply, :ok, pass(%{state | data: data})}
-  end
+  def handle_continue(:preparing, state),
+    do: {:noreply, if(Preparing.on?(), do: begin(state), else: state)}
+
+  @impl GenServer
+  def handle_call(:start, _from, %{data: nil} = state), do: {:reply, :ok, begin(state)}
 
   def handle_call(:start, _from, state), do: {:reply, :ok, state}
 
   def handle_call(:stop, _from, state) do
-    if state.task, do: Task.shutdown(state.task, :brutal_kill)
+    # It ends by itself after the file it reads. A kill could hit it in the middle of a query.
+    if state.task do
+      Process.demonitor(state.task.ref, [:flush])
+      send(state.task.pid, :stop)
+    end
+
     {:reply, :ok, %{state | data: nil, task: nil}}
   end
 
@@ -293,6 +300,11 @@ defmodule Ontic.Fleet.Copies.Check do
 
   def handle_info(_message, state), do: {:noreply, state}
 
+  defp begin(state) do
+    Copies.changed()
+    pass(%{state | data: %{id: Ecto.UUID.generate(), read: %{}, answers: %{}, failed: %{}}})
+  end
+
   defp later(%{data: nil} = state), do: state
 
   defp later(state) do
@@ -315,12 +327,23 @@ defmodule Ontic.Fleet.Copies.Check do
   defp read(check, read) do
     Process.flag(:priority, :low)
 
-    for %{stamp: stamp} = item <- Inventory.all(),
-        not match?(%{item: %{stamp: ^stamp}}, read[item.key]),
-        reduce: false do
-      _any ->
+    Inventory.all()
+    |> Enum.filter(&(is_map_key(&1, :stamp) and not read?(&1, %{read: read})))
+    |> Enum.reduce_while(false, fn item, _any ->
+      if stopped?() do
+        {:halt, true}
+      else
         with {:ok, key, sha} <- Inventory.read(item), do: send(check, {:read, item, key, sha})
-        true
+        {:cont, true}
+      end
+    end)
+  end
+
+  defp stopped? do
+    receive do
+      :stop -> true
+    after
+      0 -> false
     end
   end
 end

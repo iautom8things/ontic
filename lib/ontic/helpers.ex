@@ -1014,9 +1014,10 @@ defmodule Ontic.Helpers do
       row == nil or Session.ended?(row) ->
         Places.give(id)
 
-      # An update waits. The helper lines up again, and after the restart too.
+      # An update waits. The helper lines up again, and after the restart too. Preparing for
+      # teardown can take hours, so then it asks less often.
       Ontic.Ops.Quiet.draining?() ->
-        Process.sleep(to_timeout(second: 1))
+        Process.sleep(to_timeout(second: if(Ontic.Ops.Quiet.updating?(), do: 1, else: 10)))
         Places.give(id)
         Places.line_up(id)
         :ok
