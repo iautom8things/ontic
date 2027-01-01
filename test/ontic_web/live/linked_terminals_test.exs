@@ -78,7 +78,6 @@ defmodule OnticWeb.LinkedTerminalsTest do
     terminal = open!(view)
     soon(view, "#workbench-terminal-list [aria-current=true] [data-instance=annex]")
     assert has_element?(view, "#terminal-machine", "annex")
-    assert has_element?(view, ".o-terminals[data-linked]")
 
     # Add output to message goes to the draft that the message field keeps.
     [draft] =
@@ -108,6 +107,47 @@ defmodule OnticWeb.LinkedTerminalsTest do
     view |> element("#terminal-more-end") |> render_click()
     soon(view, "#terminals-first")
     assert Terminals.get(terminal.id) == nil
+  end
+
+  defp paste(view, text),
+    do:
+      view
+      |> element(".o-terminals")
+      |> render_hook("terminal_code", %{"text" => text, "lang" => "sh"})
+
+  @tag spec: "ontic.terminals.page_chat"
+  test "the code of a message waits in a terminal there, in theirs and not in an agent's", c do
+    attrs = %{origin: :agent, cwd: "/work/oakfield", title: "agent", access: :type}
+    {:ok, %{id: agents}} = Terminals.create(c.thread, :work, attrs)
+    view = page!(c)
+    paste(view, "git status\n")
+    soon(view, "#workbench-terminal-list [aria-current=true]", "git status")
+    [%{id: theirs}] = for t <- Terminals.list(c.thread.id), t.id != agents, do: t
+    {:ok, _hub} = Terminals.Hub.join(theirs)
+    assert_receive {:terminal, {:staged, %{command: "git status", by: "From the chat"}}}
+
+    # The next one goes beside the same, in place of the first.
+    paste(view, "ls")
+    assert_receive {:terminal, {:staged, %{command: "ls"}}}
+    assert length(Terminals.list(c.thread.id)) == 2
+    assert Enum.all?(Terminals.list(c.thread.id), &(Fake.inputs(&1.backend_ref) == []))
+  end
+
+  test "code that cannot go there says why, and a closed panel asks nothing", c do
+    Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 19))
+    {:ok, view, _html} = live(c.conn, "/instances/annex/chat/#{c.thread.id}")
+    # Each code there has Paste, and none Run.
+    assert has_element?(view, ".o-terminals[data-busy]")
+    refute has_element?(view, "#terminals-first")
+    render_hook(view, "workbench_room", %{"room" => "one"})
+    paste(view, "ls")
+    soon(view, "#terminals-refused", "Update annex to paste code")
+    assert Terminals.list(c.thread.id) == []
+
+    Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 20))
+    allow!(c.there, false)
+    paste(view, "ls")
+    soon(view, "#terminals-no-way[data-why=not_allowed]")
   end
 
   test "a link without the switch is quiet until they ask, and then says where it is", c do

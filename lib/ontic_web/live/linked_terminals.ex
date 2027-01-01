@@ -109,13 +109,13 @@ defmodule OnticWeb.LinkedTerminals do
   defp look_again_later(%{id: id}),
     do: send_update_after(ThreadPanel, [id: id, terminals_changed: true], @look_again_ms)
 
-  defp did(:new, like, {:ok, terminal}, socket) do
+  defp did(act, like, {:ok, %{id: id} = terminal}, socket) when act in [:new, :code] do
     socket = if like, do: ThreadTerminals.leave(socket, like), else: socket
 
     socket
     |> assign(term_busy?: false, term_way: nil)
-    |> update(:terminals, &((&1 || []) ++ [terminal]))
-    |> ThreadTerminals.open(terminal.id)
+    |> update(:terminals, &(Enum.reject(&1 || [], fn one -> one.id == id end) ++ [terminal]))
+    |> ThreadTerminals.open(id)
     |> read()
   end
 
@@ -124,14 +124,22 @@ defmodule OnticWeb.LinkedTerminals do
 
   defp did(:share, _id, :ok, socket), do: read(socket)
 
-  defp did(_act, _id, {:error, why}, socket) do
-    socket = assign(socket, term_busy?: false, term_failed: refusal(why, socket))
+  defp did(act, _id, {:error, why}, socket) do
+    socket =
+      socket
+      |> assign(term_busy?: false, term_failed: refusal(act, why, socket))
+      |> update(:terminals, &(&1 || []))
+
     if why in @ways, do: no_way(socket, why), else: socket
   end
 
-  defp refusal(why, _socket) when why in @ways, do: %{way: why}
+  defp refusal(_act, why, _socket) when why in @ways, do: %{way: why}
 
-  defp refusal(why, %{assigns: %{thread_key: {name, _}}}),
+  defp refusal(act, :no_such_terminal, %{assigns: %{thread_key: {name, _}}})
+       when act in [:new, :code],
+       do: %{words: "This thread has no terminals on #{name}.", failure: nil}
+
+  defp refusal(_act, why, %{assigns: %{thread_key: {name, _}}}),
     do: %{words: words(why, name), failure: nil}
 
   defp words(:full, _name),
@@ -152,6 +160,20 @@ defmodule OnticWeb.LinkedTerminals do
   end
 
   def event("terminal_new", _params, socket), do: {:noreply, create(socket, nil)}
+
+  # That machine picks the terminal, so the code goes to none here, and the list need not be read.
+  def event("terminal_code", %{"text" => text, "lang" => lang}, socket)
+      when is_binary(text) and is_binary(lang) do
+    code = %{text: text, lang: lang, at: socket.assigns.term}
+
+    if socket.assigns.term_busy?,
+      do: {:noreply, socket},
+      else:
+        {:noreply,
+         socket
+         |> assign(term_busy?: true, term_failed: nil)
+         |> send_off(:code, nil, &Linked.code(&1, &2, code))}
+  end
 
   def event("terminal_again", %{"id" => id}, socket) do
     case ThreadTerminals.one(socket, id) do
@@ -220,7 +242,6 @@ defmodule OnticWeb.LinkedTerminals do
      end)}
   end
 
-  # The link carries no proposed command yet, so the messages do not offer that (terminal_code).
   def event(_event, _params, socket), do: {:noreply, socket}
 
   defp create(%{assigns: %{term_busy?: true}} = socket, _like), do: socket
@@ -277,6 +298,12 @@ defmodule OnticWeb.LinkedTerminals do
 
   @doc "Under which name the browser keeps the draft of a linked thread's page."
   def draft({name, slug}), do: "peer:" <> Fleet.Remote.key(name, slug)
+
+  @doc """
+  Whether the page offers a terminal for the code of a linked thread's messages. What stands in the
+  way there shows once they ask.
+  """
+  def offers?(far), do: far != nil and Terminals.on?()
 
   @doc "Whether nothing of that machine's terminals may stay on the page."
   def shut?(far), do: far != nil and far.way in (@ways -- [:offline])

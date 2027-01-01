@@ -70,6 +70,26 @@ defmodule Ontic.Terminals.Linked do
          do: {:ok, read(one)}
   end
 
+  @doc """
+  Puts the code of a message beside a terminal of the thread there, the one `at` if it is the
+  owner's, where it waits until they run it. It answers which terminal that is.
+  """
+  @spec code(String.t(), String.t(), %{text: String.t(), lang: String.t(), at: String.t() | nil}) ::
+          {:ok, Terminal.t()} | {:error, reason()}
+  def code(instance, slug, %{text: _, lang: _, at: _} = code) do
+    with :ok <- way(instance),
+         {:knows, true} <- {:knows, Protocol.knows?(Store.get(instance), :terminal_code)},
+         {:ok, %{"terminal" => one}} <- ask(instance, :post, path(slug) <> "/code", json: code) do
+      {:ok, read(one)}
+    else
+      {:knows, false} ->
+        {:error, {:refused, "Update #{instance} to paste code in its terminals."}}
+
+      no ->
+        no
+    end
+  end
+
   @doc "Ends a terminal there, or takes an ended one out of the list."
   @spec close(String.t(), String.t(), String.t()) :: :ok | {:error, reason()}
   def close(instance, slug, id), do: act(instance, slug, id, "close", %{})

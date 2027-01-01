@@ -174,6 +174,7 @@ defmodule OnticWeb.Peer.Scope do
     {ThreadTabsController, :preview} => :thread,
     {TerminalsController, :index} => :thread,
     {TerminalsController, :create} => :thread,
+    {TerminalsController, :code} => :thread,
     {TerminalsController, :act} => :thread,
     {TerminalsController, :ws} => :thread,
     {ThreadFilesController, :marks} => :thread,
@@ -348,6 +349,7 @@ defmodule OnticWeb.Peer.Scope do
     # A shell reaches the whole machine, and not one project that the owner opened.
     {TerminalsController, :index} => :closed,
     {TerminalsController, :create} => :closed,
+    {TerminalsController, :code} => :closed,
     {TerminalsController, :act} => :closed,
     {TerminalsController, :ws} => :closed,
     {ThreadFilesController, :marks} => :full,

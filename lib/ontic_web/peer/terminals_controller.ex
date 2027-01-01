@@ -9,6 +9,8 @@ defmodule OnticWeb.Peer.TerminalsController do
 
     * `GET` lists them, and `POST` opens one in the folder of the thread, or with `again` in the
       place of an ended one. The folder is never the asking machine's to say.
+    * `POST /code` puts the code of a message (`text`, `lang`) beside the terminal they are `at`, else
+      beside another one that is theirs or a new one. It waits there until they run it.
     * `POST /:id/close`, `/:id/share` (`access`) and `/:id/open_native` act on one.
     * `GET /:id/ws` is its WebSocket, which speaks as `OnticWeb.TerminalSocket` does and closes
       when the link may no longer have it (`OnticWeb.Peer.LinkedSocket`).
@@ -18,7 +20,7 @@ defmodule OnticWeb.Peer.TerminalsController do
   use OnticWeb, :controller
 
   alias Ontic.{Instances, Terminals, Threads}
-  alias Ontic.Terminals.{Linked, Terminal}
+  alias Ontic.Terminals.{Fence, Hub, Linked, Terminal}
   alias OnticWeb.Peer.{LinkedSocket, Scope}
   alias OnticWeb.TerminalSocket
   alias OnticWeb.ThreadLive.Thread
@@ -44,18 +46,45 @@ defmodule OnticWeb.Peer.TerminalsController do
   def create(conn, params) do
     with_thread(conn, params, fn thread ->
       with {:ok, like} <- again(thread, params["again"]),
-           {:ok, cwd} <- folder(like, thread),
-           domain when domain != nil <- Threads.domain(thread.record),
            title = (like && like.title) || next_title(thread),
-           attrs = %{origin: :human, cwd: cwd, title: title},
-           {:ok, terminal} <- Terminals.create(thread.record, domain, attrs) do
+           {:ok, terminal} <- open(thread, like, title, :human) do
         if like, do: Terminals.forget(like)
         json(conn, %{terminal: Linked.wire(terminal)})
       else
-        nil -> refuse(conn, :not_allowed)
         {:error, why} -> refuse(conn, why)
       end
     end)
+  end
+
+  def code(conn, %{"text" => text, "lang" => lang} = params)
+      when is_binary(text) and is_binary(lang) do
+    with_thread(conn, params, fn thread ->
+      with {:ok, command} <- Fence.command(text, lang),
+           {:ok, terminal} <- for_code(thread, command, params["at"]),
+           {:ok, _staged} <- Hub.stage(terminal.id, command, Fence.from()) do
+        json(conn, %{terminal: Linked.wire(terminal)})
+      else
+        :error -> refuse(conn, "That code is no command for a terminal.")
+        {:error, why} -> refuse(conn, why)
+      end
+    end)
+  end
+
+  defp for_code(thread, command, at) do
+    case thread.record.id |> Terminals.list() |> Terminals.theirs(at) do
+      nil -> open(thread, nil, Fence.title(command), :run_in_terminal)
+      terminal -> {:ok, terminal}
+    end
+  end
+
+  defp open(thread, like, title, origin) do
+    with {:ok, cwd} <- folder(like, thread),
+         domain when domain != nil <- Threads.domain(thread.record) do
+      Terminals.create(thread.record, domain, %{origin: origin, cwd: cwd, title: title})
+    else
+      nil -> {:error, :not_allowed}
+      no -> no
+    end
   end
 
   def act(conn, %{"act" => act} = params) do

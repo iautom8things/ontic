@@ -234,7 +234,10 @@ defmodule OnticWeb.ThreadPanel do
   # can go there.
   def update(%{open: false} = assigns, socket) do
     before = socket.assigns
-    shown = ~w(id open under phone covers logs artifacts asks thread owner agent stands scope)a
+
+    shown =
+      ~w(id open under phone covers logs artifacts asks thread thread_key owner agent stands scope)a
+
     socket = socket |> assign(Map.take(assigns, shown)) |> assign(full?: false)
     other? = socket.assigns.owner != before.owner
 
@@ -677,14 +680,13 @@ defmodule OnticWeb.ThreadPanel do
           <%!-- First, so nothing that comes or goes ever moves it: a frame that moves loads again. --%>
           <PartComponents.workbench_frames entry={@widget} owner={@owner} />
           <TerminalComponents.screens
-            :if={@terminals}
+            :if={@terminals || LinkedTerminals.offers?(@far)}
             open={@terminal && !@term_shut? && @terminal.id}
-            listed={if @term_shut?, do: [], else: Enum.map(@terminals, & &1.id)}
+            listed={if @term_shut?, do: [], else: Enum.map(@terminals || [], & &1.id)}
             thread={if @far, do: LinkedTerminals.draft(@thread_key), else: @owner}
             place={LinkedTerminals.place(@thread_key) || "/chat/" <> @owner}
-            linked={@far != nil}
             away={@far != nil and @far.way == :offline}
-            busy={ThreadTerminals.busy?(assigns)}
+            busy={@far != nil or ThreadTerminals.busy?(assigns)}
             target={@myself}
           />
           <.phone_tabs
