@@ -38,7 +38,7 @@ defmodule OnticWeb.OpsController do
   def turns(conn, _params), do: json(conn, %{running_turns: running_turns(@runtime)})
 
   def quiet(conn, %{"drain" => "1"} = params) do
-    draining = Quiet.draining?()
+    draining = Quiet.updating?()
     json(conn, Map.put(Quiet.report(except: params["except"]), :draining, draining))
   end
 

@@ -1012,6 +1012,19 @@ decisions:
     them. The check deletes nothing and ends no machine.
   priority: must
   stability: evolving
+- id: ontic.platform.copy_preparing
+  statement: >-
+    Only on a machine marked as temporary, Ontic.Fleet.Copies.Preparing.start/0
+    prepares it for its end, and only the owner calls it. Until stop/0 nothing new
+    starts there, in the same way as before an update (Ontic.Ops.Quiet.draining?/0):
+    turns, launches, helpers, queued workers, watches, schedules and flows wait, and
+    go on by themselves within seconds after stop/0. Turns that run go on to their
+    end, and the owner can answer what they ask, which an update does not allow.
+    What the owner reads meanwhile says that the machine is being prepared, not that
+    it updates. A file in the state folder holds it, so it goes on after a restart,
+    and the check (ontic.platform.copy_check) starts again by itself.
+  priority: must
+  stability: evolving
 - id: ontic.platform.peer_registry
   statement: >-
     Ontic.Instances shall read the other machines the owner runs Ontic on
@@ -2463,6 +2476,7 @@ decisions:
     - ontic.platform.copy_session_files
     - ontic.platform.copy_outside_conversations
     - ontic.platform.copy_check
+    - ontic.platform.copy_preparing
     - ontic.platform.fleet_store
     - ontic.platform.peer_answers
     - ontic.platform.fleet_transport

@@ -457,7 +457,8 @@ defmodule Ontic.Runtime.Session do
         if s.session.kind == :helper,
           do: answer_waiting(s, answer),
           else: reply(s, {:error, :draining})
-      end
+      end,
+      &Ontic.Ops.Quiet.updating?/0
     )
   end
 

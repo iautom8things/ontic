@@ -35,7 +35,7 @@ defmodule Ontic.Ops.Restarted do
     {pid, ref} =
       spawn_monitor(fn ->
         Process.put(:"$callers", callers)
-        mark = %{"at" => DateTime.utc_now(), "update" => Quiet.draining?()}
+        mark = %{"at" => DateTime.utc_now(), "update" => Quiet.updating?()}
         File.write(path, Jason.encode!(mark))
       end)
 

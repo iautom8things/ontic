@@ -33,7 +33,7 @@ defmodule OnticWeb.Restarting do
   @doc "Tells the open pages. An update leaves its drain file in place when it stops Ontic."
   @spec announce() :: :ok | {:error, term()}
   def announce,
-    do: Phoenix.PubSub.local_broadcast(Ontic.PubSub, topic(), {:restarting, Quiet.draining?()})
+    do: Phoenix.PubSub.local_broadcast(Ontic.PubSub, topic(), {:restarting, Quiet.updating?()})
 
   @spec stopping?() :: boolean()
   def stopping?, do: Ontic.Env.get(:web_stopping, :persistent_term.get(__MODULE__, false))

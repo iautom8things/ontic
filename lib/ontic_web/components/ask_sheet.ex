@@ -33,6 +33,7 @@ defmodule OnticWeb.AskSheet do
   import OnticWeb.ShellComponents, only: [lamp: 1]
 
   alias Ontic.Fleet.{Reach, Remote, Store}
+  alias Ontic.Ops.Quiet
   alias Ontic.{Projects, Threads}
   alias OnticWeb.{AskAnswer, AskArtifact, AskKept, AskOperator, AskPill, AskTicket, Markdown}
   alias OnticWeb.ThreadLive.{Delivery, Kept, Thread}
@@ -471,7 +472,11 @@ defmodule OnticWeb.AskSheet do
   end
 
   defp has(to), do: {:sent, to, "#{name(to)} has your message."}
-  defp later(to), do: {:sent, to, "#{name(to)} gets your message after the update."}
+
+  defp later(%{"instance" => instance} = to) when is_binary(instance),
+    do: {:sent, to, "#{name(to)} gets your message after the update."}
+
+  defp later(to), do: {:sent, to, "#{name(to)} gets your message #{Quiet.resumes()}."}
 
   # The same message id, so a machine that took it and answered late does not get it twice.
   defp keep(%{"instance" => instance} = to, mid, text) do

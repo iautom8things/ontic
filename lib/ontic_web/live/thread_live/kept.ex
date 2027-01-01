@@ -372,9 +372,9 @@ defmodule OnticWeb.ThreadLive.Kept do
   end
 
   defp note(%{"opens" => true}),
-    do: if(Quiet.draining?(), do: "Sends after the update", else: "Starting")
+    do: if(Quiet.draining?(), do: "Sends " <> Quiet.resumes(), else: "Starting")
 
-  defp note(_args), do: "Sends after the update"
+  defp note(_args), do: "Sends " <> Quiet.resumes()
 
   defp attachments(%{"attachments" => %{"images" => images, "files" => files}}),
     do: Inbox.Row.images(%{"images" => stored(images), "files" => stored(files)})
