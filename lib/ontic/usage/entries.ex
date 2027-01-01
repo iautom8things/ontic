@@ -157,9 +157,23 @@ defmodule Ontic.Usage.Entries do
   """
   @spec sums([Ecto.UUID.t()], DateTime.t() | nil) :: [Entry.t()]
   def sums(sessions, since \\ nil) do
+    from(e in Entry, where: one_of(e.session_id, ^sessions)) |> between(since, nil) |> add_up()
+  end
+
+  @doc """
+  The entries of every machine from `from` up to `to`, each nil for no end, as a query. `only` is
+  one domain, or :all.
+  """
+  @spec during(DateTime.t() | nil, DateTime.t() | nil, :all | :work | :personal) :: Ecto.Query.t()
+  def during(from, to, :all), do: between(Entry, from, to)
+
+  def during(from, to, only),
+    do: Entry |> between(from, to) |> where([e], e.domain == ^Atom.to_string(only))
+
+  @doc "What `sums/2` does, for the entries of a query."
+  @spec add_up(Ecto.Queryable.t()) :: [Entry.t()]
+  def add_up(used) do
     days = for day <- Prices.changes(), do: DateTime.new!(day, ~T[00:00:00])
-    used = from e in Entry, where: one_of(e.session_id, ^sessions)
-    used = if since, do: where(used, [e], e.bucket_at >= ^since), else: used
 
     for {from, to} <- Enum.zip([nil | days], days ++ [nil]),
         entry <- used |> between(from, to) |> added_up() |> Repo.all(),
@@ -176,6 +190,10 @@ defmodule Ontic.Usage.Entries do
     from e in query,
       group_by: [
         e.session_id,
+        e.machine,
+        e.linked_session_id,
+        e.profile,
+        e.account_key,
         e.harness,
         e.model,
         e.tier,
@@ -188,6 +206,10 @@ defmodule Ontic.Usage.Entries do
       ],
       select: %Entry{
         session_id: e.session_id,
+        machine: e.machine,
+        linked_session_id: e.linked_session_id,
+        profile: e.profile,
+        account_key: e.account_key,
         harness: e.harness,
         model: e.model,
         tier: e.tier,

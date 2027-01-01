@@ -372,7 +372,7 @@ defmodule Ontic.Threads.Lineage do
     carried = from s in Session, where: one_of(s.id, ^sessions) or s.id in subquery(asked)
 
     for s <- Repo.all(carried), s.kind != :helper, uniq: true, into: %{} do
-      key = if s.kind == :worker, do: "worker:#{s.ticket_ref}", else: key(s)
+      key = key_of(s)
       askers = askers(key, wall)
 
       helpers =
@@ -386,6 +386,27 @@ defmodule Ontic.Threads.Lineage do
 
       {key, Repo.all(askers) ++ Repo.all(helpers)}
     end
+  end
+
+  @doc "The key of the conversation that `session`, which is no helper, carried."
+  @spec key_of(Session.t()) :: String.t()
+  def key_of(%{kind: :worker, ticket_ref: ref}), do: "worker:#{ref}"
+  def key_of(session), do: key(session)
+
+  @doc "The keys of the conversations that lead a project."
+  @spec leading() :: MapSet.t(String.t())
+  def leading do
+    from(p in Project,
+      left_join: t in Thread,
+      on: t.id == p.lead_thread_id and t.project_id == p.id and is_nil(t.archived_at),
+      where: not is_nil(t.id) or not is_nil(p.lead_agent_id),
+      select: {t.id, p.lead_agent_id}
+    )
+    |> Repo.all()
+    |> MapSet.new(fn
+      {nil, agent} -> "chat:" <> agent
+      {thread, _agent} -> "thread:" <> thread
+    end)
   end
 
   @doc "Whether the conversation `key` leads a project."
