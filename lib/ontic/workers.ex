@@ -408,7 +408,8 @@ defmodule Ontic.Workers do
   defp visible_target(_, _), do: :ok
 
   defp start_new(caller, %{ref: ref} = ticket, identity, opts) do
-    with {:ok, instruction} <-
+    with :ok <- if(opts[:again], do: :ok, else: Tickets.one_repo(ticket)),
+         {:ok, instruction} <-
            Commitment.authorize(caller, ticket, opts[:pm_revision]),
          {:ok, run} <- run_on(opts),
          run = place(run, login_domain(caller, ticket_domain(ticket)), opts[:account]),
@@ -837,7 +838,7 @@ defmodule Ontic.Workers do
         pm_instruction_id: Map.get(ticket, :pm_instruction_id),
         ticket_key_id: Map.get(ticket, :ticket_key_id),
         ticket_id: Map.get(ticket, :ticket_id),
-        repo: ticket.repo,
+        repo: repo(worker, ticket),
         harness: run.requested.harness,
         model: run.requested.model,
         profile: run.requested.profile,
@@ -879,6 +880,10 @@ defmodule Ontic.Workers do
     end)
     |> tap(&Ontic.ThreadGroups.inherit(caller, &1.ticket_ref))
   end
+
+  # A retry goes on in the repo that has its worktree.
+  defp repo(%Worker{repo: "" <> repo, board: board}, %{again: true, board: board}), do: repo
+  defp repo(_worker, ticket), do: ticket.repo
 
   # Whether the session on the linked machine runs free, as that machine says.
   defp says(%{} = starter, %{run_free: true}), do: Map.put(starter, "run_free", true)

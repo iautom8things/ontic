@@ -648,4 +648,98 @@ defmodule Ontic.Workers.StartTest do
     # Starting the ticket via workers.start also succeeds despite the unrelated broken board.
     assert %{"ticket" => "bw-ok1", "session_id" => _} = start_worker!(bearer, "bw-ok1")
   end
+
+  describe "a board in a repo of no project" do
+    setup do
+      u = System.unique_integer([:positive])
+      t = boards!(%{"notes" => [tickets: ["nt-1", "nt-2"], prefix: "nt"]})
+      {:ok, Map.merge(t, %{u: u, board: t.boards["notes"]})}
+    end
+
+    defp project!(t, name, attrs \\ %{}) do
+      dir = Ontic.TestTmp.board!(Path.join(t.root, name), beadwork: false)
+
+      {:ok, project} =
+        Projects.create(
+          :owner,
+          Map.merge(
+            %{name: name, slug: "#{name}-#{t.u}", domain: :work, workdir: dir},
+            attrs
+          )
+        )
+
+      project
+    end
+
+    defp link!(project, board),
+      do: {:ok, _} = Projects.BoardLinks.link(project, board, by: :owner)
+
+    @tag spec: "ontic.workers.linked_board_repo"
+    test "a worker works in the repo of the project it is linked to", t do
+      project = project!(t, "app")
+      link!(project, t.board)
+
+      assert {:ok, %{session_id: id}} = Workers.start(Workers.owner(), "nt-1")
+      path = Path.join(t.root, "app-nt-1")
+
+      assert Repo.get!(Session, id).cwd == path
+      assert %{repo: repo, board: board, project_id: project_id} = worker!("nt-1")
+      assert {repo, board, project_id} == {project.workdir, t.board, project.id}
+      assert Enum.all?(calls(t.log, "git"), &(&1.cwd == project.workdir))
+    end
+
+    @tag spec: "ontic.workers.linked_board_repo"
+    test "a board no project is linked to keeps its own repo", t do
+      # A personal project can show a work board, which makes its repo no place for the work.
+      link!(project!(t, "home", %{domain: :personal}), t.board)
+      gone = project!(t, "gone")
+      link!(gone, t.board)
+      {:ok, _} = Projects.BoardLinks.unlink(gone, t.board, by: :owner)
+
+      assert {:ok, _} = Workers.start(Workers.owner(), "nt-1")
+      assert %{repo: repo, project_id: nil} = worker!("nt-1")
+      assert repo == t.board
+    end
+
+    @tag spec: "ontic.workers.linked_board_repo"
+    test "a project's own repo stays the repo of its board when another project shows it", t do
+      own = project!(t, "notes")
+      link!(project!(t, "app"), t.board)
+
+      assert {:ok, _} = Workers.start(Workers.owner(), "nt-1")
+      assert %{repo: repo, project_id: id} = worker!("nt-1")
+      assert {repo, id} == {t.board, own.id}
+    end
+
+    @tag spec: "ontic.workers.linked_board_repo"
+    test "with several repos the caller's project decides, and else the answer names them", t do
+      app = project!(t, "app")
+      site = project!(t, "site")
+      Enum.each([app, site], &link!(&1, t.board))
+
+      assert {:error, why} = Workers.start(Workers.owner(), "nt-1")
+
+      for project <- [app, site],
+          do: assert(why =~ "#{project.name} (#{project.slug}) in #{project.workdir}")
+
+      assert calls(t.log, "git") == []
+      refute Repo.get_by(Worker, ticket_ref: "nt-1")
+
+      assert {:ok, _} = Workers.start(Workers.owner(site), "nt-1")
+      assert worker!("nt-1").repo == site.workdir
+    end
+
+    @tag spec: "ontic.workers.linked_board_repo"
+    test "a retry stays in the repo that has the worktree", t do
+      assert {:ok, %{session_id: first}} = Workers.start(Workers.owner(), "nt-1")
+      {pid, ref} = monitor!(first)
+      assert {:ok, _} = Workers.stop(Workers.owner(), "nt-1")
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}
+      Enum.each(["app", "site"], &link!(project!(t, &1), t.board))
+
+      assert {:ok, %{session_id: id}} = Workers.retry(Workers.owner(), "nt-1")
+      assert worker!("nt-1").repo == t.board
+      assert Repo.get!(Session, id).cwd == Path.join(t.root, "notes-nt-1")
+    end
+  end
 end
