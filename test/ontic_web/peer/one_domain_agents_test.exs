@@ -129,6 +129,19 @@ defmodule OnticWeb.Peer.OneDomainAgentsTest do
 
       # The same over the stream that the other machine holds open.
       ask = &Line.answer("annex", %{"kind" => &1, "domain" => to_string(only), "params" => &2})
+
+      for params <- [
+            %{},
+            %{"limit" => 50},
+            %{"ticket_ref" => seen.worker},
+            %{"ticket_ref" => closed.worker}
+          ] do
+        assert {200, line} = ask.("worker-status", params)
+        route = call(only, :get, "/workers/status", params) |> json_response(200)
+        assert Jason.decode!(line) == route
+        refute line =~ ~r/#{closed.name}/i
+      end
+
       assert {200, body} = ask.("threads", %{})
       assert body =~ seen.thread.id
       refute body =~ ~r/#{closed.name}/i

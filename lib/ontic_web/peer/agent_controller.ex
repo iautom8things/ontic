@@ -79,7 +79,6 @@ defmodule OnticWeb.Peer.AgentController do
   """
   use OnticWeb, :controller
 
-  alias Ontic.{Domains, Harness}
   alias Ontic.Fleet.{Once, Outbox}
   alias Ontic.Messages.OneDomain
   alias Ontic.Projects.Shared
@@ -88,7 +87,7 @@ defmodule OnticWeb.Peer.AgentController do
   alias Ontic.Tools.{Conversations, ForLink}
   alias Ontic.Workers
   alias Ontic.Workers.Admission
-  alias OnticWeb.Peer.Scope
+  alias OnticWeb.Peer.{Scope, WorkerStatus}
 
   @run ~w(harness model profile effort account target board from)
   @brief ~w(repo project title name)
@@ -155,7 +154,7 @@ defmodule OnticWeb.Peer.AgentController do
           start_id: id,
           start: start,
           start_ids: run,
-          workers: [worker |> busy() |> shown(conn)]
+          workers: [WorkerStatus.shown(worker, only)]
         })
 
       :hidden when only != :personal ->
@@ -169,18 +168,8 @@ defmodule OnticWeb.Peer.AgentController do
   end
 
   def status(conn, params) do
-    {ref, _session} = run(text(params["ticket_ref"]))
-    now = DateTime.utc_now()
-
-    limit = Ontic.Tools.Schema.integer(params, "limit")
-
-    answer =
-      if ref || limit,
-        do: %{workers: Workers.status(ref, now, [{:limit, limit} | sees(conn)])},
-        else: Workers.overview(now, sees(conn))
-
-    workers = answer.workers ++ Workers.opened(ref, Scope.one(conn), now, whole?(conn))
-    json(conn, %{answer | workers: Enum.map(workers, &(&1 |> busy() |> shown(conn)))})
+    reader = %{domain: domain(conn), only: Scope.one(conn), whole?: whole?(conn)}
+    json(conn, WorkerStatus.answer(params, reader))
   end
 
   defp start_id(params) do
@@ -189,22 +178,6 @@ defmodule OnticWeb.Peer.AgentController do
       _none -> nil
     end
   end
-
-  # A caller reads idle as the end, so a worker that waits for what it started runs.
-  defp busy(%{state: "idle", ticket: ref} = worker),
-    do: if(Workers.still_working?(ref), do: %{worker | state: "running"}, else: worker)
-
-  defp busy(worker), do: worker
-
-  # A worker of this domain can run on a login of the other one, which a link with one domain
-  # does not hear, nor an error that may name it.
-  defp shown(%{profile: profile, harness: label} = worker, conn) do
-    if Domains.shown?(Scope.one(conn), {Harness.labelled(label), profile}),
-      do: worker,
-      else: worker |> Map.delete(:profile) |> Map.replace(:error, "It did not start there.")
-  end
-
-  defp shown(worker, _conn), do: worker
 
   def read(conn, params) do
     with {:ok, ref, _session} <- visible(conn, params) do
@@ -263,10 +236,7 @@ defmodule OnticWeb.Peer.AgentController do
       OneDomain.reach_worker(ref, only) == :opened
   end
 
-  # The workers a key sees: a work key those of work, a personal key all, and over a link for
-  # personal alone the personal ones.
-  defp sees(conn),
-    do: [work_only: domain(conn) == :work, personal_only: Scope.one(conn) == :personal]
+  defp sees(conn), do: WorkerStatus.sees(%{domain: domain(conn), only: Scope.one(conn)})
 
   # A worker this caller cannot see reads as missing, as workers.status leaves it out. The
   # answer says the name that was asked, so a session id tells nobody its ticket.

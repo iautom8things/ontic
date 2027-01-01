@@ -241,6 +241,31 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     assert state.() == "waiting on you"
   end
 
+  test "a link that gets all of the project hears how its worker runs, on the route and the line",
+       c do
+    ref = worker!(c.opened, "Trim the hedge", :running).ticket_ref
+
+    entry = %{
+      name: "annex",
+      ssh_target: "me@annex",
+      allowed_domains: ["work"],
+      shared_projects: "full"
+    }
+
+    File.write!(Ontic.Instances.peers_path(), Jason.encode!([entry]))
+    params = %{"ticket_ref" => ref}
+    route = call(:get, "/workers/status", params) |> json_response(200)
+    assert [%{"ticket" => ^ref, "harness" => _} = told] = route["workers"]
+    assert [%{"ticket" => ^ref} = said] = over_line(params)["workers"]
+    assert Map.keys(said) == Map.keys(told)
+  end
+
+  defp over_line(params) do
+    question = %{"kind" => "worker-status", "domain" => "work", "params" => params}
+    assert {200, body} = Ontic.Fleet.Line.answer("annex", question)
+    Jason.decode!(body)
+  end
+
   @tag leak: 17
   test "workers.status says of an opened worker what it does and how it stands", c do
     ref = worker!(c.opened, "Trim the hedge", :running).ticket_ref
@@ -258,7 +283,12 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
                  "state" => "running"
                }
              ]
+
+      # The same over the stream that the other machine holds open.
+      assert over_line(params) == json_response(answer, 200)
     end
+
+    assert over_line(%{"ticket_ref" => closed}) == %{"workers" => []}
 
     assert call(:get, "/workers/status", %{"ticket_ref" => closed}) |> json_response(200) ==
              %{"workers" => []}
