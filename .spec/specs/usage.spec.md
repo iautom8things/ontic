@@ -21,6 +21,7 @@ surface:
   - lib/ontic/usage/prices.ex
   - lib/ontic/usage/work_links.ex
   - lib/ontic/usage/breakdown.ex
+  - lib/ontic/usage/specs.ex
   - lib/ontic/usage/pulls.ex
   - lib/ontic_web/pull_prices.ex
   - lib/ontic/usage/spend.ex
@@ -55,6 +56,9 @@ decisions:
 - id: ontic.usage.breakdown
   priority: must
   statement: "`Ontic.Usage.Breakdown.read/3` adds up what all sessions used in a time, those of linked machines too (ontic.usage.linked), into rows that each name one project, ticket, pull request, model, program, login and machine. An entry is in one row, so every table over the rows (`by/2`) adds up to the same, and each has its share of the price. Tokens with no known price are counted apart and are in no share. A helper counts for the ticket and the pull request of the conversation it works for. A worker that started on a prompt counts for the ticket of its starter, when there is one. A conversation that leads a project counts for that project alone. A pull request gets what was used in its time (ontic.usage.work_links). Of a linked machine nobody says who leads, so a chat there counts for a pull request only if it opened it. A project goes by its repository on every machine, and by its slug without one. What Ontic does by itself, as reading old conversations and trials of models, is Ontic's own. A login goes by its account, and an old row that names none by the one account its profile had since."
+- id: ontic.usage.specs
+  priority: must
+  statement: "`Ontic.Usage.Specs` tells the use of a project that keeps specs apart by them. A project keeps specs when its checkout here has `.spec/specs/*.spec.md` on its main branch, as last fetched. Each names the files it covers as `surface`, a folder too, and covers itself. A merged pull request counts for the specs of the files it changed: each file that a spec covers has an equal part, split evenly between the specs that cover it. So the parts add up to the pull request and no dollar counts twice. What is in no pull request, in an open one or in one whose files no spec covers has no spec. Git says which files a pull request changed, by the number that its squashed or merge commit has, so Ontic keeps nothing for it and asks GitHub nothing."
 - id: ontic.usage.spend
   priority: must
   statement: "`Ontic.Usage.Spend.conversation/3` says what a conversation used at API prices, with every helper it asked and every worker it started, also through one of them (`Ontic.Threads.Lineage.family/2`), on this machine. How many helpers and workers they started on other machines are not in the sum is said beside it, never left out silently. Tokens with no known price are counted apart and never stand behind a price. Before the first turn with a price it says nothing. A conversation that began more than 30 days ago shows this month alone, and says so. What the domain focus hides and what a link may not know is not in the sum. About in the workbench ends with it: whole dollars from $10, cents below. It changes only as a turn ends, and a tap opens Usage in Logs. A linked machine sends its own sum, and an older Ontic sends none."
@@ -73,6 +77,7 @@ decisions:
     - ontic.usage.work_links
     - ontic.usage.linked
     - ontic.usage.breakdown
+    - ontic.usage.specs
     - ontic.usage.pulls
     - ontic.usage.spend
     - ontic.usage.report

@@ -254,6 +254,46 @@ defmodule OnticWeb.UsageLive.SpendTest do
     assert has_element?(view, "[id^=pr-details-]", "Read the moon from the table")
   end
 
+  test "a project that keeps specs has a table by them", %{conn: conn, pm: pm} do
+    worker = worker!(pm, "quay-1", "Read the moon")
+    WorkLinks.opened!(worker.id, @repo, 7, at(0))
+    used!(worker, 3.0)
+    refute has_element?(open!(conn, @month), "#spend-by-specs")
+    view = open!(conn, @month <> "&by=specs")
+    assert has_element?(view, "#spend-specs-note", "No project in this time keeps specs")
+    refute has_element?(view, "#spend-table")
+
+    dir = Ontic.TestTmp.dir!("spend-specs")
+    File.mkdir_p!(Path.join(dir, ".spec/specs"))
+    meta = "# The tide\n\nid: quay.tide\nsurface:\n  - tide.ex\n"
+    File.write!(Path.join(dir, ".spec/specs/tide.spec.md"), meta)
+    File.write!(Path.join(dir, "tide.ex"), "")
+    who = ~w(-c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false)
+
+    for args <- [
+          ~w(init -q),
+          ~w(add -A),
+          ["commit", "-qm", "feat: follow the moon (#7)"],
+          ~w(update-ref refs/remotes/origin/main HEAD)
+        ],
+        do: {_, 0} = System.cmd("git", who ++ args, cd: dir, stderr_to_stdout: true)
+
+    Ontic.Repos.Catalog.put_for_test(%{repo_key: @repo, path: dir, display_name: "quay"})
+    view = open!(conn, @month)
+    pick(view, "#spend-by-specs")
+    assert_patch(view, @month <> "&by=specs")
+    assert ["The tide" <> row] = texts(view, "#spend-table li")
+    assert row =~ "$3.00 Share 100%"
+
+    assert has_element?(
+             view,
+             "#spend-specs-note",
+             "Only projects that keep specs are in this list."
+           )
+
+    assert "Specs,The tide (quay.tide),400,0,3.00,100.00" in csv(view)
+  end
+
   test "a linked machine's use is in it, also when the machine is retired", %{conn: conn, pm: pm} do
     used!(session!(pm), 2.0)
     id = there!("annex", %{project_slug: "buoys", project_name: "Buoys", ticket_ref: "buoy-1"})
