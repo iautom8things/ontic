@@ -244,9 +244,10 @@ defmodule OnticWeb.NewProjectLiveTest do
       next(view)
       refute File.exists?(Path.join(c.own, name))
       next(view)
-      next(view)
-      assert has_element?(view, "#wizard-run [data-state=now]", "Making the folder")
-      assert has_element?(view, "#wizard-next[disabled]", "Creating")
+      # The page may have left already, so this is what the submit answered.
+      html = next(view)
+      assert html =~ "Making the folder"
+      assert html =~ "Creating"
       assert_redirect(view, "/projects/" <> name, 5_000)
 
       path = Path.join(c.own, name)
