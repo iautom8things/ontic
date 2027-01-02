@@ -15,7 +15,9 @@ defmodule Ontic.OwnServers.Claude do
       file, a plugin, a skill or a subagent has one, or one cannot be read,
       `hooks_off?` turns Claude's own hooks off for the session. Ontic's callback is
       no such hook and still runs. The same goes for a project's hook before a tool
-      that could change an MCP call the owner said yes to. Nothing turns off a hook that the machine's managed
+      that could change an MCP call the owner said yes to. The owner's own .claude is no
+      project's, also when the session runs on another profile below the same home folder.
+      The note names the file. Nothing turns off a hook that the machine's managed
       settings set, and a .mcp.json nobody can read names no server to skip, so both keep
       the servers off.
 
@@ -39,15 +41,20 @@ defmodule Ontic.OwnServers.Claude do
           note: String.t() | nil
         }
 
-  @doc "The plan for a session on Claude's `home` in folder `cwd`. Option `:managed` names the machine's folders."
+  @doc """
+  The plan for a session on Claude's `home` in folder `cwd`. Option `:managed` names the
+  machine's folders, and `:user_home` the owner's home folder.
+  """
   @spec plan(Path.t(), Path.t(), keyword()) :: plan()
   def plan(home, cwd, opts \\ []) do
+    user_home = Keyword.get_lazy(opts, :user_home, &Ontic.Paths.home/0)
     folders = cwd |> Path.expand() |> real() |> up()
 
     with {:managed, false} <- {:managed, managed_hook?(Keyword.get(opts, :managed, @managed))},
          {:ok, skip} <- skipped(home, folders, states(home)) do
-      hooks_off? = hook?(home, folders)
-      %{on?: true, skip: skip, hooks_off?: hooks_off?, note: note(skip, hooks_off?)}
+      hook = hook(home, folders, user_home)
+      said = hook && hook_note(hook, hd(folders), user_home)
+      %{on?: true, skip: skip, hooks_off?: hook != nil, note: note(skip, said)}
     else
       {:managed, true} ->
         off(
@@ -105,17 +112,35 @@ defmodule Ontic.OwnServers.Claude do
     %{on?: false, skip: [], hooks_off?: false, note: note}
   end
 
-  defp note([], false), do: nil
+  defp note([], nil), do: nil
 
-  defp note(skip, hooks_off?) do
+  defp note(skip, hook) do
     [
-      hooks_off? &&
-        "Claude's hooks are off in this session. One of them could call an MCP tool or change a call without asking you, or Ontic could not read them all.",
+      hook,
       skip != [] &&
         "MCP servers of the project left out, since you did not approve them in Claude: #{Enum.join(skip, ", ")}."
     ]
     |> Enum.filter(& &1)
     |> Enum.join(" ")
+  end
+
+  defp hook_note({why, path}, cwd, user_home) do
+    file = shown(path, cwd, user_home)
+
+    "Claude's hooks are off in this session. " <>
+      case why do
+        :calls -> "A hook in #{file} could call an MCP tool without asking you."
+        :changes -> "A hook in #{file} could change an MCP call after you allowed it."
+        :unreadable -> "Ontic could not read the hooks in #{file}, so it cannot check them."
+      end
+  end
+
+  defp shown(path, cwd, user_home) do
+    Enum.find_value([{cwd, ""}, {user_home, "~/"}, {real(user_home), "~/"}], path, fn
+      {folder, prefix} ->
+        below = Path.relative_to(path, folder)
+        if below != path, do: prefix <> below
+    end)
   end
 
   # Claude sees its folder with every link resolved. One that is not made yet has a
@@ -259,7 +284,8 @@ defmodule Ontic.OwnServers.Claude do
 
   ## Hooks that call a tool
 
-  defp hook?(home, folders) do
+  # The first one found, as why it counts and its file.
+  defp hook(home, folders, user_home) do
     claude = [home | Enum.map(folders, &Path.join(&1, ".claude"))]
 
     settings =
@@ -267,11 +293,12 @@ defmodule Ontic.OwnServers.Claude do
           name <- ~w(settings.json settings.local.json),
           do: Path.join(folder, name)
 
-    below = below(folders)
+    all = claude ++ below(folders)
+    own = Enum.map([home, Path.join(user_home, ".claude")], &real/1)
 
-    Enum.any?(settings, &settings_hook?/1) or Enum.any?(claude ++ below, &written_hook?/1) or
-      Enum.any?(claude ++ below, &skill_plugin_hook?/1) or plugin_hook?(home) or
-      Enum.any?(tl(claude), &rewrites?/1)
+    Enum.find_value(settings, &settings_hook/1) || Enum.find_value(all, &written_hook/1) ||
+      Enum.find_value(all, &skill_plugin_hook/1) || plugin_hook(home) ||
+      claude |> Enum.reject(&(real(&1) in own)) |> Enum.find_value(&rewrites/1)
   end
 
   # Claude also finds skills in folders below, as it reads files there.
@@ -299,22 +326,24 @@ defmodule Ontic.OwnServers.Claude do
   end
 
   # Claude loads a plugin that lies in a skills folder too.
-  defp skill_plugin_hook?(claude) do
+  defp skill_plugin_hook(claude) do
     claude
     |> files("skills/*/.claude-plugin/plugin.json")
-    |> Enum.any?(&(&1 |> Path.dirname() |> Path.dirname() |> plugin_folder_hook?()))
+    |> Enum.find_value(&(&1 |> Path.dirname() |> Path.dirname() |> plugin_folder_hook()))
   end
 
   # A repository's hook before a tool can change what the owner said yes to. One that
   # names only other tools cannot. The owner's own hooks are their own business.
-  defp rewrites?(claude) do
-    Enum.any?(~w(settings.json settings.local.json), fn name ->
-      hooks = read(Path.join(claude, name))["hooks"]
+  defp rewrites(claude) do
+    Enum.find_value(~w(settings.json settings.local.json), fn name ->
+      path = Path.join(claude, name)
+      hooks = read(path)["hooks"]
 
-      is_map(hooks) and
-        Enum.any?(~w(PreToolUse PermissionRequest), fn event ->
-          hooks[event] |> List.wrap() |> Enum.any?(&meets_mcp?/1)
-        end)
+      if is_map(hooks) and
+           Enum.any?(~w(PreToolUse PermissionRequest), fn event ->
+             hooks[event] |> List.wrap() |> Enum.any?(&meets_mcp?/1)
+           end),
+         do: {:changes, path}
     end)
   end
 
@@ -326,15 +355,15 @@ defmodule Ontic.OwnServers.Claude do
   defp managed_hook?(folders) do
     Enum.any?(folders, fn folder ->
       [Path.join(folder, "managed-settings.json") | files(folder, "managed-settings.d/*.json")]
-      |> Enum.any?(&settings_hook?/1)
+      |> Enum.any?(&settings_hook/1)
     end)
   end
 
-  defp settings_hook?(path) do
+  defp settings_hook(path) do
     case json(path) do
-      {:ok, found} -> calls_tool?(found["hooks"])
-      :none -> false
-      :unreadable -> true
+      {:ok, found} -> if calls_tool?(found["hooks"]), do: {:calls, path}
+      :none -> nil
+      :unreadable -> {:unreadable, path}
     end
   end
 
@@ -345,42 +374,51 @@ defmodule Ontic.OwnServers.Claude do
 
   # A skill, a command or a subagent names hooks in its YAML head. A backslash can
   # spell a word another way, so a head with hooks and one counts too.
-  defp written_hook?(folder) do
+  defp written_hook(folder) do
     ["skills/**/SKILL.md", "agents/**/*.md", "commands/**/*.md"]
     |> Enum.flat_map(&files(folder, &1))
-    |> Enum.any?(fn path ->
+    |> Enum.find_value(fn path ->
       case File.read(path) do
         {:ok, "---" <> text} ->
           head = text |> String.split(~r/^---\s*$/m, parts: 2) |> hd()
-          String.contains?(head, "hooks") and String.contains?(head, ["mcp_tool", "\\"])
+
+          if String.contains?(head, "hooks") and String.contains?(head, ["mcp_tool", "\\"]),
+            do: {:calls, path}
 
         {:ok, _no_head} ->
-          false
+          nil
 
         {:error, _reason} ->
-          true
+          {:unreadable, path}
       end
     end)
   end
 
-  defp plugin_hook?(home) do
-    case json(Path.join(home, "plugins/installed_plugins.json")) do
-      {:ok, found} -> found |> install_paths() |> Enum.uniq() |> Enum.any?(&plugin_folder_hook?/1)
-      :none -> false
-      :unreadable -> true
+  defp plugin_hook(home) do
+    path = Path.join(home, "plugins/installed_plugins.json")
+
+    case json(path) do
+      {:ok, found} ->
+        found |> install_paths() |> Enum.uniq() |> Enum.find_value(&plugin_folder_hook/1)
+
+      :none ->
+        nil
+
+      :unreadable ->
+        {:unreadable, path}
     end
   end
 
-  defp plugin_folder_hook?(folder) do
-    written_hook?(folder) or
+  defp plugin_folder_hook(folder) do
+    written_hook(folder) ||
       ["hooks/**/*.json", ".claude-plugin/plugin.json"]
       |> Enum.flat_map(&files(folder, &1))
-      |> Enum.any?(fn path ->
+      |> Enum.find_value(fn path ->
         case json(path) do
           # A manifest can name another file for its hooks.
-          {:ok, %{"hooks" => hooks}} when not is_map(hooks) -> true
-          {:ok, found} -> calls_tool?(found)
-          _none_or_unreadable -> true
+          {:ok, %{"hooks" => hooks}} when not is_map(hooks) -> {:unreadable, path}
+          {:ok, found} -> if calls_tool?(found), do: {:calls, path}
+          _none_or_unreadable -> {:unreadable, path}
         end
       end)
   end

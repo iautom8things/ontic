@@ -204,6 +204,52 @@ defmodule Ontic.OwnServers.ClaudeTest do
     end
   end
 
+  @tag spec: "ontic.runtime.own_servers.claude_hooks"
+  test "on a named profile the owner's ~/.claude is no project's, and a repository's still is",
+       %{root: root, home: default} do
+    user_home = Path.join(root, "home")
+    named = Path.join(user_home, ".claude-work")
+    repo = Path.join(user_home, "dev/app")
+    Enum.each([named, Path.join(repo, "deep")], &File.mkdir_p!/1)
+    git!(repo, ~w(init -q))
+    plan = &Claude.plan(&1, &2, managed: [], user_home: user_home)
+    every = [%{matcher: "*", hooks: [%{type: "command", command: "x"}]}]
+    put!(default, "settings.json", %{hooks: %{PreToolUse: every}})
+
+    for home <- [named, default],
+        folder <- [repo, user_home],
+        do: assert(%{hooks_off?: false, note: nil} = plan.(home, folder))
+
+    put!(repo, ".claude/settings.json", %{hooks: %{PreToolUse: every}})
+    off = "Claude's hooks are off in this session. "
+
+    for {folder, file} <- [
+          {repo, ".claude/settings.json"},
+          {Path.join(repo, "deep"), "~/dev/app/.claude/settings.json"}
+        ] do
+      assert %{hooks_off?: true, note: note} = plan.(named, folder)
+      assert note == off <> "A hook in #{file} could change an MCP call after you allowed it."
+    end
+  end
+
+  @tag spec: "ontic.runtime.own_servers.claude_hooks"
+  test "the note tells a hook that calls a tool from a file Ontic cannot read", ctx do
+    %{home: home, repo: repo, root: root} = ctx
+    note = fn -> Claude.plan(home, repo, managed: [], user_home: Path.join(root, "home")).note end
+    off = "Claude's hooks are off in this session. "
+
+    put!(home, "settings.json", @hook)
+
+    assert note.() ==
+             off <> "A hook in ~/.claude/settings.json could call an MCP tool without asking you."
+
+    put!(home, "settings.json", "{ not json")
+
+    assert note.() ==
+             off <>
+               "Ontic could not read the hooks in ~/.claude/settings.json, so it cannot check them."
+  end
+
   @tag spec: "ontic.runtime.own_servers.project_servers"
   test "a linked folder counts by where it lies, and a folder without git approves nothing",
        ctx do
