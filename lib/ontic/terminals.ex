@@ -120,6 +120,21 @@ defmodule Ontic.Terminals do
 
   defp of(key), do: from(t in Terminal, where: ^whose(key), order_by: [asc: t.inserted_at])
 
+  @doc "The terminal `id` of a conversation, open or ended, or nil."
+  @spec one(key(), Ecto.UUID.t()) :: Terminal.t() | nil
+  def one(key, id) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         do: key |> of() |> where([t], t.id == ^id) |> Repo.one(),
+         else: (:error -> nil)
+  end
+
+  @doc "The open terminals of this machine and those that ended in the last day, the oldest first."
+  @spec recent() :: Ecto.Query.t()
+  def recent do
+    day = DateTime.add(DateTime.utc_now(), -1, :day)
+    from t in Terminal, where: is_nil(t.closed_at) or t.closed_at > ^day, order_by: t.inserted_at
+  end
+
   @doc """
   Which of `terminals` gets the code of a message: the one the owner is `at`, else the last that is
   theirs, and never one that an agent opened.

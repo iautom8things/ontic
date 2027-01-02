@@ -2056,6 +2056,14 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def find_waiting(socket, _view), do: socket
 
+  @doc "Opens the workbench on a terminal for ?terminal=, as on a thread of this machine."
+  @spec find_terminal(Phoenix.LiveView.Socket.t(), String.t() | nil) ::
+          Phoenix.LiveView.Socket.t()
+  def find_terminal(%{assigns: %{remote: %{workbench: nil}}} = socket, "" <> _ = id),
+    do: if(connected?(socket), do: open_workbench(socket, {:terminal, id, nil}), else: socket)
+
+  def find_terminal(socket, _id), do: socket
+
   @doc """
   Opens the workbench by itself, where it has room beside the text. A thread that its machine no
   longer shows here has none.

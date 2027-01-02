@@ -5,6 +5,9 @@ defmodule OnticWeb.Peer.TerminalsController do
   holds that key types commands here as the owner, so the switch is asked on every request.
   `Ontic.Terminals.Linked` is the other side.
 
+  `GET /peer/v1/operator/terminals` lists those of all conversations in the domains that the link
+  serves (`OnticWeb.TerminalList`).
+
   Below `/peer/v1/operator/threads/:slug/terminals`:
 
     * `GET` lists them, and `POST` opens one in the folder of the thread, or with `again` in the
@@ -24,7 +27,7 @@ defmodule OnticWeb.Peer.TerminalsController do
   alias Ontic.Terminals
   alias Ontic.Terminals.{Command, Fence, Linked, Terminal}
   alias OnticWeb.Peer.{LinkedSocket, Scope}
-  alias OnticWeb.TerminalSocket
+  alias OnticWeb.{TerminalList, TerminalSocket}
   alias OnticWeb.ThreadLive.Thread
 
   # As the page's own socket, and a page says something every 30 seconds.
@@ -38,6 +41,12 @@ defmodule OnticWeb.Peer.TerminalsController do
     no_folder: 409,
     no_app: 409
   }
+
+  def all(conn, _params) do
+    if Terminals.for_link?(conn.assigns.peer_name),
+      do: json(conn, %{terminals: TerminalList.answer(conn)}),
+      else: refuse(conn, :not_allowed)
+  end
 
   def index(conn, params) do
     with_thread(conn, params, fn thread ->
@@ -183,7 +192,7 @@ defmodule OnticWeb.Peer.TerminalsController do
 
   # The thread's alone, so an id of another thread finds nothing.
   defp one(thread, id),
-    do: thread |> Thread.conversation() |> Terminals.shown() |> Enum.find(&(&1.id == id))
+    do: thread |> Thread.conversation() |> Terminals.one(id)
 
   defp again(_thread, nil), do: {:ok, nil}
 

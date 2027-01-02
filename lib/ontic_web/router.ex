@@ -136,6 +136,7 @@ defmodule OnticWeb.Router do
       live "/schedules/commands/:id", CommandRoutineLive, :show
       live "/prs", PrsLive, :index
       live "/artifacts", ArtifactsLive, :index
+      live "/terminals", TerminalsLive, :index
       live "/usage", UsageLive, :index
       live "/tickets", TicketsLive, :index
       live "/tickets/new", TicketsLive, :new

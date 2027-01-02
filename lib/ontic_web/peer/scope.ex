@@ -173,6 +173,7 @@ defmodule OnticWeb.Peer.Scope do
     {OperatorController, :thread_source} => :thread,
     {ThreadTabsController, :context} => :thread,
     {ThreadTabsController, :preview} => :thread,
+    {TerminalsController, :all} => :narrowed,
     {TerminalsController, :index} => :thread,
     {TerminalsController, :create} => :thread,
     {TerminalsController, :code} => :thread,

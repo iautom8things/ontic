@@ -15,13 +15,16 @@ defmodule OnticWeb.ThreadLive.Panel do
   alias OnticWeb.ThreadLive.{Answered, Swarm}
   alias Phoenix.LiveView.Socket
 
+  @typedoc "An item by its key, a terminal with the hold whose row led to it, or nil for the list."
+  @type at :: String.t() | {:terminal, Ecto.UUID.t(), String.t() | nil} | nil
+
   @typedoc """
   The open workbench: `at` is the item, nil for its list. `turn` is new each time something
   opens it, and `itself?` is true when nobody asked for it. `view` is the tab that is open, the
   workbench or the decisions of the thread.
   """
   @type t :: %{
-          required(:at) => String.t() | nil,
+          required(:at) => at(),
           required(:turn) => integer(),
           optional(:full?) => boolean() | nil,
           optional(:itself?) => boolean(),
@@ -32,7 +35,7 @@ defmodule OnticWeb.ThreadLive.Panel do
   @read_tabs ~w(work ledger context)
 
   @doc "The workbench opened on the item `at`, or with nil on its list."
-  @spec opened(String.t() | nil, boolean() | nil) :: t()
+  @spec opened(at(), boolean() | nil) :: t()
   def opened(at, full? \\ nil), do: %{at: at, turn: System.unique_integer(), full?: full?}
 
   @doc "The workbench opened by itself, where it has room beside the text."

@@ -31,8 +31,8 @@ defmodule OnticWeb.Nav do
       `:hidden` for neither. The pages Settings gathers (`settings/0`) are
       hidden: /settings links to each
     * `chord` - the key after `g` that stage P's chords bind
-    * `via` - the DOM id of the place's rail link, or nil for a phone-only
-      place, which the rail skips. The dock holds nine places (`dock/0`).
+    * `via` - the DOM id of the place's rail link, or nil for a place the
+      rail skips: the phone lists it, and Cmd K finds it on the desk. The dock holds nine places (`dock/0`).
       Sessions, Instances, Usage, Look and Domains link from /settings
       (#settings-nav-<key>), which the rail's Settings popover opens
     * `remember` (optional) - a path prefix: the phone tab links to the last
@@ -85,6 +85,7 @@ defmodule OnticWeb.Nav do
     SessionsLive,
     StudioLive,
     SweepLive,
+    TerminalsLive,
     WatchesLive
   }
 
@@ -222,6 +223,17 @@ defmodule OnticWeb.Nav do
       phone: :more,
       chord: "m",
       via: "nav-memory"
+    },
+    %{
+      key: :terminals,
+      label: "Terminals",
+      icon: "hero-command-line",
+      path: "/terminals",
+      count: nil,
+      children: [],
+      phone: :more,
+      chord: nil,
+      via: nil
     },
     %{
       key: :sessions,
@@ -862,6 +874,7 @@ defmodule OnticWeb.Nav do
   def active(TicketsLive, _action, _params), do: :tickets
   def active(WorkersLive, _action, _params), do: :workers
   def active(PrsLive, _action, _params), do: :prs
+  def active(TerminalsLive, _action, _params), do: :terminals
   def active(ArtifactsLive, _action, _params), do: :artifacts
   def active(WatchesLive, _action, _params), do: :schedules
   def active(SchedulesLive, _action, _params), do: :schedules

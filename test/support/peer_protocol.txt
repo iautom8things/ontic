@@ -266,3 +266,4 @@
 19 POST /peer/v1/operator/copies/failed
 20 POST /peer/v1/operator/threads/:slug/terminals/code
 22 POST /peer/v1/operator/settings/teardown
+25 GET /peer/v1/operator/terminals
