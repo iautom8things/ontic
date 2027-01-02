@@ -28,13 +28,16 @@ defmodule OnticWeb.LinkedProjectSourcesTest do
     env = Keyword.merge(env, state: Path.join(root, "state"), vault: Path.join(root, "vault"))
     Ontic.TestEnv.put(Ontic.Paths, Keyword.put(env, :downloads, Path.join(root, "downloads")))
     for dir <- [Paths.vault_dir(), Paths.downloads_dir()], do: File.mkdir_p!(dir)
-    %{work: project!("Harbour", :work), home: project!("Garden", :personal)}
+    %{work: project!("Harbour", :work, root), home: project!("Garden", :personal, root)}
   end
 
-  defp project!(name, domain) do
+  defp project!(name, domain, root) do
     name = "#{name} #{System.unique_integer([:positive])}"
     slug = name |> String.downcase() |> String.replace(" ", "-")
-    {:ok, project} = Projects.create(:owner, %{name: name, slug: slug, domain: domain})
+    workdir = Path.join([root, "code", slug])
+    File.mkdir_p!(workdir)
+    fields = %{name: name, slug: slug, domain: domain, workdir: workdir}
+    {:ok, project} = Projects.create(:owner, fields)
     project
   end
 
@@ -49,9 +52,14 @@ defmodule OnticWeb.LinkedProjectSourcesTest do
   end
 
   defp file!(project, name, content, more \\ %{}) do
-    path = Path.join(Paths.vault_dir(), name)
+    path = Path.join(project.workdir, name)
     File.write!(path, content)
-    source!(project, kind: :artifact, title: name, locator: Map.put(more, "path", path))
+    at!(project, path, more)
+  end
+
+  defp at!(project, path, more \\ %{}) do
+    locator = Map.put(more, "path", path)
+    source!(project, kind: :artifact, title: Path.basename(path), locator: locator)
   end
 
   defp annex!(project, opts \\ []) do
@@ -133,7 +141,7 @@ defmodule OnticWeb.LinkedProjectSourcesTest do
     view = there!(c.conn, c.work)
     assert has_element?(view, "#source-row-#{notes.id}", "tide.txt")
     assert has_element?(view, "#source-open-#{issue.id}[href='#{url}']")
-    refute render(view) =~ Paths.vault_dir()
+    refute render(view) =~ c.work.workdir
 
     # Once for each time that Overview opens, not with every change there.
     assert_received {"GET", "sources"}
@@ -215,6 +223,60 @@ defmodule OnticWeb.LinkedProjectSourcesTest do
     assert LinkedSources.file(c.home.slug, theirs.id, [:personal]) == :none
     assert {:ok, %{name: "seeds.txt"}} = LinkedSources.file(c.home.slug, ours.id, [:personal])
     assert LinkedSources.file(c.home.slug, "../x", [:personal]) == :none
+  end
+
+  test "a link gets files of the project's own folders and uploads alone, and no secrets", c do
+    both = [:work, :personal]
+    note = Path.join(Paths.vault_dir(), "note.txt")
+    File.write!(note, "Mooring fees")
+    vault = at!(c.work, note)
+    ours = file!(c.work, "tide.txt", "High at six")
+    env = file!(c.work, ".env", "KEY=1")
+    template = file!(c.work, ".env.example", "KEY=")
+
+    # A plain name that leads to a secret, a secret name that leads to a plain file, and a way out.
+    [plain, named, out] =
+      for {name, to} <- [{"notes.txt", ".env"}, {"id_rsa", "tide.txt"}, {"out.txt", note}] do
+        path = Path.join(c.work.workdir, name)
+        File.ln_s!(if(to == note, do: note, else: Path.join(c.work.workdir, to)), path)
+        at!(c.work, path)
+      end
+
+    upload = fn project, name ->
+      path = Path.join(Paths.downloads_dir(), name)
+      File.write!(path, "Minutes")
+      {:ok, stored} = Ontic.Uploads.store(:owner, project, path, name)
+      stored
+    end
+
+    stored = upload.(c.work, "minutes.txt").source
+    stored_env = upload.(c.work, ".env").source
+    # A source of the work project at the upload of the personal one.
+    other = at!(c.work, upload.(c.home, "beans.txt").upload.path)
+
+    file = &LinkedSources.file(c.work.slug, &1.id, &2)
+
+    for domains <- [[:work], both] do
+      for source <- [ours, template, stored], do: assert({:ok, _file} = file.(source, domains))
+
+      for source <- [env, plain, named, stored_env, other],
+          do: assert(file.(source, domains) == :none)
+    end
+
+    for source <- [vault, out] do
+      assert file.(source, [:work]) == :none
+      assert {:ok, %{name: "note.txt"}} = file.(source, both)
+    end
+
+    opens = fn domains ->
+      {:ok, json} = LinkedSources.answer(c.work.slug, %{}, domains)
+      for %{"id" => id, "open" => [_ | _]} <- json["rows"], do: id
+    end
+
+    assert ours.id in opens.([:work])
+    refute vault.id in opens.([:work])
+    assert vault.id in opens.(both)
+    refute env.id in opens.(both)
   end
 
   test "the archive reads there as it does on that machine, page by page", c do
