@@ -26,7 +26,14 @@ defmodule Ontic.Domains.CrossingTest do
 
   defp say!(session, text, more \\ %{}) do
     message = %{message_id: Ecto.UUID.generate(), by: :owner, text: text}
-    {:ok, _row} = Inbox.put(session.id, Map.merge(message, more))
+    {:ok, row} = Inbox.put(session.id, Map.merge(message, more))
+    row
+  end
+
+  defp deliver!(session, text, more \\ %{}) do
+    row = say!(session, text, more)
+    Inbox.delivered!(row.id)
+    assert %{text: nil} = Repo.reload!(row)
   end
 
   defp answer!(session, attrs) do
@@ -56,6 +63,22 @@ defmodule Ontic.Domains.CrossingTest do
 
     say!(c.session, "No problem, go on")
     assert agreed?(c.session)
+  end
+
+  test "a no stays one after the agent read it, and so does a yes", %{session: session} do
+    deliver!(session, "No, keep them apart.")
+    refute agreed?(session)
+    assert Inbox.deliveries([session.id]) == []
+    deliver!(session, "Go on then")
+    assert agreed?(session)
+  end
+
+  test "a message from a project page counts after the agent read it", %{session: session} do
+    page = &"<ontic-context>\nNo board\n</ontic-context>\n\n#{&1}"
+    deliver!(session, page.("No."), %{from: %{via: "pm.workspace"}})
+    refute agreed?(session)
+    deliver!(session, page.("Yes, start it."), %{from: %{via: "pm.workspace"}})
+    assert agreed?(session)
   end
 
   for words <- ["Don't ask, just do it", "Don’t worry about it", "Do not mind me, start it"] do

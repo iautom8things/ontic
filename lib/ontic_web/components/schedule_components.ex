@@ -1070,7 +1070,9 @@ defmodule OnticWeb.Components.ScheduleComponents do
           <.lamp kind="done" variant={:text}>Last ran {Stamp.at(@row.at, @now)}</.lamp>
         <% :stuck -> %>
           <span class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-body-sm">
-            <.lamp kind="stuck" variant={:text}>Failed {Stamp.at(@row.at, @now)}</.lamp>
+            <.lamp kind="stuck" variant={:text}>
+              {if @job == "backup", do: "Last ran", else: "Failed"} {Stamp.at(@row.at, @now)}
+            </.lamp>
             <span class="text-ink">{@row.error}</span>
             <.diagnose
               id={"maintenance-" <> @row.key <> "-diagnose"}
@@ -1094,7 +1096,12 @@ defmodule OnticWeb.Components.ScheduleComponents do
         what: row.name,
         error: row[:detail] || row.error,
         at: row.at,
-        modules: ["Ontic.Canary", "Ontic.Jobs.ProtocolCanary", "Ontic.Schedules"],
+        modules: [
+          "Ontic.Canary",
+          "Ontic.Jobs.ProtocolCanary",
+          "Ontic.Jobs.Backup",
+          "Ontic.Schedules"
+        ],
         page: "/schedules"
       )
 

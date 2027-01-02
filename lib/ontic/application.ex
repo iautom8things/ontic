@@ -271,6 +271,10 @@ defmodule Ontic.Application do
           Ontic.Agents.ProfileMoves,
           Ontic.Threads.Names,
           Ontic.Ops.Restarted,
+          # Once per boot, for a night this machine was off.
+          Supervisor.child_spec({Task, &Ontic.Schedules.catch_up_backup/0},
+            id: Ontic.Jobs.Backup
+          ),
           Ontic.Runtime.Recovery,
           Ontic.Runtime.Recovery.Report,
           Ontic.Ops.FileServerWatch,

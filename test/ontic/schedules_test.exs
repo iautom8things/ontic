@@ -10,6 +10,8 @@ defmodule Ontic.SchedulesTest do
 
   import Ecto.Query
 
+  use Oban.Testing, repo: Ontic.Repo
+
   alias Ontic.{Agents, Attention, Domains, Projects, Repo, Schedules, ToolsHelpers}
   alias Ontic.Jobs.ScheduleTick
   alias Ontic.Runtime.Inbox
@@ -305,8 +307,56 @@ defmodule Ontic.SchedulesTest do
     for kind <- ["dump", "db"], do: File.write!(Path.join(dir, "nightly-2026-12-09.#{kind}"), "")
     File.write!(Path.join(dir, "notes.txt"), "")
 
-    # The plugins as the running Oban holds them, after Oban.Config renames
-    # config/runtime.exs's Oban.Plugins.Cron.
+    plugins = crontab_plugins()
+    assert [backup, protocol, refresh] = Schedules.maintenance(plugins: plugins, backups_dir: dir)
+    assert %{name: "Nightly backup", cron: "30 3 * * *", status: :done} = backup
+    assert %DateTime{} = backup.at
+    assert %{name: "Claude protocol check", cron: "50 3 * * *"} = protocol
+    assert %{name: "Home refresh", cron: "*/5 * * * *", status: nil} = refresh
+
+    assert Schedules.cadence(refresh.cron) == "Every 5 minutes"
+    assert Schedules.cadence(backup.cron) == "Daily at 3:30\u00A0AM"
+    Ontic.Stamp.configure(%{"clock" => "24"})
+    assert Schedules.cadence(backup.cron) == "Daily at 03:30"
+  end
+
+  @tag spec: "ontic.schedules.req.backup_catch_up"
+  test "a nightly backup over 26 hours old reads as stuck, and a start queues one" do
+    dir = Ontic.TestTmp.dir!("sched-old-backups")
+    opts = [plugins: crontab_plugins(), backups_dir: dir]
+
+    age = fn hours ->
+      for kind <- ["dump", "db"] do
+        path = Path.join(dir, "nightly-2026-12-09.#{kind}")
+        File.write!(path, "")
+        File.touch!(path, System.os_time(:second) - hours * 3600)
+      end
+    end
+
+    age.(25)
+    assert [%{status: :done, error: nil} | _] = Schedules.maintenance(opts)
+    :ok = Schedules.catch_up_backup(opts)
+    refute_enqueued(worker: Ontic.Jobs.Backup)
+
+    age.(27)
+    assert [%{status: :stuck, error: error} | _] = Schedules.maintenance(opts)
+    assert error == "The newest backup is over a day old."
+
+    # A second restart finds the first one's job.
+    :ok = Schedules.catch_up_backup(opts)
+    :ok = Schedules.catch_up_backup(opts)
+    assert [job] = all_enqueued(worker: Ontic.Jobs.Backup)
+    assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) in 200..300
+
+    # No crontab, no backup.
+    Repo.delete!(job)
+    :ok = Schedules.catch_up_backup(plugins: [], backups_dir: dir)
+    refute_enqueued(worker: Ontic.Jobs.Backup)
+  end
+
+  # The plugins as the running Oban holds them, after Oban.Config renames
+  # config/runtime.exs's Oban.Plugins.Cron.
+  defp crontab_plugins do
     %Oban.Config{plugins: plugins} =
       Oban.Config.new(
         repo: Repo,
@@ -321,15 +371,6 @@ defmodule Ontic.SchedulesTest do
         ]
       )
 
-    assert [backup, protocol, refresh] = Schedules.maintenance(plugins: plugins, backups_dir: dir)
-    assert %{name: "Nightly backup", cron: "30 3 * * *", status: :done} = backup
-    assert %DateTime{} = backup.at
-    assert %{name: "Claude protocol check", cron: "50 3 * * *"} = protocol
-    assert %{name: "Home refresh", cron: "*/5 * * * *", status: nil} = refresh
-
-    assert Schedules.cadence(refresh.cron) == "Every 5 minutes"
-    assert Schedules.cadence(backup.cron) == "Daily at 3:30\u00A0AM"
-    Ontic.Stamp.configure(%{"clock" => "24"})
-    assert Schedules.cadence(backup.cron) == "Daily at 03:30"
+    plugins
   end
 end

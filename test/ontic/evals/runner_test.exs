@@ -82,6 +82,10 @@ defmodule Ontic.Evals.RunnerTest do
 
       :ok = Runner.perform(run.id)
 
+      # It runs free, so it holds none of Claude's own tools.
+      start = Enum.find(FakeHarness.starts(log), &(&1["session"] == eval.id))
+      assert ["--tools", ""] in Enum.chunk_every(start["argv"], 2, 1, :discard)
+
       prompts = prompts(log, eval.id)
       assert length(prompts) == 10
 

@@ -35,8 +35,9 @@ defmodule Ontic.Runtime.Inbox.Row do
     timestamps()
   end
 
-  @doc "Only a PM prompt stamped at enqueue has a reader block to remove."
-  def owner_text(%{via: "pm.workspace", text: text}) do
+  @doc "Only a PM prompt stamped at enqueue has a reader block to remove. Nil once delivered."
+  @spec owner_text(map()) :: String.t() | nil
+  def owner_text(%{via: "pm.workspace", text: text}) when is_binary(text) do
     case String.split(text, "</ontic-context>\n\n", parts: 2) do
       [_, body] -> body
       _ -> text

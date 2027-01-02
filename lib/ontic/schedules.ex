@@ -425,6 +425,8 @@ defmodule Ontic.Schedules do
     {Ontic.Jobs.ProtocolCanary, "protocol", "Claude protocol check"},
     {Ontic.Jobs.AttentionRefresh, "refresh", "Home refresh"}
   ]
+  # A day, and time for a slow night or a clock change.
+  @backup_hours 26
 
   @doc """
   Ontic's own scheduled work on this machine, read from the running crontab:
@@ -458,6 +460,19 @@ defmodule Ontic.Schedules do
   end
 
   @doc """
+  Queues the nightly backup for a few minutes from now when the newest one is too old, as after
+  a night this machine was off. Runs once per boot and does nothing where no crontab runs.
+  Takes the options of `maintenance/1`.
+  """
+  @spec catch_up_backup(keyword()) :: :ok
+  def catch_up_backup(opts \\ []) do
+    if Enum.any?(maintenance(opts), &match?(%{key: "backup", status: :stuck}, &1)),
+      do: Oban.insert!(Ontic.Jobs.Backup.new(%{}, schedule_in: {5, :minutes}))
+
+    :ok
+  end
+
+  @doc """
   The cadence of a maintenance entry in words. The page asks for them as it draws, since
   `maintenance/1` may run in another process, which does not know the reader's clock.
   """
@@ -487,8 +502,15 @@ defmodule Ontic.Schedules do
       end
 
     case newest do
-      nil -> %{status: nil, at: nil, error: nil}
-      posix -> %{status: :done, at: DateTime.from_unix!(posix), error: nil}
+      nil ->
+        %{status: nil, at: nil, error: nil}
+
+      posix ->
+        at = DateTime.from_unix!(posix)
+
+        if DateTime.diff(DateTime.utc_now(), at, :hour) >= @backup_hours,
+          do: %{status: :stuck, at: at, error: "The newest backup is over a day old."},
+          else: %{status: :done, at: at, error: nil}
     end
   end
 
