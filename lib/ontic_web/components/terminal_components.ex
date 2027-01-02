@@ -440,7 +440,7 @@ defmodule OnticWeb.TerminalComponents do
           class="-mr-1"
         />
       </div>
-      <ul class="grid divide-y divide-line">
+      <ul class="grid grid-cols-1 divide-y divide-line">
         <li :for={terminal <- @terminals}>
           <button
             id={"terminal-row-" <> terminal.id}

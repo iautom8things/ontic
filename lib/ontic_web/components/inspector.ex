@@ -116,7 +116,10 @@ defmodule OnticWeb.Inspector do
     assigns = assign(assigns, own: own, others: others, scopes: @scopes)
 
     ~H"""
-    <div data-reveal-scope class="grid min-w-0 content-start gap-5 overflow-y-auto px-3 pb-safe-sheet">
+    <div
+      data-reveal-scope
+      class="grid min-h-0 min-w-0 flex-1 grid-cols-1 content-start gap-5 overflow-y-auto overscroll-contain px-3 pb-safe-sheet"
+    >
       <.live_component :if={@thread} module={OnticWeb.ThreadUsage} id="thread-usage" {@thread} />
       <.button navigate={spend_path(@thread)} id="inspector-usage-link">Open in Usage</.button>
       <section :if={@own != []} aria-labelledby="usage-own-title" class="grid min-w-0 gap-1">
