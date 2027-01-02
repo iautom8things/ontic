@@ -14,7 +14,7 @@ concurrency:
 
 env:
   MIX_ENV: test
-  OTP_VERSION: "28.3.1"
+  OTP_VERSION: "28.5.0.11"
   ELIXIR_VERSION: "1.19.5"
   MIX_OS_CONCURRENCY_LOCK: "0"
 
@@ -41,7 +41,7 @@ jobs:
           restore-keys: mix-${{ runner.os }}-otp${{ env.OTP_VERSION }}-ex${{ env.ELIXIR_VERSION }}-${{ hashFiles('mix.lock') }}-
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "1.26.0"
+          go-version: "1.26.12"
           cache: false
       - run: mix deps.get --check-locked
       - run: .github/compile.sh
@@ -49,6 +49,9 @@ jobs:
       - name: Build the pinned Beadwork
         run: mix run --no-start -e 'Ontic.Bw.Distribution.build!("_build/beadwork")'
       - run: mix deps.unlock --check-unused
+      # It warns and does not fail, since an advisory can come out while nothing here changed.
+      - name: Report dependencies with a known advisory
+        run: mix hex.audit || echo "::warning title=Dependencies::mix hex.audit found an advisory or a retired package, or could not ask hex.pm. See the log of this step."
       - run: mix format --check-formatted
       - run: mix ontic.lint.migrations
       - run: mix ontic.lint.literals
@@ -109,7 +112,7 @@ jobs:
       - if: steps.build.outputs.cache-hit != 'true'
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "1.26.0"
+          go-version: "1.26.12"
           cache: false
       - if: steps.build.outputs.cache-hit != 'true'
         run: mix run --no-start -e 'Ontic.Bw.Distribution.build!("_build/beadwork")'
@@ -142,7 +145,7 @@ jobs:
           restore-keys: mix-sqlite-src-${{ runner.os }}-otp${{ env.OTP_VERSION }}-ex${{ env.ELIXIR_VERSION }}-${{ hashFiles('mix.lock') }}-
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "1.26.0"
+          go-version: "1.26.12"
           cache: false
       - run: mix deps.get --check-locked
       - run: .github/compile.sh
@@ -182,7 +185,7 @@ jobs:
       - if: steps.build.outputs.cache-hit != 'true'
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "1.26.0"
+          go-version: "1.26.12"
           cache: false
       - if: steps.build.outputs.cache-hit != 'true'
         run: mix run --no-start -e 'Ontic.Bw.Distribution.build!("_build/beadwork")'

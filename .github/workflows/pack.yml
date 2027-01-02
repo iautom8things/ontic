@@ -26,7 +26,7 @@ on:
 # Both jobs use the same versions, so the compiled code fits the runtime it is packed with.
 env:
   MIX_ENV: prod
-  OTP_VERSION: "28.3.1"
+  OTP_VERSION: "28.5.0.11"
   ELIXIR_VERSION: "1.19.5"
   ONTIC_DB: ${{ inputs.database }}
   BUILD: ${{ inputs.database == 'sqlite' && '_build/sqlite' || '_build' }}
@@ -108,7 +108,7 @@ jobs:
           echo 'MARCH=-march=x86-64 -mtune=generic' >> "$GITHUB_ENV"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "1.26.0"
+          go-version: "1.26.12"
           cache: false
       # A pull request cannot write the cache that main reads.
       - id: deps

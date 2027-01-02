@@ -227,7 +227,7 @@ each item rests on a fact, and commits the entry before tagging the release.
 ## Build and verify starter downloads
 
 Downloads use SQLite. Use a native macOS or glibc Linux host on arm64 or x86_64. Install the
-versions in .tool-versions, Go 1.26.0, a C/C++ toolchain, Python 3.12+
+versions in .tool-versions, Go 1.26.12, a C/C++ toolchain, Python 3.12+
 and the prerequisites above. Fetch all dependencies for the notice inventory.
 Run from the repository root with a fresh output directory.
 

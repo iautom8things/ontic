@@ -41,7 +41,7 @@ jobs:
           python-version: "3.13"
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "1.26.0"
+          go-version: "1.26.12"
           cache: false
       # setup-beam reads the CPU separately from RUNNER_ARCH.
       - name: Normalize the Ubuntu ARM image name for setup-beam
@@ -49,7 +49,7 @@ jobs:
         run: echo "ImageOS=ubuntu24" >> "$GITHUB_ENV"
       - uses: erlef/setup-beam@fc68ffb90438ef2936bbb3251622353b3dcb2f93 # v1.24.0
         with:
-          otp-version: "28.3.1"
+          otp-version: "28.5.0.11"
           elixir-version: "1.19.5"
       - name: Install Chromium for production captures
         run: |
