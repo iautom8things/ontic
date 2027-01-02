@@ -233,6 +233,25 @@ defmodule Ontic.Holds.AsksTest do
     end
   end
 
+  @tag spec: "ontic.runtime.floor.plain_reads"
+  test "a command in a terminal asks where a shell joins lines or works out arithmetic", %{
+    seeded: s
+  } do
+    id = start!(s.pm, permission: :ask)
+    terminal = &Gate.terminal(Gate.Rows.get(id), Ecto.UUID.generate(), &1, cwd(id))
+
+    assert terminal.("echo \"$HOME\"") == {:allow, nil}
+
+    for command <- [
+          "echo \"$\\\n(id)\"",
+          "ls \"$\\\n(id)\"",
+          "echo $\\\n['$(id)']",
+          "echo $HOME\\\n['$(id)']",
+          "((1))"
+        ],
+        do: assert({:hold, _text} = terminal.(command), command)
+  end
+
   defp claude_hook(id, command, cwd) do
     Jason.encode!(%{
       "type" => "control_request",

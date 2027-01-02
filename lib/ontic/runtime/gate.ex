@@ -1224,7 +1224,7 @@ defmodule Ontic.Runtime.Gate do
   """
   @spec desktop_pointer(map(), map() | Call.t()) :: String.t() | nil
   def desktop_pointer(row, %Call{} = call) do
-    with program when is_binary(program) <- raw_desktop(call),
+    with program when is_binary(program) <- call |> grouped(row) |> raw_desktop(),
          driver when is_binary(driver) <- Desktop.driver(),
          true <- Rows.point_once?(row.session_id, program, call.tool_use_id) do
       Desktop.pointer(driver)
@@ -1240,6 +1240,20 @@ defmodule Ontic.Runtime.Gate do
   rescue
     _error -> nil
   end
+
+  # Arithmetic makes a command unreadable. With a space between its parentheses the commands
+  # beside it can be read, and only this pointer, which allows nothing, goes by that.
+  defp grouped(%Call{tool: tool, command: "" <> command} = call, row)
+       when tool in ~w(Bash Monitor) do
+    if call.unreadable || Enum.any?(call.cmds, &is_map_key(&1, :unreadable)) do
+      command = String.replace(command, ~r/\((?:\\\n)*(?=\()/, "( ")
+      Normalize.call(%{"tool" => tool, "command" => command, "cwd" => call.cwd}, row)
+    else
+      call
+    end
+  end
+
+  defp grouped(call, _row), do: call
 
   defp raw_desktop(%Call{server: nil, cmds: cmds, command: command}) do
     Enum.find_value(cmds, fn

@@ -343,9 +343,10 @@ defmodule Ontic.Runtime.Gate.Shell do
   end
 
   # zsh reads more behind a name: $HOME:h is the folder above, $HOME[1] a letter, and any letter
-  # goes on with the name.
+  # goes on with the name. A shell drops a backslash and a line break first, so what stands behind
+  # them goes on too.
   defp var(<<"$", rest::binary>>, st, quoted?) do
-    case Regex.run(~r/^([A-Za-z_][A-Za-z0-9_]*)([:\[\x80-\xff]?)/, rest) do
+    case Regex.run(~r/^([A-Za-z_][A-Za-z0-9_]*)([:\[\x80-\xff]|\\\n|)/, rest) do
       [name, name, ""] ->
         {String.replace_prefix(rest, name, ""), expand(st, name, "$" <> name, quoted?)}
 
@@ -353,7 +354,7 @@ defmodule Ontic.Runtime.Gate.Shell do
         {String.replace_prefix(rest, name, ""), dynamic(st, "$" <> name)}
 
       nil ->
-        if rest =~ ~r/\A(?:[\s|)"'\/\\.,;]|\z)/,
+        if rest =~ ~r/\A(?:[\s|)"'\/.,;]|\\(?!\n)|\z)/,
           do: {rest, add(st, "$")},
           else: {rest, dynamic(st, "$")}
     end
