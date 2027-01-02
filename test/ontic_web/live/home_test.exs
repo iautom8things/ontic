@@ -1398,7 +1398,13 @@ defmodule OnticWeb.HomeTest do
       hold = withdrawing!(session!(s.pm, %{turn: 2}))
       {view, card} = dialog(conn, hold)
 
-      assert has_element?(view, card <> "-to", "Goes to the #support-triage thread")
+      assert has_element?(
+               view,
+               card <> "-to",
+               "Goes to the #support-triage thread (C0CASETRIAGE)"
+             )
+
+      assert has_element?(view, card <> "-to", "in thread 1764838800.000100")
       refute has_element?(view, card <> "-text-version")
 
       view |> element(card <> "-text-edit", "Edit by hand") |> render_click()

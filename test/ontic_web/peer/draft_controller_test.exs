@@ -129,7 +129,14 @@ defmodule OnticWeb.Peer.DraftControllerTest do
       "to" => "HARBOR",
       "issue_type" => "Task",
       "summary" => "Kites",
-      "description" => "Old"
+      "description" => "Old",
+      "to_label" => "Harbor",
+      "parent_key" => "HARBOR-1",
+      "assignee" => "zuri",
+      "labels" => ["sail"],
+      "components" => ["dock"],
+      "fields" => %{"priority" => "High"},
+      "reason" => "They asked"
     }
 
     hold = draft!("Kites", :work, payload: ticket)
@@ -137,6 +144,7 @@ defmodule OnticWeb.Peer.DraftControllerTest do
     body = %{"base" => 0, "texts" => %{"description" => "New"}}
     assert {200, %{"hold" => %{"payload" => payload}}} = call(:post, hold, "revise", body)
     assert %{"summary" => "Kites", "description" => "New"} = payload
+    assert Map.take(payload, Map.keys(ticket)) == %{ticket | "description" => "New"}
   end
 
   test "a machine whose mcpd cannot withdraw a card says so and changes nothing" do

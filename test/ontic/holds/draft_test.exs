@@ -217,6 +217,77 @@ defmodule Ontic.Holds.DraftTest do
     assert Enum.any?(texts, &(&1 =~ "#{denied_ref} denied: Wait for the release"))
   end
 
+  @tag spec: "ontic.attention.signoff_lists_facts"
+  test "a draft names the id it is sent to, whatever the agent calls it", %{session: session} do
+    draft = fn label ->
+      {:ok, %{hold: ref}} =
+        Tools.call(ctx(session), "outbox.draft", %{
+          "kind" => "slack_message",
+          "to" => "C0123",
+          "to_label" => label,
+          "body" => "It ships Thursday."
+        })
+
+      Repo.get_by!(Hold, ref: ref)
+    end
+
+    assert %Hold{target: "#kites (C0123)"} = hold = draft.("#kites")
+    assert Draft.target(hold) == "#kites (C0123)"
+    assert Draft.recipient(hold) == "#kites (C0123)"
+
+    # A draft from before the id was kept in its target.
+    assert Draft.target(%{hold | target: "#kites"}) == "#kites (C0123)"
+
+    # mcpd's name wins, for this id alone.
+    card = %{"target" => "C0123", "target_label" => "#harbor"}
+    assert Draft.recipient(hold, card) == "#harbor (C0123)"
+    assert Draft.recipient(hold, %{card | "target" => "C9"}) == "#kites (C0123)"
+
+    assert draft.(nil).target == "C0123"
+    assert draft.("#kites\u202E\n\n").target == "#kites (C0123)"
+    assert draft.(String.duplicate("k", 500)).target =~ ~r/\Ak{79}… \(C0123\)\z/
+
+    # A flagged name stays out of titles, and the card still has the id.
+    flagged = draft.("SCREEN-ME")
+    assert Draft.target(flagged) == "Slack message"
+    assert Draft.recipient(flagged) == "SCREEN-ME (C0123)"
+  end
+
+  @tag spec: "ontic.attention.signoff_lists_facts"
+  test "a new Jira issue lists each field that its text leaves out", %{session: session} do
+    {:ok, %{hold: ref}} =
+      Tools.call(ctx(session), "outbox.draft", %{
+        "kind" => "jira_create",
+        "to" => "CRM",
+        "summary" => "Fix the poller",
+        "issue_type" => "Bug",
+        "parent_key" => "CRM-1",
+        "assignee" => "zuri",
+        "labels" => ["cedar", "flake"],
+        "components" => ["poller"],
+        "fields" => %{"priority" => %{"name" => "High"}, "customfield_1" => "x"},
+        "reason" => "Found in review"
+      })
+
+    hold = Repo.get_by!(Hold, ref: ref)
+
+    assert Draft.sent_fields(hold) == [
+             {"Parent", "CRM-1"},
+             {"Assignee", "zuri"},
+             {"Labels", "cedar, flake"},
+             {"Components", "poller"},
+             {"customfield_1", "x"},
+             {"priority", ~s({"name":"High"})},
+             {"Reason", "Found in review"}
+           ]
+
+    # Every argument of the call is in the card's text, its recipient or this list.
+    {"jira", "jira_create_issue", arguments} = Draft.mcpd_call(hold)
+
+    assert Enum.sort(Map.keys(arguments)) ==
+             ~w(assignee components fields issue_type labels parent_key project_key reason summary)
+  end
+
   @tag spec: "ontic.outbox.draft_screened_first"
   test "jira_create, jira_update, and jira_transition draft through outbox.draft, screen fields, and build mcpd calls",
        %{session: session} do

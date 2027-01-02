@@ -269,6 +269,46 @@ defmodule OnticWeb.RemoteObjectTest do
     end
   end
 
+  @tag spec: "ontic.attention.signoff_lists_facts"
+  test "a linked machine's draft shows the id it goes to and every Jira field" do
+    payload = %{
+      "kind" => "jira_create",
+      "to" => "HARBOR",
+      "to_label" => "Kites",
+      "body" => "[Task] Sail",
+      "assignee" => "zuri",
+      "fields" => %{"priority" => "High"}
+    }
+
+    html =
+      render_component(&ObjectComponents.signoff_object/1,
+        id: "draft",
+        who: "Case PM",
+        remote: "r1",
+        view: %{
+          hold: %Hold{
+            ref: "h-1",
+            kind: :draft,
+            status: :pending,
+            target: "Kites",
+            payload: payload
+          },
+          facts: [],
+          pending?: true,
+          notices: [],
+          approve: "Approve",
+          if_approve: "",
+          if_deny: "",
+          line: nil
+        }
+      )
+      |> LazyHTML.from_fragment()
+
+    assert html |> LazyHTML.query("#draft-to") |> LazyHTML.text() =~ "Kites (HARBOR)"
+    fields = html |> LazyHTML.query("#draft-fields") |> LazyHTML.text()
+    for text <- ~w(Assignee zuri priority High), do: assert(fields =~ text)
+  end
+
   @tag spec: "ontic.attention.remote_approvals"
   test "a draft takes No while its machine's mcpd is off, a card does not" do
     for {kind, no} <- [

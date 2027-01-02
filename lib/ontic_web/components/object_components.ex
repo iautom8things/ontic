@@ -33,7 +33,7 @@ defmodule OnticWeb.ObjectComponents do
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.{KeptAnswers, Remote}
   alias Ontic.Attention.{Commands, LeftWaiting, Row}
-  alias Ontic.Holds.{About, Hold, Words}
+  alias Ontic.Holds.{About, Draft, Hold, Words}
   alias Ontic.Mcpd.Cards
   alias Ontic.Ontology.Fact
   alias OnticWeb.Components.{CommandComponents, DraftSend, DraftText, ThreadTrustComponents}
@@ -3370,7 +3370,9 @@ defmodule OnticWeb.ObjectComponents do
     assigns =
       assign(assigns,
         hold: view.hold,
-        row: assigns.remote || Row.dom_id(["hold", view.hold.ref])
+        row: assigns.remote || Row.dom_id(["hold", view.hold.ref]),
+        recipient: Draft.recipient(view.hold, view[:card]),
+        sent_fields: Draft.sent_fields(view.hold)
       )
       |> assign_failure()
       |> assign_send()
@@ -3411,8 +3413,9 @@ defmodule OnticWeb.ObjectComponents do
         <p class="text-body font-semibold text-ink wrap-anywhere">
           {@who} wrote this draft.
         </p>
-        <p :if={@hold.target} id={@id <> "-to"} class="text-meta text-graphite wrap-anywhere">
-          Goes to <span class="font-medium text-ink">{@hold.target}</span>
+        <p :if={@recipient} id={@id <> "-to"} class="text-meta text-graphite wrap-anywhere">
+          Goes to
+          <span class="font-medium text-ink">{@recipient}</span><span :if={@hold.payload["thread_ts"]}>, in thread {@hold.payload["thread_ts"]}</span>
         </p>
         <.live_component
           :if={@text?}
@@ -3429,6 +3432,19 @@ defmodule OnticWeb.ObjectComponents do
           class="rounded-md bg-well px-3 py-2.5 text-body-sm whitespace-pre-wrap text-ink wrap-anywhere"
           phx-no-format
         >{@hold.payload["body"]}</p>
+        <dl
+          :if={@sent_fields != []}
+          id={@id <> "-fields"}
+          class="grid grid-cols-1 gap-1.5 text-meta"
+        >
+          <div
+            :for={{name, value} <- @sent_fields}
+            class="flex min-w-0 flex-col gap-0.5 desk:flex-row desk:gap-3"
+          >
+            <dt class="shrink-0 font-semibold text-ink wrap-anywhere desk:w-28">{name}</dt>
+            <dd class="min-w-0 whitespace-pre-wrap text-ink-2 wrap-anywhere">{value}</dd>
+          </div>
+        </dl>
         <div :if={@view.facts != []} id={@id <> "-facts"} class="grid gap-1.5">
           <p class="text-caption font-semibold tracking-snug text-graphite">It cites</p>
           <ul class="grid gap-1">
@@ -3639,8 +3655,8 @@ defmodule OnticWeb.ObjectComponents do
   # case inside a sentence.
   defp draft_pill(hold, case \\ :upper)
 
-  defp draft_pill(%Hold{payload: %{"kind" => kind}, target: target}, _case) when is_binary(kind),
-    do: "#{kind |> String.replace("_", " ") |> String.capitalize()} to #{target}"
+  defp draft_pill(%Hold{payload: %{"kind" => kind}} = hold, _case) when is_binary(kind),
+    do: "#{kind |> String.replace("_", " ") |> String.capitalize()} to #{Draft.target(hold)}"
 
   defp draft_pill(%Hold{target: target}, :lower), do: "message to #{target}"
   defp draft_pill(%Hold{target: target}, :upper), do: "Message to #{target}"

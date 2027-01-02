@@ -1245,8 +1245,8 @@ defmodule Ontic.Attention do
     tool |> Ontic.Activity.ask_title(input) |> Holds.sentence()
   end
 
-  defp draft_title(%Hold{payload: payload, target: target}) do
-    "#{Map.get(@draft_labels, payload["kind"], "Message")} to #{target}"
+  defp draft_title(%Hold{payload: payload} = hold) do
+    "#{Map.get(@draft_labels, payload["kind"], "Message")} to #{Draft.target(hold)}"
   end
 
   defp item_rows(items, who) do
@@ -3665,7 +3665,7 @@ defmodule Ontic.Attention do
       pending?: hold.status == :pending,
       notices: Draft.notices(hold),
       approve: approve_label(confirms),
-      if_approve: if_approve(label, hold.target, confirms),
+      if_approve: if_approve(label, Draft.target(hold), confirms),
       if_deny: "Nothing is sent. #{agent} reads that you said no.",
       line: hold_line(hold)
     }
