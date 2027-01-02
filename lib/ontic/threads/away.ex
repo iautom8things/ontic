@@ -209,6 +209,7 @@ defmodule Ontic.Threads.Away do
       "opener" => if(from_seen?(thread), do: Starter.opened_from(thread)),
       "owner_last_wrote_at" => thread.owner_last_wrote_at,
       "events" => Along.pack(thread, thread.away["instance"]),
+      "swarms" => for(s <- Swarms.led_by(thread.id), do: %{"id" => s.id, "home" => s.home}),
       "session" =>
         session &&
           %{
@@ -413,7 +414,7 @@ defmodule Ontic.Threads.Away do
     Repo.transact(fn ->
       with {:ok, thread} <- create(id, pack, project, from),
            folder = Place.own_path(project, thread),
-           {:ok, carried} <- carry(thread, pack["session"], file, from) do
+           {:ok, carried} <- carry(thread, pack["session"], file, from, swarms(pack, from)) do
         File.mkdir_p!(folder)
         came_from_elsewhere(thread)
         Along.arrive!(thread, pack["events"])
@@ -484,9 +485,9 @@ defmodule Ontic.Threads.Away do
 
   # The ended session the conversation came from, so the next one here resumes it or takes
   # its handoff as after a move on one machine (`Ontic.Threads.Place`).
-  defp carry(_thread, nil, _file, _from), do: {:ok, nil}
+  defp carry(_thread, nil, _file, _from, _swarms), do: {:ok, nil}
 
-  defp carry(thread, was, file, from) do
+  defp carry(thread, was, file, from, swarms) do
     harness = harness(was) || thread.harness
     now = DateTime.utc_now()
     version = thread.agent_id |> Agents.get() |> Agents.current_version()
@@ -505,7 +506,7 @@ defmodule Ontic.Threads.Away do
           thread_id: thread.id,
           cwd: was["cwd"],
           harness_session_id: native,
-          pointer: Map.put(pointer, "from", from),
+          pointer: Map.merge(pointer, %{"from" => from, "swarms" => swarms}),
           status: :ended,
           end_reason: :harness_switched,
           started_at: time(was["started_at"]) || now,
@@ -518,6 +519,16 @@ defmodule Ontic.Threads.Away do
       {:ok, session.id}
     end
   end
+
+  # The running swarms it leads, each with the machine of its board. An older Ontic names none.
+  defp swarms(%{"swarms" => [_ | _] = swarms}, from) do
+    for %{"id" => id} = swarm <- swarms, {:ok, id} <- [Ecto.UUID.cast(id)] do
+      home = if is_binary(swarm["home"]), do: swarm["home"], else: from
+      %{"id" => id, "home" => home}
+    end
+  end
+
+  defp swarms(_pack, _from), do: []
 
   # Where the conversation's file goes, and the id the harness resumes it by. Without one
   # Ontic reads the file for the handoff.
@@ -658,6 +669,13 @@ defmodule Ontic.Threads.Away do
     do: from(Repo.one(from s in Session, where: s.id == ^id))
 
   def carried_from(_thread), do: nil
+
+  @doc "Whether `thread` came here in a move that named the swarm `id` with its board on `home`."
+  @spec brought_swarm?(Thread.t(), String.t(), String.t()) :: boolean()
+  def brought_swarm?(%Thread{id: thread_id}, id, home) do
+    Repo.all(from s in Session, where: s.thread_id == ^thread_id, select: s.pointer)
+    |> Enum.any?(&(%{"id" => id, "home" => home} in List.wrap(&1["swarms"])))
+  end
 
   @doc "Whether `harness` resumes a conversation from its file on another machine."
   @spec file?(Harness.harness()) :: boolean()

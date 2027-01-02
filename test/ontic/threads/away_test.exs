@@ -9,6 +9,7 @@ defmodule Ontic.Threads.AwayTest do
   alias Ontic.{ClaudeTranscript, FakeHarness, FleetStub, Projects, Repo, Runtime, Threads}
   alias Ontic.Jobs.ThreadAway
   alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Swarms.{Member, Swarm}
   alias Ontic.Threads.{Away, Place}
   alias Ontic.Usage.Entry
 
@@ -262,6 +263,37 @@ defmodule Ontic.Threads.AwayTest do
     old = Map.drop(pack, ~w(started_by starter_name opener owner_last_wrote_at))
     assert {:ok, old} = Away.arrive(ThreadAway.id(), old, nil, nil, "studio")
     assert old.started_by == :owner and old.owner_last_wrote_at != nil
+  end
+
+  @tag spec: "ontic.swarms.follows"
+  test "the running swarms it leads go along, each with the machine of its board" do
+    thread = thread!()
+    await_status(talk!(thread), :idle)
+
+    [here, there, _over] =
+      for {home, status} <- [{nil, :running}, {"attic", :running}, {nil, :stopped}] do
+        swarm = Repo.insert!(%Swarm{goal: "Ship", domain: :personal, home: home, status: status})
+        member = %Member{swarm_id: swarm.id, handle: "coordinator", role: :coordinator}
+        Repo.insert!(%{member | target_type: :thread, target_id: thread.id})
+        swarm
+      end
+
+    thread = leave!(thread)
+    {:ok, pack} = Away.pack(thread, thread.away["move"])
+    pack = pack |> Jason.encode!() |> Jason.decode!()
+    {:ok, came} = Away.arrive(ThreadAway.id(), pack, nil, nil, "studio")
+
+    assert Away.brought_swarm?(came, here.id, "studio")
+    assert Away.brought_swarm?(came, there.id, "attic")
+    refute Away.brought_swarm?(came, there.id, "studio")
+    assert length(Place.last(came).pointer["swarms"]) == 2
+
+    # An older Ontic names none, and what is no swarm is left out.
+    for swarms <- [nil, "x", [%{"id" => "x"}, 1]] do
+      pack = Map.put(pack, "swarms", swarms)
+      {:ok, came} = Away.arrive(ThreadAway.id(), pack, nil, nil, "studio")
+      assert Place.last(came).pointer["swarms"] == []
+    end
   end
 
   @tag spec: "ontic.runtime.session.req.thread_away"

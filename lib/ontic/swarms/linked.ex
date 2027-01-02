@@ -28,6 +28,7 @@ defmodule Ontic.Swarms.Linked do
   alias Ontic.Fleet.{AgentRpc, Line, Outbox, Remote, Starters, Store}
   alias Ontic.Jobs.SwarmLinked
   alias Ontic.Swarms.{Board, Member, Mention, Post, Roster, Shows, Swarm, Wakes}
+  alias Ontic.Threads.Away
   alias Ontic.Tools.Context
 
   @via "swarm"
@@ -535,28 +536,32 @@ defmodule Ontic.Swarms.Linked do
   defp take("start", peer, domain, id, %{"roster" => [_ | _] = roster, "work" => %{}} = what) do
     own = what["member"]
 
+    # A name that came with an earlier member's start. Only a worker that is still to come
+    # starts here, never a conversation that the other machine names.
+    to_come =
+      from m in Member,
+        where: m.target_type == :worker and (is_nil(m.peer) or is_nil(m.target_id))
+
     keep(peer, domain, what, roster, fn ->
-      # A name that came with an earlier member's start.
-      own(what["swarm"], own, peer: nil)
-      Oban.insert!(SwarmLinked.new(%{"id" => id, "start" => own, "what" => what}))
+      with :ok <- own(to_come, what["swarm"], own, peer: nil) do
+        Oban.insert!(SwarmLinked.new(%{"id" => id, "start" => own, "what" => what}))
+        :ok
+      end
     end)
   end
 
-  # The thread is here before the machine it left says so.
+  # The thread is here before the machine it left says so, and its move named the swarm.
   defp take("lead", peer, domain, _id, %{"roster" => [_ | _] = roster, "thread" => thread} = what)
        when is_binary(thread) do
-    case Threads.get(thread) do
-      %Threads.Thread{} = here ->
-        if Threads.domain(here) == domain do
-          keep(peer, domain, what, roster, fn ->
-            own(what["swarm"], what["member"], peer: nil, target_type: :thread, target_id: thread)
-          end)
-        else
-          {:error, "You are in no such swarm."}
-        end
-
-      nil ->
-        {:error, "You are in no such swarm."}
+    with %Threads.Thread{} = here <- Threads.get(thread),
+         true <- Threads.domain(here) == domain,
+         true <- Away.brought_swarm?(here, what["swarm"], peer) do
+      keep(peer, domain, what, roster, fn ->
+        fields = [peer: nil, target_type: :thread, target_id: thread]
+        own(Member, what["swarm"], what["member"], fields)
+      end)
+    else
+      _another -> {:error, "You are in no such swarm."}
     end
   end
 
@@ -591,7 +596,8 @@ defmodule Ontic.Swarms.Linked do
 
   defp take("wake", peer, domain, id, %{"member" => member, "text" => text} = what)
        when is_binary(text) do
-    with {:ok, _swarm} <- away(peer, domain, what["swarm"]) do
+    with {:ok, swarm} <- away(peer, domain, what["swarm"]),
+         :ok <- reached(swarm, member) do
       Oban.insert!(
         SwarmLinked.new(%{
           "id" => id,
@@ -668,7 +674,7 @@ defmodule Ontic.Swarms.Linked do
   defp keep(peer, domain, what, roster, fun) do
     swarm = %Swarm{id: what["swarm"], goal: what["goal"], domain: domain, home: peer}
 
-    {:ok, taken} =
+    taken =
       Repo.transact(fn ->
         # So `not_started!/3` takes no row away that a next member needs.
         Repo.advisory_lock!("swarm:" <> swarm.id)
@@ -679,22 +685,47 @@ defmodule Ontic.Swarms.Linked do
             for m <- roster,
                 do: Repo.insert!(row(swarm.id, m, what["member"], peer), on_conflict: :nothing)
 
-            fun.()
-            Swarms.changed(swarm.id)
-            {:ok, :ok}
+            with :ok <- fun.() do
+              Swarms.changed(swarm.id)
+              {:ok, :taken}
+            end
 
           _another ->
-            {:ok, {:error, "That swarm does not belong to #{peer}."}}
+            {:error, "That swarm does not belong to #{peer}."}
         end
       end)
 
-    taken
+    with {:ok, :taken} <- taken, do: :ok
   end
 
-  defp own(swarm_id, member_id, fields) do
-    from(m in Member, where: m.id == ^member_id and m.swarm_id == ^swarm_id)
+  # Makes the member one of this machine when it is among `members`.
+  defp own(members, swarm_id, member_id, fields) do
+    from(m in members, where: m.id == ^member_id and m.swarm_id == ^swarm_id)
     |> Repo.update_all(set: fields)
+    |> case do
+      {1, _} -> :ok
+      _none -> {:error, "You are in no such swarm."}
+    end
   end
+
+  # A wake reaches a member of that very swarm here, or the thread that led it from here and
+  # went on since. The ids that home keeps for its own members name nothing here.
+  defp reached(swarm, member_id) do
+    with {:ok, id} <- Ecto.UUID.cast(member_id),
+         %Member{} = member <- Repo.get_by(Member, id: id, swarm_id: swarm.id),
+         true <- member.peer == nil or led_from_here?(swarm, member) do
+      :ok
+    else
+      _none -> {:error, "You are in no such swarm."}
+    end
+  end
+
+  defp led_from_here?(swarm, %Member{target_type: :thread, target_id: id}) when is_binary(id) do
+    thread = Threads.get(id)
+    thread != nil and Away.brought_swarm?(thread, swarm.id, swarm.home)
+  end
+
+  defp led_from_here?(_swarm, _member), do: false
 
   # Only the coordinator adds members and ends the swarm.
   defp coordinator(peer, domain, what) do

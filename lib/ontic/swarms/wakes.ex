@@ -91,7 +91,9 @@ defmodule Ontic.Swarms.Wakes do
     again = fn _session_id, _pid -> still_ready(mention.id) end
     message_id = Board.message_id(post.id, member.handle)
 
-    case to_member(member, text, message_id, post.by == :owner, again) do
+    from = %{via: "swarm", owner?: post.by == :owner}
+
+    case to_member(member, text, message_id, from, again) do
       :ok -> settle(mention, :woken, nil)
       {:error, {:over, why}} -> settle(mention, :skipped, why)
       {:error, :moving} -> {:snooze, 2 * @wait}
@@ -101,14 +103,14 @@ defmodule Ontic.Swarms.Wakes do
     end
   end
 
-  defp to_member(member, text, message_id, owner?, again) do
+  defp to_member(member, text, message_id, from, again) do
     target = {member.target_type, member.target_id}
 
     # Its session may be another one than the message went to before a restart.
     result =
       if Deliver.read?(target, message_id),
         do: :ok,
-        else: Deliver.to_target(target, text, %{via: "swarm", owner?: owner?}, message_id, again)
+        else: Deliver.to_target(target, text, from, message_id, again)
 
     stop_again(member)
     result
@@ -116,7 +118,8 @@ defmodule Ontic.Swarms.Wakes do
 
   @doc """
   Hands `text`, a mention that came from the board's machine, to `member` here. What
-  cannot be handed over is dropped: the board's machine sees how its worker ended.
+  cannot be handed over is dropped: the board's machine sees how its worker ended. That the
+  owner wrote it is the word of that machine, so the header names it.
   """
   @spec hand_over(Swarm.t(), Member.t(), String.t(), String.t(), boolean()) ::
           :ok | {:snooze, pos_integer()} | {:error, term()}
@@ -127,8 +130,10 @@ defmodule Ontic.Swarms.Wakes do
            else: (_ -> :ok)
     end
 
+    from = %{via: "swarm", owner?: owner?, machine: swarm.home}
+
     with :ok <- ready(swarm, member),
-         :ok <- to_member(member, text, message_id, owner?, again) do
+         :ok <- to_member(member, text, message_id, from, again) do
       :ok
     else
       {:wait, seconds} -> {:snooze, seconds}
