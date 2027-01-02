@@ -330,7 +330,17 @@ async page => {
       await page.waitForTimeout(200)
       return el("#thread-return").evaluate(e => !e.inert)
     }
-    check(await gap(14) && await gap(-10) && !(await gap(-14)) && !(await gap(10)) && await gap(20), "Pill hysteresis")
+    for (const [n, want] of [[14, true], [-10, true], [-14, false], [10, false], [20, true]]) {
+      const shown = await gap(n)
+      if (shown === want) continue
+      // Where it stood, and whether it was only late.
+      const stood = await el("#main").evaluate(s => ({
+        height: s.scrollHeight, view: s.clientHeight, top: s.scrollTop, dock: document.getElementById("composer-dock").offsetHeight
+      }))
+      await page.waitForTimeout(500)
+      const later = await el("#thread-return").evaluate(e => !e.inert)
+      check(false, "Pill hysteresis " + JSON.stringify({width, n, shown, later, ...stood}))
+    }
     if (phone) check(await el("#thread-return").evaluate(p => {
       // The row ends with it at the card's right edge.
       // WebKit folds the card away as they scroll here, and then the question's line has that edge.
