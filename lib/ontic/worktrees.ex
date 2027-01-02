@@ -972,7 +972,7 @@ defmodule Ontic.Worktrees do
   # Option `:max_bytes` keeps all of stdout, not its tail, up to that many
   # bytes. The byte past it stops the command's process group at once, and
   # the answer is `{:error, failure}` with `capped: true` and the stdout
-  # read so far, so a huge diff never lands in memory whole.
+  # read so far, so a huge diff never lands in memory whole. Option `:env` adds variables.
   #
   # A quiet boot runs nothing here (ontic.platform.quiet_boot).
   def run(label, name, args, cd, timeout \\ nil, opts \\ []) do
@@ -995,6 +995,7 @@ defmodule Ontic.Worktrees do
          )}
 
       exe ->
+        env = env ++ Keyword.get(opts, :env, [])
         run_exec(exe, args, cd, env, label, {timeout, opts[:max_bytes]}, true)
     end
   end

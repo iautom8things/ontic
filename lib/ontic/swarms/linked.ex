@@ -28,7 +28,7 @@ defmodule Ontic.Swarms.Linked do
   import Ecto.Query
 
   alias Ontic.{Instances, Messages, Projects, Repo, Swarms, Threads, Workers}
-  alias Ontic.Fleet.{AgentRpc, Line, Outbox, Remote, Starters, Store}
+  alias Ontic.Fleet.{AgentRpc, Line, MachineNames, Outbox, Remote, Starters, Store}
   alias Ontic.Jobs.SwarmLinked
   alias Ontic.Safety.AskFirst
   alias Ontic.Swarms.{Board, Member, Mention, Post, Roster, Shows, Swarm, Wakes}
@@ -584,7 +584,10 @@ defmodule Ontic.Swarms.Linked do
 
   defp take("moved", peer, domain, _id, %{"machine" => machine, "thread" => thread} = what)
        when is_binary(machine) and is_binary(thread) do
-    with {%Swarm{home: nil, status: :running} = swarm, member} <- coordinator(peer, domain, what) do
+    machine = known_as(machine, peer)
+
+    with {%Swarm{home: nil, status: :running} = swarm, member} <- coordinator(peer, domain, what),
+         :ok <- came_back(machine, thread, domain) do
       {:ok, :ok} =
         Swarms.locked(swarm.id, fn swarm -> {:ok, follow!(swarm, member, machine, thread)} end)
 
@@ -686,6 +689,26 @@ defmodule Ontic.Swarms.Linked do
 
   defp take(_act, _peer, _domain, _id, _what),
     do: {:error, "#{Instances.name()} could not read that message of a swarm."}
+
+  # What this machine calls the one that `peer` calls `machine`.
+  defp known_as(machine, peer) do
+    case MachineNames.find(machine, peer) do
+      :here -> Instances.name()
+      {:linked, name} -> name
+      nil -> machine
+    end
+  end
+
+  # A thread of this machine leads the swarm again only when it is of the swarm's domain.
+  defp came_back(machine, thread, domain) do
+    with true <- machine == Instances.name(),
+         here = Threads.get(thread),
+         true <- here == nil or Threads.domain(here) != domain do
+      {:error, "You are in no such swarm."}
+    else
+      false -> :ok
+    end
+  end
 
   # The small row of a swarm whose board is on `peer`, with the names of its members.
   defp keep(peer, domain, what, roster, fun) do

@@ -29,6 +29,8 @@ defmodule Ontic.Sources.Fetch do
 
   @slack_page 200
   @slack_cap 1_000
+  # How far the clock here may be behind Slack's.
+  @clock_s 300
   @file_cap 40_000
   @files_cap 200
   @artifact_exts ~w(.md .txt .vtt)
@@ -70,6 +72,8 @@ defmodule Ontic.Sources.Fetch do
           {:ok, [item()], [%{ts: String.t(), replies: pos_integer()}]}
           | {:error, String.t() | {:rate_limited, String.t()}}
   def slack_since(channel, mark, now \\ DateTime.utc_now()) do
+    mark = past(mark, now)
+
     with {:ok, messages} <- slack_pages(channel, history_args(mark, now), mark, nil, []) do
       messages = Enum.uniq_by(messages, & &1.ts)
 
@@ -86,6 +90,12 @@ defmodule Ontic.Sources.Fetch do
       {:ok, items, parents}
     end
   end
+
+  # No message is from later than now, so a mark that is would leave out every new one for good.
+  defp past(nil, _now), do: nil
+
+  defp past(mark, now),
+    do: if(ts_number(mark) <= DateTime.to_unix(now) + @clock_s, do: mark)
 
   # mcpd's history takes `oldest` as a window of whole days back from now.
   defp history_args(nil, _now), do: %{"limit" => @slack_page}
@@ -105,13 +115,11 @@ defmodule Ontic.Sources.Fetch do
   defp slack_pages(channel, args, mark, cursor, acc) do
     args =
       args
-      |> Map.merge(%{"channel_id" => channel, "full" => true})
+      |> Map.put("channel_id", channel)
       |> then(&if(cursor, do: Map.put(&1, "cursor", cursor), else: &1))
 
-    with {:ok, text} <- "slack_conversations_history" |> call(args) |> rate_limited() do
-      page = slack_messages(text)
+    with {:ok, page, next} <- slack_page("slack_conversations_history", args) do
       acc = acc ++ page
-      next = next_cursor(text)
       reached? = mark != nil and Enum.any?(page, &(ts_number(&1.ts) <= ts_number(mark)))
 
       if next && not reached? && length(acc) < @slack_cap,
@@ -130,6 +138,8 @@ defmodule Ontic.Sources.Fetch do
           {:ok, [item()], non_neg_integer()}
           | {:error, String.t() | {:rate_limited, String.t()}}
   def slack_replies(channel, thread_ts, mark) do
+    mark = past(mark, DateTime.utc_now())
+
     with {:ok, messages} <- reply_pages(channel, thread_ts, nil, []) do
       replies = messages |> Enum.uniq_by(& &1.ts) |> Enum.reject(&(&1.ts == thread_ts))
 
@@ -148,16 +158,52 @@ defmodule Ontic.Sources.Fetch do
 
   defp reply_pages(channel, thread_ts, cursor, acc) do
     args =
-      %{"channel_id" => channel, "thread_ts" => thread_ts, "limit" => @slack_page, "full" => true}
+      %{"channel_id" => channel, "thread_ts" => thread_ts, "limit" => @slack_page}
       |> then(&if(cursor, do: Map.put(&1, "cursor", cursor), else: &1))
 
-    with {:ok, text} <- "slack_conversations_replies" |> call(args) |> rate_limited() do
-      acc = acc ++ slack_messages(text)
-      next = next_cursor(text)
+    with {:ok, page, next} <- slack_page("slack_conversations_replies", args) do
+      acc = acc ++ page
 
       if next && length(acc) < @slack_cap,
         do: reply_pages(channel, thread_ts, next, acc),
         else: {:ok, Enum.take(acc, @slack_cap)}
+    end
+  end
+
+  # One page in full, and the cursor of the next. A message can hold a line that looks like the
+  # header of another one. mcpd says first how many messages there are, and when more show, its
+  # short rows, one line for each, say which ones are real.
+  defp slack_page(tool, args) do
+    with {:ok, text} <- tool |> call(Map.put(args, "full", true)) |> rate_limited(),
+         messages = slack_messages(text),
+         {:ok, messages} <- real(messages, count(text), text, {tool, args}) do
+      {:ok, messages, next_cursor(text)}
+    end
+  end
+
+  defp real(messages, count, text, {tool, args})
+       when is_integer(count) and length(messages) > count do
+    with {:ok, short} <- tool |> call(args) |> rate_limited() do
+      rows = slack_messages(short)
+      known = MapSet.new(rows, & &1.ts)
+      found = text |> blocks(&(&1 in known)) |> Enum.group_by(& &1.ts)
+
+      if length(rows) == count and Enum.all?(rows, &is_map_key(found, &1.ts)),
+        do: {:ok, Enum.map(rows, &whole(&1, found[&1.ts]))},
+        else: {:error, "The channel changed while Ontic read it. The next look reads it again."}
+    end
+  end
+
+  defp real(messages, _count, _text, _call), do: {:ok, messages}
+
+  # A header that is there twice leaves open which text is whose, so the short row counts.
+  defp whole(_row, [message]), do: message
+  defp whole(row, _several), do: row
+
+  defp count(text) do
+    case Regex.run(~r/\A[^\n]*\bcount=(\d+)/, text) do
+      [_, count] -> String.to_integer(count)
+      nil -> nil
     end
   end
 
@@ -323,15 +369,7 @@ defmodule Ontic.Sources.Fetch do
     lines = String.split(text, "\n")
 
     if Enum.any?(lines, &String.starts_with?(&1, "─── @")) do
-      lines
-      |> Enum.reduce([], fn line, acc ->
-        case Regex.run(~r/^─── @(\S*)\s+ts=(\d+\.\d+)/u, line) do
-          [_, user, ts] -> [Map.merge(%{ts: ts, user: user, body: []}, thread_mark(line)) | acc]
-          nil -> body_line(acc, line)
-        end
-      end)
-      |> Enum.reverse()
-      |> Enum.map(&close/1)
+      blocks(text, fn _ts -> true end)
     else
       for line <- lines,
           [ts, user | rest] <- [String.split(line, "\t")],
@@ -342,6 +380,22 @@ defmodule Ontic.Sources.Fetch do
         )
       end
     end
+  end
+
+  # The full blocks. A header counts when `real?` says so of its ts, else it is text.
+  defp blocks(text, real?) do
+    text
+    |> String.split("\n")
+    |> Enum.reduce([], fn line, acc ->
+      with [_, user, ts] <- Regex.run(~r/^─── @(.*?)\s+ts=(\d+\.\d+)/u, line),
+           true <- real?.(ts) do
+        [Map.merge(%{ts: ts, user: user, body: []}, thread_mark(line)) | acc]
+      else
+        _text -> body_line(acc, line)
+      end
+    end)
+    |> Enum.reverse()
+    |> Enum.map(&close/1)
   end
 
   defp thread_mark(text) do
@@ -361,8 +415,9 @@ defmodule Ontic.Sources.Fetch do
       |> Map.delete(:body)
       |> Map.put(:text, body |> Enum.reverse() |> Enum.join("\n") |> String.trim())
 
+  # In the second line, before the first message.
   defp next_cursor(text) do
-    case Regex.run(~r/^next_cursor=(\S+)$/m, text) do
+    case Regex.run(~r/\A[^\n]*\nnext_cursor=(\S+)(?:\n|\z)/, text) do
       [_, cursor] -> cursor
       nil -> nil
     end

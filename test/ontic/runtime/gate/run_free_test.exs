@@ -91,7 +91,7 @@ defmodule Ontic.Runtime.Gate.RunFreeTest do
 
   @tag spec: "ontic.runtime.floor.run_free_no_floor"
   @tag spec: "ontic.runtime.floor.mcpd_writes_to_outbox"
-  test "Run free keeps the walls: an unmounted server, Slack and Jira writes and a work session's rival call" do
+  test "Run free keeps the walls: an unmounted server and Slack and Jira writes" do
     free = worker(:run_free)
 
     assert classify(mcp_call("slack", "slack_post_message"), free) == {:deny, @outbox}

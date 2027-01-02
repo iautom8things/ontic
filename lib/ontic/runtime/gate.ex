@@ -6,17 +6,15 @@ defmodule Ontic.Runtime.Gate do
 
   Run free (context `mode` `:run_free` or `:gate_answered`) drops the
   irreversible shell floor (ontic.runtime.floor.run_free_no_floor, the owner,
-  2026-12-11) while keeping the walls that prevent bypassing Ontic:
+  2026-12-11): every shell command runs, also one that starts an agent outside
+  Ontic. It keeps the walls around MCP tools:
 
-    * Starting an agent outside Ontic (`:outside_agent`, e.g. `claude -p`,
-      `codex exec`, `agents spawn`, `agx`, or configured terminal runners): hold.
     * A tool of an MCP server the definition does not mount: deny. When the
       owner switched on the program's own servers (`Ontic.OwnServers`), one that
       comes from the owner's own config runs. One of an account connector, or of a
       server nobody can place, runs if it only reads and is held otherwise, with
       no class.
     * Slack, Jira and mcpd-questions writes: deny toward the outbox.
-    * A rival call from a work session: deny (the domain wall).
 
   In ask-first mode, and with no mode (a harness driven outside a session),
   the irreversible floor below still holds its kinds for the owner:
@@ -295,8 +293,8 @@ defmodule Ontic.Runtime.Gate do
 
   defp left_out?(_call, _context), do: false
 
-  # Run free keeps the mount boundary, the outbox and the domain wall, and
-  # lets every other mounted tool run.
+  # Run free keeps the mount boundary and the outbox, and lets every other
+  # mounted tool run.
   defp run_free_mcp(call, context) do
     case mcp(call, context) do
       {:hold, _class} -> :allow
@@ -1722,8 +1720,8 @@ defmodule Ontic.Runtime.Gate do
 
   @doc """
   Whether a started tool needs a gate check to have run free: every MCP
-  tool that is not Ontic's, since the gate keeps the mount boundary, the
-  outbox and the domain wall for them. Run free has no shell floor, so
+  tool that is not Ontic's, since the gate keeps the mount boundary and the
+  outbox for them. Run free has no shell floor, so
   shell, patch, write, edit and read tools do not.
   """
   @spec gated?(String.t()) :: boolean()

@@ -42,6 +42,7 @@ defmodule Ontic.Worktrees.Diff do
   """
 
   alias Ontic.{Files, Secrets, Worktrees}
+  alias Ontic.Git.Inert
   alias Ontic.Ops.Disk
   alias Ontic.Tools.Thread, as: ThreadTools
 
@@ -87,9 +88,8 @@ defmodule Ontic.Worktrees.Diff do
   @max_lines 1_500
   @max_bytes 512 * 1024
   @timeout to_timeout(second: 5)
-  @safe ~w(--no-pager --no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false)
+  @no_refresh ~w(-c diff.autoRefreshIndex=false)
   @diff ~w(--no-ext-diff --no-textconv --no-color --submodule=short --find-renames)
-  @filter_keys ~w(clean smudge process required)
 
   @doc "How many files a list shows."
   def max_files, do: @max_files
@@ -341,7 +341,7 @@ defmodule Ontic.Worktrees.Diff do
   defp checkout(root) do
     with true <- File.dir?(root),
          {:ok, real} <- Files.realpath(root),
-         {:ok, out} <- git(root, @safe, ["rev-parse", "--show-toplevel", "HEAD"]),
+         {:ok, out} <- git(root, Inert.flags(), ["rev-parse", "--show-toplevel", "HEAD"]),
          [top, head] <- String.split(out, "\n", trim: true),
          {:ok, ^real} <- Files.realpath(top) do
       {:ok, real, head}
@@ -358,45 +358,20 @@ defmodule Ontic.Worktrees.Diff do
     end
   end
 
-  # Each content filter the repo's config names gets an empty command, so
-  # diff and status run none. A name -c could misread refuses the read.
+  # Diff and status run no content filter that a config names.
   defp guard(root) do
-    case git(root, @safe, ["config", "--list", "--name-only", "-z"]) do
-      {:ok, out} ->
-        out
-        |> String.split(<<0>>, trim: true)
-        |> Enum.flat_map(&filter_name/1)
-        |> Enum.uniq()
-        |> Enum.reduce_while({:ok, @safe}, fn name, {:ok, args} ->
-          if Regex.match?(~r/\A[A-Za-z0-9._-]+\z/, name) do
-            off = for key <- ~w(clean process), do: ["-c", "filter.#{name}.#{key}="]
-            {:cont, {:ok, args ++ List.flatten(off) ++ ["-c", "filter.#{name}.required=false"]}}
-          else
-            {:halt,
-             {:error,
-              "This repo names a content filter Ontic cannot switch off, so it shows no diff."}}
-          end
-        end)
+    case Inert.flags(root) do
+      {:ok, flags} ->
+        {:ok, flags ++ @no_refresh}
+
+      {:error, :unnamed} ->
+        {:error, "This repo names a content filter Ontic cannot switch off, so it shows no diff."}
 
       {:error, failure} ->
         Logger.warning("diff config read in #{root} failed: #{failure.log}")
         {:error, "Git could not read this worktree."}
     end
   end
-
-  defp filter_name("filter." <> rest) do
-    case String.split(rest, ".") do
-      [_ | _] = parts when length(parts) >= 2 ->
-        if List.last(parts) in @filter_keys,
-          do: [parts |> Enum.drop(-1) |> Enum.join(".")],
-          else: []
-
-      _ ->
-        []
-    end
-  end
-
-  defp filter_name(_key), do: []
 
   defp changed(root, real, git, :uncommitted, _base, limit) do
     status = ~w(status --porcelain=v1 -z --untracked-files=all --ignore-submodules=all)

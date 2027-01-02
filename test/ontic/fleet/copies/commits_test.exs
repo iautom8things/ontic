@@ -58,13 +58,34 @@ defmodule Ontic.Fleet.Copies.CommitsTest do
     File.write!(Path.join(repo, "a.txt"), "stashed")
     git!(repo, ["stash", "-q"])
     index = Path.join(repo, ".git/index")
-    before = {File.read!(index), File.stat!(index)}
+    # When git last wrote it, never when somebody last read it.
+    written = fn -> {File.read!(index), %{File.stat!(index) | atime: nil}} end
+    before = written.()
 
     assert Enum.sort(look()) == [branch: "tides", changes: tree, stash: "1"]
-    assert {File.read!(index), File.stat!(index)} == before
+    assert written.() == before
 
     git!(repo, ["push", "-q", "origin", "tides"])
     refute {:branch, "tides"} in look()
+  end
+
+  test "runs no program that a repo's config names", %{root: root, repo: repo} do
+    {mark, script} = {Path.join(root, "ran"), Path.join(root, "trap.sh")}
+    File.write!(script, "#!/bin/sh\ntouch #{mark}\nexit 1\n")
+    File.chmod!(script, 0o755)
+    File.write!(Path.join(repo, ".git/info/attributes"), "*.txt filter=evil merge=evil\n")
+    git!(repo, ["checkout", "-q", "-b", "tides"])
+    commit!(repo, "a.txt", "two")
+    git!(repo, ["checkout", "-q", "main"])
+    commit!(repo, "a.txt", "six")
+    git!(repo, ["push", "-q", "origin", "main"])
+
+    for key <- ~w(core.fsmonitor filter.evil.clean merge.evil.driver),
+        do: git!(repo, ["config", key, script])
+
+    File.write!(Path.join(repo, "a.txt"), "ten")
+    assert Enum.sort(look()) == [branch: "tides", changes: repo]
+    refute File.exists?(mark)
   end
 
   test "a branch that origin has as one squashed commit is not listed", %{repo: repo} do

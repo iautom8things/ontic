@@ -63,7 +63,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     form =
       was
       |> merge(Map.put(params, "may_terminal_here", terminals))
-      |> follow(touched)
+      |> follow(touched, socket.assigns.before_off)
       |> again(touched, socket.assigns.before_off)
       |> whole(was)
 
@@ -179,16 +179,23 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   defp settled(form), do: form
 
   # Turning the whole machine away or letting it in answers for its agents too, so
-  # nothing stays allowed unseen. Each one can be picked again after that.
-  defp follow(%{"may_call_here" => "true"} = form, "may_call_here"),
+  # nothing stays allowed unseen. Each one can be picked again after that. A link that was switched
+  # off gets back what its agents could do.
+  defp follow(%{"may_call_here" => "true"} = form, "may_call_here", %{
+         "may_call_here" => "true",
+         "agents" => agents
+       }),
+       do: Map.put(form, "agents", agents)
+
+  defp follow(%{"may_call_here" => "true"} = form, "may_call_here", _had),
     do: if(Switches.on?(:new_links), do: Map.put(form, "agents", @acts), else: form)
 
-  defp follow(form, "may_call_here") do
+  defp follow(form, "may_call_here", _had) do
     no = if form["may_terminal_here"] == "false", do: "false", else: ""
     Map.merge(form, %{"agents" => [], "may_terminal_here" => no})
   end
 
-  defp follow(form, _touched), do: form
+  defp follow(form, _touched, _had), do: form
 
   # A frame changes nothing of what lets its machine in.
   defp before_off(name), do: if(name && not Paths.framed?(), do: Links.had(name))

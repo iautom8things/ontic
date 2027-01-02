@@ -356,6 +356,30 @@ defmodule OnticWeb.TeardownSectionTest do
     refute Map.has_key?(entry(), "before_off")
   end
 
+  @tag spec: "ontic.platform.copy_retire"
+  test "a machine that only connects here gets back what its agents could do", %{conn: conn} do
+    linked!(@off)
+
+    only =
+      Map.merge(entry(), %{"enabled" => false, "they_connect" => true, "may_ask_here" => false})
+
+    File.write!(Instances.peers_path(), Jason.encode!([only]))
+    {:ok, _peers} = Instances.load_peers()
+    :ok = Links.switch_off("buildbox")
+    {:ok, _peers} = Instances.load_peers()
+
+    {:ok, view, _html} = live(conn, "/instances?tab=machines&item=buildbox")
+    render_async(view)
+    render_click(view, "link-machine", %{"name" => "buildbox"})
+    form = form(view, "#link-form", link: %{may_call_here: "true"})
+    render_change(form, %{"_target" => ["link", "may_call_here"]})
+    assert has_element?(view, "#link-agents-write [checked]")
+    refute has_element?(view, "#link-agents-ask [checked]")
+
+    view |> form("#link-form") |> render_submit()
+    assert %{"may_call_here" => true, "may_ask_here" => false, "may_write_here" => true} = entry()
+  end
+
   @tag spec: "ontic.platform.peer_registry"
   test "a machine that only connects here is off once it is switched off, and on when let in" do
     linked!(@off)

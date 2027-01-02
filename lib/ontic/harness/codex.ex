@@ -114,8 +114,8 @@ defmodule Ontic.Harness.Codex do
   that check. A decline carries no reason, so the agent reads only that the
   call was declined. The pointer to the desktop driver follows as `turn/steer`. Run free has no shell
   floor (ontic.runtime.floor.run_free_no_floor): the gate allows every
-  command and patch, and denies only an unmounted server's tool, a Slack,
-  Jira or mcpd-questions write and a rival call from a work session. The
+  command and patch, and denies only an unmounted server's tool and a Slack,
+  Jira or mcpd-questions write. The
   approval policy stays `untrusted` so the owner's live pick of Ask me still
   reaches the thread.
 

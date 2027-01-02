@@ -14,6 +14,7 @@ defmodule Ontic.Fleet.Copies.Commits do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.Copies.Folders
+  alias Ontic.Git.Inert
   alias Ontic.Ops.Cmd
   alias Ontic.{Projects, Repo, Worktrees}
   alias Ontic.Repos.Catalog
@@ -139,8 +140,10 @@ defmodule Ontic.Fleet.Copies.Commits do
            env = [
              {"GIT_OBJECT_DIRECTORY", scratch},
              {"GIT_ALTERNATE_OBJECT_DIRECTORIES", Path.join(common, "objects")}
+             | Inert.env()
            ],
-           args = ["-C", repo, "merge-tree", "--write-tree", base, sha],
+           {:ok, flags} <- Inert.flags(repo),
+           args = flags ++ ["-C", repo, "merge-tree", "--write-tree", base, sha],
            "/" <> _ = exe <- System.find_executable("git"),
            {:ok, {merged, 0}} <- Cmd.run_group(exe, args, timeout: @timeout, env: env) do
         String.trim(tree) == String.trim(merged)
@@ -153,10 +156,12 @@ defmodule Ontic.Fleet.Copies.Commits do
   end
 
   defp changes(repo, %{path: path}) do
-    case git(path, ["status", "--porcelain", "--untracked-files=normal"]) do
+    status = ~w(status --porcelain --untracked-files=normal)
+
+    case with({:ok, flags} <- Inert.flags(path), do: git(path, status, flags)) do
       {:ok, ""} -> []
       {:ok, _changes} -> [item(:changes, repo, path)]
-      :error -> if File.dir?(path), do: [item(:unread, repo, path)], else: []
+      _error -> if File.dir?(path), do: [item(:unread, repo, path)], else: []
     end
   end
 
@@ -170,13 +175,12 @@ defmodule Ontic.Fleet.Copies.Commits do
     end
   end
 
-  defp git(dir, args) do
-    args = ["--no-optional-locks", "-C", dir | args]
+  defp git(dir, args, flags \\ Inert.flags()) do
+    opts = [max_bytes: 64 * 1024 * 1024, env: Inert.env()]
 
-    case Cmd.run_leaf("git", args, timeout: @timeout, max_bytes: 64 * 1024 * 1024) do
-      {:ok, {text, 0}} -> {:ok, text}
-      _failed -> :error
-    end
+    with {:error, _failure} <-
+           Worktrees.run("git " <> hd(args), "git", flags ++ args, dir, @timeout, opts),
+         do: :error
   end
 
   defp lines(text), do: String.split(text, "\n", trim: true)

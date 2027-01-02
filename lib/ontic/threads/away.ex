@@ -28,7 +28,7 @@ defmodule Ontic.Threads.Away do
   alias Ontic.Context.{Checkpoint, Handoff}
   alias Ontic.Events.Along
   alias Ontic.Fleet.Copies.Archive
-  alias Ontic.Fleet.Remote
+  alias Ontic.Fleet.{MachineNames, Remote}
   alias Ontic.Harness.ACP.AgyStore
   alias Ontic.Harness.History
   alias Ontic.Projects.{Lead, Project}
@@ -210,7 +210,7 @@ defmodule Ontic.Threads.Away do
       "opener" => if(from_seen?(thread), do: Starter.opened_from(thread)),
       "owner_last_wrote_at" => thread.owner_last_wrote_at,
       "events" => Along.pack(thread, thread.away["instance"]),
-      "swarms" => for(s <- Swarms.led_by(thread.id), do: %{"id" => s.id, "home" => s.home}),
+      "swarms" => for(s <- Swarms.led_by(thread.id), do: led(s)),
       "session" =>
         session &&
           %{
@@ -224,6 +224,12 @@ defmodule Ontic.Threads.Away do
             "summary" => if(file == :none, do: summary(session))
           }
     }
+  end
+
+  # Each machine has its own names for the others, and one id.
+  defp led(%{id: id, home: home}) do
+    home_id = MachineNames.id(home || Ontic.Instances.name())
+    %{"id" => id, "home" => home, "home_id" => home_id}
   end
 
   # What a thread of the other domain is called stays here, and that it is there at all.
@@ -527,7 +533,7 @@ defmodule Ontic.Threads.Away do
     named =
       for %{"id" => id} = swarm <- List.wrap(swarms), {:ok, id} <- [Ecto.UUID.cast(id)] do
         home = if is_binary(swarm["home"]), do: swarm["home"], else: from
-        %{"id" => id, "home" => home}
+        %{"id" => id, "home" => home, "home_id" => swarm["home_id"]}
       end
 
     %{"swarms" => named}
@@ -676,17 +682,23 @@ defmodule Ontic.Threads.Away do
   def carried_from(_thread), do: nil
 
   @doc """
-  Whether `thread` came here in a move that named the swarm `id` with its board on `home`.
+  Whether `thread` came here in a move that named the swarm `id` with its board on `home`, by the
+  id of that machine. Its name counts only while one of the two ids is not known.
   A move from an older Ontic names no swarms, and then it has to have come from `home`.
   """
   @spec brought_swarm?(Thread.t(), String.t(), String.t()) :: boolean()
   def brought_swarm?(%Thread{id: thread_id}, id, home) do
+    home_id = MachineNames.id(home)
+
     Repo.all(from s in Session, where: s.thread_id == ^thread_id, select: s.pointer)
     |> Enum.any?(fn
-      %{"swarms" => swarms} -> %{"id" => id, "home" => home} in swarms
+      %{"swarms" => swarms} -> Enum.any?(swarms, &(&1["id"] == id and on?(&1, home, home_id)))
       pointer -> is_map(pointer) and pointer["from"] == home
     end)
   end
+
+  defp on?(%{"home_id" => "" <> _ = there}, _home, "" <> _ = home_id), do: there == home_id
+  defp on?(%{"home" => there}, home, _home_id), do: there == home
 
   @doc "Whether `harness` resumes a conversation from its file on another machine."
   @spec file?(Harness.harness()) :: boolean()

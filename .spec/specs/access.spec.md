@@ -451,7 +451,7 @@ decisions:
   when:
     - "the browser endpoint gets GET /peer/v1/snapshot, and the agent endpoint gets each /peer/v1 route with no key, a wrong key, the ops key, the owner's cookie, the agent_work key and the operator key, each as x-ontic-peer annex"
   then:
-    - "the browser endpoint answers 404, the first four get 401, the agent_work key gets 403 on every route, and the operator key reads the snapshot"
+    - "the browser endpoint answers 404, the first four get 401, the operator key reads the snapshot, the agent_work key gets 403 on each read that takes the operator scope only, such as the snapshot, and an agent route takes it where ontic.access.req.peer_agent_acts allows the call"
 - id: ontic.access.scn.loopback_owner_claim_flow
   covers:
     - ontic.access.req.loopback_owner_claim
