@@ -3111,6 +3111,43 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     refute has_element?(view, marker)
   end
 
+  @tag spec: "ontic.web.threads.req.remote_thread"
+  test "a thread annex does not share says that its waiting cards are answered on Home", %{
+    conn: conn
+  } do
+    annex!()
+    {view, stream} = open!(conn)
+    send(stream.owner, {:remote_thread, stream.ref, {:closed, {:status, 403}}})
+
+    closed = "annex does not share this thread with this machine."
+    assert has_element?(view, "#remote-holds #object-peer-annex--ask-h-7")
+    assert closed_words(view) == closed <> " You can answer its waiting cards on Home."
+
+    waits!(fn waiting -> Enum.filter(waiting, &(&1["id"] == "ask-h-7")) end)
+    one = closed <> " You can answer its waiting card on Home."
+    assert Ontic.RuntimeCase.eventually(fn -> closed_words(view) == one end)
+    assert has_element?(view, "#remote-holds #object-peer-annex--ask-h-7")
+
+    waits!(fn _waiting -> [] end)
+    assert Ontic.RuntimeCase.eventually(fn -> closed_words(view) == closed end)
+    refute has_element?(view, "#remote-holds")
+  end
+
+  defp waits!(change) do
+    Store.update("annex", &update_in(&1.snapshot["waiting"], change))
+    :ok = Ontic.Attention.broadcast()
+  end
+
+  defp closed_words(view) do
+    view
+    |> element("#remote-closed")
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.text()
+    |> String.split()
+    |> Enum.join(" ")
+  end
+
   @tag spec: "ontic.web.threads.req.deep_links"
   test "?item= lands on the ask after annex's newest message, or says that nothing matches", %{
     conn: conn

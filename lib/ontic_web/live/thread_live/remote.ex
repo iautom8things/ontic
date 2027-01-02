@@ -8221,7 +8221,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                 id="remote-closed"
                 icon="hero-lock-closed"
               >
-                {@remote.instance} does not share this thread with this machine.
+                {@remote.instance} does not share this thread with this machine. {closed_asks(@asks)}
               </.empty_state>
               <%!-- Always here, so nothing beside #entries comes or goes. LiveView would then take
               #entries out and put it back, and the words they selected would be lost. --%>
@@ -8579,6 +8579,11 @@ defmodule OnticWeb.ThreadLive.Remote do
     </Layouts.app>
     """
   end
+
+  # Its cards still stand below, but the workbench that answers them stays shut on a closed thread.
+  defp closed_asks(0), do: nil
+  defp closed_asks(1), do: "You can answer its waiting card on Home."
+  defp closed_asks(_many), do: "You can answer its waiting cards on Home."
 
   defp database_down?(peer), do: match?(%{database_gone: %DateTime{}}, peer)
 
