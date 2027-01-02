@@ -14,7 +14,8 @@ defmodule Ontic.Context.Handoff do
 
   Only what the owner typed stands under "User:". An agent's message stands under
   "Agent:", Ontic's own text under "System:", and one nobody can name under "Sender
-  not known:" (`Ontic.Threads.Said`).
+  not known:" (`Ontic.Threads.Said`). Every further line of those, and of a reply,
+  begins with "> ", so no text can hold a "User:" line of its own.
 
   The lines keep, in this order of priority: the original goal (the first
   prompt of the thread's first session that Ontic did not write), the newest
@@ -195,7 +196,14 @@ defmodule Ontic.Context.Handoff do
   defp turn(message) do
     case words(message) do
       "" -> []
-      text -> ["#{speaker(message)}: #{text}"]
+      text -> [said(message, text)]
+    end
+  end
+
+  defp said(message, text) do
+    case speaker(message) do
+      "User" -> "User: #{text}"
+      other -> "#{other}: #{String.replace(text, ~r/\R/u, "\n> ")}"
     end
   end
 
@@ -293,7 +301,7 @@ defmodule Ontic.Context.Handoff do
         cond do
           text == "" or message[:from] in ["system", "tool"] -> nil
           message[:from] == nil -> text
-          true -> "#{speaker(message)}: #{text}"
+          true -> said(message, text)
         end
 
       _reply ->

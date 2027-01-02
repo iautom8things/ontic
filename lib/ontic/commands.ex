@@ -172,6 +172,10 @@ defmodule Ontic.Commands do
 
   defp hidden?(entry, hidden), do: Enum.any?(hidden, &answers?(entry, &1))
 
+  @doc "Whether one of the catalog's `entries` answers to `name`."
+  @spec lists?([entry()], String.t()) :: boolean()
+  def lists?(entries, name), do: Enum.any?(entries, &answers?(&1, name))
+
   # A plugin skill reads plugin:name, and Grok qualifies skills by scope.
   defp answers?(entry, name) do
     Enum.any?([entry.name | entry.aliases], fn own ->
@@ -385,9 +389,13 @@ defmodule Ontic.Commands do
   @spec dollar_text(entry(), String.t()) :: String.t()
   def dollar_text(%{name: name}, text) do
     case parse(text) do
-      {_sigil, _name, ""} -> "$" <> name
-      {_sigil, _name, rest} -> "$" <> name <> " " <> rest
-      nil -> text
+      # The space between stays as it is: a sender's line is a paragraph of its own.
+      {sigil, typed, _rest} ->
+        text = text |> String.trim() |> String.replace_prefix(sigil <> typed, "")
+        "$" <> name <> text
+
+      nil ->
+        text
     end
   end
 end

@@ -24,17 +24,24 @@ defmodule Ontic.Runtime.Inbox do
   schedule.]", or "run manually" for Run now. What a command routine has to say
   (`via: "command.routine"`) reads "[Ontic: command routine \"<name>\". Not from
   the owner.]" and never runs as a command, since a script wrote it.
+
+  A command has to lead its prompt, so one from an agent or from Ontic has that
+  line as its last paragraph instead. Only a command that asks the model for
+  nothing, such as `/compact`, goes bare. A `$name` the recipient's harness does
+  not list is text, under its header like any other.
   """
   import Ecto.Query, only: [from: 2]
   import Ontic.Compat.LegacyOwner, only: [by_owner?: 1]
 
   import Ontic.Runtime.Inbox.Row, only: [scheduled_wake?: 1]
 
-  alias Ontic.{CommandRoutines, Domains, Helpers, Repo, Runtime, Threads, Workers}
+  alias Ontic.{CommandRoutines, Commands, Domains, Helpers, Repo, Runtime, Threads, Workers}
   alias Ontic.Agents.Agent
   alias Ontic.CommandRoutines.Tell
   alias Ontic.Compat.LegacyOwner
+  alias Ontic.Harness.Models
   alias Ontic.Ontology.Impact
+  alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Inbox.Row
   alias Ontic.Runtime.Notices
   alias Ontic.Sessions.{Session, Turn}
@@ -44,6 +51,18 @@ defmodule Ontic.Runtime.Inbox do
   @watch_header ~r/\A(?<label>Watch(?: · [^\[\]\n]+)?), sent on watch\. Not from [^\[\]\n]+\.\z/
   # A session on a linked machine has that machine in front, the name messages.send takes.
   @peer_header ~r/\A(?<name>[^\[\]\n]+), session (?:[a-z0-9][a-z0-9-]*\/)?(?<session_id>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}), sent this with (?<via>[^\]\n]+)\. Not from [^\[\]\n]+\.\z/
+
+  # The line after a command. Bodies are escaped, so only the inbox's own line matches.
+  @signed ~r/\A(?<command>.+)\n\n\[Ontic: (?<header>[^\[\]\n]+)\]\z/su
+  # Commands a harness runs itself. With no words after them they ask the model for nothing.
+  @settings ~w(clear compact context cost effort model usage)
+  # A Claude model by its short or full name, such as opus or claude-opus-4-1-20250805[1m].
+  @claude_model ~r/\A(?:claude-)?(?:opus|sonnet|haiku|fable|mythos)(?:-\d{1,8}){0,3}(?:\[1m\])?\z/
+
+  # What a reader does not see: spaces, format and control characters, and blank letters.
+  # Line breaks are left out, since each one starts a line of its own.
+  @unseen "[\\h\\p{Cf}\\x{00}-\\x{09}\\x{0E}-\\x{1F}\\x{7F}-\\x{84}\\x{86}-\\x{9F}\\x{115F}\\x{1160}\\x{2800}\\x{3164}\\x{FFA0}]*"
+  @header_line Regex.compile!("(\\A|\\R)(#{@unseen})\\[(?=\\h*Ontic\\h*:)", "iu")
 
   @doc """
   Adds a message for `session_id`: `{:ok, row}`, or `:duplicate` when the
@@ -59,7 +78,9 @@ defmodule Ontic.Runtime.Inbox do
     from = message[:from]
     {sender_session_id, via} = origin(by, from)
     {instance, name, private_name} = resolve_sender(by, from, session_id)
-    {message_id, text} = stamp(by, message_id, escape_headers(body), from, {instance, name})
+
+    {message_id, text} =
+      stamp(by, message_id, escape_headers(body), from, {instance, name, session_id})
 
     now = DateTime.utc_now()
 
@@ -427,12 +448,21 @@ defmodule Ontic.Runtime.Inbox do
 
   defp refresh_sender(row, _session, _domain), do: row
 
-  defp relabel(%Row{message_id: "command-peer:" <> _, text: text}, _name), do: text
+  # The inbox wrote the header. Leave the escaped body untouched.
+  defp relabel(%Row{text: "[Ontic: " <> _ = text} = row, name) do
+    [_header, body] = String.split(text, "]\n\n", parts: 2)
+    peer_header(row.sender_session_id, row.via, row.sender_instance, name) <> "\n\n" <> body
+  end
 
   defp relabel(row, name) do
-    # The inbox generated the first header. Leave the escaped body untouched.
-    [_header, body] = String.split(row.text, "]\n\n", parts: 2)
-    peer_text(row.sender_session_id, row.via, row.sender_instance, name, body)
+    case signed(row.text) do
+      {command, _header} ->
+        command <>
+          "\n\n" <> peer_header(row.sender_session_id, row.via, row.sender_instance, name)
+
+      nil ->
+        row.text
+    end
   end
 
   @doc "Called by the session while it still holds the queued owner message."
@@ -479,12 +509,11 @@ defmodule Ontic.Runtime.Inbox do
     })
   end
 
-  @doc "Quotes header-shaped lines in prompt bodies and context."
-  def escape_headers(text) do
-    Regex.replace(~r/(\A|\R)\[Ontic:/u, text, fn _line, separator ->
-      separator <> "[\u2060Ontic:"
-    end)
-  end
+  @doc """
+  Quotes header-shaped lines in prompt bodies and context, also one in other
+  letter case or behind characters a reader does not see.
+  """
+  def escape_headers(text), do: Regex.replace(@header_line, text, "\\1\\2[\u2060")
 
   defp origin(:peer, %{session_id: id, via: via}), do: {id, via}
   defp origin(:peer, %{via: "helpers.council" = via}), do: {nil, via}
@@ -593,26 +622,63 @@ defmodule Ontic.Runtime.Inbox do
     end
   end
 
-  defp stamp(:peer, id, body, %{session_id: session_id, via: via}, {instance, name}) do
-    if command?(body) do
-      {"command-peer:" <> session_id <> ":" <> id, body}
-    else
-      {id, peer_text(session_id, via, instance, name, body)}
-    end
+  # The id follows the text alone, never the catalog, so a retry after the harness
+  # listed its commands is still the same message.
+  defp stamp(:peer, id, body, %{session_id: session_id, via: via}, {instance, name, recipient}) do
+    id = if command?(body), do: "command-peer:" <> session_id <> ":" <> id, else: id
+    {id, sign(body, peer_header(session_id, via, instance, name), recipient)}
   end
 
-  defp stamp(:system, id, body, %{via: via}, _sender) do
-    if command?(body),
-      do: {"command-system:" <> id, body},
-      else: {id, "[Ontic: #{via}]\n\n" <> body}
+  defp stamp(:system, id, body, %{via: via}, {_instance, _name, recipient}) do
+    id = if command?(body), do: "command-system:" <> id, else: id
+    {id, sign(body, "[Ontic: #{via}]", recipient)}
   end
 
-  defp peer_text(session_id, via, instance, name, body) do
+  defp peer_header(session_id, via, instance, name) do
     name = if instance, do: name <> " on " <> instance, else: name
     session_id = if instance, do: instance <> "/" <> session_id, else: session_id
 
-    "[Ontic: #{name}, session #{session_id}, sent this with #{via}. Not from #{Ontic.Identity.display_name()}.]\n\n" <>
-      body
+    "[Ontic: #{name}, session #{session_id}, sent this with #{via}. Not from #{Ontic.Identity.display_name()}.]"
+  end
+
+  # A command has to come first, so its header comes last.
+  defp sign(body, header, recipient) do
+    case form(Commands.parse(body), recipient) do
+      :text -> header <> "\n\n" <> body
+      :command -> body <> "\n\n" <> header
+      :bare -> body
+    end
+  end
+
+  defp form(nil, _recipient), do: :text
+  defp form({"/", name, ""}, _recipient) when name in @settings, do: :bare
+
+  # Only a real value goes bare. A harness without the command reads the rest as a prompt.
+  defp form({"/", "effort", level}, _recipient),
+    do: if(level in Models.levels(), do: :bare, else: :command)
+
+  defp form({"/", "model", model}, _recipient),
+    do: if(model?(model), do: :bare, else: :command)
+
+  defp form({"/", _name, _rest}, _recipient), do: :command
+
+  defp form({"$", name, _rest}, recipient) do
+    catalog = Rows.commands(recipient)
+    if catalog && Commands.lists?(catalog.commands, name), do: :command, else: :text
+  end
+
+  defp model?("default"), do: true
+
+  defp model?(name),
+    do: name =~ @claude_model or Enum.any?(Models.harnesses(), &(name in Models.models(&1)))
+
+  defp signed(text) do
+    with true <- String.ends_with?(text, "]") and command?(text),
+         %{"command" => command, "header" => header} <- Regex.named_captures(@signed, text) do
+      {command, header}
+    else
+      _ -> nil
+    end
   end
 
   # The board is on another machine, so that the owner wrote it is the word of that machine.
@@ -622,7 +688,10 @@ defmodule Ontic.Runtime.Inbox do
   @doc "Whether the first word calls a harness command or skill (`Ontic.Commands.command?/1`)."
   defdelegate command?(body), to: Ontic.Commands
 
-  @doc "The sender and body of a stamped prompt, or nil for a prompt with no header."
+  @doc """
+  The sender and body of a stamped prompt, or nil for a prompt with no header.
+  A command's sender names no tool (`via: nil`), as `command_sender/1` has it.
+  """
   def stamped("[Ontic: " <> rest) do
     with [header, body] <- String.split(rest, "]\n\n", parts: 2),
          false <- String.contains?(header, ["\n", "[", "]"]) do
@@ -668,9 +737,21 @@ defmodule Ontic.Runtime.Inbox do
     end
   end
 
+  def stamped(text) when is_binary(text) do
+    with {command, header} <- signed(text) do
+      case Regex.named_captures(@peer_header, header) do
+        %{"name" => name, "session_id" => id} ->
+          {%{by: :peer, name: name, session_id: id, via: nil}, command}
+
+        nil ->
+          {%{by: :system, via: header}, command}
+      end
+    end
+  end
+
   def stamped(_text), do: nil
 
-  @doc "The sender of a headerless command, recorded alongside its inbox message id."
+  @doc "The sender of a command, recorded alongside its inbox message id."
   def command_sender("command-peer:" <> rest) do
     [id, _message_id] = String.split(rest, ":", parts: 2)
     %{by: :peer, name: name_of(id), session_id: id, via: nil}
@@ -679,7 +760,7 @@ defmodule Ontic.Runtime.Inbox do
   def command_sender("command-system:" <> _), do: %{by: :system, via: nil}
   def command_sender(_id), do: nil
 
-  @doc "Senders of the headerless commands in a history window."
+  @doc "Senders of the commands in a history window."
   def command_senders(message_ids) do
     peers =
       for "command-peer:" <> rest = message_id <- Enum.uniq(message_ids),
@@ -714,7 +795,7 @@ defmodule Ontic.Runtime.Inbox do
       name: safe_name(row.sender_name),
       instance: instance,
       session_id: row.sender_session_id,
-      # A headerless command names no tool, as command_sender/1 has it.
+      # A command names no tool, as command_sender/1 has it.
       via: if(match?("command-peer:" <> _, row.message_id), do: nil, else: row.via)
     }
   end
