@@ -454,6 +454,7 @@ defmodule OnticWeb.ThreadLive do
      |> Remote.edit(params)
      |> Remote.diff(params["diff"])
      |> Remote.find_waiting(params["workbench"])
+     |> Remote.find_terminal(params["terminal"])
      |> stand()
      |> assign(linked_snap: params["snap"])
      |> take_linked_snap()}
@@ -497,7 +498,8 @@ defmodule OnticWeb.ThreadLive do
         "artifacts",
         "turn",
         "session",
-        "workbench"
+        "workbench",
+        "terminal"
       ])
 
     path = URI.parse(uri).path
@@ -523,6 +525,7 @@ defmodule OnticWeb.ThreadLive do
      |> open_find(params["find"])
      |> open_diff(params["diff"])
      |> open_waiting(params["workbench"])
+     |> open_terminal(params["terminal"])
      |> stand()
      |> open_artifacts(params["artifacts"])
      |> open_turn(params["turn"], params["session"])
@@ -804,6 +807,18 @@ defmodule OnticWeb.ThreadLive do
   end
 
   defp open_waiting(socket, _view), do: socket
+
+  # ?terminal= opens the workbench on that terminal (ontic.terminals.page_all).
+  defp open_terminal(%{assigns: %{thread: %{}, workbench: nil}} = socket, "" <> _ = id) do
+    with true <- connected?(socket),
+         {:ok, socket} <- open_workbench(socket, {:terminal, id, nil}) do
+      socket
+    else
+      _not_yet -> socket
+    end
+  end
+
+  defp open_terminal(socket, _id), do: socket
 
   # Cmd K's Open Artifacts lands with ?artifacts=1, which opens the
   # thread's Artifacts pane and leaves the URL.
@@ -10453,7 +10468,7 @@ defmodule OnticWeb.ThreadLive do
 
   ## The workbench
 
-  # `key` is a hold's id, nil for what waits or "oldest" for what waits longest.
+  # `key` is a hold's id, nil for what waits, "oldest" for what waits longest or a terminal.
   defp open_workbench(socket, key, full? \\ nil) do
     socket = load_waits(socket)
     at = if key == "oldest", do: ThreadPanel.oldest(briefs(socket.assigns)), else: key

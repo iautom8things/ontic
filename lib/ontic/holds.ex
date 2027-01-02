@@ -221,6 +221,18 @@ defmodule Ontic.Holds do
     )
   end
 
+  @doc "The ids of the terminals with a command that asks for the owner."
+  @spec asking_terminals() :: MapSet.t(Ecto.UUID.t())
+  def asking_terminals do
+    asked =
+      from h in Hold,
+        where: h.kind == :tool and not is_nil(json_text(h.payload, "terminal")),
+        where: ^Hold.asking(),
+        select: json_text(h.payload, "terminal")
+
+    asked |> Repo.all() |> MapSet.new()
+  end
+
   @doc """
   Withdraws the holds on commands in the terminal `id`, which has ended, and tells their agents.
   An approval that none used is over as well, since its digest names that terminal.

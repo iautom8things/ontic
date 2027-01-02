@@ -235,6 +235,8 @@ defmodule Ontic.PhoneProbes do
         TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
       end,
       "terminals-off" => fn -> TestEnv.put(Ontic.Terminals, on?: false, backends: []) end,
+      "terminals-page" => &seed_wave83/0,
+      "terminals-page-empty" => &drop_wave83/0,
       "seed-move-there" => &seed_wave60/0,
       "seed-move-follows" => &seed_wave65/0,
       "crane-leaves" => &crane_leaves/0,
@@ -2040,6 +2042,82 @@ defmodule Ontic.PhoneProbes do
     project = Ontic.Projects.get_by_slug("triage")
     {:ok, thread} = Ontic.Threads.create(project, %{title: "Tide tables for March"}, by: :owner)
     :persistent_term.put(:wave73, thread)
+  end
+
+  # Terminals of several conversations here, and two on sparebox.
+  defp seed_wave83 do
+    drop_wave83()
+    TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
+    runs = %{idle_shell?: false, canonical?: true, echo?: true}
+    meadow = {"Meadow", :personal, "~/dev/meadow"}
+    northstar = {"Northstar API", :work, "~/dev/northstar-api"}
+
+    for {{project, domain, folder}, thread, title, origin, facts} <- [
+          {northstar, "Release", "Database migration", :run_in_terminal,
+           Map.merge(runs, %{foreground: "sudo", echo?: false})},
+          {meadow, "Garden site", "Phoenix dev server", :human,
+           Map.put(runs, :foreground, "beam.smp")},
+          {meadow, "Garden site",
+           "A terminal with a title that is much longer than any row has room for", :agent,
+           Map.put(runs, :foreground, "node")},
+          {meadow, "Garden site", "Scratch shell", :human, %{foreground: "zsh"}}
+        ] do
+      slug = "wave83-" <> String.replace(String.downcase(project), " ", "-")
+
+      project =
+        Ontic.Projects.get_by_slug(slug, as: :owner) ||
+          elem(Ontic.Projects.create(:owner, %{name: project, slug: slug, domain: domain}), 1)
+
+      picks = %{harness: :claude, profile: to_string(domain), title: thread}
+
+      thread =
+        Ontic.Repo.get_by(Ontic.Threads.Thread, project_id: project.id, title: thread) ||
+          elem(Ontic.Threads.create(project, picks, by: :owner), 1)
+
+      cwd = String.replace_prefix(folder, "~", "/Users/example")
+      attrs = %{origin: origin, cwd: cwd, title: title, project_id: project.id}
+      {:ok, terminal} = Ontic.Terminals.create("thread:" <> thread.id, domain, attrs)
+      Ontic.FakeTerminals.put_facts(terminal.backend_ref, Map.put(facts, :cwd, cwd))
+    end
+
+    far = %{
+      slug: "weather-far",
+      domain: "work",
+      access: "read",
+      app: "tmux",
+      native?: false,
+      folder: "/home/example/dev/loom-cli",
+      code: nil,
+      ended_at: nil
+    }
+
+    :persistent_term.put(:wave83_far, [
+      Map.merge(far, %{
+        id: Ecto.UUID.generate(),
+        title: "Build log tail",
+        who: "Loom CLI · Release",
+        program: "tail",
+        state: "running"
+      }),
+      Map.merge(far, %{
+        id: Ecto.UUID.generate(),
+        title: "Docker compose",
+        who: "Loom CLI · Release",
+        program: nil,
+        state: "ended",
+        code: 1,
+        ended_at: DateTime.add(DateTime.utc_now(), -24, :minute)
+      })
+    ])
+  end
+
+  defp drop_wave83 do
+    :persistent_term.put(:wave83_far, [])
+    import Ecto.Query, only: [from: 2]
+    open = from t in Ontic.Terminals.Terminal, where: is_nil(t.closed_at)
+    for terminal <- Ontic.Repo.all(open), do: Ontic.Terminals.close(terminal)
+    Ontic.Repo.delete_all(Ontic.Terminals.Terminal)
+    :ok
   end
 
   defp no_tmux_wave73 do
@@ -4856,6 +4934,12 @@ defmodule Ontic.PhoneProbes do
     seed_meters()
 
     FleetStub.online!("sparebox", %{snapshot | "waiting" => [card, hold]}, fn
+      %{request_path: "/peer/v1/operator/terminals"} = conn ->
+        # The stub answers for every linked machine, and boathouse has none.
+        boathouse? = inspect(Plug.Conn.get_req_header(conn, "authorization")) =~ "boathouse"
+        far = if boathouse?, do: [], else: :persistent_term.get(:wave83_far, [])
+        Req.Test.json(conn, %{terminals: far})
+
       %{request_path: "/peer/v1/operator/telemetry"} = conn ->
         Req.Test.json(conn, conn |> Plug.Conn.fetch_query_params() |> sparebox_load())
 

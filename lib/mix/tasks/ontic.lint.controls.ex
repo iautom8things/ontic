@@ -121,9 +121,9 @@ defmodule Mix.Tasks.Ontic.Lint.Controls do
       id: :state_words,
       on: true,
       pattern: ~r/"(?:Working|Waiting on you|Stuck|Idle|Off|Ready|No session|No live session)"/,
-      # Off is what its switch or pick does, no state of a session.
+      # Off is what its switch or pick does, no state of a session, and a shell idles too.
       allowed:
-        ~w(lib/ontic_web/components/job_models.ex lib/ontic_web/components/own_servers_switch.ex lib/ontic_web/components/program_switch.ex lib/ontic_web/live/linked_settings_live.ex lib/ontic_web/live/services_live.ex lib/ontic_web/safety_words.ex),
+        ~w(lib/ontic_web/components/job_models.ex lib/ontic_web/components/own_servers_switch.ex lib/ontic_web/components/program_switch.ex lib/ontic_web/live/linked_settings_live.ex lib/ontic_web/live/services_live.ex lib/ontic_web/safety_words.ex lib/ontic_web/terminal_list.ex),
       use: "Ontic.Agents.Presence.word/1, the one presence helper",
       bad: ~s|defp state_word(%{status: :idle}), do: "Idle"|,
       good: ~s|defp state_word(agent), do: Presence.word(agent.presence)|

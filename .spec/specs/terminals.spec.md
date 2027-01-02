@@ -41,6 +41,8 @@ surface:
   - lib/ontic_web/live/linked_terminals.ex
   - lib/ontic_web/live/linked_terminal_live.ex
   - lib/ontic_web/live/terminal_live.ex
+  - lib/ontic_web/live/terminals_live.ex
+  - lib/ontic_web/terminal_list.ex
   - lib/ontic_web/components/terminal_components.ex
   - assets/js/terminal.js
 decisions:
@@ -145,6 +147,12 @@ decisions:
 - id: ontic.terminals.page_window
   priority: must
   statement: "/chat/:slug/terminal/:id shows one terminal of that thread alone, with its machine and its domain over it and the workbench's foot and width bar below. After the end its foot has no buttons, since those are in the workbench. While that window is open the workbench of the same browser leaves the screen to it and offers Bring back here. A terminal of another thread has no window under this one."
+- id: ontic.terminals.page_all
+  priority: must
+  statement: "/terminals lists the terminals of every conversation, of this machine and of each linked one that allows them, under the domain focus, and those that ended in the last day. Nav has it as the place Terminals, in More on the phone and in Cmd K on the desk, with no icon on the left. The title has one line with how many are open, on how many machines, and how many need the owner. A search looks in the title, folder, program, conversation and machine. A button for each machine that answers and a choice of Open, Needs you and Ended narrow the list. Open ones stand under Needs you, for a password or a command that waits, Running, Idle and Not answering, the last for one whose backend does not say. A backend that cannot tell whether a prompt is hidden never counts as asking. Each row has its title, its domain while the focus is All, its project and conversation, the program in front, its machine, its folder, its state, who sees it and the name of its backend. Open leads to the conversation with ?terminal=, which opens the workbench on that terminal. Open in the backend's app stands where there is one (ontic.terminals.page_native), and Pop out opens its own window (ontic.terminals.page_window). Ending an idle shell asks the backend once more and ends it. A terminal with a running program, or one that waits, asks first. An ended one leaves the list. The first paint runs no query, and the page reads again every 5 seconds, since no backend tells when a program starts. Each linked machine is asked on its own (GET /peer/v1/operator/terminals, the operator key and the link's switch for terminals). It names only terminals of threads that the link may open. One that is away, too old or does not allow it is named in one line, and the rest of the list stays. While terminals are off the page says so and leads to Instances. test/browser/phone/wave83_terminals_page.js holds it at 1966, 1440 and 390 px."
+- id: ontic.terminals.palette
+  priority: must
+  statement: "While terminals are on, a search in Cmd K also finds the open ones of this machine and the linked ones, under the focus of the search, by title, folder, program, conversation, project and machine, and all of them by the word terminal. They stand in the group Open terminals, below a group that holds the exact name and above the other names, 8 rows and then Show all. One found by its title comes first, then what waits for the owner. Each row has its state as a lamp, whose it is or the program or folder that matched, and a linked machine's tag, and opens as Open on /terminals does. Those of this machine do not wait for the linked ones, which are asked after a pause in the typing. The place Terminals says how many are open and how many need the owner once they are read."
 - id: ontic.terminals.page_native
   priority: must
   statement: "More offers Open in and the name of the app where the backend of an open terminal has one (`Ontic.Terminals.native?/1`). The page waits for it without standing still, and then says in a line over the screen that it opened, that the app is not connected to this machine, or that it did not open. The last two offer Try again."
@@ -193,6 +201,8 @@ decisions:
     - ontic.terminals.page_end
     - ontic.terminals.page_window
     - ontic.terminals.page_native
+    - ontic.terminals.page_all
+    - ontic.terminals.palette
     - ontic.terminals.page_chat
     - ontic.terminals.page_tray
     - ontic.terminals.page_opened

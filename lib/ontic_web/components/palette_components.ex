@@ -19,6 +19,7 @@ defmodule OnticWeb.PaletteComponents do
     InstancesComponents,
     LinkedSearch,
     Nav,
+    TerminalList,
     TicketComponents
   }
 
@@ -36,7 +37,8 @@ defmodule OnticWeb.PaletteComponents do
   @linked "Messages on other machines"
   @pull_requests "Pull requests"
   @there "On other machines"
-  @capped %{"Sessions" => 5, "Messages" => 8, @linked => 8, @there => 8}
+  @terminals "Open terminals"
+  @capped %{"Sessions" => 5, "Messages" => 8, @linked => 8, @there => 8, @terminals => 8}
 
   # Reading 30 days of messages waits for a pause in the typing; the next
   # letter cancels it.
@@ -48,7 +50,8 @@ defmodule OnticWeb.PaletteComponents do
   # here is the order on screen, so a late group moves only what stands lowest:
   # sessions and, after them, finished workers (ontic.web.shell.req.palette_streaming).
   # Names land together, so the best one is known when the first of them
-  # shows, and another machine's stand among this machine's (:fleet).
+  # shows, and another machine's stand among this machine's (:fleet). Open terminals stand above
+  # the names, below one that holds the exact name (`palette_groups/1`).
   @tasks [
     names: [
       {"Threads", [:threads, :fleet]},
@@ -57,6 +60,7 @@ defmodule OnticWeb.PaletteComponents do
       {"Tickets", [:tickets]},
       {@pull_requests, [:pull_requests, :fleet]}
     ],
+    terminals: [{@terminals, [:terminals]}],
     host: [{"Machines", [:machines]}, {"Skills", [:skills]}, {"MCP servers", [:mcp]}],
     facts: [{"Facts", [:facts]}],
     transcripts: [{"Messages", [:transcripts]}],
@@ -272,7 +276,7 @@ defmodule OnticWeb.PaletteComponents do
   defp palette_async(_name, _result, socket), do: {:cont, socket}
 
   defp tasks(query, focus) do
-    base = [:names, :facts, :sessions]
+    base = [:names, :facts, :sessions] ++ if(Ontic.Terminals.on?(), do: [:terminals], else: [])
 
     cond do
       String.length(query) < Transcripts.min_chars() -> base
@@ -318,6 +322,37 @@ defmodule OnticWeb.PaletteComponents do
       :error
   end
 
+  # Those of this machine show at once. The linked ones are asked after a pause in the typing, and
+  # one that does not answer is named on /terminals.
+  defp run(:terminals, _search, query, focus, {tell, _reader}) do
+    here = TerminalList.here(focus)
+    {groups, errors, counts} = terminal_groups(here, query)
+    tell.({groups, errors}, counts)
+    names = for %{name: name} <- linked(focus), do: name
+
+    case for({name, nil} <- TerminalList.machines(), name in names, do: name) do
+      [] ->
+        {groups, errors, counts}
+
+      names ->
+        Process.sleep(@transcripts_pause_ms)
+
+        there =
+          names
+          |> Task.async_stream(&TerminalList.there/1, max_concurrency: 8, timeout: :infinity)
+          |> Enum.flat_map(fn
+            {:ok, {:ok, rows}} -> Enum.filter(rows, &Fleet.in_focus?(&1.domain, focus))
+            {:ok, {:error, _why}} -> []
+          end)
+
+        terminal_groups(here ++ there, query)
+    end
+  rescue
+    error ->
+      Logger.warning("Palette search of terminals failed: #{inspect(error.__struct__)}")
+      :error
+  end
+
   # Each machine searches its own messages, and one that cannot is named. It
   # waits twice as long for a pause, since every search is work over there.
   defp run(:linked, _search, query, focus, page) do
@@ -343,6 +378,39 @@ defmodule OnticWeb.PaletteComponents do
 
   defp run(task, search, query, focus, _page) do
     search_groups(@tasks[task], search, query, focus, @limit)
+  end
+
+  # The word terminals finds them all. One found by its title comes first, and then what waits.
+  defp terminal_groups(rows, query) do
+    words = Words.new(query)
+
+    found =
+      for row <- rows,
+          row.state != :ended,
+          Words.match("Terminals " <> TerminalList.words(row), words),
+          do: row
+
+    order = &Enum.find_index(~w(password command running agent idle silent)a, fn s -> s == &1 end)
+    found = Enum.sort_by(found, &{Words.match(&1.title, words) == nil, order.(&1.state)})
+    {[{@terminals, Enum.map(found, &terminal_row(&1, words))}], [], TerminalList.counts(rows)}
+  end
+
+  # What the program or the folder matched stands in the row, else whose terminal it is.
+  defp terminal_row(row, words) do
+    named? =
+      Words.match("Terminals " <> Enum.join([row.title, row.who, row.instance], " "), words)
+
+    command = !named? && Enum.find([row.program, row.folder], &Words.match(&1, words))
+
+    %{
+      remote_id: TerminalList.key(row),
+      label: row.title,
+      icon: Nav.place(:terminals).icon,
+      path: TerminalList.path(row),
+      instance: row.instance,
+      detail: Ontic.Paths.condense(command || nil) || row.who,
+      lamp: TerminalList.lamp(row)
+    }
   end
 
   # A machine answers for as far as it came in one call, so those with more to read
@@ -1281,7 +1349,9 @@ defmodule OnticWeb.PaletteComponents do
     {names, rest} = Enum.split_with(groups, &(elem(&1, 0) in [:names, :host]))
     {names, finished} = finished_workers(names)
     exact? = fn {_, _, rows} -> Enum.any?(rows, &(name_rank(&1, words) == 0)) end
-    groups = Enum.sort_by(names, &(not exact?.(&1))) ++ rest
+    {terminals, rest} = Enum.split_with(rest, &(elem(&1, 0) == :terminals))
+    {exact, names} = Enum.split_with(names, exact?)
+    groups = exact ++ terminals ++ names ++ rest
     {there, groups} = Enum.split_with(groups, &(elem(&1, 0) == :there))
     drawn = &for({_, label, rows} <- &1, do: {label, rows})
     drawn.(groups) ++ finished ++ drawn.(there)
@@ -1361,7 +1431,8 @@ defmodule OnticWeb.PaletteComponents do
         searched_note: if(lines != [], do: Enum.join(lines, " ")),
         narrow?: narrow?,
         more_elsewhere: if(narrow?, do: more_elsewhere(assigns.scope, assigns.hidden)),
-        all_read?: Enum.all?(notes, &elem(&1, 1))
+        all_read?: Enum.all?(notes, &elem(&1, 1)),
+        terminals: assigns[:notes][:terminals]
       )
 
     ~H"""
@@ -1510,6 +1581,10 @@ defmodule OnticWeb.PaletteComponents do
               row={row}
             />
           </section>
+          <%!-- The hook puts it on the place Terminals, which no patch reaches. --%>
+          <span :if={@terminals} id="palette-terminals-count" hidden>
+            <.terminal_count open={elem(@terminals, 0)} waits={elem(@terminals, 1)} />
+          </span>
           <section
             id="palette-local-threads"
             phx-update="ignore"
@@ -1749,6 +1824,9 @@ defmodule OnticWeb.PaletteComponents do
             const holds = holder(q)
             const places = this.el.querySelector("#palette-places")
             const actions = [...this.el.querySelectorAll("#palette-here, #palette-actions")]
+            const count = this.el.querySelector("#palette-terminals-count")
+            const counted = places?.querySelector("[data-terminals]")
+            if (count && counted) counted.innerHTML = count.innerHTML
             // What waits shows only for its verb or for words of what it asks.
             const verb = row => q !== "" && (row.dataset.verbs || "").split(" ").some(verb => verb && verb.startsWith(q))
             const asked = row => q !== "" && (verb(row) || holds(row.dataset.request) > 0)
@@ -1899,6 +1977,17 @@ defmodule OnticWeb.PaletteComponents do
     """
   end
 
+  attr :open, :integer, required: true
+  attr :waits, :integer, required: true
+
+  defp terminal_count(assigns) do
+    ~H"""
+    {@open} open<span :if={@waits > 0}> · <b class="font-semibold text-turn-ink">{@waits} {if @waits == 1,
+      do: "needs",
+      else: "need"} you</b></span>
+    """
+  end
+
   attr :scope, :any, required: true
 
   defp scope_tag(%{scope: {:space, slug}} = assigns) do
@@ -2018,7 +2107,8 @@ defmodule OnticWeb.PaletteComponents do
         label: place.label,
         path: place.path,
         icon: place.icon,
-        tag: place[:tag]
+        tag: place[:tag],
+        counted: place.key == :terminals
       }
     end)
   end
@@ -2274,6 +2364,7 @@ defmodule OnticWeb.PaletteComponents do
             />
             <OnticWeb.ObjectComponents.ref_after :if={@row[:board]} ref={@row.ref} />
             <span :if={@row[:detail]} class="truncate">{@row.detail}</span>
+            <span :if={@row[:counted]} data-terminals class="truncate"></span>
             <span :if={@row[:said_by]} class="max-w-1/3 shrink-0 truncate">{@row.said_by}:</span>
             <.marked :if={@row[:snippet] not in [nil, []]} parts={@row.snippet} />
             <OnticWeb.WorktreeComponents.badge
@@ -2285,6 +2376,9 @@ defmodule OnticWeb.PaletteComponents do
         </span>
         <.domain_tag :if={@row[:domain]} domain={@row.domain} class="shrink-0" />
         <.instance_tag :if={@row[:instance]} name={@row.instance} class="shrink-0" />
+        <OnticWeb.ShellComponents.lamp :if={@row[:lamp]} kind={elem(@row.lamp, 0)} variant={:text}>
+          {elem(@row.lamp, 1)}
+        </OnticWeb.ShellComponents.lamp>
         <span :if={@row[:tag]} class="shrink-0 text-meta text-graphite">{@row.tag}</span>
         <.shortcut_key :if={@row[:keys]} action={@row.keys} hint />
         <kbd

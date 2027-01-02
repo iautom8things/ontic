@@ -240,6 +240,7 @@ defmodule OnticWeb.NavTest do
                "/settings/safety",
                "/settings/services",
                "/settings/shortcuts",
+               "/terminals",
                "/threads",
                "/tickets",
                "/tickets/:board/:id",
@@ -320,6 +321,7 @@ defmodule OnticWeb.NavTest do
              :agents,
              :evals,
              :memory,
+             :terminals,
              :sessions,
              :instances,
              :usage,
@@ -357,6 +359,11 @@ defmodule OnticWeb.NavTest do
         do: assert(has_element?(look, "##{via}[href='#{path}']"))
 
     refute has_element?(look, "#rail-places #nav-home")
+
+    # Terminals has no icon on the left: the phone's More and Cmd K lead there.
+    assert has_element?(look, "#more-sheet #more-terminals[href='/terminals']")
+    assert has_element?(look, "#palette-places a[href='/terminals']", "Terminals")
+    refute has_element?(look, "#rail a[href='/terminals']")
 
     for view <- [home, look],
         selector <- ["#rail nav", "#tabbar", "#more-sheet nav"],

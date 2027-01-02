@@ -42,7 +42,8 @@ defmodule Ontic.Fleet.Protocol do
     {22, :teardown, "It says whether it can be torn down, and prepares for it."},
     {23, :folders, "It shows its folders to the owner who picks one there, and makes a new one."},
     {24, :project_folder,
-     "It sets a project up in a folder that is no shared repo, or without a PM."}
+     "It sets a project up in a folder that is no shared repo, or without a PM."},
+    {25, :terminal_list, "It lists all its terminals for a link that the owner allows them."}
   ]
 
   @version @steps |> List.last() |> elem(0)
