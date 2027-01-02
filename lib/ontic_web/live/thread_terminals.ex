@@ -458,6 +458,7 @@ defmodule OnticWeb.ThreadTerminals do
       socket |> read(false) |> open(terminal.id)
     else
       {:error, :unavailable} -> assign(socket, term_failed: unusable(socket.assigns.term_failed))
+      {:error, {:stopped, why}} -> assign(socket, term_failed: stopped(why))
       why -> assign(socket, term_failed: refusal(why))
     end
   end
@@ -472,6 +473,12 @@ defmodule OnticWeb.ThreadTerminals do
         again = if match?(%{setup: ^card}, before), do: "Checked again. Nothing changed yet."
         %{setup: card, again: again, busy?: false}
     end
+  end
+
+  defp stopped(why) do
+    machine = Instances.name()
+    words = Setup.stopped_words(machine, why)
+    %{setup: Setup.stopped(machine, why), again: words, busy?: false}
   end
 
   # What a person can act on reads quietly. What broke offers the Operator.

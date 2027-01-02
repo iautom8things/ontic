@@ -75,6 +75,16 @@ defmodule Ontic.Terminals.SetupTest do
     assert eventually(fn -> File.exists?(Path.join(dir, "done")) end)
   end
 
+  test "a Rex that did not start has its command, and the app alone has none" do
+    assert %{title: "Rex is not running", command: "rex server start", install?: false} =
+             Setup.stopped("harbor", "")
+
+    assert %{command: nil, body: "Open Rex on harbor" <> _} = Setup.stopped("harbor", :app)
+    words = Setup.stopped_words("harbor", "error: the disk is full")
+    assert words == "Rex did not start on harbor. It says: the disk is full"
+    assert Setup.stopped_words("harbor", :app) =~ "only its app"
+  end
+
   test "a system it does not know gets no command" do
     assert %{command: nil, body: body} = card(%{release: "VERSION_ID=debian\nID=nixos\n"})
     assert body =~ "3.2 or newer with the package manager of harbor"

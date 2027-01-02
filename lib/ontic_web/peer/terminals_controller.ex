@@ -199,6 +199,10 @@ defmodule OnticWeb.Peer.TerminalsController do
 
   defp refuse(conn, :gone), do: refuse(conn, :no_such_terminal)
 
+  # As words, so that an older Ontic on the other side shows them too.
+  defp refuse(conn, {:stopped, why}),
+    do: refuse(conn, Terminals.Setup.stopped_words(Ontic.Instances.name(), why))
+
   defp refuse(conn, reason) when is_map_key(@statuses, reason),
     do: conn |> put_status(@statuses[reason]) |> json(%{reason: reason, error: words(reason)})
 

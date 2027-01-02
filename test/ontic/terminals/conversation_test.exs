@@ -107,6 +107,61 @@ defmodule Ontic.Terminals.ConversationTest do
     assert Terminals.get(last.id) == nil
   end
 
+  describe "a Rex that is stopped" do
+    # Its command makes the socket of the replayed server appear, and notes that it ran.
+    setup do
+      alias Ontic.Terminals.Backend.Rex
+      dir = Ontic.TestTmp.dir!("stopped")
+      server = Ontic.RexReplay.start!()
+      rex = Path.join(dir, "rex")
+      settings = Ontic.Env.get(Rex, [])
+      Ontic.TestEnv.put(Rex, Keyword.merge(settings, socket: Path.join(dir, "s"), program: rex))
+      Ontic.TestEnv.put(Terminals, backends: [{"rex", Rex}, {"fake", Fake}])
+
+      does = fn lines ->
+        File.write!(rex, "#!/bin/sh\necho \"$*\" >> '#{dir}/ran'\nenv > '#{dir}/env'\n" <> lines)
+        File.chmod!(rex, 0o755)
+      end
+
+      %{dir: dir, does: does, starts: "ln -s '#{server}' '#{dir}/s'\n"}
+    end
+
+    defp key!(s) do
+      {:ok, thread} = Threads.create(s.triage, %{title: "Tide tables"}, by: :owner)
+      "thread:" <> thread.id
+    end
+
+    @tag spec: "ontic.terminals.setup"
+    test "is started once for two terminals at the same time, and both open", c do
+      c.does.(c.starts)
+      keys = [key!(c.seeded), key!(c.seeded)]
+      attrs = %{origin: :agent, cwd: "/"}
+
+      opened =
+        keys
+        |> Enum.map(&Task.async(fn -> Terminals.create(&1, :work, attrs) end))
+        |> Task.await_many(20_000)
+
+      assert [{:ok, %{backend: "rex"}}, {:ok, %{backend: "rex"}}] = opened
+      assert File.read!(Path.join(c.dir, "ran")) == "server start\n"
+      refute File.read!(Path.join(c.dir, "env")) =~ ~r/^(ONTIC|MIX|PG)/m
+    end
+
+    @tag spec: "ontic.terminals.setup"
+    test "opens nothing on another backend when it fails, and the next request tries again", c do
+      c.does.("echo 'error: the disk is full'\nexit 1\n")
+      key = key!(c.seeded)
+      attrs = %{origin: :agent, cwd: "/"}
+      assert {:error, {:stopped, _said}} = Terminals.create(key, :work, attrs)
+      assert Terminals.list(key) == []
+      assert File.read!(Path.join(c.dir, "ran")) == "server start\n"
+
+      c.does.(c.starts)
+      assert {:ok, %{backend: "rex"}} = Terminals.create(key, :work, attrs)
+      assert File.read!(Path.join(c.dir, "ran")) == "server start\nserver start\n"
+    end
+  end
+
   test "a Rex that is stopped ends no terminal", c do
     alias Ontic.Terminals.Backend.Rex
     Ontic.TestEnv.put(Terminals, backends: [{"rex", Rex}])

@@ -7,7 +7,8 @@ defmodule Ontic.Terminals do
 
   `config :ontic, Ontic.Terminals, backends: [{"name", Module}]` lists the backends, the one to
   prefer first. `{"terminals": {"backend": "tmux"}}` in a host's `host.json` puts another one first.
-  A terminal stays on the backend that made it.
+  A terminal stays on the backend that made it. One that is installed and stopped is started, and
+  when that fails no terminal opens on the next one in silence.
 
   Every machine has terminals until the owner turns them off on /instances. Then no page shows one
   and no agent has a tool for them. `on?` beside the backends wins over that, for tests.
@@ -175,12 +176,14 @@ defmodule Ontic.Terminals do
 
   @doc """
   Opens a terminal in the conversation `key`, whose domain is `domain`, on the first backend that can be used
-  here. `:unavailable` says that there is none, and `:full` that the conversation has as many as it can.
+  here. `:unavailable` says that there is none, `{:stopped, why}` that it is installed and did not start
+  (`Ontic.Terminals.Setup`), and `:full` that the conversation has as many as it can.
   """
   @spec create(key(), :work | :personal, attrs()) ::
-          {:ok, Terminal.t()} | {:error, :unavailable | :full | term()}
+          {:ok, Terminal.t()}
+          | {:error, :unavailable | {:stopped, String.t() | :app} | :full | term()}
   def create(key, domain, attrs) do
-    # Two at once would each make a tab of their own, and one too many.
+    # Two at once would each start the backend, make a tab of their own, and one too many.
     :global.trans({{__MODULE__, topic()}, self()}, fn -> open(key, domain, attrs) end, [node()])
   end
 
@@ -350,9 +353,16 @@ defmodule Ontic.Terminals do
     backends = Enum.sort_by(backends(), fn {name, _module} -> name != preferred end)
 
     Enum.find_value(backends, {:error, :unavailable}, fn {name, module} ->
-      if module.available?(), do: {:ok, name, module}
+      case module.available?() || start(module) do
+        ready when ready in [true, :ok] -> {:ok, name, module}
+        :none -> nil
+        {:error, why} -> {:error, {:stopped, why}}
+      end
     end)
   end
+
+  defp start(module),
+    do: if(function_exported?(module, :start, 0), do: module.start(), else: :none)
 
   defp backends, do: Keyword.get(Ontic.Env.get(__MODULE__, []), :backends, [])
 end

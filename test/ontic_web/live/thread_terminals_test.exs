@@ -117,6 +117,28 @@ defmodule OnticWeb.ThreadTerminalsTest do
     assert [%{title: "shell"}] = Terminals.list("thread:" <> c.thread.id)
   end
 
+  @tag :tmp_dir
+  @tag spec: "ontic.terminals.setup"
+  test "a Rex that does not start says so, and Check again tries once more", c do
+    alias Ontic.Terminals.Backend.Rex
+    rex = Path.join(c.tmp_dir, "rex")
+    File.write!(rex, "#!/bin/sh\nexit 1\n")
+    File.chmod!(rex, 0o755)
+    Ontic.TestEnv.put(Rex, socket: Path.join(c.tmp_dir, "s"), program: rex, link: :no_link)
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Rex}, {"fake", Fake}])
+    view = page!(c)
+    view |> element("#terminals-first") |> render_click()
+    assert has_element?(view, "#terminals-setup", "Rex is not running")
+    assert has_element?(view, "#terminals-setup [role=status]", "Rex did not start")
+    assert has_element?(view, "#terminals-setup-command-copy[data-copy='rex server start']")
+    assert Terminals.list("thread:" <> c.thread.id) == []
+
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"fake", Fake}])
+    view |> element("#terminals-setup-again") |> render_click()
+    refute has_element?(view, "#terminals-setup")
+    assert [%{title: "shell"}] = Terminals.list("thread:" <> c.thread.id)
+  end
+
   @tag spec: "ontic.terminals.page_list"
   test "a new terminal starts at the size that the panel measured", c do
     view = page!(c)

@@ -1,20 +1,22 @@
 defmodule Ontic.Terminals.Backend.Rex do
   @moduledoc """
   Terminals in Rex, a terminal multiplexer with an app of its own, so the owner can also open them
-  there. Ontic speaks to the server that runs on this machine, over its Unix socket, and never
-  starts one.
+  there. Ontic speaks to the server that runs on this machine, over its Unix socket. A new
+  terminal starts one that is stopped (`start/0`).
 
   Ontic has one session in Rex, which the app shows as one window. Each conversation has a tab in
   it, and each of its terminals a pane of the tab. The tab goes with its last pane. A ref holds the
   ids of the session, the tab and the block. The session is found by the id in the last ref, and by
   its name only when that one is gone.
 
-  `config :ontic, Ontic.Terminals.Backend.Rex, socket: path` names another socket than Rex's own.
+  `config :ontic, Ontic.Terminals.Backend.Rex, socket: path` names another socket than Rex's own, and
+  `program: path` another command.
   """
   @behaviour Ontic.Terminals.Backend
 
+  alias Ontic.Ops.Cmd
+  alias Ontic.Terminals.{Apart, ShellMarks}
   alias Ontic.Terminals.Backend.Rex.{Link, Stream}
-  alias Ontic.Terminals.ShellMarks
 
   @terminal "com.superlogical.terminal."
   # The most Rex answers at once.
@@ -22,17 +24,21 @@ defmodule Ontic.Terminals.Backend.Rex do
   @session "Ontic"
   @text_bytes 256 * 1024
   @app_ms 5_000
+  # Less than a linked machine waits for its answer.
+  @start_ms 10_000
   @shells ~w(sh bash zsh fish dash ksh tcsh csh nu elvish xonsh pwsh)
 
   @doc "The socket of this machine's Rex, when there is one."
   @spec socket() :: {:ok, Path.t()} | {:error, :unavailable}
   def socket do
-    path = Ontic.Env.get(__MODULE__, [])[:socket] || default(:os.type(), System.get_env())
+    path = place()
 
     if path && not Ontic.Application.quiet?() && File.exists?(path),
       do: {:ok, path},
       else: {:error, :unavailable}
   end
+
+  defp place, do: Ontic.Env.get(__MODULE__, [])[:socket] || default(:os.type(), System.get_env())
 
   @doc false
   # Where Rex listens when nobody told it another place.
@@ -52,6 +58,38 @@ defmodule Ontic.Terminals.Backend.Rex do
     else
       _none -> false
     end
+  end
+
+  @impl true
+  def start do
+    case not Ontic.Application.quiet?() && place() && program() do
+      :app -> {:error, :app}
+      program when is_binary(program) -> start(program)
+      _none -> :none
+    end
+  end
+
+  # Apart from Ontic, so that it goes on when Ontic ends. One that runs already stays as it is.
+  defp start(program) do
+    variables = for {name, value} <- Apart.environment(), do: "#{name}=#{value}"
+    args = ["-i" | variables] ++ [program, "server", "start"]
+    {command, args} = Apart.command("/usr/bin/env", args, "ontic-rex", "Rex, started by Ontic")
+    ended = Cmd.run_leaf(command, args, timeout: @start_ms, stderr_to_stdout: true)
+
+    cond do
+      available?() -> :ok
+      match?({:ok, _}, ended) -> {:error, ended |> elem(1) |> elem(0) |> String.trim()}
+      true -> {:error, "Error: no answer after #{div(@start_ms, 1_000)} seconds"}
+    end
+  end
+
+  # The `rex` command of this machine, `:app` on a Mac with the app alone, or nil without Rex.
+  defp program do
+    places = [Path.join(Ontic.Paths.home(), ".local/bin") | ~w(/opt/homebrew/bin /usr/local/bin)]
+
+    Ontic.Env.get(__MODULE__, [])[:program] || System.find_executable("rex") ||
+      places |> Enum.map(&Path.join(&1, "rex")) |> Enum.find(&File.exists?/1) ||
+      if(File.dir?("/Applications/Rex.app"), do: :app)
   end
 
   @impl true

@@ -117,6 +117,13 @@ defmodule Ontic.Terminals.Backend do
   @doc "Whether the backend can be used on this machine now. It starts nothing."
   @callback available?() :: boolean()
 
+  @doc """
+  Starts the server of a backend that is installed and not `available?/0`. `:none` says that it is
+  not installed. The error is what it said, or `:app` where only its app can start it, and then no
+  other backend takes its place in silence.
+  """
+  @callback start() :: :ok | :none | {:error, String.t() | :app}
+
   @callback capabilities() :: MapSet.t(capability())
 
   @callback create(spec()) :: {:ok, ref()} | error()
@@ -153,7 +160,7 @@ defmodule Ontic.Terminals.Backend do
   """
   @callback open_native(ref()) :: :ok | {:error, :no_app} | error()
 
-  @optional_callbacks open_native: 1
+  @optional_callbacks open_native: 1, start: 0
 
   @doc """
   Whether what is typed now may be a secret: the program reads whole lines and shows none, or the

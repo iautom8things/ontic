@@ -450,6 +450,9 @@ defmodule Ontic.Tools.Terminal do
       {:error,
        "This chat has #{Terminals.most()} terminals, which is the most. Close one you opened."}
 
+  defp said({:error, {:stopped, why}}),
+    do: {:error, Terminals.Setup.stopped_words(Ontic.Instances.name(), why)}
+
   defp said({:error, :unavailable}),
     do: {:error, "No program for terminals answers on this machine."}
 
