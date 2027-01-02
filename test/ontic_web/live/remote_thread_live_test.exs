@@ -751,16 +751,27 @@ defmodule OnticWeb.RemoteThreadLiveTest do
       "record" => %{"id" => @thread_id, "title" => "Fix the tunnel"},
       "switch" => %{
         "label" => "Opus",
-        "models" => [],
+        "models" => [
+          Map.merge(row.("claude:work:opus", "Opus", "claude"), %{"current" => true}),
+          Map.merge(row.("claude:work:sol", "Sol", "claude"), %{"daybreak" => true})
+        ],
         "others" => [row.("codex:work:gpt", "Codex", "codex")],
         "tiers" => [%{"id" => "fast", "name" => "Fast"}],
-        "tier" => nil
+        "tier" => nil,
+        "daybreak" => false
       }
     })
 
     emit(stream, "status", %{"status" => "idle"})
     view |> element("#composer-fast") |> render_click()
     assert_receive {:posted_switch, %{"tier" => "fast"}}
+
+    mark = &"#composer-model-picker-menu [data-value='claude:work:#{&1}'] [data-daybreak-glyph]"
+    assert has_element?(view, mark.("sol"))
+    refute has_element?(view, mark.("opus"))
+    toggle = "#composer-daybreak[data-no-optimistic][aria-pressed=false]"
+    view |> element(toggle) |> render_click()
+    assert_receive {:posted_switch, %{"daybreak" => "on"}}
 
     render_click(view, "info")
     render_async(view)

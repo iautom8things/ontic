@@ -147,6 +147,20 @@ defmodule Ontic.Threads.AwayTest do
     assert was.pointer["store"] =~ "/sessions/2026/12/09/" <> name
   end
 
+  @tag spec: ["ontic.runtime.session.req.thread_away", "ontic.harness.codex.req.daybreak"]
+  test "Daybreak comes along only where the login here has it for the model" do
+    fields = %{"harness" => "codex", "model" => "gpt-6-sol", "access_program" => "daybreakBlue"}
+    pack = pack("abc", Map.put(fields, "session", nil))
+
+    {:ok, thread} = Away.arrive(ThreadAway.id(), pack, nil, nil, "studio")
+    assert thread.access_program == nil
+
+    models = [%{id: "gpt-6-sol", efforts: ["high"], daybreak: "daybreakBlue"}]
+    :ok = Ontic.Harness.Models.Catalog.put_for_test(:codex, thread.profile, models)
+    {:ok, thread} = Away.arrive(ThreadAway.id(), pack, nil, nil, "studio")
+    assert thread.access_program == "daybreakBlue"
+  end
+
   @tag spec: "ontic.runtime.session.req.thread_away"
   test "names from another machine never leave the store" do
     file = file!([ClaudeTranscript.prompt("one", @at)])

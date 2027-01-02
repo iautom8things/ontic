@@ -1318,7 +1318,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def entry_json(%{type: :switch} = entry) do
     fields =
-      for key <- ~w(harness profile model effort service_tier)a, do: {"#{key}", entry[key]}
+      for key <- ~w(harness profile model effort service_tier access_program)a,
+          do: {"#{key}", entry[key]}
 
     fields = [{"reroute", entry[:reroute?] == true} | fields]
     [Map.merge(base(entry, "switch"), Map.new(fields))]
@@ -4099,7 +4100,13 @@ defmodule OnticWeb.ThreadLive.Remote do
       logins: logins,
       models:
         for %{"value" => value} = m <- models, [_harness, _profile, id] <- [pick(value)] do
-          %{id: id, label: m["label"], current: m["current"] == true, older: m["older"] == true}
+          %{
+            id: id,
+            label: m["label"],
+            current: m["current"] == true,
+            older: m["older"] == true,
+            daybreak: m["daybreak"] == true
+          }
         end,
       others:
         for %{"value" => value} = o <- others do
@@ -4112,6 +4119,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       default_effort: json["default_effort"],
       # None from a machine whose Ontic does not send them yet.
       tier: json["tier"],
+      daybreak: if(is_boolean(json["daybreak"]), do: json["daybreak"]),
       tiers: for(%{"id" => id, "name" => name} <- json["tiers"] || [], do: %{id: id, name: name})
     }
   end
@@ -4121,7 +4129,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp login(%{"harness" => harness, "profile" => "" <> _ = profile} = json) do
     models =
       for %{"id" => id, "label" => label} = row <- List.wrap(json["models"]),
-          do: %{id: id, label: label, older: row["older"] == true}
+          do: %{
+            id: id,
+            label: label,
+            older: row["older"] == true,
+            daybreak: row["daybreak"] == true
+          }
 
     case atom(harness, @harnesses) do
       nil ->
@@ -4564,6 +4577,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           model: text.("model"),
           effort: Ontic.Helpers.effort(text.("effort")),
           service_tier: text.("service_tier"),
+          access_program: text.("access_program"),
           reroute?: json["reroute"] == true,
           at: at
         },
@@ -5742,6 +5756,9 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("pick_tier", %{"tier" => tier}, socket),
     do: {:noreply, switch(socket, %{"tier" => tier})}
+
+  def handle_event("pick_daybreak", %{"daybreak" => daybreak}, socket),
+    do: {:noreply, switch(socket, %{"daybreak" => daybreak})}
 
   def handle_event("show_earlier", _params, %{assigns: %{remote: %{cursor: cursor}}} = socket) do
     # A second tap may come after the last page.
