@@ -788,7 +788,7 @@ defmodule OnticWeb.TerminalComponents do
         {Map.take(assigns, [:terminal, :terminals, :live, :far, :target])}
       />
       <.standing :if={@place == :alone} terminal={@terminal} live={@now} />
-      <.machine :if={@far} far={@far} />
+      <.machine :if={@far} far={@far} class="max-w-2/5 shrink-0" />
       <span class="flex-1"></span>
       <.icon_button
         :if={@place == :split}
@@ -1217,7 +1217,7 @@ defmodule OnticWeb.TerminalComponents do
       <:trigger
         label={"Terminal: " <> @terminal.title}
         chevron="hero-chevron-down-micro"
-        class="flex min-h-(--o-hit) min-w-0 items-center gap-1 text-body-sm font-semibold text-ink desk:min-h-(--o-row)"
+        class="flex min-h-(--o-hit) max-w-full min-w-0 items-center gap-1 text-body-sm font-semibold text-ink desk:min-h-(--o-row)"
       >
         <span class="truncate">{@terminal.title}</span>
       </:trigger>

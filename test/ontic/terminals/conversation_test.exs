@@ -71,6 +71,42 @@ defmodule Ontic.Terminals.ConversationTest do
         do: assert({:error, _} = row |> Map.merge(whose) |> Terminal.new() |> Repo.insert())
   end
 
+  test "a new one hears the name of its conversation, and which terminals are there", c do
+    s = c.seeded
+    {:ok, thread} = Threads.create(s.triage, %{title: "Tide tables"}, by: :owner)
+    agent = agent!(s)
+    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work, :personal])
+    first = open!("thread:" <> thread.id)
+    assert %{tab: "Tide tables (work)", beside: []} = Fake.spec(first.backend_ref)
+    other = open!("chat:" <> agent.id)
+    last = first.backend_ref
+    assert %{tab: "Bosun (work)", beside: [], last: ^last} = Fake.spec(other.backend_ref)
+
+    # A machine with one domain has no use for its name.
+    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work])
+    second = open!("thread:" <> thread.id)
+    last = other.backend_ref
+
+    assert %{tab: "Tide tables", beside: [beside], last: ^last} = Fake.spec(second.backend_ref)
+    assert beside == first.backend_ref
+    ref = ended_worker!(s)
+    assert %{tab: ^ref} = Fake.spec(open!("worker:" <> ref).backend_ref)
+  end
+
+  test "one that ended unseen takes no place from a new one", %{seeded: s} do
+    {:ok, thread} = Threads.create(s.triage, %{title: "Tide tables"}, by: :owner)
+    key = "thread:" <> thread.id
+    [gone | _] = for _ <- 1..Terminals.most(), do: open!(key)
+    assert {:error, :full} = Terminals.create(key, :work, %{origin: :human, cwd: "/"})
+    Fake.vanish(gone.backend_ref)
+    assert {:ok, last} = Terminals.create(key, :work, %{origin: :human, cwd: "/"})
+    assert Terminals.get(gone.id) == nil
+
+    Fake.vanish(last.backend_ref)
+    assert {:error, :gone} = Terminals.facts(last)
+    assert Terminals.get(last.id) == nil
+  end
+
   test "an agent's terminals end with the agent, and those of its threads stay", %{seeded: s} do
     agent = agent!(s)
     terminal = open!("chat:" <> agent.id)

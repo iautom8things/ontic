@@ -54,14 +54,21 @@ defmodule Ontic.Terminals.Backend do
   @typedoc """
   `launch` is the owner's shell, or a program with its arguments. A second `c:create/1` with the
   same `idempotency_key` answers the first one's ref.
+
+  The rest is for a backend that shows terminals in an app of its own, and another one leaves it
+  out. `tab` names the conversation, `beside` holds the refs of its other open terminals there,
+  and `last` is the ref of the newest terminal that this machine opened there at all.
   """
   @type spec :: %{
-          idempotency_key: String.t(),
-          domain: :work | :personal,
-          title: String.t() | nil,
-          cwd: String.t(),
-          launch: :shell | {:command, [String.t(), ...]},
-          size: size()
+          required(:idempotency_key) => String.t(),
+          required(:domain) => :work | :personal,
+          required(:title) => String.t() | nil,
+          required(:cwd) => String.t(),
+          required(:launch) => :shell | {:command, [String.t(), ...]},
+          required(:size) => size(),
+          optional(:tab) => String.t(),
+          optional(:beside) => [ref()],
+          optional(:last) => ref() | nil
         }
 
   @type key ::

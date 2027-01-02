@@ -33,11 +33,14 @@ defmodule Ontic.Terminals.RexTest do
     %{ref: ref, conn: conn, stream: stream}
   end
 
-  test "a new terminal is a window of the domain's session, and takes no focus" do
+  test "a new terminal is a tab of Ontic's window, and takes no focus" do
     RexReplay.start!()
     assert Rex.available?()
     assert {:ok, ref} = Rex.create(@spec_)
-    assert %{"session" => "session:" <> _, "block" => "block:" <> _} = ref
+
+    assert %{"session" => "session:" <> _, "window" => "window:" <> _, "block" => "block:" <> _} =
+             ref
+
     assert ref == ref |> Jason.encode!() |> Jason.decode!()
     assert_received {:rex, :asked, "session.new_window", args}
     assert %{"focus" => false, "idempotency_key" => "one", "session_id" => session} = args
@@ -47,6 +50,80 @@ defmodule Ontic.Terminals.RexTest do
     assert env == Map.new(ShellMarks.env(ShellMarks.account_shell(), "one"))
     assert options == %{"cwd" => "/", "size" => %{"columns" => 80, "rows" => 24}}
     refute_received {:rex, :asked, "session.create", _}
+    refute_received {:rex, :asked, "session.view", _}
+  end
+
+  describe "Ontic's window in Rex" do
+    defp create!(more) do
+      {:ok, ref} = @spec_ |> Map.merge(Map.new(more)) |> Rex.create()
+      ref
+    end
+
+    defp view(name), do: RexReplay.recorded()["views"][name]
+
+    defp refs(name) do
+      %{"session_id" => session, "windows" => [window]} = view(name)
+
+      for %{"block_id" => block} <- hd(window["layers"])["blocks"],
+          do: %{"session" => session, "window" => window["window_id"], "block" => block}
+    end
+
+    test "is found by its id, whatever it is called, and else by its name" do
+      [last] = refs("one")
+      named = %{"session_id" => "session:named", "label" => "Ontic"}
+      mine = %{"session_id" => last["session"], "label" => "My own name"}
+      RexReplay.start!(replies: %{"session.list" => %{"sessions" => [named, mine]}})
+
+      # A connection attaches to what it asks about, which a replay allows for the known session only.
+      assert create!(last: last)["session"] == mine["session_id"]
+
+      # The one of a domain, from before all had one window, is not taken for it.
+      for last <- [Map.delete(last, "window"), %{last | "session" => "session:closed"}, nil],
+          do: assert(create!(last: last)["session"] == "session:named")
+
+      refute_received {:rex, :asked, "session.create", _}
+    end
+
+    test "is made when there is none" do
+      RexReplay.start!(replies: %{"session.list" => %{"sessions" => nil}})
+      create!(tab: "Plan the harbour tour", title: "tests")
+      assert_received {:rex, :asked, "session.create", %{"label" => "Ontic"}}
+      assert_received {:rex, :asked, "session.new_window", args}
+      assert args["window_label"] == "Plan the harbour tour"
+      assert args["layout"]["block"]["label"] == "tests"
+    end
+
+    for {name, direction} <- [{"one", "horizontal"}, {"two", "vertical"}] do
+      @tag view: name, direction: direction
+      test "a terminal beside #{name} goes into their tab, split #{direction}", c do
+        RexReplay.start!(replies: %{"session.view" => view(c.view)})
+        [first | _] = refs = refs(c.view)
+        ref = create!(beside: refs, last: List.last(refs), title: "a\nb")
+        assert Map.take(ref, ["session", "window"]) == Map.take(first, ["session", "window"])
+        assert ref["block"] not in Enum.map(refs, & &1["block"])
+        assert_received {:rex, :asked, "session.new_split", args}
+        assert %{"side" => "after", "focus" => false} = args
+        assert args["direction"] == c.direction
+        assert args["anchor_id"] == first["block"]
+        assert args["layout"]["block"]["label"] == "a b"
+        refute_received {:rex, :asked, "session.new_window", _}
+      end
+    end
+
+    @gone %{"error" => %{"code" => "not_found", "message" => "no such block"}}
+
+    for {what, replies} <- [
+          {"is closed", %{"session.view" => %{"windows" => nil}}},
+          {"went with the whole window", %{"session.view" => @gone}},
+          {"goes just then", %{"session.new_split" => @gone}}
+        ] do
+      @tag replies: replies
+      test "the conversation gets a new tab when its own #{what}", %{replies: replies} do
+        RexReplay.start!(replies: Map.merge(%{"session.view" => view("one")}, replies))
+        create!(beside: refs("one"))
+        assert_received {:rex, :asked, "session.new_window", _}
+      end
+    end
   end
 
   test "the socket is where Rex puts it on each system" do
