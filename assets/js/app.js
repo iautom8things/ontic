@@ -20,7 +20,7 @@ import {connectParams} from "./connect_params.js"
 import {FrameLink, inFrame} from "./frame.js"
 import {readDraft} from "./stored_drafts.js"
 import {codeText} from "./code_text.js"
-import {ThreadScroll} from "./thread_scroll.js"
+import {ThreadScroll, leaveThread} from "./thread_scroll.js"
 import {initTouchGestures} from "./touch_gestures.js"
 import {initRowSwipe, preserveRowSwipe} from "./row_swipe.js"
 import {initThreadTouch} from "./thread_touch.js"
@@ -826,6 +826,7 @@ const liveSocket = new LiveSocket(prefix + "/live", Socket, {
     // A join draws first and brings LiveView's own recovery right after it.
     onPatchEnd() { setTimeout(putBack) },
     onBeforeElUpdated(from, to) {
+      leaveThread(from, to)
       preserveRowSwipe(from, to)
       if (from.classList?.contains("md-code") && from.hasAttribute("data-all")) to.setAttribute("data-all", "")
       // What ThreadScroll says of the thread's rows. Without it for one moment, the Copy of every

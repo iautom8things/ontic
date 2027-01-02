@@ -35,6 +35,13 @@ const DOWN = ["ArrowDown", "PageDown", "End", " "]
 const FIELD = "input, textarea, select, [contenteditable]"
 const WIDGET = "button, a[href], summary, [role=button], [role^=menuitem], [role=switch], [role=tab], [role=option]"
 const BLOCK = "p, li, pre, blockquote, table, h1, h2, h3, h4, h5, h6"
+// Called before LiveView changes an element. The page shows another thread from here on, also when
+// the connection came back on one. The server emptied the list, so what is left is of the last one.
+export const leaveThread = (from, to) => {
+  if (from.id !== "thread-body" || from.dataset.thread === to.dataset.thread) return
+  const next = new Set(Array.from(to.querySelector("#entries")?.children || [], row => row.id))
+  for (const row of [...from.querySelector("#entries")?.children || []]) if (!next.has(row.id)) row.remove()
+}
 const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches
 export const ThreadScroll = {
   mounted() {
@@ -261,6 +268,7 @@ export const ThreadScroll = {
     // beforeUpdate the list is empty and the page measures short.
     const patch = e => {
       if (!e.detail?.contains(this.el)) return
+      this.claimRows()
       this.takeBack()
       this.holdAbove()
       this.preUpdate = this.measure()
@@ -694,6 +702,14 @@ export const ThreadScroll = {
       this.observedEarlier = btn
       this.earlierIO.observe(btn)
     }
+  },
+  // LiveView empties the list by the mark of its rows, and puts a new row above the first one
+  // without a mark. So a row that lost it, or has the one of an older build, would outlive its
+  // thread under the messages of the next. Each has the right one before a patch.
+  claimRows() {
+    const entries = this.el.querySelector("#entries"), ref = entries?.dataset.stream
+    if (!ref) return
+    for (const row of entries.querySelectorAll(`:scope > :not([data-phx-stream="${ref}"])`)) row.setAttribute("data-phx-stream", ref)
   },
   disconnected() {
     if (this.rejoining) return

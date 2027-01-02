@@ -252,7 +252,8 @@ defmodule OnticWeb.ThreadLive do
      |> usage_pin(pin)
      |> reset()
      |> stream_configure(:entries, dom_id: &("entry-" <> &1.id))
-     |> stream(:entries, [])}
+     |> stream(:entries, [])
+     |> then(&assign(&1, entries_ref: &1.assigns.streams.entries.ref))}
   end
 
   @default_coalesce_ms if Mix.env() == :test, do: 0, else: 150
@@ -488,8 +489,15 @@ defmodule OnticWeb.ThreadLive do
     same? = identity(socket) == {nil, place}
     # The next thread says so itself when it shows a worker on a linked machine.
     if not same?, do: Peer.look_away()
+
+    # A linked thread whose connection came back is not the one that opens now, which would
+    # keep its rows.
+    socket =
+      if socket.assigns[:remote],
+        do: socket |> cancel_images() |> assign(rejoining?: false),
+        else: socket
+
     back? = socket.assigns.rejoining? and socket.assigns.showing == nil
-    socket = if socket.assigns[:remote], do: cancel_images(socket), else: socket
     socket = Remote.close(socket)
     socket = if same?, do: socket, else: open(socket, place)
     PageLinks.stand_at(own_paths(place, socket.assigns[:thread]))
@@ -12945,6 +12953,7 @@ defmodule OnticWeb.ThreadLive do
               <div
                 id="entries"
                 phx-update="stream"
+                data-stream={@entries_ref}
                 data-no-menu
                 data-thread-ready={
                   if(@loading_history && !@rejoining? && !@catching_up?, do: "false", else: "true")

@@ -114,6 +114,22 @@ defmodule OnticWeb.LinkedFirstLineTest do
     refute has_element?(view, "#thread-empty")
   end
 
+  @tag spec: "ontic.web.threads.req.entries_stay_theirs"
+  test "a linked thread whose connection came back leaves no row in the next one", c do
+    row = %{"id" => "y1", "type" => "you", "text" => "Water the beds.", "at" => at()}
+    {view, _send} = annex!(c, %{}, %{"entries" => [row]})
+    assert has_element?(view, "#entries[data-stream] > #entry-y1")
+
+    # LiveViewTest connects each page as a first visit, so the page is told that it came back.
+    :sys.replace_state(view.pid, fn %{socket: socket} = state ->
+      %{state | socket: Phoenix.Component.assign(socket, rejoining?: true)}
+    end)
+
+    # Before this machine's thread has read its own messages.
+    refute render_patch(view, "/chat/triage-pm") =~ "Water the beds."
+    assert has_element?(view, "#entries[data-stream]")
+  end
+
   test "a new thread lands in its message field and says that the first message names it", c do
     record = %{"id" => Ecto.UUID.generate(), "title" => nil}
     {view, send!} = annex!(c, %{"new" => true, "record" => record, "project" => nil})
