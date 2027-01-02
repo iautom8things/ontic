@@ -101,6 +101,23 @@ defmodule Ontic.House do
 
   def pick(domain, _readers), do: setting(domain).now
 
+  @doc """
+  Why `pick/2` has no model for text of `domain`, in words for the log. It names no login, since a
+  login can read as its account's address.
+  """
+  @spec why_no_pick(Domains.domain()) :: String.t()
+  def why_no_pick(domain) do
+    picked =
+      if setting(domain).saved, do: "the picked login cannot run now", else: "no model is picked"
+
+    why = "#{picked}, and #{why_no_automatic(domain, Domains.snapshot(domain))}"
+
+    # `pick/2` tried the work model for personal text too.
+    if domain == :personal and setting(:work).now,
+      do: why <> ", and the work model may not read this session",
+      else: why
+  end
+
   @doc "`setting/1` of each domain this machine serves, Work first."
   @spec settings() :: [setting()]
   def settings,
@@ -131,6 +148,15 @@ defmodule Ontic.House do
       %{harness: :claude, model: @default_model, profile: profile, saved?: false}
     else
       _none -> nil
+    end
+  end
+
+  # The same checks as `automatic/2`, in its order.
+  defp why_no_automatic(domain, marks) do
+    cond do
+      Instances.starter?() -> "a starter install has no automatic one"
+      automatic_profile(domain, marks) == nil -> "no Claude login can run it"
+      true -> "the Claude login here may not read #{domain} text"
     end
   end
 
