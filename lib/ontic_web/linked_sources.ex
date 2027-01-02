@@ -5,12 +5,16 @@ defmodule OnticWeb.LinkedSources do
   `file/3`, in the domains the link serves. `read/3` and `fetch/4` ask it from the other side.
 
   A link for one domain gets no source of a project of the other domain, and no file in a folder it
-  may not read. A file goes over as it is, and this machine makes the page of it, as it does for its
-  own (`Ontic.Files.page/1`).
+  may not read. A file goes over only from the folders and the uploads of its source's own project,
+  or from the vault when the link serves both domains, and never when it can hold secrets
+  (`Ontic.Tools.Thread.secret?/1`). It goes over as it is, and this machine makes the page of it, as
+  it does for its own (`Ontic.Files.page/1`).
   """
-  alias Ontic.{Files, Projects, Repo}
+  alias Ontic.{Files, Paths, Projects, Repo}
   alias Ontic.Fleet.Remote
   alias Ontic.Ontology.Source
+  alias Ontic.Projects.Project
+  alias Ontic.Tools.Thread
   alias OnticWeb.LinkedProjects
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ProjectLive.Facts
@@ -32,42 +36,50 @@ defmodule OnticWeb.LinkedSources do
   def answer(slug, params, domains) do
     with {:ok, project} <- LinkedProjects.shared(slug, domains) do
       limit = Facts.sources_limit()
-
-      page =
-        Facts.sources_page(project, cursor(params["after"]), limit, LinkedProjects.only(domains))
+      only = LinkedProjects.only(domains)
+      page = Facts.sources_page(project, cursor(params["after"]), limit, only)
 
       {:ok,
        %{
-         "rows" => for(row <- page, do: row_json(row)),
+         "rows" => for(row <- page, do: row_json(row, only)),
          "total" => with([%{total: total} | _] <- page, do: total, else: (_ -> 0)),
          "next" => if(length(page) == limit, do: next(List.last(page).source))
        }}
     end
   end
 
-  defp row_json(%{source: source, count: count}) do
+  defp row_json(%{source: source, count: count}, only) do
     %{
       "id" => source.id,
       "kind" => source.kind,
       "label" => Facts.dated_label(source),
       "count" => count,
       "gone" => source.gone_at != nil,
-      "open" => open(source)
+      "open" => open(source, only)
     }
   end
 
-  defp open(%Source{kind: :archive_turn, locator: locator}) do
+  defp open(%Source{kind: :archive_turn, locator: locator}, _only) do
     locator = locator || %{}
     ["archive", locator["first_uuid"] || locator["uuid"] || ""]
   end
 
-  defp open(source) do
-    case {Files.href(source), source.url} do
+  defp open(source, only) do
+    case {if(offered?(source, only), do: Files.href(source)), source.url} do
       {"/files/" <> file, _url} -> ["file", source.id, called(source), offset(file)]
       {nil, "https://" <> _ = url} -> ["link", url]
       _none -> nil
     end
   end
+
+  # No Open for what `file/3` would refuse, as far as the path tells without a look at the disk.
+  defp offered?(%Source{kind: :artifact, locator: %{"path" => path}}, only)
+       when is_binary(path) do
+    not Thread.secret_name?(path) and
+      (only == nil or not Files.allowed?(path, [Paths.vault_dir()]))
+  end
+
+  defp offered?(_source, _only), do: true
 
   # The name alone, never the folder.
   defp called(%Source{kind: :upload, title: title}) when is_binary(title),
@@ -110,6 +122,8 @@ defmodule OnticWeb.LinkedSources do
          true <- only == nil or (from != nil and match?({:ok, _}, seen(from, only))),
          true <- not match?({:opened, _}, only) or Facts.seen_source_ids([id], only) == [id],
          {:ok, file} <- Files.resolve(id),
+         true <- Files.allowed?(file.path, roots(from, only)),
+         false <- secret?(source, file),
          true <- Enum.all?(folders(from, file.path), &Scope.folder?(only, &1)) do
       {:ok, file}
     else
@@ -125,6 +139,23 @@ defmodule OnticWeb.LinkedSources do
   end
 
   defp seen(project, only), do: LinkedProjects.shared(project.slug, [only])
+
+  # Where a file may lie for a link, which is less than what /files serves here (`Files.roots/1`).
+  defp roots(project, only) do
+    uploads = project && Paths.uploads_dir(Project.folder(project))
+    vault = if only == nil, do: Paths.vault_dir()
+
+    for root <- [uploads, vault | Files.repos(project)],
+        is_binary(root),
+        {:ok, real} <- [Files.realpath(root)],
+        do: real
+  end
+
+  # By the real path, by the path as it is written down, and by the name an upload had.
+  defp secret?(source, file) do
+    given = if source.kind == :artifact, do: source.locator["path"], else: file.path
+    Thread.secret?(file.path) or Thread.secret?(given) or Thread.secret_name?(file.name)
+  end
 
   # The project's own folders that the file lies in. An upload lies in none.
   defp folders(project, path) do
