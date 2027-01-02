@@ -806,8 +806,9 @@ defmodule Ontic.Tools.Thread do
   .config/ontic, mcpd's, 1Password's, gh's or gcloud's config, or an ssh,
   gnupg, aws, kube or docker folder; the fleet's tunnel sockets under
   /tmp/ontic-<uid>; a `.env` file other than a template
-  (`.env.example`); keys, certificates and keystores; and credential and
-  token files by name. It compares in lower case, since a Mac disk
+  (`.env.example`); keys, certificates and keystores; credential and
+  token files by name, with those of Claude and Codex; and the environment
+  of a program under /proc. It compares in lower case, since a Mac disk
   ignores case: .SSH/config there is .ssh/config.
   """
   @spec secret?(Path.t()) :: boolean()
@@ -830,6 +831,8 @@ defmodule Ontic.Tools.Thread do
       Enum.any?(parts, &(&1 in @secret_dirs)),
       base in @secret_names,
       env?(base),
+      agent_login?(parts, base),
+      match?(["/", "proc" | _], parts) and base == "environ",
       Path.extname(base) in @secret_exts,
       String.contains?(base, ".tfstate")
     ])
@@ -854,6 +857,15 @@ defmodule Ontic.Tools.Thread do
     |> Enum.chunk_every(2, 1, :discard)
     |> Enum.any?(fn [dir, name] -> dir == ".config" and name in @secret_config end)
   end
+
+  # The settings of both programs can hold a token of an MCP server.
+  defp agent_login?(_parts, ".claude.json" <> _copy), do: true
+  defp agent_login?(_parts, ".credentials.json"), do: true
+
+  defp agent_login?(parts, "config.toml"),
+    do: match?([".codex" <> _ | _], parts |> Enum.reverse() |> tl())
+
+  defp agent_login?(_parts, _base), do: false
 
   defp env?(".env" <> rest) when rest != "" do
     case String.split(rest, ".", trim: true) do

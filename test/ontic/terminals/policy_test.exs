@@ -90,19 +90,58 @@ defmodule Ontic.Terminals.PolicyTest do
   end
 
   @tag spec: "ontic.terminals.policy"
-  test "Ask first brings back no earlier command at a prompt, and a program still gets its arrows" do
-    assert denied?(decide({:send, [:up, :enter]}, :type))
-    assert denied?(decide({:send, [:down]}, :type, facts: [idle_shell?: :unknown]))
-    assert decide({:send, [:up]}, :type, facts: [idle_shell?: false]) == :allow
-    assert decide({:send, [:up]}, :type, run_free?: true) == :allow
+  test "Ask first types nothing at a prompt but ctrl_c, and a program still gets its keys" do
+    for idle? <- [true, :unknown],
+        key <- [:up, :down, :left, :right, :y, :n, :space, :tab, :enter, :esc, :ctrl_d, :ctrl_z] do
+      assert denied?(decide({:send, [key]}, :type, facts: [idle_shell?: idle?])), "#{key}"
+      assert denied?(decide({:send, [:ctrl_c, key]}, :type, facts: [idle_shell?: idle?]))
+      assert decide({:send, [key]}, :type, facts: [idle_shell?: idle?], run_free?: true) == :allow
+    end
+
+    assert decide({:send, [:ctrl_c]}, :type) == :allow
+
+    for keys <- [[:up, :tab, :space, :enter], [:y, :enter], [:enter, :ctrl_d], [:ctrl_c, :ctrl_c]],
+        do: assert(decide({:send, keys}, :type, facts: [idle_shell?: false]) == :allow)
+  end
+
+  @tag spec: "ontic.terminals.policy"
+  test "Ask first sends no key that waits for the shell behind a program" do
+    # The first key can bring back the prompt, and the others would land there.
+    for stop <- [:ctrl_c, :ctrl_d, :ctrl_z],
+        do: assert(denied?(decide({:send, [stop, :n, :tab]}, :type, facts: [idle_shell?: false])))
+
+    # What reads whole lines, or nothing at all, leaves the rest to the shell.
+    lines = [idle_shell?: false, canonical?: true, echo?: true]
+    assert denied?(decide({:send, [:n, :tab]}, :type, facts: lines))
+    assert decide({:send, [:y, :enter]}, :type, facts: lines) == :allow
+    assert decide({:send, [:ctrl_c]}, :type, facts: lines) == :allow
   end
 
   @tag spec: "ontic.terminals.policy_gate"
   test "text that the shell would read otherwise than the gate is not literal" do
-    for command <- ["!!", "ls !rm", "^ls^rm", "ls\n^a^b", "ls\e[A", "l\ts", "ls\r"],
+    for command <- [
+          "!!",
+          "ls !rm",
+          "^ls^rm",
+          "ls\n^a^b",
+          "ls\e[A",
+          "l\ts",
+          "ls\r",
+          "pwd #; touch RAN",
+          "#a",
+          "a;#b"
+        ],
         do: refute(Policy.literal?(command), command)
 
-    for command <- ["ls -la", "a\nb", "[ a != b ]", "! grep x y", "echo hi!", "git log HEAD^"],
+    for command <- [
+          "ls -la",
+          "a\nb",
+          "[ a != b ]",
+          "! grep x y",
+          "echo hi!",
+          "git log HEAD^",
+          "echo a#b '#c'"
+        ],
         do: assert(Policy.literal?(command), command)
   end
 
@@ -114,6 +153,7 @@ defmodule Ontic.Terminals.PolicyTest do
 
     assert Gate.terminal(row, a, "ls -la", "/tmp") == {:allow, nil}
     assert {:hold, _} = Gate.terminal(row, a, "ls !rm", "/tmp")
+    assert {:hold, _} = Gate.terminal(row, a, "pwd #; touch RAN", "/tmp")
     assert {:hold, text} = Gate.terminal(row, a, "mix test", "/tmp")
     [_, ref] = Regex.run(~r/hold (h-\d+)\./, text)
     hold = Holds.get(ref)
