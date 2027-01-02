@@ -423,7 +423,7 @@ defmodule Ontic.Context.Snapshot do
     |> Ontic.Ontology.with_needs_review()
     |> Repo.all()
     |> Enum.map(fn row ->
-      %{row | fact: %{row.fact | needs_review: row.needs_review, ended_there: row.ended_there}}
+      %{row | fact: %{row.fact | needs_review: row.needs_review, there: row.there}}
     end)
     |> with_writers()
   end

@@ -428,13 +428,13 @@ defmodule OnticWeb.MemoryLive do
     end
   end
 
-  def handle_event("end-too", %{"ref" => ref}, socket) do
+  def handle_event("as-there", %{"ref" => ref}, socket) do
     with {:ok, fact} <- fetch_fact(ref),
-         :ok <- Ontology.end_too(:owner, fact.id) do
+         :ok <- Ontology.as_there(:owner, fact.id) do
       {:noreply,
        socket
        |> mark_own_write()
-       |> toast("Ended.", Facts.last_change(fact.id), :change)
+       |> toast("Updated.", Facts.last_change(fact.id), :change)
        |> reload_all()}
     else
       error -> {:noreply, refused(socket, error)}
@@ -1070,7 +1070,7 @@ defmodule OnticWeb.MemoryLive do
               :source_gone,
               :retired_at,
               :needs_review,
-              :ended_there
+              :there
             ])
             |> Map.put(:project_slug, project && project.slug),
           statement: row.statement,

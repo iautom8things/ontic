@@ -1962,8 +1962,9 @@ defmodule Ontic.Ontology do
   The owner confirms a fact. A fact an agent changed settles its
   `agent_changed` item, and a fact that needs review because a premise
   stopped standing settles those derivations (`settled_at`), so it reads
-  reviewed until another premise changes. Undo puts them back. One that ended on
-  a linked machine goes on here, and stands there again (`end_too/2`).
+  reviewed until another premise changes. Undo puts them back. One that ended or
+  changed on a linked machine stays as it is here, and is so there again
+  (`as_there/2`).
   """
   @spec confirm(actor(), String.t()) :: {:ok, Fact.t()} | {:error, term()}
   def confirm(actor, fact_id) do
@@ -2160,16 +2161,16 @@ defmodule Ontic.Ontology do
   end
 
   @doc """
-  The owner lets a fact end here as it ended on a linked machine. It waited for that, since they
-  confirmed it here (`Ontic.Ontology.Sync.Said`). Confirm keeps it instead.
+  The owner lets a fact end or change here as it did on a linked machine. It waited for that, since
+  they confirmed it here (`Ontic.Ontology.Sync.Said`). Confirm keeps it instead.
   """
-  @spec end_too(actor(), String.t()) :: :ok | {:error, term()}
-  def end_too(actor, fact_id) do
+  @spec as_there(actor(), String.t()) :: :ok | {:error, term()}
+  def as_there(actor, fact_id) do
     with :ok <- owner_only(actor),
          {:ok, %Fact{id: id} = fact} <- standing_fact(fact_id),
-         %{^id => machine} <- Said.ended([id]),
+         %{^id => %{what: what, machine: machine}} when what != "replaces" <- Said.there([id]),
          %Project{} = project <- Repo.get(Project, fact.project_id) do
-      Sync.let_in(actor, project, [id], "Ended #{fact.ref}, as it ended on #{machine}")
+      Sync.let_in(actor, project, [id], "Took over that #{fact.ref} #{what} on #{machine}")
     else
       {:error, _reason} = error -> error
       _nothing_waits -> {:error, :changed_since}
@@ -2194,6 +2195,7 @@ defmodule Ontic.Ontology do
          :retired_at,
          :valid_from,
          :valid_to,
+         :qualifiers,
          :replaced_by_id,
          :agent_changed,
          :end_reason,
@@ -2577,7 +2579,7 @@ defmodule Ontic.Ontology do
         stand!(b)
     end
 
-    # One that ended on a linked machine goes on when the owner keeps it here.
+    # One that ended or changed on a linked machine goes on when the owner keeps it here.
     Said.keep!([a.id, b.id])
 
     conflict =
@@ -3902,7 +3904,7 @@ defmodule Ontic.Ontology do
     |> Repo.one()
     |> case do
       nil -> fact
-      read -> Map.merge(fact, Map.take(read, [:derived_from, :needs_review, :ended_there]))
+      read -> Map.merge(fact, Map.take(read, [:derived_from, :needs_review, :there]))
     end
   end
 
@@ -3934,19 +3936,19 @@ defmodule Ontic.Ontology do
     from [fact: f] in query,
       left_join: nr in subquery(needs_review_subquery()),
       on: nr.fact_id == f.id,
-      left_join: there in subquery(Said.ends()),
+      left_join: there in subquery(Said.waiting()),
       on: there.fact_id == f.id,
       select_merge: %{
         needs_review:
           boolean(is_nil(f.retired_at) and f.status != :replaced and not is_nil(nr.fact_id)),
-        ended_there: there.machine
+        there: %{what: there.what, machine: there.machine}
       }
   end
 
   @doc false
   @spec needs_review_subquery() :: Ecto.Query.t()
   def needs_review_subquery do
-    ended = from s in subquery(Said.ends()), select: %{fact_id: s.fact_id}
+    waiting = from w in subquery(Said.waiting()), select: %{fact_id: w.fact_id}
 
     from d in Derivation,
       join: p in Fact,
@@ -3955,13 +3957,13 @@ defmodule Ontic.Ontology do
       where: is_nil(d.retired_at) and is_nil(d.settled_at),
       where: ^Derivation.fallen(),
       select: %{fact_id: d.derived_fact_id},
-      union: ^ended
+      union: ^waiting
   end
 
   @doc """
   Returns the `MapSet` of fact IDs among `fact_ids` that have at least one
-  unsettled, active derivation whose premise no longer stands, or that ended on
-  a linked machine while the owner confirmed them here.
+  unsettled, active derivation whose premise no longer stands, or that
+  something from a linked machine waits on (`Ontic.Ontology.Sync.Said`).
 
   Uses one batched `WHERE d.derived_fact_id = ANY($1)` join instead of a
   correlated `EXISTS` subquery per fact row.
@@ -3983,7 +3985,7 @@ defmodule Ontic.Ontology do
       select: d.derived_fact_id
     )
     |> Repo.all()
-    |> Enum.concat(ids |> Said.ended() |> Map.keys())
+    |> Enum.concat(ids |> Said.there() |> Map.keys())
     |> MapSet.new()
   end
 

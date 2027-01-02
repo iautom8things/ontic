@@ -210,7 +210,7 @@ defmodule OnticWeb.LinkedMemory do
       changed_by: row.changed_by,
       source_gone: fact.source_gone,
       needs_review: fact.needs_review,
-      ended_there: fact.ended_there,
+      there: fact.there,
       acts: acts(fact),
       seen: fact.updated_at
     })
@@ -355,7 +355,7 @@ defmodule OnticWeb.LinkedMemory do
             fact
             | source_gone: row["source_gone"] == true,
               needs_review: row["needs_review"] == true,
-              ended_there: word(row["ended_there"])
+              there: FactComponents.there(row["there"])
           },
           statement: statement,
           value: text(row["value"], 10_000),

@@ -61,11 +61,11 @@ defmodule OnticWeb.MemoryFacts do
     page = Enum.take(fetched, @page_size)
     standing = for fact <- page, Fact.standing?(fact), do: fact.id
 
-    {gone, review, ended} =
+    {gone, review, there} =
       Repo.read_many([
         fn -> Ontology.missing_origins_for(Enum.map(page, & &1.id), true) end,
         fn -> Ontology.needs_review_for(standing) end,
-        fn -> Said.ended(standing) end
+        fn -> Said.there(standing) end
       ])
 
     facts =
@@ -74,7 +74,7 @@ defmodule OnticWeb.MemoryFacts do
           fact
           | source_gone: fact.id in gone,
             needs_review: fact.id in review,
-            ended_there: ended[fact.id]
+            there: there[fact.id]
         }
       end
 
@@ -272,14 +272,14 @@ defmodule OnticWeb.MemoryFacts do
   defp filter_review(query, "confirmed"),
     do: where(query, [fact: f], f.review in [:confirmed, :corrected] and f.status != :conflict)
 
-  # Also those that ended on a linked machine and that the owner confirmed here.
+  # Also those that the owner confirmed here and that ended or changed on a linked machine.
   defp filter_review(query, "needs_review") do
-    ended = from s in Ecto.Query.subquery(Said.ends()), select: s.fact_id
+    waiting = from w in Ecto.Query.subquery(Said.waiting()), select: w.fact_id
 
     where(
       query,
       [fact: f],
-      f.review == :unreviewed or f.agent_changed == true or f.id in subquery(ended)
+      f.review == :unreviewed or f.agent_changed == true or f.id in subquery(waiting)
     )
   end
 

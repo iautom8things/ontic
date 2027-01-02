@@ -111,28 +111,45 @@ defmodule Ontic.Ontology.Sync.Merge do
   The rows, each with what counts of its `state` on this machine under `here`.
 
   With `counts?` that is all of it. Without, a fact that the owner confirmed on another machine
-  alone reads unreviewed here, and one they confirmed here stays confirmed and goes on when it ends
-  there. It does end when another row says the same, since the statement then stands, and that one
-  reads confirmed.
+  alone reads unreviewed here, and one they confirmed here stays as they confirmed it: it goes on
+  when it ends there, and keeps its dates and qualifiers. It does end when another row says the
+  same, since the statement then stands. That one reads confirmed, with the same dates and
+  qualifiers.
   """
   @spec here([map()], boolean()) :: [map()]
   def here(rows, true),
     do: for(row <- rows, do: Map.put(row, :here, Map.take(row.state, [:life, :review])))
 
   def here(rows, false) do
-    sure = for row <- rows, sure_here?(row.state[:here]), into: MapSet.new(), do: statement(row)
+    sure = for row <- rows, sure_here?(row.state[:here]), into: %{}, do: {statement(row), row}
     standing = Enum.filter(rows, &standing?(&1.state))
     standing = Enum.group_by(standing, &statement/1, & &1.state.id)
 
-    for %{state: %{id: id, life: life} = state} = row <- rows do
-      before = state[:here]
+    for %{state: %{id: id} = state} = row <- rows do
+      own = if sure_here?(state[:here]), do: row
+      confirmed = own || sure[statement(row)]
       others = Map.get(standing, statement(row), []) -- [id]
-      keeps? = sure_here?(before) and others == [] and ends?(life, before.life)
 
       Map.put(row, :here, %{
-        life: if(keeps?, do: %{before.life | rev: life.rev}, else: life),
-        review: review_here(state, before, statement(row) in sure)
+        life: life_here(state, own, confirmed, others),
+        review: review_here(state, state[:here], confirmed != nil)
       })
+    end
+  end
+
+  # When a confirmed fact holds, and under which conditions, is part of what the owner confirmed.
+  @terms [:valid_from, :valid_to, :qualifiers]
+
+  defp life_here(%{life: life} = state, own, confirmed, others) do
+    cond do
+      standing?(state) and confirmed != nil ->
+        Map.merge(life, Map.take(confirmed.state.here.life, @terms))
+
+      own != nil and others == [] ->
+        %{own.state.here.life | rev: life.rev}
+
+      true ->
+        life
     end
   end
 
@@ -141,12 +158,6 @@ defmodule Ontic.Ontology.Sync.Merge do
   defp sure_here?(nil), do: false
   defp sure_here?(%{life: life, review: review}), do: not ended?(life) and sure?(review)
   defp sure?(review), do: review.state in @sure
-
-  # An earlier end is one too.
-  defp ends?(said, before) do
-    ended?(said) or
-      (said.valid_to != nil and (before.valid_to == nil or said.valid_to < before.valid_to))
-  end
 
   defp review_here(%{review: said} = state, before, sure_here?) do
     back? = before != nil and standing?(state) and ended?(before.life)

@@ -181,7 +181,7 @@ defmodule OnticWeb.MemoryLiveTest do
         do: assert(has_element?(view, "#fact-row-#{fact.ref}", "Ended elsewhere"))
 
     view |> element("#fact-row-#{kept.ref}") |> render_click()
-    assert has_element?(view, "#fact-ended-there", "This ended on annex.")
+    assert has_element?(view, "#fact-there", "This ended on annex.")
     refute has_element?(view, "#fact-premise-note")
     view |> element("#fact-confirm") |> render_click()
     render_async(view)
@@ -189,12 +189,51 @@ defmodule OnticWeb.MemoryLiveTest do
     assert Ontology.Fact.standing?(Repo.reload!(kept))
 
     view |> element("#fact-row-#{ended.ref}") |> render_click()
-    view |> element("#fact-end-too") |> render_click()
+    view |> element("#fact-as-there") |> render_click()
     refute Ontology.Fact.standing?(Repo.reload!(ended))
 
     # Undo brings it back.
     view |> element("#memory-fact-toast-undo") |> render_click()
     assert Ontology.Fact.standing?(Repo.reload!(ended))
+  end
+
+  @tag spec: ["ontic.web.shell.req.memory_place", "ontic.ontology.req.linked_facts_wait"]
+  test "a change and a replacement from a linked machine say what waits", %{conn: conn} do
+    project = create_project!(:work)
+    :ok = Ontic.Safety.Switches.switch(:owner, :linked_facts, false)
+    {old, fact} = assert_fact!(project, kind: "decision", confirm?: true)
+    {new, _claim} = assert_fact!(project, kind: "decision")
+
+    {:ok, %{fact: link}} =
+      Ontology.assert(:owner, %{
+        subject_id: new.id,
+        predicate: "supersedes",
+        object_id: old.id,
+        project_id: project.id
+      })
+
+    %{rows: rows} = Ontology.Sync.export(project, [fact.id, link.id])
+    {[row], [replaces]} = Enum.split_with(rows, &(&1["id"] == fact.id))
+    {:ok, _} = Ontology.retract(:owner, link.id)
+    later = DateTime.utc_now() |> DateTime.add(9, :day) |> DateTime.to_iso8601()
+    row = Map.update!(row, "life", &Map.merge(&1, %{"rev" => 2, "valid_from" => later}))
+    id = Ecto.UUID.generate(version: 7)
+    {:ok, %{changed: 1}} = Ontology.Sync.import(project, "annex", [row])
+    {:ok, %{new: 1}} = Ontology.Sync.import(project, "annex", [%{replaces | "id" => id}])
+    link = Repo.get!(Ontology.Fact, id)
+
+    {:ok, view, _html} = live(conn, "/memory?tab=facts&project=#{project.id}&review=needs_review")
+    render_async(view)
+    assert has_element?(view, "#fact-row-#{link.ref}", "Would replace yours")
+    view |> element("#fact-row-#{link.ref}") |> render_click()
+    assert has_element?(view, "#fact-there", "would replace a decision you confirmed here")
+    refute has_element?(view, "#fact-as-there")
+
+    assert has_element?(view, "#fact-row-#{fact.ref}", "Changed elsewhere")
+    view |> element("#fact-row-#{fact.ref}") |> render_click()
+    assert has_element?(view, "#fact-there", "changed on annex")
+    view |> element("#fact-as-there", "Take the change") |> render_click()
+    assert Repo.reload!(fact).valid_from != fact.valid_from
   end
 
   @tag spec: [

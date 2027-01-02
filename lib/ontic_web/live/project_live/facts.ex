@@ -398,18 +398,18 @@ defmodule OnticWeb.ProjectLive.Facts do
           is_nil(Map.get(r, :retired_at)) and Map.get(r, :status) != :replaced,
           do: r.id
 
-    {gone, review, ended} =
+    {gone, review, there} =
       Repo.read_many([
         fn -> Ontology.missing_origins_for(ids, project.domain == :personal) end,
         fn -> Ontology.needs_review_for(standing_ids) end,
-        fn -> Said.ended(standing_ids) end
+        fn -> Said.there(standing_ids) end
       ])
 
     Enum.map(rows, fn row ->
       row
       |> Map.put(:source_gone, MapSet.member?(gone, row.id))
       |> Map.put(:needs_review, MapSet.member?(review, row.id))
-      |> Map.put(:ended_there, ended[row.id])
+      |> Map.put(:there, there[row.id])
     end)
   end
 

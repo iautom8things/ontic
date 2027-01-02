@@ -2,7 +2,8 @@ defmodule Ontic.Ontology.Sync.Said do
   @moduledoc """
   What a linked machine said of a fact that does not count here, because the owner has "Linked
   facts count as confirmed" off (`Ontic.Safety.Switches`): that they confirmed it there, or that
-  it ended there while they confirmed it here. It waits for their review.
+  it ended or got other dates or qualifiers there while they confirmed it here. It waits for their
+  review.
 
   The fact itself reads as it counts here, and `Ontic.Ontology.Sync.Merge.here/2` says how. The
   mark that two machines compare is made from what was said, so both show the same one and nobody
@@ -16,10 +17,18 @@ defmodule Ontic.Ontology.Sync.Said do
   import Ecto.Query
 
   alias Ontic.Ontology.Fact
+  alias Ontic.Ontology.Sync.Merge
   alias Ontic.Repo
   alias Ontic.Repo.Dialect
+  alias Ontic.Safety.Switches
 
   @type t :: %__MODULE__{}
+
+  @typedoc """
+  What waits on a fact that stands here. It `ended` or `changed` on `machine`, or it came from a
+  linked machine and `replaces` a decision that the owner confirmed here.
+  """
+  @type there :: %{what: String.t(), machine: String.t() | nil}
 
   @primary_key {:fact_id, Ecto.UUID, autogenerate: false}
   schema "fact_sync_said" do
@@ -60,7 +69,11 @@ defmodule Ontic.Ontology.Sync.Said do
     entries =
       for %{state: state, here: here} <- rows,
           here != Map.take(state, [:life, :review]) do
-        life = if here.life != state.life, do: state.life
+        # `stands` tells a query whether it ended there.
+        life =
+          if here.life != state.life,
+            do: Map.put(state.life, :stands, Merge.standing?(state))
+
         review = if here.review != state.review, do: state.review
 
         %{
@@ -77,33 +90,58 @@ defmodule Ontic.Ontology.Sync.Said do
     :ok
   end
 
-  @doc "The facts that stand here and ended on a linked machine, each with its name."
-  @spec ends() :: Ecto.Query.t()
-  def ends do
+  @doc "The facts that stand here and wait for the owner, each with what waits (`t:there/0`)."
+  @spec waiting() :: Ecto.Query.t()
+  def waiting do
+    if Switches.on?(:linked_facts), do: held(), else: union(held(), ^replacements())
+  end
+
+  defp held do
     from s in __MODULE__,
       join: f in Fact,
       on: f.id == s.fact_id and f.life_rev == s.life_rev,
       where: not is_nil(s.life) and is_nil(f.retired_at) and f.status != :replaced,
-      select: %{fact_id: s.fact_id, machine: s.machine}
+      select: %{
+        fact_id: s.fact_id,
+        what: fragment("CASE WHEN ? THEN 'changed' ELSE 'ended' END", s.life["stands"] == true),
+        machine: s.machine
+      }
   end
 
-  @doc "Of the facts `ids`, those that ended on a linked machine and stand here, with its name."
-  @spec ended([String.t()]) :: %{String.t() => String.t()}
-  def ended([]), do: %{}
+  # `written_by` is set on a fact that came from a linked machine.
+  defp replacements do
+    from f in Fact,
+      as: :fact,
+      where: f.predicate == "supersedes" and f.review == :unreviewed,
+      where: not is_nil(f.written_by) and is_nil(f.retired_at) and f.status != :replaced,
+      where: f.id not in subquery(from h in subquery(held()), select: h.fact_id),
+      where:
+        exists(
+          from c in Fact,
+            where: c.subject_id == parent_as(:fact).object_node_id,
+            where: c.predicate != "belongs_to" and c.review in [:confirmed, :corrected],
+            where: is_nil(c.retired_at) and c.status != :replaced
+        ),
+      select: %{fact_id: f.id, what: "replaces", machine: type(^nil, :string)}
+  end
 
-  def ended(ids) do
-    from(s in ends(), where: s.fact_id in ^ids)
+  @doc "What waits on those of the facts `ids` that wait for the owner."
+  @spec there([String.t()]) :: %{String.t() => there()}
+  def there([]), do: %{}
+
+  def there(ids) do
+    from(w in subquery(waiting()), where: w.fact_id in ^ids)
     |> Repo.all()
-    |> Map.new(&{&1.fact_id, &1.machine})
+    |> Map.new(&{&1.fact_id, Map.take(&1, [:what, :machine])})
   end
 
   @doc """
-  The owner keeps those of the facts `ids` that ended on a linked machine. Their count goes up, so
-  they stand there again too.
+  The owner keeps those of the facts `ids` that ended or changed on a linked machine. Their count
+  goes up, so they stand there again too, as they are here.
   """
   @spec keep!([String.t()]) :: :ok
   def keep!(ids) do
-    case ids |> ended() |> Map.keys() do
+    case for {id, %{what: what}} <- there(ids), what != "replaces", do: id do
       [] ->
         :ok
 

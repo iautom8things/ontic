@@ -154,13 +154,18 @@ defmodule Ontic.Ontology.Resolver do
   @doc """
   The names of the decisions that replaced each decision, by its node id, from
   `{fact, subject name}` pairs. A replacement with no claim left, such as one
-  the owner retired, counts for nothing.
+  the owner retired, counts for nothing. Neither does one from a linked machine
+  that waits for the owner (`Ontic.Ontology.Sync.Said`).
   """
   def replacements(named) do
     claimed = named |> Enum.map(&elem(&1, 0)) |> claimed()
 
-    named
-    |> Enum.filter(fn {f, _} -> f.predicate == "supersedes" and f.subject_id in claimed end)
+    links = Enum.filter(named, fn {f, _} -> f.predicate == "supersedes" end)
+    there = for({%{written_by: "" <> _} = f, _} <- links, do: f.id) |> Said.there()
+
+    links
+    |> Enum.filter(fn {f, _} -> f.subject_id in claimed end)
+    |> Enum.reject(fn {f, _} -> match?(%{what: "replaces"}, there[f.id]) end)
     |> Enum.group_by(fn {fact, _} -> fact.object_node_id end, fn {_, name} -> name end)
   end
 
@@ -168,8 +173,14 @@ defmodule Ontic.Ontology.Resolver do
   def superseded_words([]), do: nil
   def superseded_words(names), do: names |> Enum.sort() |> Enum.join(", ")
 
-  def reason(%{ended_there: machine}) when is_binary(machine),
+  def reason(%{there: %{what: "ended", machine: machine}}),
     do: "It ended on #{machine}. Keep it or end it here."
+
+  def reason(%{there: %{what: "changed", machine: machine}}),
+    do: "Its dates or qualifiers changed on #{machine}. Keep it or take the change."
+
+  def reason(%{there: %{what: "replaces"}}),
+    do: "It came from a linked machine and would replace a confirmed decision. Review it first."
 
   def reason(%{needs_review: true}), do: "A premise changed. Revisit this plan."
   def reason(%{status: :conflict}), do: "Two claims disagree. Review both."
@@ -351,11 +362,11 @@ defmodule Ontic.Ontology.Resolver do
     ids = Enum.map(facts, & &1.id)
     standing_ids = for f <- facts, is_nil(f.retired_at) and f.status != :replaced, do: f.id
 
-    {gone, review, ended} =
+    {gone, review, there} =
       Repo.read_many([
         fn -> Ontology.missing_origins_for(ids, personal?) end,
         fn -> Ontology.needs_review_for(standing_ids) end,
-        fn -> Said.ended(standing_ids) end
+        fn -> Said.there(standing_ids) end
       ])
 
     Enum.map(facts, fn fact ->
@@ -363,7 +374,7 @@ defmodule Ontic.Ontology.Resolver do
         fact
         | source_gone: MapSet.member?(gone, fact.id),
           needs_review: MapSet.member?(review, fact.id),
-          ended_there: ended[fact.id]
+          there: there[fact.id]
       }
     end)
   end

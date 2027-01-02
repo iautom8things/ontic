@@ -560,13 +560,17 @@ decisions:
     While the owner has "Linked facts count as confirmed" off (`Ontic.Safety.Switches`,
     ontic.web.shell.req.safety_page), a fact that comes confirmed from a linked machine reads
     unreviewed here, in briefs, recall, search, the tools and Memory, and so does the owner's own
-    word from there. A fact that the owner confirmed here stays confirmed, and it goes on when it
-    ends there. Ontic.Ontology.Sync.Said keeps what the other machine said, and the mark that two
-    machines compare is made from that, so they agree and nothing is sent twice. A fact that ended
-    there shows under Needs review in Memory with the name of that machine. Confirm keeps it, and
-    it stands there again. End it here too ends it, and Undo brings it back. A later value from
-    there opens a conflict, and the answer settles both. It does end at once when the same
-    statement stands under another id, and that one then reads confirmed. Each change of a fact on
+    word from there. A fact that the owner confirmed here stays confirmed. It goes on when it ends
+    there, and it keeps its dates and qualifiers when they change there.
+    Ontic.Ontology.Sync.Said keeps what the other machine said, and the mark that two machines
+    compare is made from that, so they agree and nothing is sent twice. A fact that ended or
+    changed there shows under Needs review in Memory with the name of that machine. Confirm keeps
+    it, and it is so there again. End it here too or Take the change follows that machine, and
+    Undo brings it back. A later value from there opens a conflict, and the answer settles both.
+    It does end at once when the same statement stands under another id. That one then reads
+    confirmed, with the same dates and qualifiers. An unreviewed supersedes from a linked machine
+    does not replace a decision that the owner confirmed here: no list hides or marks that
+    decision, and the supersedes shows under Needs review until they confirm or retract it. Each change of a fact on
     this machine answers what was said and travels. What counted before the switch went off goes on
     counting. Turning it on lets in all that waited, and from then on facts come as they are.
 - id: ontic.ontology.req.merges_travel

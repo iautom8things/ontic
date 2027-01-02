@@ -429,26 +429,27 @@ defmodule OnticWeb.FactComponents do
           {@panel.changed_by || "An agent"} changed this after you confirmed or corrected it. Override puts your value back, and History keeps the agent's value.
         </p>
         <section
-          :if={@fact.ended_there && !@readonly && !@conflict_card}
-          id="fact-ended-there"
+          :if={there_note(@fact) && !@readonly && !@conflict_card}
+          id="fact-there"
           class="mt-3 grid grid-cols-1 justify-items-start gap-2 rounded-lg bg-well px-3 py-2.5"
         >
           <p class="min-w-0 text-body-sm text-ink-2 wrap-anywhere">
-            This ended on {@fact.ended_there}. You confirmed it here, so it goes on until you decide. Confirm keeps it.
+            {there_note(@fact)}
           </p>
           <.button
-            id="fact-end-too"
+            :if={@fact.there.what != "replaces"}
+            id="fact-as-there"
             intent={:secondary}
             size="sm"
-            phx-click="end-too"
+            phx-click="as-there"
             phx-target={@target}
             phx-value-ref={@fact.ref}
           >
-            End it here too
+            {if @fact.there.what == "ended", do: "End it here too", else: "Take the change"}
           </.button>
         </section>
         <section
-          :if={needs_review?(@fact) and (!@fact.ended_there or @panel[:premises] not in [nil, []])}
+          :if={needs_review?(@fact) and (!there_note(@fact) or @panel[:premises] not in [nil, []])}
           id="fact-premise-note"
           class="mt-3 rounded-lg bg-well px-3 py-2.5"
         >
@@ -551,7 +552,7 @@ defmodule OnticWeb.FactComponents do
               {name}
             </.link>
           </div>
-          <div :if={@panel.decision.reason && !@fact.ended_there} class="space-y-1">
+          <div :if={@panel.decision.reason && !there_note(@fact)} class="space-y-1">
             <h3 class="text-meta font-semibold text-graphite">Why</h3>
             <p>{@panel.decision.reason}</p>
           </div>
@@ -965,13 +966,38 @@ defmodule OnticWeb.FactComponents do
   def premise_change(%{retired_at: %DateTime{}}), do: "Corrected"
   def premise_change(_fact), do: "Replaced"
 
-  # A linked machine ended it, or a fact it was derived from changed.
-  defp review_why(%{ended_there: "" <> _}), do: "Ended elsewhere"
+  # Something from a linked machine waits on it, or a fact it was derived from changed.
+  defp review_why(%{there: %{what: "ended"}}), do: "Ended elsewhere"
+  defp review_why(%{there: %{what: "changed"}}), do: "Changed elsewhere"
+  defp review_why(%{there: %{what: "replaces"}}), do: "Would replace yours"
   defp review_why(_fact), do: "Premise changed"
 
+  defp there_note(%{there: %{what: "ended", machine: machine}}),
+    do:
+      "This ended on #{machine}. You confirmed it here, so it goes on until you decide. Confirm keeps it."
+
+  defp there_note(%{there: %{what: "changed", machine: machine}}),
+    do:
+      "Its dates or qualifiers changed on #{machine}. You confirmed it as it is here, so it stays so until you decide. Confirm keeps it."
+
+  defp there_note(%{there: %{what: "replaces"}}),
+    do:
+      "This came from a linked machine and would replace a decision you confirmed here. That decision counts until you confirm this."
+
+  defp there_note(_fact), do: nil
+
+  @doc "What waits on a fact (`Ontic.Ontology.Sync.Said`), as a linked machine sent it, or nil."
+  @spec there(term()) :: %{what: String.t(), machine: String.t() | nil} | nil
+  def there(%{"what" => "replaces"}), do: %{what: "replaces", machine: nil}
+
+  def there(%{"what" => what, "machine" => "" <> machine}) when what in ["ended", "changed"],
+    do: %{what: what, machine: String.slice(machine, 0, 200)}
+
+  def there(_json), do: nil
+
   @doc """
-  Whether a fact waits on their review because a fact it was derived from changed, or because it
-  ended on a linked machine.
+  Whether a fact waits on their review because a fact it was derived from changed, or because
+  something from a linked machine waits on it.
   """
   @spec needs_review?(map()) :: boolean()
   def needs_review?(fact), do: Map.get(fact, :needs_review, false) == true
