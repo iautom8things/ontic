@@ -89,6 +89,30 @@ defmodule Ontic.Cards.Place do
     do: for(domain <- Enum.uniq(domains), chosen(domain) || default(domain), do: domain)
 
   @doc """
+  The domain of each of the waiting `rows` by its id, without those that Ontic cannot tell and
+  those whose session is of the other domain.
+  """
+  @spec domains([Row.t()]) :: %{String.t() => Domains.domain()}
+  def domains([]), do: %{}
+
+  def domains(rows) do
+    sessions = sessions(rows)
+    lookup = lookup(rows)
+
+    for row <- rows,
+        session <- [sessions[session_id(row)]],
+        {:ok, domain, _own?} <- [domain(row, session, lookup, nil)],
+        agrees?(session, domain),
+        into: %{},
+        do: {row.id, domain}
+  end
+
+  defp agrees?(nil, _domain), do: true
+
+  defp agrees?(session, domain),
+    do: Enum.all?([session.domain, Scope.session_domain(session)], &(&1 in [nil, domain]))
+
+  @doc """
   Which of the waiting `rows` nobody here may answer a question about, as the id of each with why,
   and with its domain when only a login is missing. A card says so before the owner types. All
   rows are looked at in one go.
@@ -97,8 +121,7 @@ defmodule Ontic.Cards.Place do
   def nobody([]), do: %{}
 
   def nobody(rows) do
-    ids = for row <- rows, id = session_id(row), uniq: true, do: id
-    sessions = Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
+    sessions = sessions(rows)
     lookup = lookup(rows)
 
     asked =
@@ -131,6 +154,11 @@ defmodule Ontic.Cards.Place do
 
   defp nobody({:pick, domains}, _session, logins),
     do: if(Enum.all?(domains, &(logins[&1] == nil)), do: {no_login(nil), nil})
+
+  defp sessions(rows) do
+    ids = for row <- rows, id = session_id(row), uniq: true, do: id
+    Map.new(Repo.all(from s in Session, where: s.id in ^ids), &{&1.id, &1})
+  end
 
   defp session(%Row{} = row), do: with("" <> _ = id <- session_id(row), do: Repo.get(Session, id))
 
