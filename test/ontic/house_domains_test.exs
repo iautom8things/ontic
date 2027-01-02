@@ -6,6 +6,8 @@ defmodule Ontic.HouseDomainsTest do
   use Ontic.DataCase, async: true, group: :logins
   use Oban.Testing, repo: Ontic.Repo
 
+  import ExUnit.CaptureLog, only: [capture_log: 1]
+
   @moduletag :domains
 
   alias Ontic.{Agents, ClaudeTranscript, Domains, HostCatalog, House, Projects, Repo, Threads}
@@ -224,6 +226,77 @@ defmodule Ontic.HouseDomainsTest do
     assert :ok = House.save_pick(:work, :claude, name, "haiku")
     assert :ok = perform_job(HouseJob, %{task: "name_thread", id: at_home.id})
     refute_received {:ran, _pick}
+  end
+
+  # What the log says when nothing may read a reply of a session of `domain` on `login`.
+  defp why_unread(domain, {harness, profile}) do
+    session = %Session{
+      id: Ecto.UUID.generate(),
+      harness: harness,
+      profile: profile,
+      domain: domain
+    }
+
+    Logger.put_module_level(House.Waits, :info)
+    on_exit(fn -> Logger.delete_module_level(House.Waits) end)
+
+    log =
+      capture_log(fn ->
+        assert House.Waits.ask(session, "The lantern waits for your review.", :owner) == nil
+      end)
+
+    refute_received {:ran, _pick}
+    refute log =~ "lantern"
+    assert [_, why] = Regex.run(~r/did not read a reply of #{session.id}: ([^\n\e]+)/, log)
+    why
+  end
+
+  defp reads_replies!,
+    do: Ontic.TestEnv.put(House, Keyword.put(Ontic.Env.get(House, []), :enabled, true))
+
+  @tag spec: "ontic.house.req.reads_reply"
+  test "the log says that reading replies is switched off", %{root: root} do
+    %{work: work} = two_sides!(root)
+    assert why_unread(:work, {:claude, work}) == "it is switched off"
+  end
+
+  @tag spec: "ontic.house.req.reads_reply"
+  test "the log says that a starter has no model until its owner picks one that runs", %{
+    root: root
+  } do
+    %{home: home} = two_sides!(root)
+    reads_replies!()
+    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:personal], seed_set: :starter)
+
+    assert why_unread(:personal, {:claude, home}) ==
+             "no model is picked, and a starter install has no automatic one"
+
+    assert :ok = House.save_pick(:personal, :codex, home, "gpt-6-luna")
+    {:ok, _} = Domains.set_profile_disabled(:owner, {:codex, home}, true)
+
+    assert why_unread(:personal, {:claude, home}) ==
+             "the picked login cannot run now, and a starter install has no automatic one"
+  end
+
+  @tag spec: "ontic.house.req.reads_reply"
+  test "the log says that no Claude login can run", %{root: root} do
+    home = "home-#{Ecto.UUID.generate()}"
+    registry!(root, codex: [home])
+    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:work], enabled_harnesses: [:codex])
+    reads_replies!()
+
+    assert why_unread(:work, {:codex, home}) ==
+             "no model is picked, and no Claude login can run it"
+  end
+
+  @tag spec: ["ontic.house.req.reads_reply", "ontic.house.req.domain_guard"]
+  test "the log says that the login here may not read the session's domain", %{root: root} do
+    %{personal: personal} = work_default!(root)
+    reads_replies!()
+
+    assert why_unread(:personal, personal) ==
+             "no model is picked, and the Claude login here may not read personal text, " <>
+               "and the work model may not read this session"
   end
 
   @tag spec: "ontic.house.req.pick"

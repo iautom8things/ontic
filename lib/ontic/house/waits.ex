@@ -30,7 +30,7 @@ defmodule Ontic.House.Waits do
 
   @doc """
   Whether `reply` of `session`, to a message by `asker`, says that something still waits on the
-  owner. Nil when no model may read it here, or it gave no answer.
+  owner. Nil when no model may read it here, which the log explains, or it gave no answer.
   """
   @spec ask(Session.t(), String.t(), asker()) :: answer() | nil
   def ask(%Session{} = session, reply, asker) do
@@ -40,8 +40,14 @@ defmodule Ontic.House.Waits do
          %{} = pick <- pick(session) do
       run(pick, session.id, config[:runner] || Runner, reply, asker)
     else
-      _none -> nil
+      nil -> unread(session, House.why_no_pick(Messages.session_domain(session)))
+      _off -> unread(session, "it is switched off")
     end
+  end
+
+  defp unread(session, why) do
+    Logger.info("Ontic's model did not read a reply of #{session.id}: #{why}")
+    nil
   end
 
   # What the session's domain has for the small jobs, as far as it may read what its login read.
