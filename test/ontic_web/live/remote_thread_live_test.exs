@@ -1454,9 +1454,11 @@ defmodule OnticWeb.RemoteThreadLiveTest do
       refute has_element?(view, "#helper-waits", "Not an id")
       assert has_element?(view, "#thread-state", "Working")
 
-      # While its own turn runs, the work row says what goes on.
+      # The row stays under the work row while the thread's own turn runs.
       emit(stream, "status", %{"status" => "running", "live" => live})
-      refute has_element?(view, "#helper-waits")
+      assert has_element?(view, "#work-row ~ " <> row, "Waiting on Codex Sol")
+      emit(stream, "entries", %{"entries" => [], "live" => live})
+      assert has_element?(view, "#work-row ~ " <> row)
 
       emit(stream, "status", %{
         "status" => "idle",
@@ -1465,6 +1467,32 @@ defmodule OnticWeb.RemoteThreadLiveTest do
 
       refute has_element?(view, "#helper-waits")
       refute has_element?(view, "#thread-state", "Working")
+    end
+
+    test "a council's seat has no row of its own once the page draws the council's card",
+         %{conn: conn} do
+      [seat, helper, council] = for _n <- 1..3, do: Ecto.UUID.generate()
+      waits = [%{"id" => seat, "label" => "Codex"}, %{"id" => helper, "label" => "Claude Opus"}]
+      live = %{"text" => "", "work" => [], "works" => true, "waits" => waits}
+      annex!(page(%{"status" => "running", "live" => live}))
+      {view, stream} = open!(conn)
+      assert has_element?(view, "#helper-waits #waiting-" <> seat)
+
+      card = %{
+        "id" => "council-" <> council,
+        "type" => "council",
+        "council" => council,
+        "topic" => "the retry plan",
+        "at" => DateTime.to_iso8601(DateTime.utc_now()),
+        "members" => [
+          %{"id" => seat, "label" => "Codex", "harness" => "codex", "outcome" => "running"}
+        ]
+      }
+
+      emit(stream, "entries", %{"entries" => [card], "live" => live})
+      assert has_element?(view, "#entries #seat-" <> seat)
+      refute has_element?(view, "#waiting-" <> seat)
+      assert has_element?(view, "#helper-waits #waiting-" <> helper)
     end
 
     test "Activity lists its helpers, each with a link and Stop, and leads to its workers and flows",

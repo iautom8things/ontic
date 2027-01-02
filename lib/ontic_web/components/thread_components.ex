@@ -8332,8 +8332,9 @@ defmodule OnticWeb.ThreadComponents do
     do: "To see #{and_list(missing)} here, #{instance} needs a newer Ontic. Update it there."
 
   @doc """
-  While a helper runs, its parent's work row: what the thread waits on, opening the helper's
-  thread, and how long it has run. `linked` opens it on the machine that runs it.
+  While a helper runs, a row under its parent's thread, below the work row while a turn runs:
+  what the thread waits on, opening the helper's thread, and how long it has run. `linked` opens
+  it on the machine that runs it.
   """
   attr :helper, :map, required: true
   attr :linked, :boolean, default: false

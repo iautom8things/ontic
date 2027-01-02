@@ -4152,8 +4152,8 @@ defmodule OnticWeb.ThreadLive do
   end
 
   # The helpers the attached session asked for that still owe it their
-  # answer, each with its thread: the work row reads "Waiting on <label>"
-  # while any does.
+  # answer, each with its thread: a row under the thread reads "Waiting on
+  # <label>" while any does, also while the thread's own turn runs.
   defp put_helpers(socket, ended \\ nil)
 
   defp put_helpers(%{assigns: %{session_id: id}} = socket, ended) when is_binary(id) do
@@ -12913,9 +12913,9 @@ defmodule OnticWeb.ThreadLive do
                 selected={@subagent_drawer && @subagent_drawer.work_id}
               />
               <div
-                :if={@helpers != [] && !(@working && @status in [:running, :waiting])}
+                :if={@helpers != []}
                 id="helper-waits"
-                class="grid"
+                class="grid grid-cols-1"
               >
                 <.helper_wait :for={helper <- @helpers} helper={helper} />
               </div>
