@@ -47,9 +47,7 @@ async page => {
     if (phone) await page.locator("#workbench-panel-tabs-logs").click()
     await drawer.waitFor()
     const open = await layout()
-    // From 1280 px the thread's commands stand beside it.
-    const strip = await thread.evaluate(() => parseFloat(document.documentElement.style.getPropertyValue("--o-side-end")) || 0)
-    const expected = split ? (await drawer.boundingBox()).width + strip : 0
+    const expected = split ? (await drawer.boundingBox()).width : 0
     if (open.margin !== expected || open.width !== before.width - expected)
       throw Error("Incorrect Inspector split")
     if (close === "Escape") await page.keyboard.press("Escape")

@@ -4492,10 +4492,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     --o-wb-both: clamp(0px, (var(--o-wb-left) - 2 * var(--o-layout-drawer) + 1px) * 9999, var(--o-layout-drawer));
   }
 
-  :root[data-bench] {
-    --o-wb-grip: 0px;
-  }
-
   #thread {
     margin-inline-end: var(--o-wb-track);
   }
@@ -4580,7 +4576,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
   .o-sheet.o-inspector {
     inset-block: var(--o-sp-3);
-    inset-inline-end: calc(var(--o-sp-3) + var(--o-side-end, 0px));
+    inset-inline-end: var(--o-sp-3);
     inline-size: var(--o-wb-width);
     overscroll-behavior-x: contain;
     border: 1px solid var(--o-line-strong);
@@ -4653,7 +4649,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     align-items: center;
     position: fixed;
     inset-block-start: calc(var(--o-sp-3) + 1px);
-    inset-inline-end: calc(var(--o-sp-3) + var(--o-wb-both) + var(--o-side-end, 0px));
+    inset-inline-end: calc(var(--o-sp-3) + var(--o-wb-both));
     block-size: var(--o-sp-12);
     inline-size: var(--o-wb-width);
     padding-inline: var(--o-sp-3);
@@ -4906,7 +4902,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     /* The button. In a card it fills the row, and on the page it is as wide as a card. */
     > [role="status"] {
       position: absolute;
-      inset-inline-end: calc(var(--o-sp-3) + min(var(--card), var(--o-sp-2) + 1px + var(--o-update-end, var(--o-side-end, 0px))));
+      inset-inline-end: calc(var(--o-sp-3) + min(var(--card), var(--o-sp-2) + 1px));
       inset-block-end: calc(var(--o-sp-1) + min(var(--card), var(--o-sp-3) + 1px));
       inline-size: calc(var(--o-update-width, var(--o-wb-width)) - 2 * var(--o-sp-3));
     }
@@ -4915,7 +4911,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     &:has(> [role="status"])::before {
       content: "";
       position: absolute;
-      inset-inline-end: calc(var(--o-sp-3) + var(--o-side-end, 0px));
+      inset-inline-end: var(--o-sp-3);
       inset-block-end: var(--o-sp-3);
       inline-size: min(var(--card), var(--o-update-width, var(--o-wb-width)));
       block-size: min(var(--card), var(--o-update-foot, 0px) + 1px);
@@ -4936,7 +4932,6 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   @media (min-width: 80rem) {
     :root[data-turn-index] #shell {
       --o-update-card: 1px;
-      --o-update-end: 0px;
 
       .o-update-seat::before { display: none; }
     }
@@ -5498,42 +5493,61 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
-/* From here the thread's commands stand beside it, and their tips show over it. */
+/* From here it stands beside the thread, under the menus. */
 @media (min-width: 80rem) {
   .o-inspector {
     @apply layer-header;
   }
 }
 
-/* The thread's commands at the right edge (ThreadComponents.thread_commands/1). The grip and the
-   strip stand clear of the scroll bar. */
-.o-commands-strip,
-.o-commands-grip {
-  position: fixed;
-  inset-inline-end: calc(var(--o-sp-4) - 2px);
-  inset-block-start: 50%;
-  translate: 0 -50%;
+/* The thread's commands in a rail at the right of its column (ThreadComponents.thread_commands/1).
+   It shows from 668px: the turn marks' margin, the least text width, the text's own margin and 36px.
+   The rail is 48px wide. Beside a card 12px of it are the card's own gap. */
+.o-commands {
+  display: none;
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: calc(var(--o-commands-room) - var(--o-sp-12));
+  inline-size: var(--o-sp-12);
+  overflow-y: clip;
+}
+
+/* What the header and the message field leave. It can be too low for the commands. */
+.o-commands-band {
+  position: sticky;
+  inset-block-start: var(--o-thread-top-h, var(--o-row-lg));
+  block-size: calc(100dvh - var(--o-thread-top-h, var(--o-row-lg)) - var(--o-dock-h, 0px));
+  max-block-size: 100%;
+  container-type: size;
 }
 
 .o-commands-strip {
-  @apply layer-menu;
-  visibility: hidden;
-  opacity: 0;
-  translate: var(--o-sp-4) -50%;
-  transition-property: translate, opacity, visibility;
-  transition-duration: var(--o-dur-quick);
-  transition-timing-function: var(--o-ease-out);
+  display: grid;
+  justify-content: center;
+  gap: 2px;
+  padding-block-start: var(--o-sp-3);
 
-  .o-commands[data-out] & {
-    visibility: visible;
-    opacity: 1;
-    translate: 0 -50%;
+  /* The line goes on beside the message field, to the foot of the thread. */
+  &::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    block-size: 100dvh;
+    border-inline-start: 1px solid var(--o-line);
   }
+
+  @container (height < 22.5rem) {
+    display: none;
+  }
+
+  .o-icon-button { color: var(--o-edge); }
+  .o-icon-button:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--o-ink); }
 }
 
 .o-commands-tip {
   position: absolute;
-  inset-inline-end: calc(100% + var(--o-sp-3));
+  inset-inline-end: calc(100% + var(--o-sp-1));
   inset-block-start: 50%;
   translate: 0 -50%;
   padding: var(--o-sp-1) var(--o-sp-2);
@@ -5547,30 +5561,38 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   pointer-events: none;
   opacity: 0;
 
-  /* A lit command has what it opened beside it. */
-  :is(button:hover, button:focus-visible):not([aria-expanded="true"]) > & { opacity: 1; }
-}
-
-.o-commands-grip {
-  display: grid;
-  place-items: center;
-  inline-size: var(--o-sp-3);
-  block-size: var(--o-sp-8);
-  cursor: pointer;
-
-  &::after {
-    content: "";
-    inline-size: var(--o-sp-1);
-    block-size: 100%;
-    border-radius: var(--o-radius-full);
-    background-color: var(--o-edge);
+  /* It waits for a pointer that rests. A lit command has what it opened beside it. */
+  .o-commands:not([data-calm]) :is(button:hover, button:focus-visible):not([aria-expanded="true"]) > & {
+    opacity: 1;
+    transition: opacity var(--o-dur-fast) var(--o-ease-out) var(--o-dur-quick);
   }
 
-  .o-commands[data-out] & { opacity: 0; pointer-events: none; }
-  .o-commands[data-gone] & { visibility: hidden; }
+  .o-commands:not([data-calm]) button:focus-visible:not([aria-expanded="true"]) > & { transition-delay: 0s; }
+}
 
-  /* In the gap at the workbench's right, and its strip comes out over the workbench. */
-  inset-inline-end: var(--o-wb-grip, calc(var(--o-sp-4) - 2px));
+#thread-col {
+  --o-commands-room: calc(var(--o-sp-9) + max(0px, var(--o-sp-3) - var(--o-wb-track) * 9999));
+  position: relative;
+}
+
+@media (width >= 47.5625rem) {
+  @container (width >= 41.75rem) {
+    .o-commands { display: block; }
+
+    #thread-commands ~ #thread-body {
+      padding-inline-end: max(var(--o-sp-6), var(--o-commands-room) + var(--o-sp-6) - max(0px, (100cqi - var(--o-layout-column)) / 2));
+    }
+
+    #thread-commands ~ [data-band="bottom"] {
+      margin-inline-end: var(--o-commands-room);
+      padding-inline:
+        max(var(--o-sp-6), (100cqi - var(--o-layout-column)) / 2)
+        max(var(--o-sp-6), (100cqi - var(--o-layout-column)) / 2 - var(--o-commands-room));
+    }
+  }
+
+  /* A card floats over the thread's right side here, and the keys go past what it covers. */
+  :root[data-room="over"][data-panel] #thread-commands { visibility: hidden; }
 }
 
 /* A file in the workbench reads whole, and its lines scroll under its bar. */
@@ -5641,7 +5663,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
    its own margin, and the list takes its place meanwhile. Under 1280px the thread would get too narrow. */
 @media (min-width: 80rem) {
   :where(:root[data-turn-index]) #thread {
-    margin-inline-end: max(var(--o-wb-track), var(--o-layout-drawer) + var(--o-side-end, 0px));
+    margin-inline-end: max(var(--o-wb-track), var(--o-layout-drawer));
   }
 
   /* One thing at a time stands there: what was open waits under the list. */
@@ -5651,7 +5673,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
   :root[data-turn-index] #turn-index {
     left: auto !important;
-    right: calc(var(--o-sp-2) + var(--o-side-end, 0px)) !important;
+    right: var(--o-sp-2) !important;
   }
 }
 

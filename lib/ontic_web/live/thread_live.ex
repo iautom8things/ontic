@@ -12661,11 +12661,6 @@ defmodule OnticWeb.ThreadLive do
         <%!-- The turn spine in the margin left of the lane, where it fits
              (ontic.web.threads.req.turn_spine). --%>
         <.thread_rail :if={@thread} />
-        <.thread_commands
-          :if={@thread}
-          thread={@thread}
-          open={(@info_open && :info) || (@inspector == "artifacts" && :artifacts) || nil}
-        />
         <%!-- An item no row of Home draws stands above the page
              (ontic.web.threads.req.deep_links). --%>
         <div
@@ -12679,6 +12674,11 @@ defmodule OnticWeb.ThreadLive do
 
         <div id="thread-cols" class="grid flex-1 grid-cols-1">
           <div id="thread-col" class="flex min-w-0 flex-col">
+            <.thread_commands
+              :if={@thread}
+              thread={@thread}
+              open={(@info_open && :info) || (@inspector == "artifacts" && :artifacts) || nil}
+            />
             <%!-- The bottom padding is as high as the fade above the dock, so the last line
                  of a thread stands clear of it. Home has no fade. --%>
             <div

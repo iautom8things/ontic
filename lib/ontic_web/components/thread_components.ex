@@ -476,108 +476,88 @@ defmodule OnticWeb.ThreadComponents do
   attr :open, :atom, default: nil, doc: "`:info` or `:artifacts` while that one is open"
 
   @doc """
-  The thread's commands at the right edge of the desk (ontic.web.threads.req.edge_commands).
-  They come out when the pointer rests at the edge or the grip takes focus. While the
-  Inspector, a panel or Jump to a turn is open they stay, and that one stands to their left.
-  Each presses its row in More, which keeps every command. The phone has More alone.
+  The thread's commands in a rail at the right edge of its column
+  (ontic.web.threads.req.edge_commands). It shows where the column has room for it beside the
+  text (app.css). Each command presses its row in More, which keeps every one of them, so a
+  narrow column and the phone have More alone.
   """
   def thread_commands(assigns) do
     assigns = assign(assigns, :commands, edge_commands(assigns))
 
     ~H"""
-    <div id="thread-commands" phx-hook=".ThreadCommands" class="o-commands max-desk:hidden">
-      <button
-        id="thread-commands-grip"
-        type="button"
-        data-control
-        aria-label="Thread commands"
-        aria-controls="thread-commands-strip"
-        class="o-commands-grip layer-header"
-      >
-      </button>
-      <div
-        id="thread-commands-strip"
-        role="group"
-        aria-label="Thread commands"
-        class="o-commands-strip grid gap-0.5 rounded-lg border border-line bg-raised p-1.5 shadow-pop"
-      >
-        <.icon_button
-          :for={command <- @commands}
-          id={"edge-" <> command.id}
-          icon={command.icon}
-          label={command.label}
-          expanded={command[:expanded]}
-          data-open={command[:expanded]}
-          phx-click={command[:press] && JS.dispatch("click", to: "#" <> command.press)}
-          data-copy={command[:copy]}
-          data-copy-here={command[:copy] && true}
+    <div id="thread-commands" phx-hook=".ThreadCommands" class="o-commands layer-sticky">
+      <div class="o-commands-band">
+        <div
+          id="thread-commands-strip"
+          role="toolbar"
+          aria-orientation="vertical"
+          aria-label="Thread commands"
+          class="o-commands-strip"
         >
-          <:badge>
-            <span aria-hidden="true" data-copy-label={command[:copy] && true} class="o-commands-tip">
-              {command.label}
-            </span>
-          </:badge>
-        </.icon_button>
+          <.icon_button
+            :for={{command, n} <- Enum.with_index(@commands)}
+            id={"edge-" <> command.id}
+            icon={command.icon}
+            size="sm"
+            label={command.label}
+            expanded={command[:expanded]}
+            tabindex={if n == 0, do: "0", else: "-1"}
+            data-open={command[:expanded]}
+            phx-click={command[:press] && JS.dispatch("click", to: "#" <> command.press)}
+            data-copy={command[:copy]}
+            data-copy-here={command[:copy] && true}
+          >
+            <:badge>
+              <span aria-hidden="true" data-copy-label={command[:copy] && true} class="o-commands-tip">
+                {command.label}
+              </span>
+            </:badge>
+          </.icon_button>
+        </div>
       </div>
       <script :type={Phoenix.LiveView.ColocatedHook} name=".ThreadCommands">
-        // It opens for a pointer that rests at the edge, not for one that passes, drags the scroll
-        // bar or stands on the header or the composer. ROOM is what the strip takes at the right
-        // side while something stands beside it (--o-side-end). In a window with no room for both,
-        // what opens has the side alone.
-        const EDGE = 28, REST_MS = 160, LEAVE_MS = 350, ROOM = 76
+        // One Tab stop: the arrows, Home and End move between the commands. Escape takes a label
+        // away first (data-calm), and the next one is the page's.
         const root = document.documentElement
         export default {
           mounted() {
-            this.strip = this.el.querySelector("#thread-commands-strip")
-            this.grip = this.el.querySelector("#thread-commands-grip")
-            this.wide = matchMedia("(min-width: 80rem)")
             this.listeners = new AbortController()
-            const on = (target, name, act) => target.addEventListener(name, act, {signal: this.listeners.signal, passive: true})
-            on(document, "pointermove", e => this.move(e))
-            // Safari shows a focus that comes back after a click as one of the keyboard's, so the
-            // last press says which it is. Only Tab moves a reader here: Shift alone or a shortcut
-            // after a click on the grip says nothing. The capture hears it before a sheet stops it.
-            window.addEventListener("keydown", e => { if (e.key === "Tab") this.keys = true }, {signal: this.listeners.signal, capture: true})
-            on(document, "pointerdown", e => {
-              this.keys = false
-              this.calm()
-              this.over = this.cover()
-              if (this.out && !this.el.contains(e.target)) this.closeSoon()
+            const on = (target, name, act, capture = false) => target.addEventListener(name, act, {signal: this.listeners.signal, capture})
+            on(document, "pointerdown", () => { this.over = this.cover() })
+            on(this.el, "click", e => this.uncover(e), true)
+            on(this.el, "keydown", e => this.key(e))
+            on(this.el, "focusin", e => { this.stop = e.target.id; this.calm = false; this.draw() })
+            on(this.el, "pointerover", e => {
+              const button = e.target.closest("button")
+              if (button && button !== this.hovered) { this.calm = false; this.draw() }
+              this.hovered = button
             })
-            // Not pointerleave: Safari styles the whole page again when one comes or goes on the root.
-            on(root, "mouseleave", () => { this.calm(); this.closeSoon() })
-            on(this.el, "focusin", () => { if (this.keyed()) this.show(true) })
-            on(this.el, "focusout", () => this.closeSoon())
-            on(this.grip, "click", () => { this.show(true); this.strip.querySelector("button").focus() })
-            this.strip.addEventListener("click", e => this.uncover(e), {signal: this.listeners.signal, capture: true})
-            on(this.wide, "change", () => this.sync())
-            on(this.el, "keydown", e => {
-              if (e.key !== "Escape" || e.defaultPrevented || !this.out || this.held) return
-              e.stopPropagation()
-              this.grip.focus({preventScroll: true})
-              this.show(false)
-            })
-            // What takes the side: Jump to a turn marks the page, the Inspector marks
-            // the thread, and the diff is a sheet of the page's overlays.
-            this.thread = document.getElementById("thread")
-            this.watch = new MutationObserver(() => this.sync())
-            this.watch.observe(root, {attributes: true, attributeFilter: ["data-turn-index", "data-track", "data-room"]})
-            this.watch.observe(this.thread, {attributes: true, attributeFilter: ["data-inspector-open"]})
-            const overlays = document.getElementById("page-overlays")
-            if (overlays) this.watch.observe(overlays, {childList: true, subtree: true})
-            this.sync()
+            on(this.el, "pointerleave", () => { this.hovered = null })
+            // Jump to a turn is the browser's, and it marks the page while it is open.
+            this.watch = new MutationObserver(() => this.draw())
+            this.watch.observe(root, {attributes: true, attributeFilter: ["data-turn-index"]})
+            this.draw()
           },
           updated() { this.draw() },
           destroyed() {
             this.listeners.abort()
             this.watch.disconnect()
-            this.calm()
-            clearTimeout(this.leaving)
-            root.style.removeProperty("--o-side-end")
           },
-          taken() {
-            return "turnIndex" in root.dataset || "inspectorOpen" in this.thread.dataset ||
-              !!document.getElementById("diff-sheet")?.classList.contains("o-inspector")
+          buttons() { return [...this.el.querySelectorAll("button")] },
+          key(e) {
+            if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
+            const buttons = this.buttons(), at = buttons.indexOf(document.activeElement), n = buttons.length
+            if (at < 0) return
+            const to = {ArrowDown: (at + 1) % n, ArrowUp: (at + n - 1) % n, Home: 0, End: n - 1}[e.key]
+            if (to !== undefined) {
+              e.preventDefault()
+              return buttons[to].focus({preventScroll: true})
+            }
+            const labeled = !this.calm && buttons[at].getAttribute("aria-expanded") !== "true" && buttons[at].matches(":hover, :focus-visible")
+            if (e.key !== "Escape" || !labeled) return
+            e.stopPropagation()
+            this.calm = true
+            this.draw()
           },
           // The list stands over the Inspector, which waits under it.
           cover() { return "turnIndex" in root.dataset },
@@ -589,58 +569,14 @@ defmodule OnticWeb.ThreadComponents do
             e.stopPropagation()
             this.js().setAttribute(document.getElementById("turn-index"), "data-state", "closed")
           },
-          sync() {
-            // On the workbench's track the Inspector has the whole track.
-            const track = root.dataset.track === "on" && root.dataset.room !== "over" && !this.cover()
-            const taken = this.taken(), held = taken && this.wide.matches && !track
-            this.gone = taken && !held
-            if (held !== !!this.held) {
-              this.held = held
-              if (held) root.style.setProperty("--o-side-end", ROOM + "px")
-              else root.style.removeProperty("--o-side-end")
-              if (held) this.show(true)
-              else this.closeSoon()
-            }
-            this.draw()
-          },
-          move(e) {
-            if (e.pointerType !== "mouse") return
-            const at = e.target
-            const near = e.clientX >= innerWidth - EDGE && !e.buttons && at.closest?.("#main") && !at.closest("#thread-top, #composer-dock")
-            if (near || (this.out && this.el.contains(at))) {
-              clearTimeout(this.leaving)
-              this.leaving = null
-              if (!this.out) this.resting ||= setTimeout(() => this.show(true), REST_MS)
-            } else {
-              this.calm()
-              if (this.out && !this.leaving) this.closeSoon()
-            }
-          },
-          keyed() { return !!this.keys && this.el.contains(document.activeElement) },
-          calm() {
-            clearTimeout(this.resting)
-            this.resting = null
-          },
-          closeSoon() {
-            clearTimeout(this.leaving)
-            this.leaving = setTimeout(() => {
-              this.leaving = null
-              if (!this.held && !this.keyed() && !this.strip.matches(":hover")) this.show(false)
-            }, LEAVE_MS)
-          },
-          show(out) {
-            this.calm()
-            clearTimeout(this.leaving)
-            this.leaving = null
-            this.out = out
-            this.draw()
-          },
           draw() {
-            this.el.toggleAttribute("data-out", !!this.out && !this.gone)
-            this.el.toggleAttribute("data-gone", !!this.gone)
-            const over = this.cover()
-            for (const button of this.strip.querySelectorAll("[aria-expanded]")) {
-              const open = String(button.id === "edge-turns" ? over === "turns" : !over && "open" in button.dataset)
+            const over = this.cover(), buttons = this.buttons()
+            const stop = buttons.find(button => button.id === this.stop) || buttons[0]
+            this.el.toggleAttribute("data-calm", !!this.calm)
+            for (const button of buttons) {
+              button.tabIndex = button === stop ? 0 : -1
+              if (!button.hasAttribute("aria-expanded")) continue
+              const open = String(button.id === "edge-turns" ? over : !over && "open" in button.dataset)
               if (button.getAttribute("aria-expanded") !== open) button.setAttribute("aria-expanded", open)
             }
           },

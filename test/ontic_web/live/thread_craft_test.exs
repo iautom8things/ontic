@@ -69,7 +69,11 @@ defmodule OnticWeb.ThreadCraftTest do
 
     assert ["edge-annotate" | rest] = rest
     assert List.last(rest) == "edge-info"
-    assert has_element?(view, "#thread-commands.max-desk\\:hidden #thread-commands-grip")
+    assert has_element?(view, "#thread-col > #thread-commands:first-child")
+    strip = "#thread-commands-strip[role=toolbar][aria-orientation=vertical]"
+    assert has_element?(view, strip <> " #edge-turns[tabindex='0']:not([title])")
+    d = view |> render() |> doc()
+    assert d |> LazyHTML.query(strip <> " button[tabindex='0']") |> Enum.count() == 1
     assert has_element?(view, "#edge-copy-link[data-copy='/chat/triage-pm'][data-copy-here]")
 
     view |> element("#thread-info") |> render_click()

@@ -72,18 +72,12 @@ async (page, {act}) => {
         return r.left < 0 || r.right > innerWidth || !b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
       }).map(b => b.id))
       want(!off.length, "out of reach in the header: " + off)
-      // The thread's commands come out at the right edge. Here they stay under it, open or not.
+      // The thread's commands stay under it.
       if (!phone) {
-        const over = await tab.evaluate(() => {
-          const commands = document.getElementById("thread-commands"), strip = document.getElementById("thread-commands-strip"), was = commands.hasAttribute("data-out")
-          strip.style.transition = "none"
-          commands.setAttribute("data-out", "")
-          const {left, top, height, width} = strip.getBoundingClientRect()
-          const seen = [1, 3, 5].map(n => document.elementFromPoint(left + width / 2, top + height * n / 6)).some(el => el?.closest("#thread-commands"))
-          commands.toggleAttribute("data-out", was)
-          strip.style.transition = ""
-          return seen
-        })
+        const over = await tab.evaluate(() => [...document.querySelectorAll("#thread-commands button")].some(b => {
+          const r = b.getBoundingClientRect()
+          return r.width > 0 && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest("#thread-commands")
+        }))
         want(!over, "the thread's commands lie over it")
       }
       await shot("2-full")
