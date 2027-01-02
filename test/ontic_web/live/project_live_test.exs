@@ -2677,33 +2677,50 @@ defmodule OnticWeb.ProjectLiveTest do
     @tag spec: "ontic.handover.step_items_on_home"
     test "Import copies the picked .jsonl files, freezes them and refuses the same bytes again",
          ctx do
-      a = jsonl!(ctx.downloads, "triage-chief-a.jsonl", 3)
-      jsonl!(ctx.downloads, "triage-chief-b.jsonl", 2)
+      # Its own project, since an import settles the project's step, and the one of triage is a row
+      # that other tests settle too. Postgres lets one of them wait until the other test ends.
+      n = System.unique_integer([:positive])
+      slug = "harbor-#{n}"
+
+      {:ok, project} =
+        Projects.create(:owner, %{
+          name: "Harbor #{n}",
+          slug: slug,
+          domain: :work,
+          handover_from: "harbor-chief"
+        })
+
+      on_exit(fn -> File.rm_rf(Paths.archive_dir(slug)) end)
+      {:ok, _steps} = Handover.open_items(:owner, project)
+      assert [_import] = Handover.items(project, :archive)
+
+      a = jsonl!(ctx.downloads, "harbor-chief-a.jsonl", 3)
+      jsonl!(ctx.downloads, "harbor-chief-b.jsonl", 2)
       File.write!(Path.join(ctx.downloads, "notes.txt"), "not an archive")
 
-      {:ok, view, _} = live(ctx.conn, ~p"/projects/triage?tab=handover")
+      {:ok, view, _} = live(ctx.conn, ~p"/projects/#{slug}?tab=handover")
       render_async(view)
-      assert has_element?(view, "#downloads", "triage-chief-a.jsonl")
-      assert has_element?(view, "#downloads", "triage-chief-b.jsonl")
+      assert has_element?(view, "#downloads", "harbor-chief-a.jsonl")
+      assert has_element?(view, "#downloads", "harbor-chief-b.jsonl")
       refute has_element?(view, "#downloads", "notes.txt")
 
-      picked = %{"files" => ["triage-chief-a.jsonl", "triage-chief-b.jsonl"]}
+      picked = %{"files" => ["harbor-chief-a.jsonl", "harbor-chief-b.jsonl"]}
       view |> form("#import-form", import: picked) |> render_change()
       assert has_element?(view, "#import-archive", "Import 2 files")
       view |> form("#import-form", import: picked) |> render_submit()
       render_async(view)
 
-      archive = Archive.for_project(ctx.triage)
+      archive = Archive.for_project(project)
 
       assert Enum.map(archive.files, & &1.name) == [
-               "triage-chief-a.jsonl",
-               "triage-chief-b.jsonl"
+               "harbor-chief-a.jsonl",
+               "harbor-chief-b.jsonl"
              ]
 
       assert archive.record_count == 5
 
       for file <- archive.files do
-        assert Path.dirname(file.path) == Paths.archive_dir("triage")
+        assert Path.dirname(file.path) == Paths.archive_dir(slug)
         assert File.stat!(file.path).mode |> Bitwise.band(0o777) == 0o444
         assert_received {:frozen, path} when path == file.path
       end
@@ -2712,12 +2729,12 @@ defmodule OnticWeb.ProjectLiveTest do
       refute has_element?(view, "#hs-archive", "5 records")
       assert has_element?(view, "#archive-summary")
       refute has_element?(view, "#archive-summary", "in total")
-      assert Handover.items(ctx.triage, :archive) == []
+      assert Handover.items(project, :archive) == []
 
       archives = count("archives")
 
       view
-      |> form("#import-form", import: %{"files" => ["triage-chief-a.jsonl"]})
+      |> form("#import-form", import: %{"files" => ["harbor-chief-a.jsonl"]})
       |> render_submit()
 
       render_async(view)
@@ -2732,12 +2749,12 @@ defmodule OnticWeb.ProjectLiveTest do
 
       assert count("archives") == archives
 
-      assert File.ls!(Paths.archive_dir("triage")) |> Enum.sort() == [
-               "triage-chief-a.jsonl",
-               "triage-chief-b.jsonl"
+      assert File.ls!(Paths.archive_dir(slug)) |> Enum.sort() == [
+               "harbor-chief-a.jsonl",
+               "harbor-chief-b.jsonl"
              ]
 
-      assert File.read!(a) =~ "triage-chief-a.jsonl 1"
+      assert File.read!(a) =~ "harbor-chief-a.jsonl 1"
     end
   end
 
