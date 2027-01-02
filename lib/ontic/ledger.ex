@@ -395,7 +395,7 @@ defmodule Ontic.Ledger do
           leaf != "",
           do: {{key, path}, field, leaf}
 
-    outcome = outcome(entries)
+    outcome = outcome(entries, opts)
 
     texts =
       Map.new(texts, fn {key, {_field, text}} -> {key, rewrite(text, [], key, outcome.stored)} end)
@@ -458,10 +458,12 @@ defmodule Ontic.Ledger do
 
   defp rewrite(other, _path, _key, _stored), do: other
 
-  defp outcome([]),
+  defp outcome(entries, opts \\ [])
+
+  defp outcome([], _opts),
     do: %{stored: %{}, redacted: [], unscreened: [], why: nil, found?: false, unfinished?: false}
 
-  defp outcome(entries) do
+  defp outcome(entries, opts) do
     {joined, ranges} = join_texts(entries)
     fields = entries |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
 
@@ -483,9 +485,12 @@ defmodule Ontic.Ledger do
         }
 
       {:error, {:unfinished, why}} ->
-        Logger.warning(
-          "Ontic.Ledger: secret-scan did not finish (#{why}); refusing the write of #{Enum.join(fields, ", ")}"
-        )
+        what =
+          if opts[:unfinished] == :flag,
+            do: "flagging #{Enum.join(fields, ", ")} as unscreened",
+            else: "refusing the write of #{Enum.join(fields, ", ")}"
+
+        Logger.warning("Ontic.Ledger: secret-scan did not finish (#{why}); #{what}")
 
         %{outcome([]) | unscreened: fields, why: why, unfinished?: true}
 
