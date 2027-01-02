@@ -34,6 +34,34 @@ defmodule OnticWeb.RestartingTest do
     assert %{status: 503, resp_body: "restarting"} = ask("/up", "*/*")
   end
 
+  @tag spec: "ontic.web.shell.req.restart_page"
+  test "/up answers only where a page of this Ontic can be open" do
+    Ontic.TestEnv.put(OnticWeb.Plugs.TailnetUser,
+      local_only: true,
+      url: "https://ontic.tailnet-test.ts.net",
+      login: "owner@example.com"
+    )
+
+    up = fn host, headers ->
+      headers
+      |> Enum.reduce(%{build_conn(:get, "/up") | host: host}, fn {name, value}, conn ->
+        put_req_header(conn, name, value)
+      end)
+      |> OnticWeb.Endpoint.call(OnticWeb.Endpoint.init([]))
+    end
+
+    login = [{"tailscale-user-login", "owner@example.com"}]
+    assert up.("127.0.0.1", []).status == 204
+    assert up.("ontic.tailnet-test.ts.net", login).status == 204
+    assert up.("other.example", []).status == 403
+    assert up.("ontic.tailnet-test.ts.net", []).status == 403
+
+    stopping!()
+    assert up.("127.0.0.1", []).status == 503
+    assert up.("ontic.tailnet-test.ts.net", login).status == 503
+    assert up.("other.example", []).status == 403
+  end
+
   @tag spec: "ontic.platform.database_gone"
   test "/up says when it is the database, which a page that lost its connection shows" do
     test = self()

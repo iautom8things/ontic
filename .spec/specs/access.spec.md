@@ -108,7 +108,7 @@ decisions:
   statement: "Sign-in has no rate limit and no lockout. After 20 wrong passwords in a row from 127.0.0.1, the correct password signs in on the next attempt, and no response offers a too-many-attempts state."
 - id: ontic.access.req.tailnet_login_required
   priority: must
-  statement: "A browser request that arrived through tailscale serve, recognized by a `Tailscale-User-Login` header or by a header from the forwarding set, gets the sign-in form or a page only when it carries exactly one `Tailscale-User-Login` header and its value equals the configured login; two or more such headers never match, and the refusal names every value seen, comma separated. OnticWeb.Plugs.TailnetUser reads both from app config on every request; A4 points the login at ~/.config/ontic/tailnet_login. No S0 spike covered tailscale serve, so the forwarding set defaults to X-Forwarded-For, X-Forwarded-Host, X-Forwarded-Proto, Forwarded and Tailscale's other identity headers, also when the config sets it to nil, and A4's smoke checks it against the real serve. Any other such request gets 403 before a form renders, with one line that names the header: a wrong value as `Tailscale-User-Login: <value seen>`, a missing one as 'This request came through the tailnet with no Tailscale-User-Login header.' An unset or empty configured login matches no request. A request straight to loopback with none of those headers skips this check and still needs the password."
+  statement: "A browser request that arrived through tailscale serve, recognized by a `Tailscale-User-Login` header or by a header from the forwarding set, gets the sign-in form or a page only when it carries exactly one `Tailscale-User-Login` header and its value equals the configured login; two or more such headers never match, and the refusal names every value seen, comma separated. The login counts only when Host is the name in the tailnet URL. At any other Host, or with no tailnet URL, the answer is a plain 403 that is the same for every login. OnticWeb.Plugs.TailnetUser reads the login, the URL and the forwarding set from app config on every request; A4 points the first two at ~/.config/ontic/tailnet_login and ~/.config/ontic/tailnet_url. No S0 spike covered tailscale serve, so the forwarding set defaults to X-Forwarded-For, X-Forwarded-Host, X-Forwarded-Proto, Forwarded and Tailscale's other identity headers, also when the config sets it to nil, and A4's smoke checks it against the real serve. Any other such request gets 403 before a form renders, with one line that names the header: a wrong value as `Tailscale-User-Login: <value seen>`, a missing one as 'This request came through the tailnet with no Tailscale-User-Login header.' An unset or empty configured login matches no request. A request straight to loopback with none of those headers skips this check and still needs the password."
 - id: ontic.access.req.forged_login_not_trusted
   priority: must
   statement: "A client cannot choose the `Tailscale-User-Login` value Ontic checks. A request sent through the tailnet URL with the header forged by the client either gets 403 naming the forged value, or reaches Ontic with the sending device's own login because tailscale serve replaced the header. A forged value equal to the configured login never opens the form for a device whose own login differs."
@@ -168,7 +168,7 @@ decisions:
   statement: "GET /peer/v1/page/*path hands a setup page of this machine, with its sockets and assets, to a linked machine for a frame there (ontic.decision.peer_ui_embed). `OnticWeb.PageEndpoint` answers it, opens no port and knows only the pages in `OnticWeb.PageRouter`. It takes the operator key of a link that manages this machine and hides nothing of it, and answers 403 to every other one. The asking machine says in x-ontic-domains which domains it serves. One that serves no personal gets a page only where all that is here is work. The page comes without the rail, search, the sheets, what is about the browser, and other linked machines. Its paths start with /peer-ui/ and the name of this machine. Its browser holds a signed cookie that names the link, lasts 15 minutes from the last request and counts only with the key of that link. A request of the same link renews it also after that, and a socket needs one that still counts. While a page is open, `OnticWeb.Peer.PageLink` reads every 15 seconds whether the link still allows it, and closes its sockets when not. A page with a prefix tells its server only the time zone, the clock and the room of the window, and nothing else that the browser keeps, such as questions the owner asked."
 - id: ontic.access.req.setup_page_way
   priority: must
-  statement: "The browser endpoint carries /peer-ui/NAME/... to the linked machine NAME and back: a setup page, its assets and both sockets (`OnticWeb.PeerUi`, ontic.decision.peer_ui_embed). That machine does not ask who the owner is, so this one does. Each request needs the owner's sign-in here, or it gets 401. A socket also needs one Origin header with the address of this Ontic, or it gets 403, and neither refusal reaches that machine. A socket passes frame by frame and holds no more than one. It closes when the owner signs out here, and closes with the code that machine sent, or 1012 when the way there broke. Of this Ontic's cookies only the choice of the theme goes there, and of that machine's only the pass of the page comes back. Opened by itself the address leads to the page around the frame. No page of this Ontic but a file of a thread is answered into a frame."
+  statement: "The browser endpoint carries /peer-ui/NAME/... to the linked machine NAME and back: a setup page, its assets and both sockets (`OnticWeb.PeerUi`, ontic.decision.peer_ui_embed). That machine does not ask who the owner is, so this one does. Each request needs the owner's sign-in here, or it gets 401. A socket also needs one Origin header that the LiveView socket of this Ontic takes (ontic.access.req.socket_origins), or it gets 403, and neither refusal reaches that machine. A socket passes frame by frame and holds no more than one. It closes when the owner signs out here, and closes with the code that machine sent, or 1012 when the way there broke. Of this Ontic's cookies only the choice of the theme goes there, and of that machine's only the pass of the page comes back. Opened by itself the address leads to the page around the frame. No page of this Ontic but a file of a thread is answered into a frame."
 - id: ontic.access.req.linked_socket
   priority: must
   statement: "A browser here reaches a WebSocket of a linked machine through one relay (`OnticWeb.Peer.Relay`), which carries text and binary frames both ways as they came, also those that came with the answer, and knows nothing of what they say. It hands each frame on before it reads the next. It closes when the owner signs out here, with the code that machine sent after the frames before it, and with 1012 when the way there broke. The machine that answers holds such a socket only as long as the link stands (`OnticWeb.Peer.LinkedSocket`): it asks at the start, at once when the owner changes a link there and every 15 seconds whether that machine may still call, its key is the one that opened the socket, its domains and shared projects are the same, and whether the thing behind the socket is still open to it. It reads the files each time and nothing from the request. On a no it closes with 4404 and the reason not_allowed. A machine that is away is offline, and one that is there but only connects to this one is one_way (`Ontic.Fleet.Dial.way/1`), so a page can name which it is. Offline comes first."
@@ -295,7 +295,7 @@ decisions:
   covers:
     - ontic.access.req.tailnet_login_required
   given:
-    - "tailnet_login holds owner@example.com"
+    - "tailnet_login holds owner@example.com, and the request asks for the host in tailnet_url"
   when:
     - "GET /login arrives with `Tailscale-User-Login: someone-else@example.com`"
   then:
@@ -304,7 +304,7 @@ decisions:
   covers:
     - ontic.access.req.tailnet_login_required
   given:
-    - "tailnet_login holds owner@example.com"
+    - "tailnet_login holds owner@example.com, and the request asks for the host in tailnet_url"
   when:
     - "GET /login arrives with the forwarding header `X-Forwarded-For: 100.101.102.103` from the recorded set and no `Tailscale-User-Login`"
   then:
@@ -313,7 +313,7 @@ decisions:
   covers:
     - ontic.access.req.tailnet_login_required
   given:
-    - "tailnet_login holds owner@example.com and no session cookie"
+    - "tailnet_login holds owner@example.com, the request asks for the host in tailnet_url, and there is no session cookie"
   when:
     - "GET /login and GET / arrive with `Tailscale-User-Login: owner@example.com`"
   then:
