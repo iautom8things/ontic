@@ -16,6 +16,9 @@ defmodule Ontic.PhoneProbes do
   alias Ontic.Updates.Everywhere
   alias OnticWeb.ThreadLive
 
+  # The repository of the new project that the wizard probe makes.
+  @loom "northwind/loom-cli"
+
   # Reconnect probes close LiveViews mid-query, which can end a shared sandbox transaction.
   setup do
     Logger.configure(level: :warning)
@@ -80,6 +83,8 @@ defmodule Ontic.PhoneProbes do
       "seed-artifact-versions" => fn -> seed_wave23(tmp) end,
       "seed-projects" => &seed_wave19/0,
       "seed-daybreak" => &seed_daybreak/0,
+      "seed-new-project" => &seed_wave82/0,
+      "drop-new-project" => &drop_wave82/0,
       "drop-daybreak" => fn ->
         Ontic.HostCatalog.put_for_test(:persistent_term.get(:before_daybreak))
       end,
@@ -2456,6 +2461,68 @@ defmodule Ontic.PhoneProbes do
           {:ok, Ontic.Repo.insert!(row)}
         end)
     end
+  end
+
+  # A home with repos in it, one of them real, so that its size is known.
+  defp seed_wave82 do
+    seed_wave44()
+
+    if Store.get("boathouse") == nil do
+      FleetStub.peer!("boathouse", %{
+        status: :online,
+        last_seen_at: DateTime.utc_now(),
+        snapshot: %{"waiting" => [], "agents" => [], "workers" => []}
+      })
+
+      start_supervised!({Ontic.Fleet.Peer, name: "boathouse", callers: [self()]}, id: :boathouse)
+    end
+
+    home = Path.join(File.cwd!(), ".phone-home-#{System.pid()}")
+    :persistent_term.put(:before_wave82, Ontic.Env.get(Ontic.Repos, []))
+    on_exit(fn -> File.rm_rf!(home) end)
+
+    for folder <- ~w(Documents Music dev/work/rota dev/own/garden-plans dev/own/.attic),
+        do: File.mkdir_p!(Path.join(home, folder))
+
+    for {path, remote} <- [
+          {"dev/work/loom-cli", @loom},
+          {"dev/work/harbor-api", "northwind/harbor-api"},
+          {"dev/work/tide-tables-for-every-pier-of-the-harbor", "northwind/tide-tables"},
+          {"dev/own/wren-notes", "octocat/wren-notes"},
+          {"dev/own/kiln", "octocat/kiln"},
+          {"dev/own/seed-swap", "octocat/seed-swap"}
+        ] do
+      path = Path.join(home, path)
+      File.mkdir_p!(path)
+      File.write!(Path.join(path, "README.md"), "Notes\n")
+      me = ~w(-c user.name=Someone -c user.email=someone@example.com)
+
+      for args <- [
+            ~w(init --quiet --initial-branch main),
+            ["remote", "add", "origin", "git@github.com:#{remote}.git"],
+            ~w(add README.md),
+            me ++ ~w(commit --quiet --message notes)
+          ],
+          do: {_said, 0} = System.cmd("git", ["-C", path | args])
+    end
+
+    TestEnv.put(Ontic.Repos,
+      roots: [Path.join(home, "dev/work"), Path.join(home, "dev/own")],
+      domain_rules: [
+        {Path.join(home, "dev/work"), :work},
+        {Path.join(home, "dev/own"), :personal}
+      ],
+      work_owners: ["northwind"]
+    )
+
+    Ontic.Repos.Catalog.reset!()
+    :ok = Ontic.Repos.Catalog.ensure_loaded()
+  end
+
+  defp drop_wave82 do
+    TestEnv.put(Ontic.Repos, :persistent_term.get(:before_wave82))
+    Ontic.Repos.Catalog.reset!()
+    :ok = Ontic.Repos.Catalog.ensure_loaded()
   end
 
   # A Codex login that has Daybreak for its older models.
@@ -4855,10 +4922,28 @@ defmodule Ontic.PhoneProbes do
       %{path_info: ~w(peer v1 operator threads weather-far) ++ rest} = conn ->
         far_station(conn, rest)
 
-      # boathouse can clone a project that it does not have.
+      # boathouse can clone a project that it does not have, and has no checkout of Loom.
       %{method: "GET", request_path: "/peer/v1/operator/projects"} = conn ->
-        clone? = Map.has_key?(Plug.Conn.fetch_query_params(conn).query_params, "clone_url")
-        Req.Test.json(conn, %{"state" => if(clone?, do: "clone", else: "can")})
+        asked = Plug.Conn.fetch_query_params(conn).query_params
+        boathouse? = inspect(Plug.Conn.get_req_header(conn, "authorization")) =~ "boathouse"
+
+        answer =
+          cond do
+            Map.has_key?(asked, "clone_url") ->
+              %{"state" => "clone"}
+
+            boathouse? and asked["repo"] == @loom ->
+              %{"state" => "cannot", "why" => "No checkout."}
+
+            true ->
+              %{"state" => "can"}
+          end
+
+        Req.Test.json(conn, answer)
+
+      %{method: "GET", request_path: "/peer/v1/operator/folders"} = conn ->
+        asked = Plug.Conn.fetch_query_params(conn).query_params
+        Req.Test.json(conn, OnticWeb.LinkedFolders.answer(asked, [:work, :personal]))
 
       # A thread of this machine, as sparebox sends it, with the acts of the place menu.
       %{path_info: ~w(peer v1 operator threads crane-far act) ++ [act]} = conn ->

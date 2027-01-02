@@ -318,6 +318,12 @@ defmodule Ontic.Repos.GitMeta do
     end
   end
 
+  @doc "The key of the repo that `remote` names, as `read/2` gives both with `details: true`, or nil."
+  @spec repo_key(String.t()) :: String.t() | nil
+  def repo_key(remote) do
+    with {key, _owner} <- remote_identity("https://" <> remote), do: key
+  end
+
   defp remote_identity(url) do
     with {host, remote_path} <- hosted(url),
          segments when segments != [] <- remote_segments(remote_path) do

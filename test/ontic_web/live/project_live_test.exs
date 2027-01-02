@@ -12,7 +12,7 @@ defmodule OnticWeb.ProjectLiveTest do
   alias Ontic.Ontology.{Fact, Node, Source}
   alias Ontic.Sessions.Session
   alias OnticWeb.{FactComponents, Nav, ProjectComponents, ProjectLive}
-  alias OnticWeb.ProjectLive.{Facts, Form}
+  alias OnticWeb.ProjectLive.Facts
 
   setup :register_and_log_in_owner
 
@@ -775,104 +775,6 @@ defmodule OnticWeb.ProjectLiveTest do
     assert has_element?(view, "#project-thread-cedar--t1", "Water the tree")
   end
 
-  @tag spec: "ontic.web.project.req.set_up_from_form"
-  test "New project sets the project up on a ticked machine, and stays when that fails",
-       %{conn: conn} do
-    linked!("cedar")
-    {:ok, view, _} = live(conn, ~p"/projects/new")
-    refute has_element?(view, "#new-project-places")
-    slug = "plum-#{System.unique_integer([:positive])}"
-
-    fill = fn name, extra ->
-      view
-      |> form("#project-form", Map.merge(%{project: %{name: name, domain: "work"}}, extra))
-      |> render_change(%{"_target" => ["project", "name"]})
-    end
-
-    # Only the last of what was typed is asked about.
-    fill.("Pl", %{})
-    fill.(slug, %{})
-    assert_receive {:asked, peer, "GET", %{"slug" => ^slug}}, 2000
-    refute_receive {:asked, _, _, _}, 500
-    send(peer, {:answer, %{state: :can}})
-    render_async(view)
-    assert has_element?(view, "#new-project-place-cedar", "cedar does not have this project yet.")
-    assert has_element?(view, "#new-project-set-up-cedar:not([checked])")
-    fill.(slug, %{set_up: %{"cedar" => "true"}})
-    assert has_element?(view, "#new-project-set-up-cedar[checked]")
-
-    view
-    |> form("#project-form", %{project: %{name: slug}, set_up: %{"cedar" => "true"}})
-    |> render_submit()
-
-    assert_receive {:asked, peer, "POST", %{"slug" => ^slug}}
-    assert Projects.get_by_slug(slug, as: :owner)
-    assert has_element?(view, "#project-submit[disabled]", "Setting up on cedar")
-    send(peer, :time_out)
-    {path, flash} = assert_redirect(view)
-    assert path == "/projects/" <> slug
-    assert flash["error"] =~ "cedar did not answer in time."
-  end
-
-  @tag spec: "ontic.web.project.req.set_up_from_form"
-  test "New project asks where the PM runs, and that machine makes the only one", %{conn: conn} do
-    linked!("cedar")
-    {:ok, view, _} = live(conn, ~p"/projects/new")
-    slug = "plum-#{System.unique_integer([:positive])}"
-    here = Ontic.Instances.name()
-    assert has_element?(view, "#project-pm-machine-button", here)
-    fields = %{project: %{name: slug, domain: "work"}, pm_machine: "cedar"}
-
-    view
-    |> form("#project-form", fields)
-    |> render_change(%{"_target" => ["project", "name"]})
-
-    assert_receive {:asked, peer, "GET", %{"slug" => ^slug}}, 2000
-    send(peer, {:answer, %{state: :can}})
-    render_async(view)
-    assert has_element?(view, "#project-new-pm-note", "Creates #{slug} PM on cedar")
-    refute has_element?(view, "#new-project-set-up-cedar")
-
-    view |> form("#project-form", fields) |> render_submit()
-    assert_receive {:asked, peer, "POST", %{"slug" => ^slug, "pin" => nil}}
-    project = Projects.get_by_slug(slug, as: :owner)
-    refute project.lead_agent_id
-    assert has_element?(view, "#project-submit[disabled]", "Setting up on cedar")
-
-    there = %{slug: slug, name: slug, lead: %{slug: "plum-pm", name: "Plum PM"}}
-    send(peer, {:answer, %{project: there}})
-    assert_receive {:asked, peer, "POST", %{"slug" => ^slug, "take" => true}}
-    send(peer, {:answer, %{pin: pin(1, "cedar")}})
-    {path, flash} = assert_redirect(view)
-    assert path == "/projects/" <> slug
-    assert flash["info"] =~ "Its PM runs on cedar."
-    project = Projects.get_by_slug(slug, as: :owner)
-    refute project.lead_agent_id
-    assert project.lead_pin["machine"] == "cedar"
-  end
-
-  @tag spec: "ontic.web.project.req.set_up_from_form"
-  test "New project says why the PM did not start on the picked machine", %{conn: conn} do
-    linked!("cedar")
-    {:ok, view, _} = live(conn, ~p"/projects/new")
-    slug = "plum-#{System.unique_integer([:positive])}"
-    fields = %{project: %{name: slug, domain: "work"}, pm_machine: "cedar"}
-    view |> form("#project-form", fields) |> render_change()
-    view |> form("#project-form", fields) |> render_submit()
-    assert_receive {:asked, peer, "POST", %{"slug" => ^slug}}
-    send(peer, :time_out)
-    {path, flash} = assert_redirect(view)
-    assert path == "/projects/" <> slug
-    assert flash["error"] =~ "its PM did not start on cedar. cedar did not answer in time."
-    refute Projects.get_by_slug(slug, as: :owner).lead_agent_id
-  end
-
-  @tag spec: "ontic.web.project.req.set_up_from_form"
-  test "New project does not ask where the PM runs with one machine", %{conn: conn} do
-    {:ok, view, _} = live(conn, ~p"/projects/new")
-    refute has_element?(view, "#project-pm-machine")
-  end
-
   ## Fixtures
 
   defp place_project! do
@@ -1031,8 +933,6 @@ defmodule OnticWeb.ProjectLiveTest do
 
   defp changes_since(count_before), do: count("changes") - count_before
 
-  defp owner_changes, do: Repo.all(from c in Change, where: c.actor_kind == :owner)
-
   defp ids_in_order(html, prefix) do
     Regex.scan(~r/id="(#{prefix}[a-z0-9-]+)"/, html) |> Enum.map(&List.last/1) |> Enum.uniq()
   end
@@ -1088,9 +988,8 @@ defmodule OnticWeb.ProjectLiveTest do
       assert has_element?(list, "#project-row-triage", "Support triage")
 
       {:ok, new, _} = live(conn, ~p"/projects/new")
-      assert has_element?(new, "#project-form #project-name")
-      refute has_element?(new, "#project-name[value]")
-      assert has_element?(new, "#project-submit[disabled]")
+      assert has_element?(new, "#wizard-form #wizard-mode-existing")
+      assert has_element?(new, "#wizard-next[disabled]")
 
       {:ok, edit, _} = live(conn, ~p"/projects/triage/edit")
       assert has_element?(edit, "#project-name[value='Support triage']")
@@ -1429,65 +1328,10 @@ defmodule OnticWeb.ProjectLiveTest do
     end
   end
 
-  defp runs_on(agent) do
-    version = Agents.current_version(agent)
-    {version.harness, version.profile}
-  end
-
   ## The form
 
   describe "the project form" do
     setup :seeded
-
-    @tag spec: "ontic.web.project.req.project_form"
-    test "create waits for a name and a short name, writes as the owner and lands on the project",
-         %{
-           conn: conn
-         } do
-      {:ok, view, _} = live(conn, ~p"/projects/new")
-      assert has_element?(view, "#project-submit[disabled]", "Create project")
-
-      view
-      |> form("#project-form", project: %{name: "Vendor audit", kind: "unit", domain: "work"})
-      |> render_change(%{"_target" => ["project", "name"]})
-
-      assert has_element?(view, "#project-slug[value='vendor-audit']")
-      refute has_element?(view, "#project-submit[disabled]")
-
-      before = length(owner_changes())
-
-      {:ok, _page, _} =
-        view
-        |> form("#project-form",
-          project: %{name: "Vendor audit", slug: "vendor-audit", kind: "unit", domain: "work"}
-        )
-        |> render_submit()
-        |> follow_redirect(conn, ~p"/projects/vendor-audit")
-
-      assert %{name: "Vendor audit", kind: :unit, domain: :work} =
-               Projects.get_by_slug("vendor-audit", as: :owner)
-
-      assert length(owner_changes()) > before
-    end
-
-    @tag spec: "ontic.ontology.req.projects_have_nodes"
-    test "creating Cedar from its Triage node shows the facts already filed there", ctx do
-      slug = "cedar-#{System.unique_integer([:positive])}"
-      {:ok, cedar_node} = node(ctx.triage, :project, slug)
-      fact = note!(ctx, cedar_node, "Cedar has a release checklist")
-      {:ok, view, _} = live(ctx.conn, ~p"/projects/new")
-
-      {:ok, cedar, _} =
-        view
-        |> form("#project-form",
-          project: %{name: slug, slug: slug, kind: "unit", domain: "work"}
-        )
-        |> render_submit()
-        |> follow_redirect(ctx.conn, ~p"/projects/#{slug}")
-
-      render_async(cedar)
-      assert has_element?(cedar, "#fact-row-#{fact.ref}", "Cedar has a release checklist")
-    end
 
     @tag spec: "ontic.web.project.req.project_form"
     test "a new short name keeps every file, and Takes over from can be set later", %{conn: conn} do
@@ -1536,102 +1380,6 @@ defmodule OnticWeb.ProjectLiveTest do
 
       assert %{domain: :personal, lead_agent_id: lead} = Projects.get(triage.id, as: :owner)
       assert lead == Agents.get("triage-pm").id
-    end
-
-    @tag spec: "ontic.web.project.req.inline_pm"
-    test "Make a new PM makes the project's PM in its domain, on create only", %{
-      conn: conn,
-      triage: triage
-    } do
-      for domain <- ~w(work personal) do
-        name = "Vendor desk #{domain}"
-        {:ok, view, _} = live(conn, ~p"/projects/new")
-
-        assert has_element?(
-                 view,
-                 "#project-lead-menu [data-value=__new_pm__]",
-                 "Make a new PM"
-               )
-
-        view
-        |> form("#project-form",
-          project: %{name: name, domain: domain, lead_agent_id: "__new_pm__"}
-        )
-        |> render_change(%{"_target" => ["project", "name"]})
-
-        assert has_element?(view, "#project-new-pm-note", "Creates #{name} PM with the project")
-        refute has_element?(view, "#project-submit[disabled]")
-
-        slug = Ontic.Projects.Project.slugify(name)
-
-        {:ok, page, _} =
-          view
-          |> form("#project-form",
-            project: %{name: name, domain: domain, lead_agent_id: "__new_pm__"}
-          )
-          |> render_submit()
-          |> follow_redirect(conn, "/projects/" <> slug)
-
-        project = Projects.get_by_slug(slug, as: :owner)
-        pm = Agents.get(project.lead_agent_id)
-        assert %{name: ^name <> " PM", kind: :chat} = pm
-        assert pm.project_id == project.id
-        assert Domains.domain_of(runs_on(pm)) == project.domain
-        assert has_element?(page, "#toast-info", "Created #{name} with #{name} PM as its PM.")
-      end
-
-      # Edit has its own way to start a PM: no option, and a forged pick
-      # leaves the lead as it was.
-      {:ok, view, _} = live(conn, ~p"/projects/triage/edit")
-      refute has_element?(view, "#project-lead-menu [data-value=__new_pm__]")
-
-      render_submit(view, "save", %{
-        "project" => %{"name" => "Support triage", "lead_agent_id" => "__new_pm__"}
-      })
-
-      assert Projects.get(triage.id, as: :owner).lead_agent_id == Agents.get("triage-pm").id
-    end
-
-    @tag spec: "ontic.web.project.req.inline_pm"
-    test "a new project starts on a new PM, has no empty pick, and starts no turn", %{conn: conn} do
-      {:ok, view, _} = live(conn, ~p"/projects/new")
-      assert has_element?(view, "#project-lead-menu [data-value=__new_pm__]")
-      refute has_element?(view, "#project-lead-menu", "No PM")
-      refute has_element?(view, "#project-pm-machine")
-      sessions = count("sessions")
-
-      # The pick is left as the page opened, and a page that sends none gets one too.
-      for {name, params} <- [{"Left alone", %{}}, {"Sent blank", %{"lead_agent_id" => ""}}] do
-        {:ok, view, _} = live(conn, ~p"/projects/new")
-        params = Map.merge(params, %{"name" => name, "domain" => "work"})
-        render_submit(view, "save", %{"project" => params})
-        project = Projects.get_by_slug(Projects.Project.slugify(name), as: :owner)
-        assert Agents.get(project.lead_agent_id).name == name <> " PM"
-      end
-
-      assert count("sessions") == sessions
-    end
-
-    @tag spec: "ontic.web.project.req.inline_pm"
-    test "with no login for a PM the project is made, and its page says why", %{conn: conn} do
-      config = Ontic.Env.get(Ontic.Instances.Config, [])
-      Ontic.TestEnv.put(Ontic.Instances.Config, Keyword.put(config, :enabled_harnesses, []))
-      assert {:error, {:no_allowed_profile, :work}} = Domains.default_runtime(:work)
-      no_agent = OnticWeb.Live.Shell.thread_error(:no_agent)
-      {:ok, view, _} = live(conn, ~p"/projects/new")
-
-      {:ok, page, _} =
-        view
-        |> form("#project-form", project: %{name: "No login", domain: "work"})
-        |> render_submit()
-        |> follow_redirect(conn, "/projects/no-login")
-
-      assert has_element?(page, "#toast-error", "Created No login, but not its PM. #{no_agent}")
-      project = Projects.get_by_slug("no-login", as: :owner)
-      assert project.lead_agent_id == nil
-      assert has_element?(page, "#start-pm-form #chat-lead", "Chat with No login PM")
-      assert render_click(page, "start-pm", %{}) =~ no_agent
-      assert Projects.get(project.id, as: :owner).lead_agent_id == nil
     end
 
     @tag spec: "ontic.web.project.req.pm_machine"
@@ -1720,11 +1468,12 @@ defmodule OnticWeb.ProjectLiveTest do
           domain: :personal
         })
 
-      {:ok, view, _} = live(conn, ~p"/projects/new")
+      {:ok, project} = Projects.create(:owner, %{name: "Specled", domain: :personal})
+      {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}/edit")
 
       view
       |> form("#project-form",
-        project: %{name: "Specled", domain: "work", workdir: "/Users/example/dev/home/specled_ex"}
+        project: %{domain: "work", workdir: "/Users/example/dev/home/specled_ex"}
       )
       |> render_change()
 
@@ -1756,8 +1505,9 @@ defmodule OnticWeb.ProjectLiveTest do
       entry = %{repo_key: "local:box:begun", basename: "begun", display_name: "begun"}
       :ok = Ontic.Repos.Catalog.put_for_test(Map.merge(entry, %{path: path, domain: :personal}))
 
-      {:ok, view, _} = live(conn, ~p"/projects/new")
-      fields = %{name: "Begun", domain: "work", workdir: path}
+      {:ok, project} = Projects.create(:owner, %{name: "Begun", domain: :personal})
+      {:ok, view, _} = live(conn, ~p"/projects/#{project.slug}/edit")
+      fields = %{domain: "work", workdir: path}
       view |> form("#project-form", project: fields) |> render_change()
       refute has_element?(view, "#workdir-refusal")
       refute has_element?(view, "#project-submit[disabled]")
@@ -2837,7 +2587,7 @@ defmodule OnticWeb.ProjectLiveTest do
              )
 
       assert Nav.active(ProjectLive, :index, %{}) == :projects
-      assert Nav.active(ProjectLive, :new, %{}) == :projects
+      assert Nav.active(OnticWeb.NewProjectLive, :new, %{}) == :projects
       assert Nav.active(ProjectLive, :show, %{"slug" => "triage"}) == {:projects, "triage"}
       assert Nav.active(ProjectLive, :edit, %{"slug" => "triage"}) == {:projects, "triage"}
 
@@ -2847,7 +2597,9 @@ defmodule OnticWeb.ProjectLiveTest do
 
       assert labels.(:show, %{"slug" => "triage"}) == "Projects / Support triage"
       assert labels.(:edit, %{"slug" => "triage"}) == "Projects / Support triage / Edit"
-      assert labels.(:new, %{}) == "Projects / New project"
+
+      assert OnticWeb.NewProjectLive |> Nav.crumbs(:new, %{}) |> Enum.map_join(" / ", & &1.label) ==
+               "Projects / New project"
 
       {:ok, edit, _} = live(ctx.conn, ~p"/projects/triage/edit")
       assert has_element?(edit, "#nav-projects-triage[aria-current=page]")

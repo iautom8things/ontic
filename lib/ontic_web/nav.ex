@@ -65,6 +65,7 @@ defmodule OnticWeb.Nav do
     LinkedSettingsLive,
     LookLive,
     MemoryLive,
+    NewProjectLive,
     ServicesLive,
     SettingsLive,
     ProjectLive,
@@ -873,6 +874,7 @@ defmodule OnticWeb.Nav do
     do: {:projects, slug}
 
   def active(ProjectLive, _action, _params), do: :projects
+  def active(NewProjectLive, _action, _params), do: :projects
   def active(ArchiveLive, _action, %{"slug" => slug}), do: {:projects, slug}
   def active(_view, _action, _params), do: nil
 
@@ -963,7 +965,7 @@ defmodule OnticWeb.Nav do
       }
     ]
 
-  def crumbs(ProjectLive, :new, _params),
+  def crumbs(NewProjectLive, _action, _params),
     do: [place_crumb(:projects), %{label: "New project", path: "/projects/new"}]
 
   def crumbs(ProjectLive, :show, %{"slug" => slug}),
