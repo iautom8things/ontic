@@ -279,7 +279,7 @@ defmodule Ontic.Runtime.Gate.Reads do
       end
   end
 
-  # ~/.config/*/hosts.yml names no secret, and the folder before the pattern has one.
+  # .config/*/hosts.yml names no secret, and the folder before the pattern has one.
   defp pattern_finds_secret?(word, cwd, env) do
     with [before, _] <- String.split(word, ~r/[*?\[]/, parts: 2),
          [_, dir] <- Regex.run(~r{\A(.*/)[^/]*\z}s, before),
