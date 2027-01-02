@@ -24,6 +24,9 @@ defmodule Ontic.Fleet.Links do
   @scopes [:operator, :agent_work, :agent_personal]
   @agent_scopes %{"work" => :agent_work, "personal" => :agent_personal}
   @port 4849
+  # What the agents of a linked machine may do here: the word of the form and the field of the entry.
+  @acts [{"write", "may_write_here"}, {"ask", "may_ask_here"}, {"start", "may_start_here"}]
+  @rights ["may_call_here" | Enum.map(@acts, &elem(&1, 1))]
 
   @typedoc """
   What the page's form holds. `:key` is blank to keep the one there is. Without
@@ -90,22 +93,70 @@ defmodule Ontic.Fleet.Links do
          do: Manager.check_now(name)
   end
 
-  @doc "Switches the link to `name` off in its entry, which stays. `reconnect/1` makes it count."
+  @doc """
+  Switches the link to `name` off both ways in its entry, which stays: this machine does not
+  connect, and that one and its agents may do nothing here. The entry keeps what they could do as
+  `before_off`, for `had/1`. `reconnect/1` makes it count.
+  """
   @spec switch_off(String.t()) :: :ok | {:error, String.t()}
   def switch_off(name) do
     HostFiles.update_json(Instances.peers_path(), [], fn entries ->
-      off = &if(named?(&1, name), do: Map.put(&1, "enabled", false), else: &1)
-      {:ok, Enum.map(entries, off)}
+      {:ok, Enum.map(entries, &if(named?(&1, name), do: off(&1), else: &1))}
     end)
   end
 
-  @doc "Whether the entry of `name` is there and on, as the file says now."
+  defp off(entry) do
+    had = if not on_entry?(entry), do: entry["before_off"]
+
+    entry
+    |> Map.merge(Map.new(@rights, &{&1, false}))
+    |> Map.merge(%{"enabled" => false, "before_off" => had || rights(entry)})
+  end
+
+  # One that is missing is as `may_call_here`, which is true when missing itself.
+  defp rights(entry) do
+    call? = Map.get(entry, "may_call_here", true)
+    Map.new(@rights, &{&1, Map.get(entry, &1, call?)})
+  end
+
+  @doc """
+  What the machine `name` could do here before `switch_off/1`, as the fields of `form/1`, or nil
+  for a link that was not switched off so.
+  """
+  @spec had(String.t()) :: map() | nil
+  def had(name) do
+    case entry_of(name) do
+      %{"before_off" => %{} = had} ->
+        acts = for {act, flag} <- @acts, had[flag] == true, do: act
+        %{"may_call_here" => to_string(had["may_call_here"] == true), "agents" => acts}
+
+      _not_off ->
+        nil
+    end
+  end
+
+  @doc """
+  Whether the entry of `name` is there and on, as the file says now. A machine that only connects
+  to this one is on while it may.
+  """
   @spec on?(String.t()) :: boolean()
   def on?(name) do
-    with {:ok, entries} <- HostFiles.read_json(Instances.peers_path(), []),
-         %{} = entry <- Enum.find(entries, &named?(&1, name)),
-         do: entry["enabled"] != false,
-         else: (_none -> false)
+    case entry_of(name) do
+      %{} = entry -> on_entry?(entry)
+      nil -> false
+    end
+  end
+
+  defp on_entry?(%{"enabled" => false} = entry),
+    do: entry["they_connect"] == true and entry["may_call_here"] != false
+
+  defp on_entry?(_entry), do: true
+
+  defp entry_of(name) do
+    case HostFiles.read_json(Instances.peers_path(), []) do
+      {:ok, entries} -> Enum.find(entries, &named?(&1, name))
+      {:error, _reason} -> nil
+    end
   end
 
   @doc "Goes by what the entry of `name` says now."
@@ -157,8 +208,9 @@ defmodule Ontic.Fleet.Links do
 
   @doc """
   The command that lets this machine's SSH key open Ontic's port on the peer
-  and nothing else, or nil without a key to name. Run here, it also makes ssh
-  remember the peer.
+  and nothing else, or nil without a key to name. `port-forwarding` allows forwards both ways, so
+  `permitlisten` names one port that no account but root can listen on. Run here, it also makes
+  ssh remember the peer.
   """
   @spec allow_command(map()) :: String.t() | nil
   def allow_command(%{ssh_target: target, ssh_key_path: path, remote_port: port})
@@ -167,7 +219,8 @@ defmodule Ontic.Fleet.Links do
          [type, body | _comment] <- String.split(public),
          true <- "#{type}#{body}" =~ ~r/\A[A-Za-z0-9@.+\/=-]+\z/ do
       rule =
-        ~s(restrict,port-forwarding,permitopen=\\"127.0.0.1:#{port}\\",command=\\"/usr/bin/false\\")
+        ~s(restrict,port-forwarding,permitopen=\\"127.0.0.1:#{port}\\",) <>
+          ~s(permitlisten=\\"127.0.0.1:1\\",command=\\"/usr/bin/false\\")
 
       ~s(ssh #{target} "echo '#{rule} #{type} #{body}' >> .ssh/authorized_keys")
     else
@@ -249,9 +302,12 @@ defmodule Ontic.Fleet.Links do
         else: %{"ssh_target" => link.ssh_target, "ssh_key_path" => ssh_key_path(link)}
 
     copies = for {:accepts_offload, on?} <- link, into: %{}, do: {"accepts_offload", on?}
+    # What it could do before it was switched off counts until the link is on again either way.
+    had = if link.enabled or link.may_call_here, do: %{"before_off" => nil}, else: %{}
 
     ssh
     |> Map.merge(copies)
+    |> Map.merge(had)
     |> Map.merge(terminals(link))
     |> Map.merge(%{
       "name" => link.name,

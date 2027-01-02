@@ -118,7 +118,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias Ontic.CommandRoutines
   alias Ontic.CommandRoutines.Run
   alias Ontic.Evals.Sweeps
-  alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Fleet.{Manager, Remote, Store}
   alias Ontic.Holds.{About, Draft, Hold}
   alias Ontic.Jobs.WatchReaper
   alias Ontic.Mcpd.{Cards, Poller}
@@ -139,7 +139,7 @@ defmodule OnticWeb.Peer.OperatorController do
   alias OnticWeb.DiffDrawer
   alias OnticWeb.FactComponents
   alias OnticWeb.ObjectComponents
-  alias OnticWeb.Peer.{Body, Piece, ReadController, Scope, ScribeNote, ShownFiles}
+  alias OnticWeb.Peer.{Body, PeerAuth, Piece, ReadController, Scope, ScribeNote, ShownFiles}
   alias OnticWeb.ThreadLive.{Act, Answered, Delivery, Entries, Home, Info, Lineage, TurnEnd}
   alias OnticWeb.ThreadLive.Remote, as: RemoteThread
   alias OnticWeb.ThreadLive.SideChat, as: SideChatLive
@@ -715,6 +715,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   def thread_stream(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- load_thread(conn, slug) do
+      :ok = Manager.subscribe()
       Phoenix.PubSub.subscribe(Ontic.PubSub, Thread.topic(thread))
       Phoenix.PubSub.subscribe(Ontic.PubSub, Presence.topic())
       if steps?(conn), do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Previews.topic())
@@ -1123,9 +1124,11 @@ defmodule OnticWeb.Peer.OperatorController do
 
       # The owner opened or closed a project to such links, or gave one another lead.
       {:thread_changed, :lead} ->
-        if opened?(conn) and not Scope.still?(conn, Thread.load(s.thread.slug)),
-          do: conn,
-          else: follow(conn, s)
+        if sees?(conn, s), do: follow(conn, s), else: conn
+
+      # The owner changed a link. One that lost something reads on only with a new request.
+      :links_changed ->
+        if sees?(conn, s), do: follow(conn, s), else: conn
 
       # The preview of its branch started or stopped, and the counts say how it stands.
       {:preview, path} ->
@@ -1165,7 +1168,7 @@ defmodule OnticWeb.Peer.OperatorController do
         if s.terminals? != nil and s.terminals? != Terminals.for_link?(conn.assigns.peer_name),
           do: send(self(), :thread_terminals)
 
-        with true <- not opened?(conn) or Scope.still?(conn, Thread.load(s.thread.slug)),
+        with true <- sees?(conn, s),
              {:ok, conn} <- chunk(conn, ": heartbeat\n\n") do
           follow(conn, %{s | beat: beat})
         else
@@ -1175,6 +1178,13 @@ defmodule OnticWeb.Peer.OperatorController do
       _other ->
         follow(conn, s)
     end
+  end
+
+  # Whether the link still stands as it was when the stream began, and may see the thread. A link
+  # with both domains sees every one.
+  defp sees?(conn, s) do
+    PeerAuth.stands?(PeerAuth.link(conn)) and
+      (Scope.one(conn) == nil or Scope.still?(conn, Thread.load(s.thread.slug)))
   end
 
   defp put_waits(conn, s, ended \\ nil),

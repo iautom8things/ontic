@@ -20,7 +20,8 @@ defmodule OnticWeb.Peer.PeerAuth do
   A machine this one calls but that never calls back
   (`Ontic.Instances.may_call_here?/1`) gets the wrong key's 401 for the operator
   scope, even with the right key, and one whose agents may do nothing here gets it for
-  theirs. What they may do is `OnticWeb.Peer.AgentMay`'s. The agent key for a domain that a
+  theirs. So does a retired machine (`Ontic.Fleet.Copies.Retire.at/1`) for every scope.
+  What they may do is `OnticWeb.Peer.AgentMay`'s. The agent key for a domain that a
   listed machine's link does not have gets 422 in words. Every key file is read on each request, so a
   rotated key works at once.
 
@@ -36,6 +37,8 @@ defmodule OnticWeb.Peer.PeerAuth do
   require Logger
 
   alias Ontic.Fleet.{Answer, Peer, Served}
+  alias Ontic.Fleet.Copies.Retire
+  alias Ontic.Repo.Watch
 
   @scopes [:operator, :agent_work, :agent_personal]
   @peer_name ~r/\A[a-z0-9][a-z0-9-]*\z/
@@ -74,7 +77,7 @@ defmodule OnticWeb.Peer.PeerAuth do
           refuse(conn, 422, uneven(name, scope))
 
         # The event stream needs no database, and says when it is back.
-        conn.path_info != ["peer", "v1", "events"] and Ontic.Repo.Watch.gone_since() != nil ->
+        conn.path_info != ["peer", "v1", "events"] and Watch.gone_since() != nil ->
           conn
           |> put_resp_header("x-ontic-database", "gone")
           |> refuse(503, Answer.database(Ontic.Instances.name()))
@@ -116,8 +119,9 @@ defmodule OnticWeb.Peer.PeerAuth do
   end
 
   @doc """
-  Whether `link` is still as it was: its machine may call here, its key is the one in the file, and
-  its domains and what it gets of shared projects are the same. Reads the files each time.
+  Whether `link` is still as it was: its machine may call here and is not retired, its key is the
+  one in the file, and its domains and what it gets of shared projects are the same. Reads the
+  files each time.
   """
   @spec stands?(link()) :: boolean()
   def stands?(%{name: name, scope: scope, domains: domains, shares: shares} = link) do
@@ -189,13 +193,19 @@ defmodule OnticWeb.Peer.PeerAuth do
 
     may_call? = Ontic.Instances.may_call_here?(name)
     may_act? = Ontic.Instances.agents_may_act_here?(name)
+    retired? = retired?(name)
 
     case matches do
+      _any when retired? -> {:error, "wrong peer key"}
       [:operator | _] when may_call? -> {:ok, :operator}
       [scope | _] when scope in [:agent_work, :agent_personal] and may_act? -> {:ok, scope}
       _none_or_refused -> {:error, "wrong peer key"}
     end
   end
+
+  # Without the database nobody knows, and then only the event stream is answered. Its switched-off
+  # entry refuses a retired machine all the same (`Ontic.Fleet.Links.switch_off/1`).
+  defp retired?(name), do: is_nil(Watch.gone_since()) and Retire.at(name) != nil
 
   defp read_key(name, scope) do
     with {:ok, text} <- File.read(Peer.key_path(name, scope)),

@@ -3,8 +3,8 @@ defmodule Ontic.Fleet.Copies.Retire do
   The end of a temporary machine, on the machine that keeps its copies
   (ontic.platform.copy_retire). The owner's tap asks that machine first
   (`OnticWeb.LinkedTeardown`), and it answers retired only when nothing would be lost that the
-  owner did not agree to. Then `keep/2` writes it here and switches the link off. Nothing is
-  deleted on either side.
+  owner did not agree to. Then `keep/2` writes it here and switches the link off both ways, and
+  `OnticWeb.Peer.PeerAuth` refuses that machine. Nothing is deleted on either side.
 
   Switching the link on again undoes it. The next run with that machine tells it so (`undo/1`).
   """
@@ -74,7 +74,7 @@ defmodule Ontic.Fleet.Copies.Retire do
   @doc "The linked machines `peers` without the retired ones. Only one whose link is off can be one."
   @spec without([peer]) :: [peer] when peer: map()
   def without(peers) do
-    off = for %{enabled: false, name: name} <- peers, do: name
+    off = for %{enabled: false, name: name} <- peers, not Links.on?(name), do: name
 
     retired =
       if off == [],

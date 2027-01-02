@@ -84,14 +84,21 @@ defmodule OnticWeb.PageRouter do
 
   def on_mount(:page, _params, session, socket) do
     Paths.put_prefix(PageEndpoint.prefix())
+
+    if PageLink.still?(session),
+      do: {:cont, shown(socket, session)},
+      # The browser asks for a page again and reads the refusal.
+      else: {:halt, LiveView.redirect(socket, to: PageEndpoint.prefix() <> "/settings")}
+  end
+
+  defp shown(socket, session) do
     if LiveView.connected?(socket), do: ask_later()
 
-    {:cont,
-     socket
-     # The machine that shows the page, by its name here.
-     |> Phoenix.Component.assign(:page_link, session["page_link"])
-     |> Phoenix.Component.assign(:current_scope, Accounts.Scope.for_user(Accounts.owner()))
-     |> LiveView.attach_hook(:page_link, :handle_info, &still(&1, &2, session))}
+    socket
+    # The machine that shows the page, by its name here.
+    |> Phoenix.Component.assign(:page_link, session["page_link"])
+    |> Phoenix.Component.assign(:current_scope, Accounts.Scope.for_user(Accounts.owner()))
+    |> LiveView.attach_hook(:page_link, :handle_info, &still(&1, &2, session))
   end
 
   defp ask_later, do: Process.send_after(self(), {__MODULE__, :still?}, @check_ms)

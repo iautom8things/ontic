@@ -1191,7 +1191,9 @@ decisions:
     names, and a branch by its last commit. Else it says what is new. It keeps by which machine and when, and goes on to
     start nothing new. Then Ontic.Fleet.Copies.Retire.keep/2 writes retired_at here and
     switches the link off in its entry, both or none, so a second tap ends what a broken
-    one began. Nothing is deleted on either side. The link switched on again undoes it,
+    one began. Off is both ways: that machine and its agents may do nothing here. The entry keeps
+    what they could do as before_off, and the link's sheet ticks it again together with the
+    connection. Nothing is deleted on either side. The link switched on again undoes it,
     and the next run tells the temporary machine. Keep using it on that machine's own
     page undoes it there and leaves the link as it is. Retired machines stand on
     /instances in a list of their own, folded, each with how many of its sessions are kept

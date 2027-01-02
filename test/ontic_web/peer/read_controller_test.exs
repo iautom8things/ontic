@@ -2153,6 +2153,26 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       assert answer.status == 404
     end
   end
+
+  @tag spec: "ontic.access.req.peer_bearer"
+  test "the event stream ends once its link is switched off" do
+    test = self()
+    FleetStub.link!("annex")
+
+    stream =
+      Task.async(fn ->
+        build_conn(:get, "/peer/v1/events")
+        |> put_req_header("x-ontic-peer", "annex")
+        |> put_req_header("authorization", "Bearer operator-key-for-tests")
+        |> FleetStreamAdapter.wrap(test, 1)
+        |> OnticWeb.AgentEndpoint.call(OnticWeb.AgentEndpoint.init([]))
+      end)
+
+    assert_receive {:fleet_stream, 1, "event: ready\ndata: {}\n\n"}, 5_000
+    :ok = Ontic.Fleet.Links.switch_off("annex")
+    :ok = Ontic.Fleet.Manager.check_now()
+    assert {:ok, %Plug.Conn{}} = Task.yield(stream, 5_000)
+  end
 end
 
 defmodule OnticWeb.Peer.ReadControllerCatalogTest do

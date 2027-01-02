@@ -120,6 +120,31 @@ defmodule OnticWeb.Peer.PeerAuthTest do
   end
 
   @tag spec: "ontic.access.req.peer_bearer"
+  test "a retired machine is refused with the right key until its link is on again", %{conn: conn} do
+    calls = [
+      {"/peer/v1/operator/threads", "operator-key-for-tests"},
+      {"/peer/v1/snapshot", "agent-key-for-tests"}
+    ]
+
+    status = fn {path, key} -> read(conn, path, "annex", key).status end
+    entry = %{name: "annex", ssh_target: "me@annex", allowed_domains: ["work"], enabled: false}
+    peers!(Jason.encode!([entry]))
+    Ontic.Instances.reconcile_peers!([%{name: "annex", allowed_domains: [:work]}])
+    # A link that is off one way, by the owner's own choice, still lets that machine in.
+    assert Enum.map(calls, status) == [200, 403]
+
+    Ontic.Projects.Instance
+    |> Ontic.Repo.get_by!(name: "annex")
+    |> Ecto.Changeset.change(retired_at: DateTime.utc_now())
+    |> Ontic.Repo.update!()
+
+    assert Enum.map(calls, status) == [401, 401]
+
+    peers!(Jason.encode!([%{entry | enabled: true}]))
+    assert Enum.map(calls, status) == [200, 403]
+  end
+
+  @tag spec: "ontic.access.req.peer_bearer"
   test "PeerAuth compares keys with secure_compare and never with ==" do
     source = File.read!("lib/ontic_web/peer/peer_auth.ex")
 

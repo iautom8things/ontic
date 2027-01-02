@@ -293,6 +293,68 @@ defmodule OnticWeb.TeardownSectionTest do
     refute_received {:asked, _again}
   end
 
+  @tag spec: "ontic.platform.copy_retire"
+  test "a retired machine keeps no right here, and its link on again brings back what it had", %{
+    conn: conn
+  } do
+    linked!(@retired)
+    Instances.reconcile_peers!([%{name: "buildbox", allowed_domains: @both}])
+    key = Ontic.Fleet.Peer.key_path("buildbox")
+    File.write!(key, "key")
+    # Any file that is there stands for the SSH key, so none is made.
+    had = Map.merge(entry(), %{"may_ask_here" => false, "ssh_key_path" => key})
+    File.write!(Instances.peers_path(), Jason.encode!([had]))
+
+    # A second tap keeps what the first one noted.
+    for _ <- 1..2, do: assert(:ok = Retire.keep("buildbox", ~U[2027-01-01 18:04:00.000000Z]))
+    refute Instances.may_call_here?("buildbox")
+    refute Instances.agents_may_act_here?("buildbox")
+    {:ok, _fleet} = Instances.load_peers()
+
+    sheet = fn ->
+      {:ok, view, _html} = live(conn, "/instances?tab=machines&item=buildbox")
+      render_async(view)
+      render_click(view, "link-machine", %{"name" => "buildbox"})
+      view
+    end
+
+    # Another change of the link leaves it off, and what it had is still known.
+    view = sheet.()
+    refute has_element?(view, "#link-may-call-here[checked]")
+    view |> form("#link-form", link: %{name: "buildbox"}) |> render_submit()
+    refute Instances.may_call_here?("buildbox")
+
+    view = sheet.()
+
+    view
+    |> element("#link-form")
+    |> render_change(%{
+      "_target" => ["link", "enabled"],
+      "link" => %{"enabled" => "true", "may_call_here" => "false", "domains" => ~w(work personal)}
+    })
+
+    assert has_element?(view, "#link-may-call-here[checked]")
+    assert has_element?(view, "#link-agents-write [checked]")
+    refute has_element?(view, "#link-agents-ask [checked]")
+    view |> form("#link-form") |> render_submit()
+
+    assert %{"enabled" => true, "may_call_here" => true, "may_ask_here" => false} = entry()
+    assert %{"may_write_here" => true, "may_start_here" => true} = entry()
+    refute Map.has_key?(entry(), "before_off")
+  end
+
+  @tag spec: "ontic.platform.peer_registry"
+  test "a machine that only connects here is off once it is switched off, and on when let in" do
+    linked!(@off)
+    only = Map.merge(entry(), %{"enabled" => false, "they_connect" => true})
+    File.write!(Instances.peers_path(), Jason.encode!([only]))
+    assert Links.on?("buildbox")
+    :ok = Links.switch_off("buildbox")
+    refute Links.on?("buildbox")
+    File.write!(Instances.peers_path(), Jason.encode!([Map.put(entry(), "may_call_here", true)]))
+    assert Links.on?("buildbox")
+  end
+
   test "Retire anyway takes a tick for each line", %{conn: conn} do
     told =
       linked!(%{

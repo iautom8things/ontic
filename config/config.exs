@@ -115,13 +115,14 @@ config :ontic, OnticWeb.Endpoint,
   pubsub_server: Ontic.PubSub,
   live_view: [signing_salt: "pvBAsMyU"]
 
-# The setup pages for a linked machine. It opens no port (OnticWeb.PageEndpoint).
+# The setup pages for a linked machine. It opens no port (OnticWeb.PageEndpoint). Its salt is its
+# own, so what a setup page signs counts for no other endpoint.
 config :ontic, OnticWeb.PageEndpoint,
   adapter: Bandit.PhoenixAdapter,
   server: false,
   render_errors: [formats: [html: OnticWeb.ErrorHTML], layout: false],
   pubsub_server: Ontic.PubSub,
-  live_view: [signing_salt: "pvBAsMyU"]
+  live_view: [signing_salt: "t7KfWq2Z"]
 
 # Configure the mailer
 #
