@@ -65,7 +65,7 @@ defmodule Ontic.Workers do
   }
 
   alias Ontic.Fleet.Served
-  alias Ontic.Worktrees
+  alias Ontic.{Terminals, Worktrees}
   alias Ontic.Agents.{Agent, Icon, Presence}
   alias Ontic.Harness.Models
   alias Ontic.Holds.Hold
@@ -3059,6 +3059,7 @@ defmodule Ontic.Workers do
       # Whoever wrote to it before the stop hears that nobody read it.
       if match?({:ok, _}, result), do: Mail.hand_over(ticket_ref)
       if match?({:ok, _}, result), do: Allowances.forget({:worker, worker.id})
+      if match?({:ok, _}, result), do: Terminals.end_all("worker:" <> ticket_ref)
 
       case result do
         {:error, :moved} -> stop(caller, ticket_ref, opts)
@@ -3345,6 +3346,7 @@ defmodule Ontic.Workers do
         had_monitoring? = has_monitoring?(worker)
         _ = Ontic.Watches.cancel_for_target({:worker, ref}, :worker_stopped, worker.stopped_at)
         :ok = Allowances.forget({:worker, worker.id})
+        :ok = Terminals.end_all("worker:" <> ref)
         Presence.announce(%{kind: :worker, ticket_ref: ref, parent_session_id: nil})
 
         why =
@@ -4824,6 +4826,8 @@ defmodule Ontic.Workers do
       if changes != %{} do
         write!(@system, track_reason(ticket_ref, changes), worker, fn _ -> changes end)
       end
+
+      if is_map_key(changes, :worktree_removed_at), do: Terminals.end_all("worker:" <> ticket_ref)
 
       watch_pr(worker, moves, at)
     end

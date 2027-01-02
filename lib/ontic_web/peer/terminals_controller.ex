@@ -1,6 +1,6 @@
 defmodule OnticWeb.Peer.TerminalsController do
   @moduledoc """
-  The terminals of a thread here for the owner on a linked machine (ontic.terminals.linked), behind
+  The terminals of a thread, an agent's own chat or a worker here for the owner on a linked machine (ontic.terminals.linked), behind
   the operator key and the switch of the link, `Ontic.Instances.may_terminal_here?/1`. Whoever
   holds that key types commands here as the owner, so the switch is asked on every request.
   `Ontic.Terminals.Linked` is the other side.
@@ -21,7 +21,7 @@ defmodule OnticWeb.Peer.TerminalsController do
   """
   use OnticWeb, :controller
 
-  alias Ontic.{Terminals, Threads}
+  alias Ontic.Terminals
   alias Ontic.Terminals.{Command, Fence, Linked, Terminal}
   alias OnticWeb.Peer.{LinkedSocket, Scope}
   alias OnticWeb.TerminalSocket
@@ -41,7 +41,10 @@ defmodule OnticWeb.Peer.TerminalsController do
 
   def index(conn, params) do
     with_thread(conn, params, fn thread ->
-      json(conn, %{terminals: thread.record.id |> Terminals.shown() |> Enum.map(&Linked.wire/1)})
+      json(conn, %{
+        terminals:
+          thread |> Thread.conversation() |> Terminals.shown() |> Enum.map(&Linked.wire/1)
+      })
     end)
   end
 
@@ -81,7 +84,7 @@ defmodule OnticWeb.Peer.TerminalsController do
   end
 
   defp for_code(thread, command, params) do
-    case thread.record.id |> Terminals.list() |> Terminals.theirs(params["at"]) do
+    case thread |> Thread.conversation() |> Terminals.list() |> Terminals.theirs(params["at"]) do
       nil -> open(thread, nil, Fence.title(command), :run_in_terminal, params)
       terminal -> {:ok, terminal}
     end
@@ -89,14 +92,16 @@ defmodule OnticWeb.Peer.TerminalsController do
 
   # The size is that of the page over there.
   defp open(thread, like, title, origin, params) do
-    with {:ok, cwd} <- folder(like, thread),
-         domain when domain != nil <- Threads.domain(thread.record) do
-      size = Terminals.size(params["cols"], params["rows"])
-      attrs = %{origin: origin, cwd: cwd, title: title, size: size}
-      Terminals.create(thread.record, domain, attrs)
-    else
-      nil -> {:error, :not_allowed}
-      no -> no
+    with {:ok, domain, place} <- Thread.terminal_place(thread, Thread.last_session(thread)) do
+      attrs = %{
+        origin: origin,
+        cwd: (like && like.cwd) || place.cwd,
+        project_id: place.project_id,
+        title: title,
+        size: Terminals.size(params["cols"], params["rows"])
+      }
+
+      Terminals.create(Thread.conversation(thread), domain, attrs)
     end
   end
 
@@ -157,12 +162,13 @@ defmodule OnticWeb.Peer.TerminalsController do
 
   defp with_thread(conn, %{"slug" => slug}, answer) do
     with true <- Terminals.for_link?(conn.assigns.peer_name),
-         %Thread{record: %{id: _}} = thread <- Thread.load(slug),
-         true <- Scope.shared?(conn, Thread.domain(thread)) do
+         %Thread{} = thread <- Thread.load(slug),
+         "" <> _ <- Thread.conversation(thread),
+         true <- Scope.shared?(conn, Scope.thread_domain(thread)) do
       answer.(thread)
     else
       false -> refuse(conn, :not_allowed)
-      _no_record -> refuse(conn, :no_such_terminal)
+      _none_or_helper -> refuse(conn, :no_such_terminal)
     end
   end
 
@@ -176,7 +182,8 @@ defmodule OnticWeb.Peer.TerminalsController do
   end
 
   # The thread's alone, so an id of another thread finds nothing.
-  defp one(thread, id), do: thread.record.id |> Terminals.shown() |> Enum.find(&(&1.id == id))
+  defp one(thread, id),
+    do: thread |> Thread.conversation() |> Terminals.shown() |> Enum.find(&(&1.id == id))
 
   defp again(_thread, nil), do: {:ok, nil}
 
@@ -187,16 +194,8 @@ defmodule OnticWeb.Peer.TerminalsController do
     end
   end
 
-  defp folder(%{cwd: "/" <> _ = cwd}, _thread), do: {:ok, cwd}
-
-  defp folder(_none, thread) do
-    case Thread.cwd(thread, Thread.last_session(thread)) do
-      "/" <> _ = cwd -> {:ok, cwd}
-      _not_ready -> {:error, :no_folder}
-    end
-  end
-
-  defp next_title(thread), do: thread.record.id |> Terminals.list() |> Terminals.next_title()
+  defp next_title(thread),
+    do: thread |> Thread.conversation() |> Terminals.list() |> Terminals.next_title()
 
   defp refuse(conn, :gone), do: refuse(conn, :no_such_terminal)
 
@@ -212,6 +211,6 @@ defmodule OnticWeb.Peer.TerminalsController do
   defp words(:no_such_terminal), do: "There is no such terminal here."
   defp words(:full), do: "This thread has #{Terminals.most()} terminals. End one to open another."
   defp words(:unavailable), do: "This machine has no terminal program that Ontic can use."
-  defp words(:no_folder), do: "The folder of this thread is not ready yet."
+  defp words(:no_folder), do: "The folder of this thread is not there."
   defp words(:no_app), do: "No app that shows this terminal is connected here."
 end

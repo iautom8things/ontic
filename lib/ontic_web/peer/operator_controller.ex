@@ -710,7 +710,7 @@ defmodule OnticWeb.Peer.OperatorController do
         do: Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Threads.topic(thread.record.id))
 
       # Its terminals, what waits beside them and how a command of the owner's ended there.
-      if thread.record && not opened?(conn) do
+      if Thread.conversation(thread) && not opened?(conn) do
         Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
         send(self(), :thread_terminals)
       end
@@ -833,12 +833,13 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # Beside the stream, since a terminal that is busy can take its time to answer. A link that may not
   # have them hears that nothing is known.
-  defp read_terminals(conn, %{record: %{id: id}}) do
+  defp read_terminals(conn, thread) do
     name = conn.assigns.peer_name
+    key = Thread.conversation(thread)
 
     Task.Supervisor.async_nolink(Ontic.Usage.Tasks, fn ->
       if Terminals.for_link?(name),
-        do: Terminals.Linked.news(id),
+        do: Terminals.Linked.news(key),
         else: %{open: nil, waits: []}
     end).ref
   end
@@ -1118,8 +1119,8 @@ defmodule OnticWeb.Peer.OperatorController do
         if DiffDrawer.worktree(s.thread) == path, do: send(self(), :thread_counts)
         follow(conn, s)
 
-      {:terminals_changed, thread_id} ->
-        if thread_id == s.thread.record.id, do: send(self(), :thread_terminals)
+      {:terminals_changed, key} ->
+        if key == Thread.conversation(s.thread), do: send(self(), :thread_terminals)
         follow(conn, s)
 
       {:terminals_switched, _on?} ->
@@ -1129,8 +1130,8 @@ defmodule OnticWeb.Peer.OperatorController do
       :thread_terminals ->
         follow(conn, %{s | terminals_read: read_terminals(conn, s.thread)})
 
-      {:terminal_ran, thread_id, ran} ->
-        if thread_id == s.thread.record.id and Terminals.for_link?(conn.assigns.peer_name),
+      {:terminal_ran, key, ran} ->
+        if key == Thread.conversation(s.thread) and Terminals.for_link?(conn.assigns.peer_name),
           do: emit(conn, s, "terminal_ran", ran),
           else: follow(conn, s)
 

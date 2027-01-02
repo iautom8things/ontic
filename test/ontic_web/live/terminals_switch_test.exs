@@ -20,7 +20,7 @@ defmodule OnticWeb.TerminalsSwitchTest do
     Ontic.TestEnv.put(Terminals, backends: [{"fake", Fake}])
     {:ok, thread} = Threads.create(project, %{title: "Tide tables"}, by: :owner)
     attrs = %{origin: :human, cwd: "/tmp", title: "shell"}
-    {:ok, terminal} = Terminals.create(thread, Threads.domain(thread), attrs)
+    {:ok, terminal} = Terminals.create("thread:" <> thread.id, Threads.domain(thread), attrs)
     %{thread: thread, terminal: terminal}
   end
 

@@ -38,7 +38,7 @@ defmodule Ontic.Terminals.TerminalTest do
     backends = [{"fake", Ontic.FakeTerminals}, {"tmux", Ontic.Terminals.Backend.Tmux}]
     Ontic.TestEnv.put(Ontic.Terminals, backends: backends)
     attrs = %{origin: :human, cwd: "/work/app"}
-    {:ok, terminal} = Ontic.Terminals.create(thread, :work, attrs)
+    {:ok, terminal} = Ontic.Terminals.create("thread:" <> thread.id, :work, attrs)
 
     assert Ontic.Terminals.native?(terminal)
     assert :ok = Ontic.Terminals.open_native(terminal)

@@ -495,6 +495,10 @@ defmodule Ontic.Agents do
                 |> Repo.update()
               end)
               |> unwrap()
+              |> tap(fn
+                {:ok, _archived} -> Ontic.Terminals.end_all("chat:" <> existing.id)
+                _error -> :ok
+              end)
               |> tap(fn _archived -> Allowances.forget({:agent, existing.id}) end)
               |> tap_broadcast_presence()
           end

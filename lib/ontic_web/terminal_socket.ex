@@ -5,7 +5,7 @@ defmodule OnticWeb.TerminalSocket do
   25 times, which Bandit takes for a zip bomb, and a page's patches would wait behind it.
 
   The page gets a token from `token/2` and connects with it within a minute. The token names the
-  device, the thread, the terminal and the domain. The row in the database says whether they
+  device, the conversation, the terminal and the domain. The row in the database says whether they
   still belong together. It closes when the device is signed out.
 
   Binary frames are the terminal's bytes, both ways. Text frames are JSON with a `type`:
@@ -46,7 +46,7 @@ defmodule OnticWeb.TerminalSocket do
   def token(%Scope{device_id: nil}, _terminal), do: :error
 
   def token(%Scope{device_id: device}, %Terminal{} = terminal) do
-    claims = {device, terminal.thread_id, terminal.id, terminal.domain}
+    claims = {device, Terminals.key(terminal), terminal.id, terminal.domain}
     {:ok, Phoenix.Token.sign(OnticWeb.Endpoint, @salt, claims)}
   end
 
@@ -56,7 +56,7 @@ defmodule OnticWeb.TerminalSocket do
   """
   @spec linked(Terminal.t()) :: map()
   def linked(%Terminal{} = terminal),
-    do: %{claims: {:linked, terminal.thread_id, terminal.id, terminal.domain}, hub: nil}
+    do: %{claims: {:linked, Terminals.key(terminal), terminal.id, terminal.domain}, hub: nil}
 
   @impl true
   def child_spec(_opts), do: :ignore
@@ -73,11 +73,12 @@ defmodule OnticWeb.TerminalSocket do
 
   # It listens for the sign-out before it asks, so one in between is not missed.
   @impl true
-  def init(%{claims: {who, thread, id, domain}} = state) do
+  def init(%{claims: {who, key, id, domain}} = state) do
     Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
 
     with {:device, true} <- {:device, signed_in?(who)},
-         %Terminal{thread_id: ^thread, domain: ^domain} <- Terminals.get(id),
+         %Terminal{domain: ^domain} = terminal <- Terminals.get(id),
+         ^key <- Terminals.key(terminal),
          {:ok, hub} <- Hub.join(id) do
       Process.monitor(hub)
       {:ok, %{state | hub: hub}}

@@ -2053,14 +2053,17 @@ defmodule Ontic.PhoneProbes do
   defp terminals_wave73(wanted) do
     thread = :persistent_term.get(:wave73)
 
-    for terminal <- Ontic.Terminals.shown(thread.id) do
+    for terminal <- Ontic.Terminals.shown("thread:" <> thread.id) do
       Ontic.Terminals.close(terminal)
       Ontic.Repo.delete(terminal, allow_stale: true)
     end
 
     for {title, origin, screen} <- wanted do
       attrs = %{origin: origin, cwd: "/work/quay", title: title}
-      {:ok, terminal} = Ontic.Terminals.create(thread, Ontic.Threads.domain(thread), attrs)
+
+      {:ok, terminal} =
+        Ontic.Terminals.create("thread:" <> thread.id, Ontic.Threads.domain(thread), attrs)
+
       Ontic.FakeTerminals.print(terminal.backend_ref, screen)
     end
 
@@ -2069,7 +2072,7 @@ defmodule Ontic.PhoneProbes do
 
   defp ref_wave73(title) do
     thread = :persistent_term.get(:wave73)
-    Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == title)).backend_ref
+    Enum.find(Ontic.Terminals.list("thread:" <> thread.id), &(&1.title == title)).backend_ref
   end
 
   # A thread whose agent wrote code for a shell, and one where that agent has a terminal of its own.
@@ -2145,7 +2148,10 @@ defmodule Ontic.PhoneProbes do
   defp rows_wave77 do
     thread = thread_wave76("Serve the tide tables")
     agent_wave76()
-    %{id: id} = Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == "tide server"))
+
+    %{id: id} =
+      Enum.find(Ontic.Terminals.list("thread:" <> thread.id), &(&1.title == "tide server"))
+
     opened = Jason.encode!(%{terminal: %{id: id, title: "tide server", you_may: "type"}})
     input = %{"title" => "tide server"}
 
@@ -2172,7 +2178,7 @@ defmodule Ontic.PhoneProbes do
 
   defp stage_wave76(command, agent \\ nil) do
     thread = :persistent_term.get(:wave73)
-    %{id: id} = Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == "checks"))
+    %{id: id} = Enum.find(Ontic.Terminals.list("thread:" <> thread.id), &(&1.title == "checks"))
     Ontic.Terminals.Hub.stage(id, command, "Tide clerk", agent)
   end
 
@@ -2181,7 +2187,10 @@ defmodule Ontic.PhoneProbes do
     import Ecto.Query, only: [from: 2]
     thread = :persistent_term.get(:wave73)
     {:ok, _thread} = Ontic.Threads.update(thread, %{permission: :ask}, by: :owner)
-    %{id: id} = Enum.find(Ontic.Terminals.list(thread.id), &(&1.title == "tide server"))
+
+    %{id: id} =
+      Enum.find(Ontic.Terminals.list("thread:" <> thread.id), &(&1.title == "tide server"))
+
     session = Ontic.Repo.one!(from s in Ontic.Sessions.Session, where: s.thread_id == ^thread.id)
     row = %{agent_id: session.agent_id, session_id: session.id, project_id: nil, turn: 1}
 
@@ -2206,14 +2215,14 @@ defmodule Ontic.PhoneProbes do
   # What the shell of the first terminal says of its commands (Ontic.Terminals.ShellMarks).
   defp mark_wave76(mark, output \\ "") do
     thread = :persistent_term.get(:wave73)
-    [%{id: id, backend_ref: ref} | _] = Ontic.Terminals.list(thread.id)
+    [%{id: id, backend_ref: ref} | _] = Ontic.Terminals.list("thread:" <> thread.id)
     Ontic.FakeTerminals.print(ref, output <> "\e]133;#{mark};aid=#{id}\a")
   end
 
   defp busy_wave76(idle?) do
     thread = :persistent_term.get(:wave73)
 
-    for terminal <- Ontic.Terminals.list(thread.id),
+    for terminal <- Ontic.Terminals.list("thread:" <> thread.id),
         do: Ontic.FakeTerminals.put_facts(terminal.backend_ref, idle_shell?: idle?)
 
     :ok
@@ -2222,7 +2231,7 @@ defmodule Ontic.PhoneProbes do
   defp cut_wave73 do
     thread = :persistent_term.get(:wave73)
 
-    for %{id: id} <- Ontic.Terminals.list(thread.id),
+    for %{id: id} <- Ontic.Terminals.list("thread:" <> thread.id),
         pid = Ontic.Terminals.Supervisor.whereis(id),
         do: Process.exit(pid, :kill)
 

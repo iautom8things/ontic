@@ -139,19 +139,23 @@ defmodule OnticWeb.LinkedTerminalsTest do
   @tag spec: "ontic.terminals.page_chat"
   test "the code of a message waits in a terminal there, in theirs and not in an agent's", c do
     attrs = %{origin: :agent, cwd: "/work/oakfield", title: "agent", access: :type}
-    {:ok, %{id: agents}} = Terminals.create(c.thread, :work, attrs)
+    {:ok, %{id: agents}} = Terminals.create("thread:" <> c.thread.id, :work, attrs)
     view = page!(c)
     paste(view, "git status\n")
     soon(view, "#workbench-terminal-list [aria-current=true]", "git status")
-    [%{id: theirs}] = for t <- Terminals.list(c.thread.id), t.id != agents, do: t
+    [%{id: theirs}] = for t <- Terminals.list("thread:" <> c.thread.id), t.id != agents, do: t
     {:ok, _hub} = Terminals.Hub.join(theirs)
     assert_receive {:terminal, {:staged, %{command: "git status", by: "From the chat"}}}
 
     # The next one goes beside the same, in place of the first.
     paste(view, "ls")
     assert_receive {:terminal, {:staged, %{command: "ls"}}}
-    assert length(Terminals.list(c.thread.id)) == 2
-    assert Enum.all?(Terminals.list(c.thread.id), &(Fake.inputs(&1.backend_ref) == []))
+    assert length(Terminals.list("thread:" <> c.thread.id)) == 2
+
+    assert Enum.all?(
+             Terminals.list("thread:" <> c.thread.id),
+             &(Fake.inputs(&1.backend_ref) == [])
+           )
   end
 
   defp run(view, text, key \\ "e-1 0") do
@@ -165,7 +169,7 @@ defmodule OnticWeb.LinkedTerminalsTest do
     assert has_element?(view, ".o-terminals:not([data-busy])")
     run(view, "mix test")
     assert_push_event(view, "terminal_ran", %{key: "e-1 0", words: "Running"}, 10_000)
-    [terminal] = Terminals.list(c.thread.id)
+    [terminal] = Terminals.list("thread:" <> c.thread.id)
     assert {:paste, "mix test"} in Fake.inputs(terminal.backend_ref)
     assert_push_event(view, "terminal_ran", %{words: words, failed: false}, 10_000)
     assert words =~ ~r/^[\d.]+s$/
@@ -173,7 +177,7 @@ defmodule OnticWeb.LinkedTerminalsTest do
 
   defp ended!(c, terminal, run, code \\ 2) do
     ran = %{terminal: terminal.id, run: run, code: code, ms: 61_000}
-    told = {:terminal_ran, c.thread.id, ran}
+    told = {:terminal_ran, "thread:" <> c.thread.id, ran}
 
     SecondInstall.at(c.there, fn ->
       Phoenix.PubSub.broadcast(Ontic.PubSub, Terminals.topic(), told)
@@ -185,7 +189,7 @@ defmodule OnticWeb.LinkedTerminalsTest do
     view = page!(c)
     run(view, "rm -rf ~/quay", "e-2 1")
     assert_push_event(view, "terminal_waits", %{}, 10_000)
-    [terminal] = Terminals.list(c.thread.id)
+    [terminal] = Terminals.list("thread:" <> c.thread.id)
     {:ok, _hub} = Terminals.Hub.join(terminal.id)
     assert_receive {:terminal, {:staged, %{id: run, command: "rm -rf ~/quay"}}}
     assert Fake.inputs(terminal.backend_ref) == []
@@ -198,7 +202,7 @@ defmodule OnticWeb.LinkedTerminalsTest do
     view = page!(c)
     run(view, "rm -rf ~/quay")
     assert_push_event(view, "terminal_waits", %{}, 10_000)
-    [terminal] = Terminals.list(c.thread.id)
+    [terminal] = Terminals.list("thread:" <> c.thread.id)
     {:ok, _hub} = Terminals.Hub.join(terminal.id)
     assert_receive {:terminal, {:staged, %{id: run}}}
     allow!(c.there, false)
@@ -224,7 +228,7 @@ defmodule OnticWeb.LinkedTerminalsTest do
   defp proposed!(c, command) do
     SecondInstall.at(c.there, fn ->
       attrs = %{origin: :run_in_terminal, cwd: "/work/oakfield", title: "checks"}
-      {:ok, terminal} = Terminals.create(c.thread, :work, attrs)
+      {:ok, terminal} = Terminals.create("thread:" <> c.thread.id, :work, attrs)
       agent = %{id: "agent-1", session: "session-1"}
       {:ok, id} = Terminals.Hub.stage(terminal.id, command, "Triage PM", agent)
       {terminal, id}
@@ -281,7 +285,7 @@ defmodule OnticWeb.LinkedTerminalsTest do
   defp agents!(c) do
     SecondInstall.at(c.there, fn ->
       attrs = %{origin: :agent, cwd: "/work/oakfield", title: "tide server", access: :type}
-      {:ok, terminal} = Terminals.create(c.thread, :work, attrs)
+      {:ok, terminal} = Terminals.create("thread:" <> c.thread.id, :work, attrs)
       terminal
     end)
   end
@@ -393,7 +397,7 @@ defmodule OnticWeb.LinkedTerminalsTest do
     render_hook(view, "workbench_room", %{"room" => "one"})
     paste(view, "ls")
     soon(view, "#terminals-refused", "Update annex to paste code")
-    assert Terminals.list(c.thread.id) == []
+    assert Terminals.list("thread:" <> c.thread.id) == []
 
     Store.update("annex", &put_in(&1, [:snapshot, "protocol_version"], 20))
     allow!(c.there, false)

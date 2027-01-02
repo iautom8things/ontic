@@ -199,7 +199,7 @@ defmodule OnticWeb.LinkedTerminals do
     do:
       "#{name} has no terminal program that Ontic can use. Open a terminal there to see what it needs."
 
-  defp words(:no_folder, _name), do: "The folder of this thread is not ready yet."
+  defp words(:no_folder, _name), do: "The folder of this thread is not there."
   defp words(:no_such_terminal, name), do: "That terminal is not on #{name} any more."
   defp words({:refused, words}, _name), do: words
 

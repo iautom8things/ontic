@@ -17,7 +17,10 @@ defmodule Ontic.Terminals.HubTest do
     agent = Repo.one!(from a in Ontic.Agents.Agent, where: a.slug == "triage-pm")
     row = %Thread{agent_id: agent.id, harness: :claude, profile: "work", permission: :ask}
     thread = Repo.insert!(row)
-    {:ok, terminal} = Terminals.create(thread, :work, %{origin: :human, cwd: "/work/app"})
+
+    {:ok, terminal} =
+      Terminals.create("thread:" <> thread.id, :work, %{origin: :human, cwd: "/work/app"})
+
     on_exit(fn -> stop_hub(terminal.id) end)
     %{thread: thread, terminal: terminal, ref: terminal.backend_ref}
   end
@@ -54,13 +57,15 @@ defmodule Ontic.Terminals.HubTest do
 
   @tag spec: "ontic.terminals.rows"
   test "create keeps a row that list finds until the program ends", c do
-    assert [%Terminal{backend: "fake", access: :private}] = Terminals.list(c.thread.id)
+    assert [%Terminal{backend: "fake", access: :private}] =
+             Terminals.list("thread:" <> c.thread.id)
+
     {:ok, hub} = Hub.join(c.terminal.id)
     down = Process.monitor(hub)
     Fake.exit_program(c.ref, 3)
     assert_receive {:terminal, {:closed, :exited}}
     assert_receive {:DOWN, ^down, _, _, :normal}
-    assert Terminals.list(c.thread.id) == []
+    assert Terminals.list("thread:" <> c.thread.id) == []
     assert %{last_exit_code: 3, closed_at: %DateTime{}} = Repo.get!(Terminal, c.terminal.id)
     assert {:error, :gone} = Hub.join(c.terminal.id)
   end
@@ -70,9 +75,9 @@ defmodule Ontic.Terminals.HubTest do
     {:ok, _hub} = Hub.join(c.terminal.id)
     Fake.lose(c.ref)
     assert_receive {:terminal, {:closed, :gone}}
-    assert [terminal] = Terminals.list(c.thread.id)
+    assert [terminal] = Terminals.list("thread:" <> c.thread.id)
     assert :ok = Terminals.close(terminal)
-    assert Terminals.list(c.thread.id) == []
+    assert Terminals.list("thread:" <> c.thread.id) == []
   end
 
   # Rex can tell the Hub the signal of a program it killed before close/1 has its answer.
@@ -81,7 +86,7 @@ defmodule Ontic.Terminals.HubTest do
     Terminals.closed(c.terminal.id, 129)
     assert :ok = Terminals.close(c.terminal)
     assert %{last_exit_code: nil, closed_at: %DateTime{}} = Repo.get!(Terminal, c.terminal.id)
-    assert Terminals.shown(c.thread.id) == []
+    assert Terminals.shown("thread:" <> c.thread.id) == []
   end
 
   @tag spec: "ontic.terminals.rows"
@@ -89,12 +94,12 @@ defmodule Ontic.Terminals.HubTest do
        c do
     Ontic.TestEnv.put(Ontic.Terminals, backends: [{"fake", Away}])
     assert {:error, :unavailable} = Hub.join(c.terminal.id)
-    assert [_open] = Terminals.list(c.thread.id)
+    assert [_open] = Terminals.list("thread:" <> c.thread.id)
 
     Ontic.TestEnv.put(Ontic.Terminals, backends: [{"fake", Fake}])
     Fake.exit_program(c.ref, 3)
     assert {:error, :gone} = Hub.join(c.terminal.id)
-    assert Terminals.list(c.thread.id) == []
+    assert Terminals.list("thread:" <> c.thread.id) == []
     assert %{last_exit_code: nil, closed_at: %DateTime{}} = Repo.get!(Terminal, c.terminal.id)
   end
 
@@ -105,14 +110,14 @@ defmodule Ontic.Terminals.HubTest do
     Fake.vanish(c.ref)
     send(hub, :look)
     assert_receive {:terminal, {:closed, :exited}}, 3_000
-    assert Terminals.list(c.thread.id) == []
+    assert Terminals.list("thread:" <> c.thread.id) == []
   end
 
   @tag spec: "ontic.terminals.rows"
   test "without a backend nothing opens", c do
     Ontic.TestEnv.put(Ontic.Terminals, backends: [])
     attrs = %{origin: :human, cwd: "/"}
-    assert {:error, :unavailable} = Terminals.create(c.thread, :work, attrs)
+    assert {:error, :unavailable} = Terminals.create("thread:" <> c.thread.id, :work, attrs)
     assert {:error, :unavailable} = Hub.join(c.terminal.id)
   end
 
@@ -174,7 +179,11 @@ defmodule Ontic.Terminals.HubTest do
     end
 
     Ontic.TestEnv.put(Ontic.Terminals, backends: [{"fake", Fake}, {"tmux", Fake}])
-    create = fn -> Terminals.create(c.thread, :work, %{origin: :human, cwd: "/"}) end
+
+    create = fn ->
+      Terminals.create("thread:" <> c.thread.id, :work, %{origin: :human, cwd: "/"})
+    end
+
     assert {:ok, %{backend: "fake"}} = create.()
     Ontic.TestEnv.put(:host_file, %{terminals: %{backend: "tmux"}})
     assert {:ok, %{backend: "tmux"}} = create.()
@@ -407,7 +416,7 @@ defmodule Ontic.Terminals.HubTest do
     starts(c)
     Fake.print(c.ref, "1 failure\r\n\e]133;D;9;aid=another\a")
     ends(c, 2)
-    {thread, terminal} = {c.thread.id, c.terminal.id}
+    {thread, terminal} = {"thread:" <> c.thread.id, c.terminal.id}
 
     assert_receive {:terminal_ran, ^thread, %{terminal: ^terminal, run: ^run, code: 2, ms: ms}}
     assert ms in 0..5_000
