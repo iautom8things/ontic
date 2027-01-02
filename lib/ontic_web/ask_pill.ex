@@ -314,12 +314,7 @@ defmodule OnticWeb.AskPill do
             for (const el of [document.getElementById("toasts")].filter(Boolean)) this.sizes.observe(el)
             if (pill) {
               const {width, height} = pill.getBoundingClientRect()
-              // What stands at the right side stays free: an open panel, and the thread's commands,
-              // which wait a little further right until they come out.
-              for (const r of all("#thread-commands-strip")) {
-                if (r.bottom > bottom - height && r.top < bottom) right = Math.max(right, innerWidth - Math.min(r.left, innerWidth - r.width - GAP * 2) + GAP)
-              }
-              // And it steps up over a toast and what floats above the composer.
+              // It steps up over a toast and what floats above the composer.
               const over = all("#toasts > :not([hidden]), #ask-pill").sort((a, b) => b.bottom - a.bottom)
               for (const r of over) {
                 if (r.right > innerWidth - right - width && r.left < innerWidth - right && r.bottom > bottom - height && r.top < bottom) bottom = r.top - GAP

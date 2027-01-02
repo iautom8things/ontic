@@ -432,6 +432,7 @@ defmodule OnticWeb.LinkedTabsTest do
       assert has_element?(view, "#thread-more ##{press}"), press
     end
 
+    assert has_element?(view, "#thread-col > #thread-commands:first-child")
     assert has_element?(view, "#edge-copy-link[data-copy='#{@path}']")
     view |> element("#more-thread-info") |> render_click()
     assert has_element?(view, "#edge-info[aria-expanded=true]")

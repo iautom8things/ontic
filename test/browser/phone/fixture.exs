@@ -102,6 +102,7 @@ defmodule Ontic.PhoneProbes do
       "drop-drafts" => &drop_wave36/0,
       "seed-workbench" => fn -> seed_wave21("paint-shop", %{pace: true}) end,
       "seed-update-button" => fn -> seed_wave21("sign-shop", %{pace: true}) end,
+      "seed-commands" => fn -> seed_wave26("seed-bank") end,
       "seed-full-screen" => fn -> seed_wave21("boat-shed", %{pace: true}) end,
       "seed-workbench-rail" => fn -> seed_wave21("rope-walk", %{pace: true}) end,
       "seed-card-chat" => &seed_card_chat/0,
@@ -1120,11 +1121,11 @@ defmodule Ontic.PhoneProbes do
   end
 
   # A long talk with many turns of the owner. Two of them always share a minute.
-  defp seed_wave26 do
+  defp seed_wave26(slug \\ "garden-plan") do
     {:ok, %{agent: agent}} =
       Agents.create(:owner, %{
-        slug: "garden-plan",
-        name: "Garden plan",
+        slug: slug,
+        name: slug |> String.replace("-", " ") |> String.capitalize(),
         kind: :chat,
         harness: :claude,
         model: "opus",

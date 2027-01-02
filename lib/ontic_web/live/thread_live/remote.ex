@@ -8073,18 +8073,6 @@ defmodule OnticWeb.ThreadLive.Remote do
           <.thread_find :if={@remote.search} find={@remote.search} />
         </div>
         <.thread_rail />
-        <.thread_commands
-          thread={@remote.thread}
-          linked={Fleet.thread_path(@remote.instance, @remote.slug)}
-          artifacts={@artifacts?}
-          open={
-            cond do
-              @remote.info -> :info
-              match?(%{name: "artifacts"}, @remote.tab) -> :artifacts
-              true -> nil
-            end
-          }
-        />
         <section
           :if={@remote.offline}
           id="remote-offline"
@@ -8118,6 +8106,18 @@ defmodule OnticWeb.ThreadLive.Remote do
         </section>
         <div id="thread-cols" class="grid flex-1 grid-cols-1">
           <div id="thread-col" class="flex min-w-0 flex-col">
+            <.thread_commands
+              thread={@remote.thread}
+              linked={Fleet.thread_path(@remote.instance, @remote.slug)}
+              artifacts={@artifacts?}
+              open={
+                cond do
+                  @remote.info -> :info
+                  match?(%{name: "artifacts"}, @remote.tab) -> :artifacts
+                  true -> nil
+                end
+              }
+            />
             <div
               id="thread-body"
               phx-hook="ThreadScroll"
