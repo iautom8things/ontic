@@ -133,9 +133,14 @@ defmodule Ontic.Repos.Browser do
       if String.valid?(path), do: path |> String.trim_leading() |> Paths.expand_home(Paths.home())
 
     cond do
-      path == nil or String.contains?(path, "\0") -> {:error, @none}
-      Path.type(path) != :absolute -> {:error, "Type a full path, or one that starts with ~/."}
-      true -> path |> Path.expand() |> checked()
+      path == nil or String.contains?(path, "\0") ->
+        {:error, @none}
+
+      Path.type(path) != :absolute ->
+        {:error, "Type a full path, or one that starts with your home folder, ~."}
+
+      true ->
+        path |> Path.expand() |> checked()
     end
   end
 
@@ -149,7 +154,7 @@ defmodule Ontic.Repos.Browser do
       else: {:error, @closed}
   end
 
-  # A Mac's disk ignores case, so ~/documents there is ~/Documents.
+  # A Mac's disk ignores case, so a closed folder stays closed however its name is typed.
   defp closed?(path) do
     low = String.downcase(path)
 
