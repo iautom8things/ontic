@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from build_paths import check_own_uuid
 from cold import check
 
 sys.path.insert(0, "bin")
@@ -201,6 +202,8 @@ def main():
             normalized(file)
         print("Both archives reproducible across two fresh Mix assemblies")
         check_archives(args.out)
+        for file in args.out.glob("*.tar.gz"):
+            check_own_uuid(file, release)
         verify(args.out, public, args.public_key or public, tmp)
 
 

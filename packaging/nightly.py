@@ -9,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 
+from build_paths import check_own_uuid
 from verify import check_archive
 
 
@@ -22,6 +23,7 @@ def main():
             "--out", args.out, *extra], check=True)
     archive, = args.out.iterdir()
     check_archive(archive)
+    check_own_uuid(archive, args.release)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         root = Path(tmp).resolve() / "build"
         with tarfile.open(archive) as tar:
