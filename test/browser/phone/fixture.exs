@@ -104,6 +104,7 @@ defmodule Ontic.PhoneProbes do
       "seed-full-screen" => fn -> seed_wave21("boat-shed", %{pace: true}) end,
       "seed-workbench-rail" => fn -> seed_wave21("rope-walk", %{pace: true}) end,
       "seed-card-chat" => &seed_card_chat/0,
+      "seed-long-answers" => &seed_wave84/0,
       "seed-workbench-place" => fn -> seed_wave21("sail-loft", %{pace: true}) end,
       "seed-machine-section" => fn -> Agents.get("lamp-room") || seed_wave21("lamp-room") end,
       # sparebox sends its last 10 minutes, over a link for both domains or for work alone.
@@ -871,6 +872,39 @@ defmodule Ontic.PhoneProbes do
         topic: "Batch size",
         question: "Raise the batch size to 50?",
         options: [%{"label" => "Raise it"}, %{"label" => "Keep 25"}]
+      })
+  end
+
+  # One decision whose four answers are higher than the room a phone's keyboard leaves.
+  defp seed_wave84 do
+    {:ok, %{agent: desk}} =
+      Agents.create(:owner, %{
+        slug: "storage-desk",
+        name: "Storage desk",
+        kind: :chat,
+        harness: :claude,
+        model: "opus",
+        profile: "personal",
+        permission: :ask
+      })
+
+    session = ToolsHelpers.session!(desk, %{status: :idle})
+    row = %{agent_id: desk.id, session_id: session.id, project_id: nil, turn: 1}
+
+    options = [
+      "Add a second disk for the archive and move the old pictures there",
+      "Delete the archive's copies from before last summer",
+      "Make this disk larger (80 GB more) and clear the cache once",
+      "Leave it as it is and ask again when 5 GB are left"
+    ]
+
+    {:ok, _hold} =
+      Ontic.Holds.open_decision_ask(row, %{
+        topic: "Disk space",
+        question: "The picture archive fills its disk in about nine days. What should happen?",
+        impact: "Once the disk is full, new pictures are not saved.",
+        recommendation: hd(options),
+        options: Enum.map(options, &%{"label" => &1})
       })
   end
 
