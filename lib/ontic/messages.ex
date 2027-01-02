@@ -2349,7 +2349,7 @@ defmodule Ontic.Messages do
     direct =
       Map.new(rows, fn
         {%Session{kind: :worker} = session, _} ->
-          {session.id, Icon.mark_for(workers[session.ticket_ref] || session)}
+          {session.id, Icon.inherited(Icon.mark_for(workers[session.ticket_ref] || session))}
 
         {session, agent} ->
           {session.id, Icon.mark_for(agent || session)}
@@ -2359,7 +2359,7 @@ defmodule Ontic.Messages do
 
     Enum.reduce(rows, direct, fn
       {%Session{kind: :helper, parent_session_id: parent} = session, _}, marks ->
-        Map.put(marks, session.id, Map.get(all, parent, marks[session.id]))
+        Map.put(marks, session.id, Icon.inherited(Map.get(all, parent, marks[session.id])))
 
       _, marks ->
         marks
@@ -2368,12 +2368,15 @@ defmodule Ontic.Messages do
 
   @doc "The mark a message recipient wears in its thread."
   def recipient_mark(%Session{kind: :worker, ticket_ref: ref} = session, _agent),
-    do: Icon.mark_for((ref && Workers.get(ref)) || session)
+    do: Icon.inherited(Icon.mark_for((ref && Workers.get(ref)) || session))
 
   def recipient_mark(%Session{kind: :helper, parent_session_id: id}, agent) do
     case id && Repo.get(Session, id) do
-      %Session{} = parent -> recipient_mark(parent, Agents.get(parent.agent_id))
-      nil -> Icon.mark_for(agent)
+      %Session{} = parent ->
+        Icon.inherited(recipient_mark(parent, Agents.get(parent.agent_id)))
+
+      nil ->
+        Icon.mark_for(agent)
     end
   end
 

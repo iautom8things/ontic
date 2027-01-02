@@ -34,7 +34,12 @@ defmodule Ontic.Agents.Icon do
   @shape_count length(@shape_ids)
   @hue_count length(@hues)
 
-  @type pick :: %{shape: 0..11, hue: 0..7, dup: boolean()}
+  @type pick :: %{
+          required(:shape) => 0..11,
+          required(:hue) => 0..7,
+          required(:dup) => boolean(),
+          optional(:inherited?) => boolean()
+        }
   @type mark :: pick() | :template | :system | :unknown | :harness
 
   @doc "The twelve shape ids, in shape order 0 to 11."
@@ -164,6 +169,11 @@ defmodule Ontic.Agents.Icon do
   def mark_for(%{ticket_ref: _, icon_shape: _} = worker), do: stored(worker) || :template
   def mark_for({:worker, _ref}), do: :template
   def mark_for(_actor), do: :unknown
+
+  @doc "The mark of a worker or a helper, which wears that of the agent that started it."
+  @spec inherited(mark()) :: mark()
+  def inherited(%{shape: _, hue: _} = pick), do: Map.put(pick, :inherited?, true)
+  def inherited(tile), do: tile
 
   @chief_pick_key {__MODULE__, :chief_pick}
 

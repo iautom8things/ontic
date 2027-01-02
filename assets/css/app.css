@@ -2045,6 +2045,292 @@ a:has(> .md-url-icon):focus-visible::before {
   margin-top: 0;
 }
 
+/* What agents tell each other (ontic.web.threads.req.agent_traffic): rows 2 px
+   apart on one thin rail. Each row draws its own piece, and a second one has
+   the gap inside it, so the rail goes on and no box holds two rows of the
+   stream. It is an ::after, as New messages is the ::before of a row. */
+#entries > [data-row=traffic] {
+  position: relative;
+}
+
+#entries > [data-row=traffic] + [data-row=traffic] {
+  --traffic-gap: var(--o-sp-0_5);
+  margin-top: 0;
+  padding-top: var(--traffic-gap);
+}
+
+#entries > [data-row=traffic]::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(var(--o-sp-3) * -1);
+  width: var(--o-sp-0_5);
+  background: var(--o-line-strong);
+  pointer-events: none;
+}
+
+/* One line: the way it went, a 14 px mark, a name or the words, a chevron. */
+.o-traffic-line {
+  display: flex;
+  align-items: center;
+  gap: var(--o-sp-1_5);
+  min-width: 0;
+  min-height: var(--o-sp-6);
+  padding-inline-end: var(--o-sp-1);
+  border-radius: var(--o-radius-sm);
+  font-size: var(--o-fs-meta);
+  line-height: var(--o-lh-meta);
+  color: var(--o-graphite);
+}
+
+.o-traffic-room {
+  flex: none;
+  width: var(--o-sp-5);
+}
+
+.o-traffic-opened {
+  display: none;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--o-sp-0_5) var(--o-sp-1_5);
+  min-width: 0;
+}
+
+details[open] > summary > .o-traffic-opened {
+  display: flex;
+}
+
+details[open] > summary > .o-agent-name {
+  display: none;
+}
+
+.o-traffic-body {
+  padding: var(--o-sp-0_5) var(--o-sp-2) var(--o-sp-2) var(--o-sp-10);
+}
+
+.o-traffic-words-link {
+  position: relative;
+  color: var(--o-ink);
+  font-weight: var(--o-weight-semibold);
+  white-space: nowrap;
+  text-decoration: underline;
+  text-underline-offset: var(--o-sp-0_5);
+}
+
+/* The jump to the thread lies over the free end of its row. It takes no click
+   while nobody sees it, and the Tab key still finds it. */
+.o-traffic-jump {
+  position: absolute;
+  top: var(--traffic-gap, 0px);
+  inset-inline-end: var(--o-sp-6);
+  opacity: 0;
+  pointer-events: none;
+}
+
+#entries > [data-row=traffic]:is(:hover, :focus-within) > .o-traffic-jump,
+details[open] + .o-traffic-jump {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* A name beside its mark. One that is not at rest opens inside its own line,
+   where the words beside it give way, or stands over the chips. */
+.o-agent-name {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--o-sp-1);
+  min-width: 0;
+  max-width: min(50%, var(--o-layout-pop) / 2);
+  color: var(--o-ink-2);
+  font-weight: var(--o-weight-medium);
+  white-space: nowrap;
+}
+
+/* What was sent. The name over a group covers no chip and moves nothing. */
+.o-sent-chips {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--o-sp-1);
+  min-width: 0;
+  font-size: var(--o-fs-meta);
+  line-height: var(--o-lh-meta);
+  color: var(--o-graphite);
+}
+
+.o-sent-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  height: var(--o-sp-6);
+  border-radius: var(--o-radius-full);
+  anchor-name: --sent-chip;
+  anchor-scope: --sent-chip;
+}
+
+.o-sent-chip-face {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--o-sp-1);
+  min-width: 0;
+  height: var(--o-sp-6);
+  padding-inline: var(--o-sp-2);
+  border-radius: var(--o-radius-full);
+  box-shadow: inset 0 0 0 1px var(--o-line-strong);
+}
+
+.o-sent-chip-face > .o-agent-name {
+  flex: 0 1 auto;
+  max-width: var(--o-layout-pop);
+}
+
+.o-sent-chip[data-still] > .o-sent-chip-face {
+  padding-inline-start: 0;
+  box-shadow: none;
+}
+
+button.o-sent-chip { cursor: pointer; }
+button.o-sent-chip:hover > .o-sent-chip-face { background: var(--o-hover); }
+
+.o-sent-chip[aria-expanded=true] > .o-sent-chip-face {
+  box-shadow: inset 0 0 0 1px var(--o-ink-2);
+  color: var(--o-ink);
+}
+
+/* Centered over its chip, and pushed back inside the group at either end. A
+   browser without anchors shows it at the start of the group. */
+.o-agent-tip {
+  position: absolute;
+  bottom: 100%;
+  inset-inline: 0;
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: var(--o-sp-1_5);
+  width: fit-content;
+  max-width: 100%;
+  height: var(--o-sp-5);
+  padding-inline: var(--o-sp-2);
+  border-radius: var(--o-radius-sm);
+  background: var(--o-raised);
+  box-shadow: 0 0 0 1px var(--o-line-strong), var(--o-shadow-pop);
+  font-size: var(--o-fs-meta);
+  line-height: var(--o-lh-meta);
+  white-space: nowrap;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--o-dur-fast) var(--o-ease-out);
+  @apply layer-sticky;
+}
+
+@supports (anchor-scope: --sent-chip) {
+  .o-agent-tip {
+    position-anchor: --sent-chip;
+    justify-self: anchor-center;
+  }
+}
+
+.o-sent-chip:is(:hover, :focus-visible) > .o-agent-tip {
+  visibility: visible;
+  opacity: 1;
+}
+
+/* The whole line under the chips is the text's, so a narrower box never stands
+   beside them. */
+.o-sent-opened {
+  order: 1;
+  flex: 0 0 100%;
+  min-width: 0;
+}
+
+.o-sent-box {
+  display: grid;
+  justify-items: start;
+  gap: var(--o-sp-1);
+  min-width: 0;
+  max-width: var(--o-measure);
+  margin-top: var(--o-sp-0_5);
+  padding: var(--o-sp-1) var(--o-sp-1) var(--o-sp-2_5) var(--o-sp-3);
+  border: 1px solid var(--o-line);
+  border-radius: var(--o-radius-md);
+  font-size: var(--o-fs-meta);
+  line-height: var(--o-lh-meta);
+  color: var(--o-ink);
+
+  & > :first-child { justify-self: stretch; }
+}
+
+.o-sent-head {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--o-sp-0_5) var(--o-sp-1_5);
+  min-width: 0;
+  min-height: var(--o-sp-6);
+  color: var(--o-graphite);
+}
+
+@media (width >= 47.5625rem) and (hover: hover) {
+  .o-agent-name[data-reveal=tip] { display: none; }
+
+  .o-agent-name[data-reveal=grow] {
+    max-width: 0;
+    margin-inline-end: calc(var(--o-sp-1_5) * -1);
+    overflow: hidden;
+    opacity: 0;
+    transition: max-width var(--o-dur-quick) var(--o-ease-out), opacity var(--o-dur-fast) var(--o-ease-out);
+  }
+
+  #entries > [data-row=traffic]:is(:hover, :focus-within) .o-agent-name[data-reveal=grow] {
+    max-width: min(50%, var(--o-layout-pop) / 2);
+    margin-inline-end: 0;
+    opacity: 1;
+  }
+}
+
+.o-sent-ask { margin: 0 0 var(--o-sp-1) var(--o-sp-5); }
+
+/* Ask Operator stands in the line of a message that failed, before its
+   chevron, and under it where the thread is narrow. */
+@container (width >= 61.5rem) {
+  #entries .o-sent-line:has(> .o-sent-ask) {
+    position: relative;
+
+    & .o-sent-words { padding-inline-end: calc(var(--o-sp-18) * 2); }
+    & > .o-sent-ask { position: absolute; top: 0; inset-inline-end: var(--o-sp-6); margin: 0; }
+  }
+}
+
+/* With no margin to hang in, the rail takes the text edge and its rows step
+   in 10 px. */
+@container (width < 61.5rem) {
+  #entries > [data-row=traffic] { padding-inline-start: var(--o-sp-2_5); }
+  #entries > [data-row=traffic]::after { inset-inline-start: 0; }
+}
+
+/* A finger, on a tablet too: 44 px each, with no gap between two rows. */
+@media (width < 47.5625rem), (hover: none) and (pointer: coarse) {
+  #entries > [data-row=traffic] + [data-row=traffic] { --traffic-gap: 0px; }
+  .o-traffic-line { min-height: var(--o-hit); }
+  .o-traffic-room, details:not([open]) + .o-traffic-jump { display: none; }
+  .o-traffic-opened { padding-block: var(--o-sp-2); padding-inline-end: calc(var(--o-hit) + var(--o-sp-1)); }
+  .o-traffic-body { padding: 0 0 var(--o-sp-3) var(--o-sp-5); }
+  .o-traffic-words-link::after { content: ""; position: absolute; inset: calc(var(--o-sp-3) * -1) 0; }
+  #entries > [data-row=traffic] .o-button { min-height: var(--o-hit); }
+  .o-sent-chips { gap: 0 var(--o-sp-1_5); }
+  .o-sent-chip { min-width: var(--o-hit); height: var(--o-hit); }
+  .o-sent-chip-face { height: var(--o-sp-7); padding-inline: var(--o-sp-2_5); }
+  .o-agent-tip { display: none; }
+  .o-sent-head { padding-block: var(--o-sp-3) var(--o-sp-1_5); }
+  .o-sent-box { margin-bottom: var(--o-sp-1_5); padding-top: 0; }
+}
+
 #work-row {
   margin-top: var(--o-gap-block);
 }

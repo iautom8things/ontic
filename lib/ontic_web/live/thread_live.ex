@@ -98,6 +98,7 @@ defmodule OnticWeb.ThreadLive do
   alias OnticWeb.AgentLive.Grid
 
   alias OnticWeb.{
+    AgentTraffic,
     ChiefRest,
     Entities,
     EvidenceSource,
@@ -256,6 +257,8 @@ defmodule OnticWeb.ThreadLive do
 
   @default_coalesce_ms if Mix.env() == :test, do: 0, else: 150
   @stream_limit 120
+  # The newest messages whose mark alone says who, kept to draw a name once it no longer does.
+  @unnamed 20
   # The kinds of hold a thread draws a card for.
   @cards [:cross_domain, :field_change | Presence.hold_kinds()]
   # How many pages with no message one click on Show earlier passes over. Each costs a read.
@@ -386,6 +389,8 @@ defmodule OnticWeb.ThreadLive do
     |> put_private(:noted, nil)
     |> put_private(:owners, MapSet.new())
     |> put_private(:agents, MapSet.new())
+    |> put_private(:met, %{})
+    |> put_private(:unnamed, [])
     |> put_private(:stream_limit, @stream_limit)
   end
 
@@ -9057,6 +9062,21 @@ defmodule OnticWeb.ThreadLive do
       else: {:noreply, socket}
   end
 
+  def handle_info({:agents_shared, news}, socket) do
+    %{met: met, unnamed: unnamed} = socket.private
+
+    rows =
+      for entry <- unnamed ++ Map.values(socket.assigns.runs),
+          shown?(socket, entry.id),
+          entry = AgentTraffic.share(entry, met),
+          entry[:shared] != nil and not MapSet.disjoint?(entry.shared, news),
+          do: entry
+
+    drawn = MapSet.new(rows, & &1.id)
+    socket = put_private(socket, :unnamed, Enum.reject(unnamed, &(&1.id in drawn)))
+    {:noreply, Enum.reduce(rows, socket, &insert(&2, &1, update_only: true))}
+  end
+
   def handle_info(:flush_thread_coalesce, socket) do
     dirty = socket.assigns[:thread_coalesce_dirty] || %{}
     socket = assign(socket, thread_coalesce_timer: nil, thread_coalesce_dirty: %{})
@@ -11046,7 +11066,30 @@ defmodule OnticWeb.ThreadLive do
       |> load_tickets(entries)
       |> follow_signoffs(entries)
 
-    {entries, socket}
+    tell_apart(socket, entries)
+  end
+
+  # Each message with what its agents share with others on the page, so it shows a name where the
+  # mark does not tell who. A newcomer can make the mark of an earlier message unclear. That row
+  # is drawn again after this batch, since a stream takes an entry once a render.
+  defp tell_apart(socket, entries) do
+    %{met: before, unnamed: unnamed} = socket.private
+    met = Enum.reduce(entries, before, &AgentTraffic.meet(&2, &1))
+    entries = Enum.map(entries, &AgentTraffic.share(&1, met))
+
+    news = MapSet.difference(AgentTraffic.shared(met), AgentTraffic.shared(before))
+    if Enum.any?(news, &is_map_key(before, &1)), do: send(self(), {:agents_shared, news})
+
+    new =
+      for %{type: :sent, shared: shared} = entry <- entries,
+          [agent] = AgentTraffic.agents(entry),
+          not AgentTraffic.named?(agent, shared),
+          do: entry
+
+    unnamed = Enum.uniq_by(Enum.reverse(new, unnamed), & &1.id)
+
+    {entries,
+     socket |> put_private(:met, met) |> put_private(:unnamed, Enum.take(unnamed, @unnamed))}
   end
 
   @doc """

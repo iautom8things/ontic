@@ -65,6 +65,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       subagent_drawer: 1,
       citation_mark: 1,
       call_line: 1,
+      sent_lines: 1,
       evidence_row: 1,
       council: 1,
       council_drawer: 1,
@@ -9711,7 +9712,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           · {@entry.answer.note}
         </span>
       </p>
-      <.call_line :for={call <- @entry.sent} call={call} there={@there} />
+      <.sent_lines calls={@entry.sent} there={@there} />
       <.call_line :if={@entry.pinned} call={@entry.pinned} href={@call_href} pinned />
       <div
         :if={@entry.label || @tally || @entry.edited || @entry.tests || @entry.questions > 0}

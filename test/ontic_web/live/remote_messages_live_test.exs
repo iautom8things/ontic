@@ -82,9 +82,10 @@ defmodule OnticWeb.RemoteMessagesLiveTest do
 
     assert has_element?(
              view,
-             ~s([data-sender=peer] a[href="/instances/annex/sessions/#{them}"]),
-             "Open thread"
+             ~s([data-sender=peer] + a[href="/instances/annex/sessions/#{them}"][aria-label="Open thread: Env PM on annex"])
            )
+
+    assert has_element?(view, "[data-row=traffic] > [data-sender=peer] [data-name=rest]")
 
     from_annex(them, "/compact")
     await_event(receiver, {:turn_done, _})
@@ -155,9 +156,17 @@ defmodule OnticWeb.RemoteMessagesLiveTest do
 
     assert has_element?(
              reloaded,
-             ~s(#sent-one[data-instance=annex] a[href="/instances/annex/sessions/#{there}"]),
-             "Open thread"
+             ~s(#sent-one[data-instance=annex] a[href="/instances/annex/sessions/#{there}"][title="Open thread: Env PM on annex"])
            )
+
+    assert has_element?(
+             reloaded,
+             "[data-chips] #sent-one .o-sent-chip [data-name=rest]",
+             "Env PM"
+           )
+
+    refute has_element?(reloaded, "#sent-one .sr-only", "ead")
+    refute has_element?(reloaded, "[data-chips] #sent-two, [data-chips] #sent-three")
 
     assert has_element?(reloaded, "#sent-one [data-mark=remote]")
     assert has_element?(reloaded, "#sent-two[data-outbox=queued]", "Queued for")

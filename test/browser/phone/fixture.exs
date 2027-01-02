@@ -251,6 +251,7 @@ defmodule Ontic.PhoneProbes do
       "seed-logins-shown" => &seed_logins_shown/0,
       "seed-context-fill" => &seed_wave85/0,
       "seed-compactions" => fn -> seed_compactions(tmp) end,
+      "seed-agent-traffic" => &seed_wave87/0,
       "tide-desk-works" => &work_wave69/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
@@ -2655,6 +2656,148 @@ defmodule Ontic.PhoneProbes do
       }
 
       ToolsHelpers.session!(crew, Map.merge(runs, seed))
+    end
+  end
+
+  # What agents tell each other in one thread: messages that came in, from here, from another
+  # machine and from Ontic, and one turn that sent some, of which one waits and two failed.
+  defp seed_wave87 do
+    at = &DateTime.add(~U[2026-12-09 10:30:00.000000Z], &1, :minute)
+    stamp = &DateTime.to_iso8601(at.(&1))
+    owner = Ontic.Identity.display_name()
+
+    [beds, moss, birch] =
+      for name <- ["Spring beds", "Moss", "Birch"] do
+        {:ok, %{agent: agent}} =
+          Agents.create(:owner, %{
+            slug: name |> String.downcase() |> String.replace(" ", "-"),
+            name: name,
+            kind: :chat,
+            harness: :claude,
+            model: "opus",
+            profile: "personal",
+            permission: :ask
+          })
+
+        agent
+      end
+
+    session = fn agent, attrs ->
+      %{turn: 0, harness: :claude, profile: "personal", domain: :personal, status: :ended}
+      |> Map.merge(%{end_reason: :idle, started_at: at.(0), ended_at: at.(40)})
+      |> Map.merge(attrs)
+      |> then(&ToolsHelpers.session!(agent, &1))
+    end
+
+    moss = session.(moss, %{})
+    birch = session.(birch, %{})
+    far = Ecto.UUID.generate()
+
+    from = fn name, id, text ->
+      "[Ontic: #{name}, session #{id}, sent this with messages.send. Not from #{owner}.]\n\n#{text}"
+    end
+
+    bench = "The north bench is free again, so the next seed import can start there. "
+
+    asked = [
+      {:owner, nil, "Can the tomato beds start this week?"},
+      {:peer, "messages.send", from.("Moss", moss.id, String.duplicate(bench, 5))},
+      {:peer, "messages.send", from.("Pip", far, "The valve change is built.")},
+      {:system, "recovery", "[Ontic: recovery]\n\nContinue where you left off."},
+      {:peer, "messages.send", from.("Birch", birch.id, "The pump login is safe to merge.")},
+      {:peer, "messages.send", from.("Moss", moss.id, "4 of 12 trays are in.")}
+    ]
+
+    sent = [
+      {"moss", "Start the seed import.", {moss.id, at.(8)}},
+      {"birch", "Please check the pump login. " <> String.duplicate("Read it twice. ", 24),
+       {birch.id, nil}},
+      {"pip", "Go ahead with bench 3.", %{status: :delivered, target_name: "Pip"}},
+      {"late", "Bench 3 gets water today.",
+       %{status: :expired, target_name: "Greenhouse Operator"}},
+      {"wait", "Which seedlings stand there?",
+       %{status: :queued, target_name: "Greenhouse Operator"}},
+      {"last", "The east shelf is yours.", {birch.id, at.(9)}}
+    ]
+
+    calls =
+      for {id, text, _where} <- sent do
+        input = %{"to" => id, "text" => text}
+        answer = Jason.encode!(%{message_id: "msg-beds-" <> id})
+
+        [
+          thinks_and_calls(
+            "beds-calls",
+            "Tell them",
+            "beds-" <> id,
+            "mcp__ontic__messages_send",
+            input,
+            stamp.(7)
+          ),
+          result("beds-" <> id, answer, stamp.(7))
+        ]
+      end
+
+    answer = "Checks are green, so Pip can open the valve on bench 3."
+
+    [first | others] =
+      for {{_by, _via, text}, n} <- Enum.with_index(asked),
+          do: prompt(text, stamp.(n + 1), "msg-beds-in-#{n}")
+
+    {last, before} = List.pop_at(others, -1)
+
+    records =
+      [first, said("beds-first", "Yes, if two things land today.", stamp.(1)), before] ++
+        [last, calls, said("beds-answer", answer, stamp.(8))]
+
+    {id, pointer} = records |> List.flatten() |> write!()
+
+    main =
+      session.(beds, %{harness_session_id: id, pointer: pointer, last_visit_at: at.(41)})
+
+    for {{by, via, _text}, n} <- Enum.with_index(asked, 1) do
+      ends = if n == length(asked), do: at.(9), else: at.(n)
+      turn = %Ontic.Sessions.Turn{session_id: main.id, seq: n, by: by, via: via}
+      Ontic.Repo.insert!(%{turn | started_at: at.(n), ended_at: ends})
+    end
+
+    # It came from another machine, which only its delivery says.
+    Ontic.Repo.insert!(%Ontic.Runtime.Inbox.Row{
+      session_id: main.id,
+      message_id: "msg-beds-in-2",
+      sender_session_id: far,
+      sender_instance: "greenhouse-box",
+      sender_name: "Pip",
+      by: :peer,
+      via: "messages.send",
+      text: "The valve change is built.",
+      delivered_at: at.(3)
+    })
+
+    for {id, text, where} <- sent do
+      message = %{message_id: "msg-beds-" <> id, sender_session_id: main.id, via: "messages.send"}
+
+      case where do
+        {to, read_at} ->
+          %Ontic.Runtime.Inbox.Row{session_id: to, by: :peer, text: text, delivered_at: read_at}
+          |> Map.merge(message)
+          |> Ontic.Repo.insert!()
+
+        there ->
+          %Ontic.Fleet.Outbox{
+            sender_agent_id: beds.id,
+            sender_name: beds.name,
+            sender_domain: :personal,
+            target_instance: "greenhouse-box",
+            target_ref: "pip",
+            target_session_id: if(there.status == :delivered, do: far),
+            body: text,
+            expires_at: DateTime.add(DateTime.utc_now(), 1, :hour)
+          }
+          |> Map.merge(message)
+          |> Map.merge(there)
+          |> Ontic.Repo.insert!()
+      end
     end
   end
 
@@ -5340,6 +5483,9 @@ defmodule Ontic.PhoneProbes do
 
       %{path_info: ~w(peer v1 operator threads) ++ ["ferry-" <> _ = name | rest]} = conn ->
         far_ferry(conn, name, rest)
+
+      %{path_info: ~w(peer v1 operator threads spring-beds) ++ rest} = conn ->
+        far_ferry(conn, "spring-beds", rest)
 
       %{path_info: ~w(peer v1 operator threads) ++ ["import-" <> name, "stream"]} = conn ->
         {owner, ref} = conn.private.req_private.ontic_thread
