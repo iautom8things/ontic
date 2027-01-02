@@ -24,6 +24,11 @@ defmodule Ontic.Tools.Helpers do
 
     effort = enum(Models.levels(), "Pick a level the model supports or omit for its default.")
 
+    daybreak =
+      bool(
+        "Run with Codex's Daybreak, its access for security work. Only some models of a Codex login have it: without a model the newest of them runs, and a model without it starts nothing and the answer lists them."
+      )
+
     [
       tool(
         "helpers.settle",
@@ -49,6 +54,7 @@ defmodule Ontic.Tools.Helpers do
           "harness" => enum(Enum.map(Models.harnesses(), &Atom.to_string/1), "Where it runs."),
           "model" => model,
           "effort" => effort,
+          "daybreak" => daybreak,
           "profile" =>
             str(
               "The login it runs on. Leave it out unless #{Ontic.Identity.display_name()} named one: it takes yours when the harness is yours, else the harness's first login that fits your project. A name the harness does not have starts nothing, and the answer lists the ones it has. Antigravity has one, default."
@@ -73,6 +79,7 @@ defmodule Ontic.Tools.Helpers do
                   enum(Enum.map(Models.harnesses(), &Atom.to_string/1), "Where it runs."),
                 "model" => model,
                 "effort" => effort,
+                "daybreak" => daybreak,
                 "profile" => str("Default: as for helpers.ask."),
                 "role" =>
                   str(
@@ -135,7 +142,8 @@ defmodule Ontic.Tools.Helpers do
       harness: args["harness"],
       model: optional(args, "model"),
       effort: optional(args, "effort"),
-      profile: optional(args, "profile")
+      profile: optional(args, "profile"),
+      daybreak: args["daybreak"]
     })
   end
 end

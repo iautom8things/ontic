@@ -387,6 +387,7 @@ defmodule OnticWeb.Components.Marks do
 
   attr :model, :string, default: nil
   attr :effort, :string, default: nil
+  attr :daybreak, :boolean, default: false, doc: "tags: the Daybreak mark after the model"
   attr :profile, :string, default: nil
   attr :account, :string, default: nil, doc: "the name of the profile's account, read instead"
   attr :domain, :atom, default: nil
@@ -419,8 +420,12 @@ defmodule OnticWeb.Components.Marks do
           {Harness.label(@harness)}
         </span>
       </li>
-      <li :if={@model} class={[tag_class(), "text-ink-2"]} data-slot="model">
+      <li :if={@model} class={[tag_class(), "gap-1 text-ink-2"]} data-slot="model">
         {model_words(@harness, @model, @effort, @profile)}
+        <span :if={@daybreak} title="Daybreak" class="inline-flex shrink-0 text-icon">
+          <OnticWeb.Components.Controls.daybreak_glyph class="size-3" />
+          <span class="sr-only">Daybreak</span>
+        </span>
       </li>
       <li :if={@profile} class="inline-flex" data-slot="profile">
         <.profile_tag profile={@profile} account={@account} domain={@domain} />
@@ -457,6 +462,7 @@ defmodule OnticWeb.Components.Marks do
       harness: s.harness,
       model: s.model,
       effort: s.effort,
+      daybreak: s.access_program != nil,
       profile: s.profile,
       domain: s.domain
     }

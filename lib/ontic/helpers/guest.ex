@@ -80,7 +80,8 @@ defmodule Ontic.Helpers.Guest do
       harness: args["harness"],
       model: Ontic.Tools.Schema.optional(args, "model"),
       effort: Ontic.Tools.Schema.optional(args, "effort"),
-      profile: Ontic.Tools.Schema.optional(args, "profile")
+      profile: Ontic.Tools.Schema.optional(args, "profile"),
+      daybreak: args["daybreak"]
     }
   end
 

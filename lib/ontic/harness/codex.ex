@@ -914,7 +914,9 @@ defmodule Ontic.Harness.Codex do
 
   defp daybreak(_none), do: nil
 
-  defp model_version(id) do
+  @doc ~s(The version in a model's id, which orders models by age: {6, 3} for "gpt-6.3-astra", nil without one.)
+  @spec model_version(String.t()) :: {non_neg_integer(), non_neg_integer()} | nil
+  def model_version(id) do
     case Regex.run(~r/\Agpt-(\d+)(?:\.(\d+))?(?:-|\z)/, id, capture: :all_but_first) do
       [major, minor] -> {String.to_integer(major), String.to_integer(minor)}
       [major] -> {String.to_integer(major), 0}

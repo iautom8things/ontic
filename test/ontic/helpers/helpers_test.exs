@@ -179,6 +179,84 @@ defmodule Ontic.HelpersTest do
     assert {:ok, %{model: "gpt-preview"}} = ask(pm, Map.delete(args, "model"))
   end
 
+  describe "daybreak" do
+    setup %{seeded: s} do
+      # As Codex lists them: the default first, and not by age.
+      Ontic.Harness.Models.Catalog.put_for_test(:codex, "work", [
+        %{id: "gpt-6.3-astra", efforts: ["high"]},
+        %{id: "gpt-5.6-sol", efforts: ["high"], daybreak: "daybreakBlue"},
+        %{id: "gpt-6-sol", efforts: ["high"], daybreak: "daybreakBlue"},
+        %{id: "gpt-6-luna", efforts: ["high"], daybreak: "daybreakRed"}
+      ])
+
+      %{pm: start!(s.pm), args: %{"brief" => "!hang", "harness" => "codex", "profile" => "work"}}
+    end
+
+    defp launched(id), do: :sys.get_state(Runtime.whereis(id)).launch.access_program
+
+    @tag spec: "ontic.helpers.daybreak"
+    test "a model that has it runs with the login's program, after a resume too", %{
+      pm: pm,
+      args: args
+    } do
+      args =
+        Map.merge(args, %{"daybreak" => true, "model" => "gpt-6-luna", "brief" => "!reply Ok."})
+
+      assert {:ok, %{session_id: id, model: "gpt-6-luna", daybreak: true}} = ask(pm, args)
+      assert eventually(fn -> Runtime.whereis(id) == nil end, 15_000)
+      assert %{access_program: "daybreakRed", status: :ended} = row = Repo.get!(Session, id)
+
+      assert {:ok, ^id} = OnticWeb.SessionLive.resume(row)
+      assert launched(id) == "daybreakRed"
+    end
+
+    @tag spec: "ontic.helpers.daybreak"
+    test "with no model named the newest that has it runs", %{pm: pm, args: args} do
+      assert {:ok, %{session_id: id, model: "gpt-6-sol", daybreak: true}} =
+               ask(pm, Map.put(args, "daybreak", true))
+
+      assert launched(id) == "daybreakBlue"
+    end
+
+    @tag spec: "ontic.helpers.daybreak"
+    test "where there is none, nothing starts and the answer says which models have it", %{
+      pm: pm,
+      args: args
+    } do
+      Ontic.Harness.Models.Catalog.put_for_test(:codex, "personal", [%{id: "gpt-6-sol"}])
+      args = Map.put(args, "daybreak", true)
+
+      for {more, why} <- [
+            {%{"model" => "gpt-6.3-astra"},
+             "The Codex login work has no Daybreak for gpt-6.3-astra, but it has it for these, newest first: gpt-6-sol, gpt-6-luna, gpt-5.6-sol."},
+            {%{"profile" => "personal"},
+             "The Codex login personal has no Daybreak for any model."},
+            {%{"harness" => "claude"},
+             "Only Codex has Daybreak, so the Claude login work has it for no model."},
+            {%{"daybreak" => "yes"}, "daybreak must be true or false."}
+          ] do
+        assert {:error, ^why} = ask(pm, Map.merge(args, more))
+      end
+
+      assert helpers(pm) == []
+    end
+
+    @tag spec: "ontic.helpers.daybreak"
+    test "off runs the default model without it", %{pm: pm, args: args} do
+      for off <- [%{}, %{"daybreak" => false}] do
+        assert {:ok, %{session_id: id, model: "gpt-6.3-astra", daybreak: false}} =
+                 ask(pm, Map.merge(args, off))
+
+        assert launched(id) == nil
+      end
+
+      assert {:ok, %{session_id: id, daybreak: false}} =
+               ask(pm, Map.put(args, "model", "gpt-6-sol"))
+
+      assert Repo.get!(Session, id).access_program == nil
+    end
+  end
+
   @tag spec: "ontic.helpers.ask_starts_helper"
   @tag spec: "ontic.helpers.answer_returns"
   @tag spec: "ontic.helpers.parent_waits"

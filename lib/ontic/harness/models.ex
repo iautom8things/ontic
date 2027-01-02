@@ -231,6 +231,14 @@ defmodule Ontic.Harness.Models do
     end
   end
 
+  @doc "The models `profile` has Daybreak for, the newest first."
+  @spec with_daybreak(harness(), String.t() | nil) :: [String.t()]
+  def with_daybreak(harness, profile) do
+    # nil sorts below every version.
+    for(%{daybreak: "" <> _, id: id} <- entries(harness, profile), do: id)
+    |> Enum.sort_by(&Codex.model_version/1, :desc)
+  end
+
   @doc """
   Checks a model and effort level as `check/3` does, against what `harness`
   offers on `profile`: the catalog's models and the static ones both pass,

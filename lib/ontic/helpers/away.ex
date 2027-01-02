@@ -113,7 +113,7 @@ defmodule Ontic.Helpers.Away do
   defp send_ask(ctx, row, args) do
     args =
       args
-      |> Map.take(~w(topic brief harness model effort profile))
+      |> Map.take(~w(topic brief harness model effort profile daybreak))
       |> Map.merge(%{
         "project" => project(ctx.session),
         "run_free" => Helpers.permission(ctx.session) == :run_free
@@ -128,7 +128,12 @@ defmodule Ontic.Helpers.Away do
   defp kept({:ok, %{"session_id" => id} = answer}, row) do
     # The answer of a quick helper can be here before this one.
     named(row, answer)
-    {:ok, Map.merge(answer, %{"instance" => row.instance, "thread" => path(row.instance, id)})}
+
+    # An older Ontic there knows no Daybreak and says nothing of it.
+    {:ok,
+     %{"daybreak" => false}
+     |> Map.merge(answer)
+     |> Map.merge(%{"instance" => row.instance, "thread" => path(row.instance, id)})}
   end
 
   defp kept({:unsure, why}, row) do
