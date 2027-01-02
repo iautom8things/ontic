@@ -211,7 +211,6 @@ defmodule OnticWeb.LinkedSettings do
       |> Map.take([:domain, :saved, :why, :automatic, :turned_off?])
       |> Map.new(fn {key, value} -> {key |> to_string() |> String.trim_trailing("?"), value} end)
       |> seal(%{
-        "off" => part.off?,
         "from_before" => part.from_before?,
         "agents" => part.agents,
         "choices" =>
@@ -569,7 +568,6 @@ defmodule OnticWeb.LinkedSettings do
           saved: pick(part["saved"]),
           why: word(part["why"]),
           automatic: pick(part["automatic"]),
-          off?: part["off"] == true,
           turned_off?: part["turned_off"] == true,
           from_before?: part["from_before"] == true,
           choices: choices(part),

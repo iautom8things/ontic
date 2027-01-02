@@ -158,7 +158,7 @@ defmodule Ontic.Domains.StarterDomainsTest do
   end
 
   @tag spec: "ontic.house.req.starter_defaults"
-  test "House defaults stay off until saved, cap at 50 runs/day, and take any profile of a starter" do
+  test "House runs on Automatic, caps at 50 runs/day, and takes any profile of a starter" do
     root = make_registry!(claude: ~w(solo-unmapped solo-personal solo-work))
     set_starter!(enabled_harnesses: [:claude, :codex])
     Ontic.TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: true)
@@ -166,7 +166,9 @@ defmodule Ontic.Domains.StarterDomainsTest do
     {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "solo-personal"}, :personal)
     {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "solo-work"}, :work)
 
-    assert [%{domain: :personal, saved: nil, automatic: nil, now: nil}] = House.settings()
+    automatic = %{harness: :claude, profile: "solo-personal", model: "haiku", saved?: false}
+    assert [%{domain: :personal, saved: nil, now: ^automatic}] = House.settings()
+    assert House.pick(:personal) == automatic
     assert House.cap() == 50
 
     for profile <- ~w(solo-unmapped solo-work solo-personal) do
@@ -174,6 +176,12 @@ defmodule Ontic.Domains.StarterDomainsTest do
       assert :ok = House.save_pick(:personal, :claude, profile, "haiku")
       assert %{profile: ^profile, saved?: true} = House.pick(:personal)
     end
+
+    assert :ok = House.save_picks(personal: :off)
+    assert [%{turned_off?: true, saved: nil, now: nil}] = House.settings()
+    assert House.pick(:personal) == nil
+    assert :ok = House.save_picks(personal: :automatic)
+    assert House.pick(:personal) == automatic
 
     # Explicit daily_cap override still works
     Ontic.TestEnv.put(Ontic.House, daily_cap: 25)
@@ -183,5 +191,30 @@ defmodule Ontic.Domains.StarterDomainsTest do
     Ontic.TestEnv.put(Ontic.House, [])
     Ontic.TestEnv.put(Config, domains: [:work, :personal], seed_set: :home)
     assert House.cap() == 500
+  end
+
+  @tag spec: "ontic.house.req.starter_defaults"
+  test "House has no Automatic on a starter without a signed-in Claude login" do
+    root = make_registry!(claude: ~w(solo-claude), codex: ~w(solo-codex))
+    set_starter!(enabled_harnesses: [:claude, :codex])
+    Ontic.TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: true)
+    assert %{profile: "solo-claude"} = House.pick(:personal)
+
+    account = %{name: nil, signed_in?: false, at: DateTime.utc_now()}
+    Ontic.HostCatalog.put_for_test(%{accounts: %{{:claude, "solo-claude"} => account}})
+    assert %{automatic: nil, now: nil} = House.setting(:personal)
+  end
+
+  @tag spec: ["ontic.house.req.starter_defaults", "ontic.house.req.domain_guard"]
+  test "Automatic on a starter keeps personal text off a work login" do
+    root = make_registry!(claude: ~w(solo-work), codex: ~w(solo-home))
+    set_starter!(domains: [:work, :personal])
+    Ontic.TestEnv.put(Ontic.Runtime.Profiles, root: root, check_installed: true)
+    {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "solo-work"}, :work)
+    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, "solo-home"}, :personal)
+
+    assert %{profile: "solo-work", model: "haiku"} = House.pick(:work)
+    assert House.pick(:personal) == nil
+    assert House.pick(:personal, [{:codex, "solo-home"}]) == nil
   end
 end

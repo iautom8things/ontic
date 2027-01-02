@@ -6,7 +6,7 @@ defmodule Ontic.House do
 
     * The owner picks one per domain (ontic.house.req.pick), saved as one
       ledger change. Until they do, and while the login of a pick cannot run,
-      Automatic runs Claude Haiku on a login of that domain.
+      Automatic runs Claude Haiku on a login of that domain. Off runs nothing.
       Only Claude and Codex are offered, the two that run with every tool
       off.
     * The domain guard (ontic.house.req.domain_guard): text of a domain goes
@@ -73,6 +73,7 @@ defmodule Ontic.House do
           why: String.t() | nil,
           automatic: pick() | nil,
           now: pick() | nil,
+          turned_off?: boolean(),
           from_before?: boolean()
         }
 
@@ -89,12 +90,12 @@ defmodule Ontic.House do
   def pick(nil, _readers), do: nil
 
   def pick(:personal, [_ | _] = readers) do
-    with nil <- setting(:personal).now,
+    with %{turned_off?: false, now: nil} <- setting(:personal),
          %{} = pick <- setting(:work).now,
          true <- Enum.all?([login(pick) | readers], &(not Domains.default?(:personal, &1))) do
       pick
     else
-      %{} = personal -> personal
+      %{now: now} -> now
       _none -> nil
     end
   end
@@ -107,10 +108,15 @@ defmodule Ontic.House do
   """
   @spec why_no_pick(Domains.domain()) :: String.t()
   def why_no_pick(domain) do
-    picked =
-      if setting(domain).saved, do: "the picked login cannot run now", else: "no model is picked"
+    case setting(domain) do
+      %{turned_off?: true} -> "the small jobs are off for #{domain} text"
+      %{saved: nil} -> "no model is picked, and #{why_nothing_else(domain)}"
+      _saved -> "the picked login cannot run now, and #{why_nothing_else(domain)}"
+    end
+  end
 
-    why = "#{picked}, and #{why_no_automatic(domain, Domains.snapshot(domain))}"
+  defp why_nothing_else(domain) do
+    why = why_no_automatic(domain, Domains.snapshot(domain))
 
     # `pick/2` tried the work model for personal text too.
     if domain == :personal and setting(:work).now,
@@ -131,19 +137,22 @@ defmodule Ontic.House do
     setting = JobModels.saved(:small, domain, marks)
     automatic = automatic(domain, marks)
 
-    Map.merge(setting, %{
-      automatic: automatic,
-      now: if(setting.saved && !setting.why, do: setting.saved, else: automatic)
-    })
+    now =
+      cond do
+        setting.turned_off? -> nil
+        setting.saved && !setting.why -> setting.saved
+        true -> automatic
+      end
+
+    Map.merge(setting, %{automatic: automatic, now: now})
   end
 
   defp login(pick), do: {pick.harness, pick.profile}
 
   # Claude Haiku on the login where a new agent of the domain would start, else on another one of
-  # Claude, its own domain's first. A starter names nothing until its owner picks.
+  # Claude, its own domain's first.
   defp automatic(domain, marks) do
-    with false <- Instances.starter?(),
-         profile when profile != nil <- automatic_profile(domain, marks),
+    with profile when profile != nil <- automatic_profile(domain, marks),
          true <- Domains.serves?(domain, {:claude, profile}) do
       %{harness: :claude, model: @default_model, profile: profile, saved?: false}
     else
@@ -153,11 +162,9 @@ defmodule Ontic.House do
 
   # The same checks as `automatic/2`, in its order.
   defp why_no_automatic(domain, marks) do
-    cond do
-      Instances.starter?() -> "a starter install has no automatic one"
-      automatic_profile(domain, marks) == nil -> "no Claude login can run it"
-      true -> "the Claude login here may not read #{domain} text"
-    end
+    if automatic_profile(domain, marks),
+      do: "the Claude login here may not read #{domain} text",
+      else: "no Claude login can run it"
   end
 
   defp automatic_profile(domain, marks) do
