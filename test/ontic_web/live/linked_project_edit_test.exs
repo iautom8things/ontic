@@ -405,7 +405,13 @@ defmodule OnticWeb.LinkedProjectEditTest do
         to <- [real, Path.dirname(real)],
         do: top <> to
       ) ++
-        ["/System/Volumes/Data", "/System/Volumes", "/.nofollow", "/.vol/#{device}/#{inode}"]
+        [
+          String.replace_suffix(vault, "vault", "VAULT"),
+          "/System/Volumes/Data",
+          "/System/Volumes",
+          "/.nofollow",
+          "/.vol/#{device}/#{inode}"
+        ]
     else
       []
     end
@@ -435,8 +441,7 @@ defmodule OnticWeb.LinkedProjectEditTest do
           "/",
           link,
           Path.join(link, "not-made-yet"),
-          Path.join(beside, "../vault"),
-          Path.join(root, "notes/VAULT")
+          Path.join(beside, "../vault")
           | other_paths(vault)
         ] do
       assert {:error, "This folder cannot be used" <> _} = save.(folder, [:personal])
