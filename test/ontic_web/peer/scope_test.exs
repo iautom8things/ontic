@@ -14,7 +14,9 @@ defmodule OnticWeb.Peer.ScopeTest do
 
   import Ontic.ToolsHelpers, only: [put_env: 2, session!: 2]
 
-  alias Ontic.{Agents, Attachments, Domains, FleetStub, Ledger, Projects, Repo, Threads}
+  alias Ontic.{Agents, Attachments, Domains, FleetStub, Holds, Ledger, Ontology, Pending}
+  alias Ontic.{Projects, Repo, Threads}
+  alias Ontic.Tools.Status
   alias Ontic.UpdaterStub
   alias Ontic.Updates.Everywhere
   alias Ontic.Holds.Hold
@@ -1170,5 +1172,256 @@ defmodule OnticWeb.Peer.ScopeTest do
 
     assert readers.(["work", "personal"]) == ["Oakfield PM", "Quillfeather PM"]
     assert readers.(["work"]) == ["Oakfield PM", nil]
+  end
+
+  # What Ontic's own agents ask outside any project: a machine that serves one domain alone shows it
+  # over a link for that domain, and the owner answers it there. Nothing else of theirs goes out.
+  @own_work %{project_id: nil, harness: :claude, profile: "work", domain: :work}
+  @own_home %{@own_work | profile: "home", domain: :personal}
+
+  defp serves!(domains), do: put_env(Ontic.Instances.Config, domains: domains)
+
+  defp ask(method, path, params \\ %{}), do: call(method, "/peer/v1" <> path, params)
+
+  defp decision!(session) do
+    row = %{agent_id: session.agent_id, session_id: session.id, project_id: nil, turn: 1}
+    options = [%{"label" => "Yes"}, %{"label" => "No"}]
+    asked = %{topic: "The disk", question: "Clear the cache?", options: options}
+    {:ok, hold} = Holds.open_decision_ask(row, asked)
+    hold
+  end
+
+  defp tool!(session, attrs \\ []) do
+    n = System.unique_integer([:positive]) + 800_000
+
+    insert!(
+      struct!(
+        %Hold{
+          n: n,
+          ref: Hold.ref(n),
+          kind: :tool,
+          tool: "Bash",
+          target: "rm -rf cache",
+          payload: %{"command" => "rm -rf cache"},
+          status: :pending,
+          agent_id: session.agent_id,
+          session_id: session.id
+        },
+        attrs
+      )
+    )
+  end
+
+  defp on_home(hold) do
+    answer = ask(:get, "/snapshot") |> json_response(200)
+    Enum.find(answer["waiting"], &(&1["detail"]["hold"]["ref"] == hold.ref))
+  end
+
+  # As an agent of the other machine reads it with `status.waiting`.
+  defp in_status?(hold, link) do
+    opts = [link: link, work_only: link == :work]
+    {:ok, answer} = Status.for_link(:waiting, %{}, DateTime.utc_now(), opts)
+    backing = for i <- Repo.all(Pending.Item), i.refs["hold_id"] == hold.id, do: i.id
+    ids = Enum.map(answer.items, & &1.id) ++ Enum.map(answer.holds, & &1.ref)
+    Enum.any?([hold.ref | backing], &(&1 in ids))
+  end
+
+  defp deny(hold),
+    do: ask(:post, "/operator/approvals/tool_hold/hold-#{hold.ref}", %{"decision" => "deny"})
+
+  defp status(hold), do: Holds.get(hold.ref).status
+
+  describe "a card of Ontic's own agents" do
+    setup do
+      {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "work"}, :work)
+      {:ok, _} = Domains.set_profile_domain(:owner, {:claude, "home"}, :personal)
+      :ok
+    end
+
+    for slug <- ["operator", "chief-of-staff"] do
+      test "a machine for work alone shows a work link what #{slug} asks, and takes the answer" do
+        serves!([:work])
+        allow!(["work"])
+        session = session!(Agents.get(unquote(slug)), @own_work)
+        [asked, held] = [decision!(session), tool!(session)]
+
+        for hold <- [asked, held] do
+          assert %{"domain" => "work", "who" => who} = on_home(hold)
+          assert who == Agents.get(unquote(slug)).name
+          assert in_status?(hold, :work)
+        end
+
+        assert deny(held).status == 200
+        assert status(held) == :denied
+
+        body = %{"decision" => "decide", "choice" => "Yes", "digest" => on_home(asked)["digest"]}
+        answer = ask(:post, "/operator/approvals/decision_ask/decision-#{asked.ref}", body)
+        assert %{"outcome" => "kept"} = json_response(answer, 200)
+        assert %{"choice" => "Yes"} = Holds.get(asked.ref).answer
+        refute on_home(asked)
+      end
+
+      test "what #{slug} asks stays on a machine with both domains, and off a link for the other" do
+        session = session!(Agents.get(unquote(slug)), @own_work)
+        [asked, held] = [decision!(session), tool!(session)]
+
+        for {here, link} <-
+              [{[:work, :personal], :work}, {[:work, :personal], :personal}] ++
+                [{[:work], :personal}] do
+          serves!(here)
+          allow!([to_string(link)])
+
+          for hold <- [asked, held] do
+            refute on_home(hold)
+            refute in_status?(hold, link)
+          end
+
+          assert deny(held).status == 410
+          body = %{"decision" => "decide", "choice" => "Yes"}
+          path = "/operator/approvals/decision_ask/decision-#{asked.ref}"
+          assert ask(:post, path, body).status == 410
+          assert {status(asked), status(held)} == {:pending, :pending}
+        end
+      end
+    end
+
+    test "a machine for personal alone does the same over a link for personal" do
+      serves!([:personal])
+      allow!(["personal"])
+      held = tool!(session!(Agents.get("operator"), @own_home))
+      assert %{"domain" => "personal"} = on_home(held)
+      assert in_status?(held, :personal)
+      assert deny(held).status == 200
+    end
+
+    test "a card that names anything of the other domain stays here", c do
+      garden = c.personal.project
+      serves!([:work])
+      allow!(["work"])
+      operator = Agents.get("operator")
+      work = session!(operator, @own_work)
+
+      {:ok, %{fact: fact}} =
+        Ontology.assert(:owner, %{
+          subject_id: garden.node_id,
+          predicate: "note",
+          value: "water the beans",
+          project_id: garden.id
+        })
+
+      {:ok, thread} =
+        Threads.create_standalone(%{title: "Beans", harness: :claude, profile: "home"},
+          by: :owner
+        )
+
+      helper = %{kind: :helper, parent_session_id: session!(operator, @own_home).id}
+      side = %{"sender_domain" => "work", "target_domain" => "personal"}
+      far = session!(c.personal.agent, @own_work)
+
+      hidden = [
+        project: tool!(work, project_id: garden.id),
+        session: tool!(session!(operator, @own_home)),
+        "the session's own domain": tool!(session!(operator, %{@own_work | domain: :personal})),
+        login: tool!(session!(operator, %{@own_work | profile: "home"})),
+        "the session's project": tool!(session!(operator, %{@own_work | project_id: garden.id})),
+        "the session's thread":
+          tool!(session!(operator, Map.put(@own_work, :thread_id, thread.id))),
+        "the session's parent": tool!(session!(operator, Map.merge(@own_work, helper))),
+        side: tool!(work, payload: side),
+        message: tool!(work, kind: :cross_domain),
+        fact: tool!(work, cites: [fact.id]),
+        "named project": tool!(work, payload: %{"project_id" => garden.id}),
+        "named node": tool!(work, payload: %{"about" => [%{"node_id" => garden.node_id}]}),
+        "named agent": tool!(work, payload: %{"agent_id" => c.personal.agent.id}),
+        "named session": tool!(work, payload: %{"target_session_id" => far.id}),
+        "named thread": tool!(work, payload: %{"thread_id" => thread.id})
+      ]
+
+      for {name, hold} <- hidden do
+        refute on_home(hold), "#{name} shows on Home"
+        refute in_status?(hold, :work), "#{name} shows in status.waiting"
+        assert deny(hold).status == 410, "#{name} can be answered"
+        assert status(hold) == :pending
+      end
+
+      # Its item is no way around the hold, nor is one whose session is gone, and one with nothing
+      # of the other domain is open.
+      [closed, gone, open] =
+        for {hold, session} <- [
+              {hidden[:fact], work.id},
+              {tool!(work), Ecto.UUID.generate()},
+              {tool!(work), work.id}
+            ] do
+          refs = %{"hold_id" => hold.id, "session_id" => session}
+
+          row = %{
+            agent_id: operator.id,
+            project_id: nil,
+            kind: :hold,
+            summary: "Held",
+            refs: refs
+          }
+
+          {:ok, {_change, item}} =
+            Ledger.transact({:system, :test}, "Its item", &{:ok, Pending.open!(&1, row)})
+
+          ask(:get, "/operator/approvals/hold/item-#{item.id}/asks").status
+        end
+
+      assert {closed, gone} == {410, 410}
+      # A card that the link sees, whose questions stay here.
+      assert open == 403
+    end
+
+    test "a card without a session goes by the login that its agent has today" do
+      serves!([:work])
+      allow!(["work"])
+      operator = Agents.get("operator")
+      version = Agents.current_version(operator)
+      held = tool!(%{id: nil, agent_id: operator.id})
+
+      for {domain, status} <- [personal: 410, work: 200] do
+        {:ok, _} = Domains.set_profile_domain(:owner, {version.harness, version.profile}, domain)
+        assert on_home(held) != nil == (domain == :work)
+        assert deny(held).status == status
+      end
+    end
+
+    test "the chat behind such a card, and questions about it, stay here" do
+      serves!([:work])
+      allow!(["work"])
+      hold = decision!(session!(Agents.get("operator"), @own_work))
+
+      assert %{"asks_off" => "This machine answers" <> _} = row = on_home(hold)
+      refute is_map_key(row, "asks_domain")
+      asks = "/operator/approvals/decision_ask/decision-#{hold.ref}/asks"
+      assert ask(:get, asks).status == 403
+      assert ask(:post, asks, %{"question" => "Why?", "digest" => row["digest"]}).status == 403
+      assert ask(:get, "/operator/threads/operator").status == 403
+    end
+
+    @tag spec: "ontic.attention.remote_approvals"
+    test "Home on the other machine draws the card and sends the answer" do
+      serves!([:work])
+      allow!(["work"])
+      FleetStub.loop!("annex")
+      Process.put(:link_key, "key-for-annex")
+      hold = decision!(session!(Agents.get("operator"), @own_work))
+      snapshot = ask(:get, "/snapshot") |> json_response(200)
+      peer = Map.merge(Ontic.Fleet.Store.get("annex"), %{snapshot: snapshot, status: :online})
+
+      assert [row] = for(%{kind: :decision_ask} = row <- Ontic.Fleet.Remote.rows([peer]), do: row)
+      assert %{data: %{domain: :work, hold: %{ref: ref}}} = row
+      assert ref == hold.ref
+
+      assert {:ok, "kept"} =
+               Ontic.Fleet.Remote.decide_approval("annex", {row.kind, row.data.remote_id},
+                 decision: "decide",
+                 choice: "Yes",
+                 digest: row.data.digest
+               )
+
+      assert %{"choice" => "Yes"} = Holds.get(hold.ref).answer
+    end
   end
 end

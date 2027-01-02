@@ -162,13 +162,16 @@ defmodule Ontic.Tools.StatusToolsTest do
       for {name, its} <- hidden ++ at_home, id <- its, do: refute(id in ids, "#{name} leaks")
     end
 
-    # A link for work alone leaves out Ontic's own agents, as Home does over it.
+    # A link for work alone leaves out Ontic's own agents, as Home does over it, unless this
+    # machine serves work alone.
     [project, operators, chiefs, agents] = Enum.map(shown, &elem(&1, 1))
 
-    for opts <- [[work_only: true, link: :work], [link: :work]] do
+    for domains <- [[:work], [:work, :personal]],
+        opts <- [[work_only: true, link: :work], [link: :work]] do
+      Ontic.ToolsHelpers.put_env(Ontic.Instances.Config, domains: domains)
       ids = link.(opts)
       for id <- project ++ agents, do: assert(id in ids)
-      for id <- operators ++ chiefs, do: refute(id in ids)
+      for id <- operators ++ chiefs, do: assert(id in ids == (domains == [:work]))
       for {name, its} <- hidden, id <- its, do: refute(id in ids, "#{name} leaks")
     end
 
