@@ -288,6 +288,8 @@ defmodule Ontic.Tools.Conversations do
   defp keep_normalized(_message, {kept, used, omitted}, _doubt) when omitted > 0,
     do: {kept, used, omitted + 1}
 
+  defp keep_normalized(%{role: :compaction}, acc, _doubt), do: acc
+
   defp keep_normalized(%{role: role, text: text, tools: tools} = message, acc, doubt) do
     lines = if text == "", do: [], else: [text]
     lines = if message[:stopped], do: lines ++ ["[stopped halfway]"], else: lines

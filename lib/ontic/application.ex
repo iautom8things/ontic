@@ -128,6 +128,9 @@ defmodule Ontic.Application do
         # Answers to the owner's questions about a card (Ontic.Cards.Asks).
         {Task.Supervisor, name: Ontic.Cards.Tasks, max_children: 4},
         {Registry, keys: :unique, name: Ontic.Cards.Running},
+        # Transcripts read for the compactions in them, for a machine that asks.
+        {Task.Supervisor, name: Ontic.Sessions.CompactionTasks},
+        {Registry, keys: :unique, name: Ontic.Sessions.CompactionReads},
         # Words on their way back from a linked machine, also when their page is gone.
         {Task.Supervisor, name: OnticWeb.ThreadLive.TakenBack},
         # The gate's in-memory row per live session, which POST /gate answers

@@ -13,10 +13,10 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   alias Ontic.Projects.Shared
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Launch
-  alias Ontic.Sessions.{Fill, Session}
+  alias Ontic.Sessions.{Compactions, Fill, Session}
   alias OnticWeb.{DiffDrawer, ThreadComponents}
   alias OnticWeb.Peer.Scope
-  alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.ThreadLive.{Remote, Thread}
 
   @servers_max 100
   @commands_max 500
@@ -26,6 +26,7 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
 
   @type health :: %{
           fill: Fill.stored() | nil,
+          compactions: Compactions.t() | nil,
           running: pos_integer() | nil,
           saved: pos_integer() | nil,
           mcp: map() | nil,
@@ -63,6 +64,7 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
 
     %{
       "context" => Fill.json(session),
+      "compactions" => compactions_json(thread, session, reach),
       "running" => running_version(session, version),
       "saved" => version && version.n,
       "mcp" => mcp && mcp_json(mcp, one(reach)),
@@ -74,6 +76,19 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
         "words" => ThreadComponents.usage_line(session),
         "usage" => session.usage && Map.take(session.usage, @usage)
       }
+    }
+  end
+
+  # How many there were, for the chip that opens the list. An opened thread sends no Context.
+  defp compactions_json(_thread, _session, {:opened, _only}), do: nil
+
+  defp compactions_json(thread, session, only) do
+    rows = Remote.compactions(thread, session, only)
+    shown = Compactions.json(rows, session.harness, :read)
+
+    %{
+      "count" => shown["count"],
+      "last_at" => with([newest | _older] <- shown["rows"], do: newest.at, else: (_none -> nil))
     }
   end
 
@@ -191,6 +206,7 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   def decode(%{} = json) do
     %{
       fill: Fill.decode(json["context"]),
+      compactions: Compactions.decode(json["compactions"]),
       running: count(json["running"]),
       saved: count(json["saved"]),
       mcp: mcp(json["mcp"]),

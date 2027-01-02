@@ -250,6 +250,7 @@ defmodule Ontic.PhoneProbes do
       "seed-long-usage" => fn -> Agents.get("grain-store") || seed_wave80() end,
       "seed-logins-shown" => &seed_logins_shown/0,
       "seed-context-fill" => &seed_wave85/0,
+      "seed-compactions" => fn -> seed_compactions(tmp) end,
       "tide-desk-works" => &work_wave69/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
@@ -2599,6 +2600,61 @@ defmodule Ontic.PhoneProbes do
           if(harness == :grok, do: [%{"id" => "g", "trigger" => "auto", "pre_tokens" => 231_020}]),
         usage: if(input > 0, do: %{"input" => input, "output" => 2_400_000}, else: %{})
       })
+    end
+  end
+
+  # Helpers with a summary to open, with Codex's that none can, with a transcript that is gone and
+  # with no compaction yet.
+  defp seed_compactions(tmp) do
+    crew = Agents.get("triage-pm")
+    yesterday = DateTime.utc_now() |> DateTime.add(-1, :day) |> DateTime.to_date()
+    at = DateTime.new!(yesterday, ~T[11:36:00.000000])
+    now = DateTime.utc_now()
+    fill = %{"used" => 1_003_900, "window" => 1_000_000, "at" => DateTime.to_iso8601(now)}
+
+    told = [{-7200, :manual}, {-3600, :auto}, {0, :auto}]
+    pointer = Ontic.CompactionStores.grok!(Path.join(tmp, "grok"), "g-1", told, at)
+    gone = %{pointer | "id" => "g-2", "store" => "/made-up/updates.jsonl"}
+
+    codex =
+      for n <- 1..3 do
+        %{
+          "id" => "t-1:#{n}",
+          "session_id" => "01a2c000-0000-7000-8000-000000000861",
+          "at" => at |> DateTime.add(-n, :hour) |> DateTime.to_iso8601(),
+          "pre_tokens" => 246_880,
+          "post_tokens" => if(n > 1, do: 31_400)
+        }
+      end
+
+    seeds = [
+      %{harness: :grok, pointer: pointer, harness_session_id: "g-1"},
+      %{
+        harness: :codex,
+        compactions: codex,
+        compactions_total: 3,
+        compactions_backfilled_at: now
+      },
+      %{harness: :grok, pointer: gone, harness_session_id: "g-2"},
+      %{harness: :claude, compactions: [], compactions_total: 0, compactions_backfilled_at: now}
+    ]
+
+    for {seed, n} <- Enum.with_index(seeds) do
+      runs = %{
+        id: "01a2c000-0000-7000-8000-00000000086#{n}",
+        kind: :helper,
+        model: "claude-opus-5-5",
+        profile: "work",
+        domain: :work,
+        cwd: "/made-up/greenhouse",
+        title: "Sort the seed drawers #{n}",
+        status: :ended,
+        started_at: DateTime.add(at, -1, :day),
+        fill: fill,
+        usage: %{"input" => 18_400_000, "output" => 2_400_000}
+      }
+
+      ToolsHelpers.session!(crew, Map.merge(runs, seed))
     end
   end
 
@@ -5377,6 +5433,11 @@ defmodule Ontic.PhoneProbes do
       when byte_size(slug) == 36 ->
         thread = ThreadLive.Thread.load(slug)
         Req.Test.json(conn, ThreadLive.RemoteTabs.json(thread, "context", :work))
+
+      %{path_info: ["peer", "v1", "operator", "threads", slug, "compactions", id]} = conn
+      when byte_size(slug) == 36 ->
+        thread = ThreadLive.Thread.load(slug)
+        Req.Test.json(conn, ThreadLive.Remote.compaction_json(thread, URI.decode(id), :work))
 
       %{path_info: ["peer", "v1", "operator", "threads", slug, "diff"]} = conn
       when byte_size(slug) == 36 ->

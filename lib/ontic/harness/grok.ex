@@ -90,6 +90,8 @@ defmodule Ontic.Harness.Grok do
   @hook "ontic-pre"
   @hook_timeout 600
   @hook_methods ["_x.ai/hooks/run", "x.ai/hooks/run"]
+  @notices ["_x.ai/session_notification", "_x.ai/session/update"]
+  @compactions ~w(auto_compact_started auto_compact_completed auto_compact_failed auto_compact_cancelled)
   # The tools whose text the gate reads: a shell command, a patch.
   @text_tools %{"Bash" => "command", "Monitor" => "command", "apply_patch" => "patch"}
   @named [:text_delta, :thinking_delta, :thinking, :message_done]
@@ -184,6 +186,17 @@ defmodule Ontic.Harness.Grok do
     {events ++ [status_event], lines, state}
   end
 
+  # Grok compacted the context, on its own or after /compact
+  # (ontic.harness.acp.req.compaction). Its store numbers them, so the id is its place there.
+  defp route(
+         %{"method" => method, "params" => %{"update" => %{"sessionUpdate" => kind} = update}} =
+           msg,
+         _line,
+         %{replay?: false} = state
+       )
+       when method in @notices and kind in @compactions,
+       do: compacted(kind, update, params(msg)["_meta"], state)
+
   defp route(%{"method" => "_x.ai/sessions/changed", "params" => params}, _line, state),
     do: yolo(params, state)
 
@@ -200,6 +213,37 @@ defmodule Ontic.Harness.Grok do
     do: response(elem(state.pending[id], 0), msg, line, state)
 
   defp route(_msg, line, state), do: ACP.handle_line(line, state)
+
+  defp compacted("auto_compact_completed", update, meta, state) do
+    at = told_at(meta)
+    number = at && Store.compactions_before(store(state.acp_id, state), at)
+
+    info =
+      update
+      |> Store.sizes(state.extra[:compacting])
+      |> Map.merge(%{message_id: "#{state.acp_id}:#{number}", summary?: true})
+      |> Map.put(:at, at && DateTime.to_iso8601(at))
+
+    unknown = "#{state.acp_id}:c#{System.unique_integer([:positive])}"
+
+    info =
+      if number,
+        do: info,
+        else: Map.merge(info, %{message_id: unknown, made_up_id?: true, summary?: false})
+
+    info = Map.reject(info, fn {_key, value} -> value == nil end)
+    {[{:compacted, info}], [], extra(state, compacting: nil)}
+  end
+
+  defp compacted("auto_compact_started", update, _meta, state),
+    do: {[], [], extra(state, compacting: update)}
+
+  defp compacted(_ended, _update, _meta, state), do: {[], [], extra(state, compacting: nil)}
+
+  defp told_at(%{"agentTimestampMs" => ms}) when is_integer(ms),
+    do: DateTime.from_unix!(ms, :millisecond)
+
+  defp told_at(_meta), do: nil
 
   defp params(%{"params" => %{} = params}), do: params
   defp params(_msg), do: %{}

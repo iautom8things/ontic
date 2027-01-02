@@ -20,7 +20,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Holds.Hold
   alias Ontic.Projects.{Project, Shared}
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Compactions, Session}
   alias Ontic.Workers.{Commitment, Proposal, Server}
   alias OnticWeb.{DomainFocus, ThreadGuard, ThreadLive, WorkerCards}
   alias OnticWeb.Peer.{ReadController, Scope}
@@ -164,6 +164,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
     counts = ThreadGuard.guard_counts(thread)
 
     %{
+      "compactions" => compactions_json(thread, session, focus),
       "guard" => Map.take(counts, [:next_run_at | @counts]),
       "autonomy" => autonomy,
       "checkpoint" => checkpoint_json(snapshot.checkpoint, focus),
@@ -174,6 +175,23 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
       "watches" => rows_json(snapshot.watches, @carried_watch, focus),
       "workers" => rows_json(snapshot.workers, @worker, focus)
     }
+  end
+
+  # Whoever opens the tab first has this machine read the transcript for the older ones.
+  defp compactions_json(_thread, nil, _focus), do: nil
+
+  defp compactions_json(thread, %Session{} = session, focus) do
+    only = if focus in [:work, :personal], do: focus
+
+    {state, session} =
+      if Compactions.unread?(session) do
+        state = Compactions.look(session.id, fn -> Thread.read_compactions(session) end)
+        {state, Thread.session(session.id) || session}
+      else
+        {:read, session}
+      end
+
+    thread |> Remote.compactions(session, only) |> Compactions.json(session.harness, state)
   end
 
   @doc """
@@ -673,6 +691,7 @@ defmodule OnticWeb.ThreadLive.RemoteTabs do
     kept = json["facts_kept"]
 
     snapshot = %{
+      compactions: Compactions.decode(json["compactions"]),
       checkpoint: checkpoint(json["checkpoint"]),
       facts: %{all: facts, kept_count: if(is_integer(kept), do: kept, else: length(facts))},
       commitments: rows(json["commitments"], @carried),

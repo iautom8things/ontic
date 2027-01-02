@@ -1,7 +1,7 @@
 defmodule OnticWeb.ThreadQuestionTest do
   # An agent's question on its thread: the card takes one answer per
   # question and sends them, or dismisses them, and reads what happened;
-  # a compaction's summary opens in a drawer the URL holds.
+  # a compaction's summary opens in a view the URL holds.
   use OnticWeb.ConnCase, async: true
 
   @moduletag :web_threads
@@ -200,7 +200,7 @@ defmodule OnticWeb.ThreadQuestionTest do
   end
 
   @tag spec: ["ontic.web.threads.req.question_card", "ontic.web.threads.req.compact_divider"]
-  test "Dismiss refuses the question, and ?compact= opens the summary drawer", %{conn: conn, s: s} do
+  test "Dismiss refuses the question, and ?compact= opens the summary", %{conn: conn, s: s} do
     {view, hold, card} = asked!(conn, s)
 
     view |> element(card <> "-dismiss") |> render_click()
@@ -209,8 +209,7 @@ defmodule OnticWeb.ThreadQuestionTest do
 
     compact = page(conn, ~p"/chat/triage-pm?compact=cb-1")
     render_async(compact)
-    assert has_element?(compact, "#compact-drawer-title", "Context compacted")
     wait_for(compact, "#compact-gone", "no longer saved")
-    assert has_element?(compact, ~s(#compact-close[href="/chat/triage-pm"]))
+    assert has_element?(compact, ~s(#compact-back[href="/chat/triage-pm"]), "Back to Context")
   end
 end

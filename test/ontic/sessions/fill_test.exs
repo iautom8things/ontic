@@ -12,6 +12,63 @@ defmodule Ontic.Sessions.FillTest do
 
   @now ~U[2027-01-02 11:00:00.000000Z]
 
+  describe "the list of compactions" do
+    @describetag spec: "ontic.runtime.session.req.compactions_backfill"
+
+    defp row(id, minute, more \\ %{}) do
+      at = DateTime.add(@now, minute, :minute)
+      info = Map.merge(%{message_id: id, pre_tokens: 178_204, post_tokens: 34_118}, more)
+      Fill.compaction(info, "s-1", at)
+    end
+
+    defp ids(rows), do: Enum.map(rows, & &1["id"])
+
+    test "keeps the newest 50 of 60 and counts them all, and an old one told again adds none" do
+      all = for n <- 1..60, do: row("g-1:#{n}", n)
+
+      {rows, total} =
+        Enum.reduce(all, {nil, nil}, fn row, {rows, n} -> Fill.add(rows, n, row) end)
+
+      assert {length(rows), total} == {50, 60}
+      assert ids(rows) == for(n <- 60..11//-1, do: "g-1:#{n}")
+      for replayed <- all, do: assert(Fill.add(rows, total, replayed) == {rows, total})
+
+      assert {^rows, 60} = Fill.merge(rows, all)
+      assert {^rows, 60} = Fill.merge(nil, Enum.shuffle(all))
+    end
+
+    test "segment 3 of two Grok conversations is two rows" do
+      {rows, total} = Fill.merge([row("g-1:3", 1)], [row("g-2:3", 1)])
+      assert {Enum.sort(ids(rows)), total} == {["g-1:3", "g-2:3"], 2}
+    end
+
+    test "a number that one of the two lacks comes from the other" do
+      live = row("cb-1", 0, %{trigger: :auto, post_tokens: nil})
+      read = %{row("cb-1", 0, %{pre_tokens: nil}) | "session_id" => "s-0"}
+      assert {[one], 1} = Fill.merge([live], [read])
+      assert %{"trigger" => "auto", "pre_tokens" => 178_204, "post_tokens" => 34_118} = one
+      assert one["session_id"] == "s-1"
+    end
+
+    test "Codex's other name for one is the same compaction, and for no other program" do
+      live = row("item_7", 0, %{conversation: "t-1"})
+      read = %{live | "id" => "t-1:0193", "at" => "2027-01-02T11:00:02.500000Z"}
+      assert {[%{"id" => "t-1:0193"}], 1} = Fill.merge([live], [read], twins: true)
+      assert {[_, _], 2} = Fill.merge([live], [read])
+      later = %{read | "at" => "2027-01-02T11:09:00.000000Z"}
+      assert {[_, _], 2} = Fill.merge([live], [later], twins: true)
+    end
+
+    test "one told after later replies leaves their reading" do
+      fill = %{"used" => 31_000, "at" => "2027-01-02T11:00:00.000000Z"}
+      info = %{post_tokens: 28_386, at: "2027-01-02T10:59:00Z"}
+      assert Fill.compacted(fill, info, @now) == fill
+
+      assert %{"used" => 28_386} =
+               Fill.compacted(fill, %{info | at: "2027-01-02T11:00:09Z"}, @now)
+    end
+  end
+
   describe "read/1" do
     test "the room left is up to where the program compacts, else up to the window" do
       fill = %{"used" => 108_400, "window" => 200_000}
@@ -53,19 +110,6 @@ defmodule Ontic.Sessions.FillTest do
     assert Fill.decode(sent) == %{"used" => 5}
     assert Fill.decode(nil) == nil
     assert Fill.json(nil) == %{}
-  end
-
-  test "a compaction counts once, and the newest 50 rows stay" do
-    row = &%{"id" => "c-#{&1}"}
-
-    {rows, total} =
-      Enum.reduce([1 | Enum.to_list(1..60)], {nil, nil}, fn n, {rows, total} ->
-        Fill.add(rows, total, row.(n))
-      end)
-
-    assert total == 60
-    assert length(rows) == 50
-    assert hd(rows) == row.(60)
   end
 
   describe "the session" do

@@ -105,7 +105,7 @@ defmodule OnticWeb.ContextFillTest do
 
     assert has_element?(
              view,
-             "#context-session-actions + #context-window + #context-total + #context-autonomy"
+             "#context-session-actions + #context-window + #context-total + #context-compactions"
            )
 
     render_click(view, "info")

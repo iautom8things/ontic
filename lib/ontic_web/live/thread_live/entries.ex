@@ -2094,7 +2094,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   end
 
   defp on(state, {:compacted, %{message_id: id} = info}, at),
-    do: {state, [compact_entry(Map.merge(info, %{message_id: id, at: at}))]}
+    do: {state, [compact_entry(Map.merge(%{at: at}, %{info | message_id: id}))]}
 
   defp on(state, {:work_started, %{kind: :helper}}, _at), do: {state, []}
 

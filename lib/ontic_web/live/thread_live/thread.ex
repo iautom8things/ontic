@@ -48,7 +48,7 @@ defmodule OnticWeb.ThreadLive.Thread do
   alias Ontic.Ontology.Fact
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Launch
-  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Sessions.{Compactions, Session, Turn}
   alias Ontic.Workers.Worker
   alias OnticWeb.AgentLive.Grid
   alias OnticWeb.Components.Marks
@@ -1514,17 +1514,38 @@ defmodule OnticWeb.ThreadLive.Thread do
   @doc """
   The summary the harness wrote at compaction `id`
   (ontic.web.threads.req.compact_divider), read on demand from the
-  session's own storage: `{:ok, %{trigger:, pre_tokens:, summary:}}`, or
-  `{:error, :gone}` when the session keeps none.
+  session's own storage, as `Ontic.Sessions.Compactions.summary/2` answers.
   """
   @spec compaction(Session.t() | nil, String.t()) :: {:ok, map()} | {:error, term()}
-  def compaction(session, id) do
-    session = told_by(session)
+  def compaction(nil, _id), do: {:error, :gone}
+  def compaction(session, id), do: session |> told_by() |> Compactions.summary(id)
 
-    case history_reader(session) do
-      {:ok, ClaudeHistory} -> ClaudeHistory.compaction(session.pointer, id)
-      _other -> {:error, :gone}
+  @doc """
+  `compaction/2` of `session`, else of an earlier session of its thread, whose divider the page
+  shows too. Why `session` has none is the answer when nobody has it.
+  """
+  @spec find_compaction(Session.t() | nil, String.t()) :: {:ok, map()} | {:error, term()}
+  def find_compaction(nil, _id), do: {:error, :gone}
+
+  def find_compaction(session, id) do
+    with {:error, reason} <- compaction(session, id) do
+      session
+      |> resume_sessions()
+      |> Stream.drop(1)
+      |> Stream.map(&compaction(session(&1.id), id))
+      |> Enum.find({:error, reason}, &match?({:ok, _found}, &1))
     end
+  end
+
+  @doc """
+  Reads the transcript of `session` for its compactions and keeps them
+  (`Ontic.Sessions.Compactions.backfill/3`).
+  """
+  @spec read_compactions(Session.t()) :: :ok | {:error, term()}
+  def read_compactions(session) do
+    sessions = resume_sessions(session)
+    own = store_chain(sessions)
+    Compactions.backfill(session, told_by(session), Enum.filter(sessions, &(&1.id in own)))
   end
 
   defp history_reader(%Session{harness: harness, pointer: pointer}) when is_map(pointer) do

@@ -117,7 +117,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
-  alias Ontic.Sessions.{Fill, Session, Turn}
+  alias Ontic.Sessions.{Compactions, Fill, Session, Turn}
   alias Ontic.Threads.{Asked, Place, Provenance}
   alias Ontic.Turns.Evidence
 
@@ -1812,8 +1812,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       # The swarms whose card this page drew, by id, and those that list all their members.
       swarms: %{},
       unfolded: MapSet.new(),
-      # The open summary of a compaction.
+      # The open summary of a compaction, and the row of the list to go back to.
       compact: nil,
+      compact_reveal: nil,
       # What the messages here name, for the menu of a name, and the cited fact that is open.
       names: nil,
       fact: nil,
@@ -4917,14 +4918,36 @@ defmodule OnticWeb.ThreadLive.Remote do
     end)
   end
 
+  @doc """
+  The rows of `session`'s compactions that a link which serves `reach` may see: those of the
+  sessions `compaction_json/3` looks in.
+  """
+  @spec compactions(Thread.t(), Session.t() | nil, Scope.reach()) :: [map()]
+  def compactions(_thread, %{compactions: rows}, _reach) when rows in [nil, []], do: []
+  def compactions(_thread, nil, _reach), do: []
+
+  def compactions(thread, session, reach) do
+    reached = reached(thread, session, reach)
+
+    session.compactions
+    |> Enum.filter(&(&1["session_id"] in reached))
+    |> Enum.uniq_by(& &1["id"])
+  end
+
   @doc "Opens the summary `?compact=` names, read from the thread's machine, or closes it."
   @spec compaction(Phoenix.LiveView.Socket.t(), String.t() | nil) :: Phoenix.LiveView.Socket.t()
   def compaction(%{assigns: %{remote: %{compact: %{id: id}}}} = socket, id), do: socket
 
   def compaction(%{assigns: %{remote: remote}} = socket, "" <> _ = id) do
     %{instance: instance, slug: slug, key: key} = remote
-    none = Map.from_keys([:trigger, :pre_tokens, :post_tokens, :at, :summary, :error], nil)
-    socket = put(socket, compact: Map.merge(none, %{id: id, state: :loading}))
+    # Escape goes back to what opened it: the divider in the thread, or the list.
+    divider? =
+      socket.assigns.arrived? and not match?(%{name: "context"}, remote.tab) and
+        remote.compact == nil
+
+    socket = socket |> put(compact: nil) |> open_tab("context")
+    compact = Compactions.unread(tab_compactions(socket.assigns.remote.tab), id)
+    socket = put(socket, compact: Map.put(compact, :divider?, divider?))
 
     if connected?(socket),
       do:
@@ -4935,20 +4958,24 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   def compaction(%{assigns: %{remote: %{compact: nil}}} = socket, _none), do: socket
-  def compaction(socket, _none), do: put(socket, compact: nil)
+
+  def compaction(%{assigns: %{remote: %{compact: %{id: id}}}} = socket, _none),
+    do: put(socket, compact: nil, compact_reveal: {System.unique_integer([:positive]), id})
+
+  # What the list has of its rows, once that machine sent it.
+  defp tab_compactions(%{data: {%{compactions: shown}, _autonomy, _guard}}), do: shown
+  defp tab_compactions(_tab), do: nil
 
   defp put_compaction(drawer, {:ok, {:ok, %{"summary" => "" <> _ = summary} = json}}, _instance) do
     tokens = &if(is_integer(json[&1]), do: json[&1])
 
-    %{
-      drawer
-      | state: :ok,
-        summary: summary,
-        trigger: atom(json["trigger"], [:auto, :manual]),
-        pre_tokens: tokens.("pre_tokens"),
-        post_tokens: tokens.("post_tokens"),
-        at: time(json["at"])
-    }
+    Compactions.read(drawer, %{
+      summary: summary,
+      trigger: atom(json["trigger"], [:auto, :manual]),
+      pre_tokens: tokens.("pre_tokens"),
+      post_tokens: tokens.("post_tokens"),
+      at: time(json["at"])
+    })
   end
 
   defp put_compaction(drawer, {:ok, {:error, :not_found}}, _instance),
@@ -5512,11 +5539,15 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp read_tab_later(%{assigns: %{remote: %{tab: %{timer: nil} = tab}}} = socket) do
     ref = make_ref()
-    Process.send_after(self(), {:remote_tab, ref}, tab_ms())
+    Process.send_after(self(), {:remote_tab, ref}, tab_ms(tab))
     put(socket, tab: %{tab | timer: ref})
   end
 
   defp read_tab_later(socket), do: socket
+
+  # That machine reads a transcript for its older compactions.
+  defp tab_ms(%{data: {%{compactions: %{state: :reading}}, _autonomy, _guard}}), do: 2_000
+  defp tab_ms(_tab), do: tab_ms()
 
   defp tab_ms, do: Keyword.get(Ontic.Env.get(Ontic.Fleet, []), :tab_ms, 15_000)
 
@@ -5657,6 +5688,16 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   def handle_event("inspect_tab", %{"tab" => "artifacts"}, socket),
     do: {:noreply, artifacts_tab(socket)}
+
+  def handle_event("open_compactions", _params, socket) do
+    reveal = {System.unique_integer([:positive]), nil}
+
+    {:noreply,
+     if("context" in tabs(socket.assigns.remote),
+       do: socket |> put(compact_reveal: reveal) |> open_tab("context"),
+       else: socket
+     )}
+  end
 
   def handle_event("inspect_tab", %{"tab" => tab}, socket) when tab in ["ledger", "context"],
     do:
@@ -5850,6 +5891,7 @@ defmodule OnticWeb.ThreadLive.Remote do
        socket
        |> Panel.close_diff()
        |> put(usage: false, tab: nil, activity: nil)
+       |> leave_activity(%{socket.assigns.remote | activity: nil})
        |> close_sheet_whole()}
 
   def handle_event("open_workbench", _params, %{assigns: %{remote: %{closed: true}}} = socket),
@@ -7606,8 +7648,8 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   # The address holds the activity that was open, but for the phone's tab. A tab of the phone adds
   # nothing to the browser's history.
-  defp leave_activity(socket, %{activity: nil}), do: socket
-  defp leave_activity(socket, %{activity: %{tab?: true}}), do: socket
+  defp leave_activity(socket, %{activity: nil, compact: nil}), do: socket
+  defp leave_activity(socket, %{activity: %{tab?: true}, compact: nil}), do: socket
 
   defp leave_activity(socket, remote),
     do:
@@ -7786,6 +7828,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           thread_key={{@remote.instance, @remote.slug}}
           term_there={@remote.terminals}
           fill={fill(@remote)}
+          compactions={@remote.health && @remote.health.compactions}
           harness={@remote.thread.runs[:harness]}
           ledger={Panel.ledger(%{remote: @remote})}
           info={
@@ -7917,11 +7960,6 @@ defmodule OnticWeb.ThreadLive.Remote do
           :if={@remote.council}
           remote={@remote}
           domain_focus={@domain_focus}
-        />
-        <ThreadComponents.compact_drawer
-          :if={@remote.compact}
-          drawer={@remote.compact}
-          close={Fleet.thread_path(@remote.instance, @remote.slug)}
         />
         <.live_component
           :if={@remote.fact}
@@ -9499,23 +9537,34 @@ defmodule OnticWeb.ThreadLive.Remote do
       desk={:drawer}
       pad={false}
       detents={[:large, :medium]}
-      close="close_inspector"
+      close={if(from_list?(@remote), do: JS.patch(home(@remote)), else: "close_inspector")}
+      back={from_list?(@remote)}
       role="dialog"
       aria-label="Inspector"
     >
       <ThreadPanel.phone_tabs :if={@phone_tabs} id="logs-panel-tabs" tab="logs" {@phone_tabs} />
       <OnticWeb.Inspector.tabs tab={@remote.tab.name} only={tabs(@remote)} />
-      <p
-        :if={@remote.tab.state != :ok}
-        id="remote-tab-state"
-        role="status"
-        class="flex items-center gap-2 px-4 py-2 text-meta text-graphite"
-      >
-        <.spinner :if={@remote.tab.state == :loading} size="sm" />
-        {if(@remote.tab.state == :loading, do: "Loading", else: @remote.tab.error)}
-      </p>
+      <OnticWeb.Components.Compactions.summary
+        :if={compact?(@remote)}
+        compact={@remote.compact}
+        window={fill(@remote) && fill(@remote).window}
+        back={home(@remote)}
+        now={DateTime.utc_now()}
+      />
+      <%!-- It holds its place, since a tab that moves up when Loading goes loses the focus in it. --%>
+      <div class="contents">
+        <p
+          :if={@remote.tab.state != :ok and not compact?(@remote)}
+          id="remote-tab-state"
+          role="status"
+          class="flex items-center gap-2 px-4 py-2 text-meta text-graphite"
+        >
+          <.spinner :if={@remote.tab.state == :loading} size="sm" />
+          {if(@remote.tab.state == :loading, do: "Loading", else: @remote.tab.error)}
+        </p>
+      </div>
       <.tab_body
-        :if={@remote.tab.data}
+        :if={@remote.tab.data && !compact?(@remote)}
         remote={@remote}
         data={@remote.tab.data}
         answers={@answers}
@@ -9523,6 +9572,13 @@ defmodule OnticWeb.ThreadLive.Remote do
     </.sheet>
     """
   end
+
+  # The summary of a compaction stands in the place of Context.
+  defp compact?(%{tab: %{name: "context"}, compact: %{}}), do: true
+  defp compact?(_remote), do: false
+
+  # Whether Escape steps from it back to the list.
+  defp from_list?(%{compact: compact} = remote), do: compact?(remote) and not compact.divider?
 
   attr :remote, :map, required: true
   attr :data, :any, required: true
@@ -9568,6 +9624,9 @@ defmodule OnticWeb.ThreadLive.Remote do
       linked={@remote.instance}
       fill={fill(@remote)}
       usage={@remote.health && @remote.health.session && @remote.health.session.usage}
+      compactions={@snapshot.compactions}
+      compaction_href={&page_path(@remote, compact: &1)}
+      reveal={@remote.compact_reveal}
       now={@now}
     />
     """

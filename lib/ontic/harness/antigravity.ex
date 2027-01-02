@@ -95,6 +95,8 @@ defmodule Ontic.Harness.Antigravity do
   @log_error ~r/\] agent executor error: (?:generating and executing: )?(?:transport error \([^)]*\): )?(.*)\z/
   @log_tail 262_144
   @log_wait 1_000
+  # A turn's end waits for it.
+  @look_ms 1_500
   @timestamp ~r/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})/
 
   @doc "The initialize reply S0a recorded on agy 1.5.24."
@@ -118,12 +120,56 @@ defmodule Ontic.Harness.Antigravity do
       harness: :antigravity,
       gate: Keyword.get(config(), :gate, Ontic.Runtime.Gate),
       home: home(),
-      extra: %{mcpd: launch.mcpd, note: launch.own_servers && launch.own_servers.note}
+      extra: %{
+        mcpd: launch.mcpd,
+        note: launch.own_servers && launch.own_servers.note,
+        since: DateTime.utc_now(),
+        checkpoint: -1
+      }
     )
   end
 
   @impl Ontic.Harness
-  defdelegate handle_line(line, state), to: ACP
+  def handle_line(line, state) do
+    {events, lines, state} = ACP.handle_line(line, state)
+
+    if Enum.any?(events, &match?({end_, _} when end_ in [:turn_done, :turn_failed], &1)) do
+      {compacted, state} = compacted(state)
+      {compacted ++ events, lines, state}
+    else
+      {events, lines, state}
+    end
+  end
+
+  # agy says nothing on the wire when it compacts the context, so its store tells at the end of
+  # each turn (ontic.harness.acp.req.compaction). What was there before this process is history.
+  defp compacted(%{acp_id: id, extra: %{since: since, checkpoint: last}} = state)
+       when is_binary(id) do
+    with true <- File.regular?(AgyStore.path(state.home, id)),
+         {:ok, [_ | _] = found} <-
+           AgyStore.compactions(%{"home" => state.home, "id" => id},
+             after: last,
+             timeout: @look_ms
+           ) do
+      events =
+        for %{at: at} = one <- found, at != nil and since?(at, since) do
+          info = Map.take(one, [:message_id, :at, :pre_tokens, :post_tokens, :summary?])
+          {:compacted, Map.reject(info, fn {_key, value} -> value == nil end)}
+        end
+
+      checkpoint = AgyStore.step_of(List.last(found).message_id)
+      {events, %{state | extra: %{state.extra | checkpoint: checkpoint}}}
+    else
+      _none -> {[], state}
+    end
+  end
+
+  defp compacted(state), do: {[], state}
+
+  defp since?(at, since) do
+    {:ok, at, _offset} = DateTime.from_iso8601(at)
+    not DateTime.before?(at, since)
+  end
 
   @impl Ontic.Harness
   defdelegate command(command, state), to: ACP
@@ -164,7 +210,9 @@ defmodule Ontic.Harness.Antigravity do
     with {:ok, id} <- conversation(pointer, work_id),
          {:ok, _path} <- Subagent.contained_file(AgyStore.path(home, id), [conversations], opts),
          {:ok, page} <- AgyStore.window(%{"home" => home, "id" => id}, nil, nil) do
-      Subagent.finish(page.messages, page.cursor != nil, opts)
+      page.messages
+      |> Enum.reject(&(&1.role == :compaction))
+      |> Subagent.finish(page.cursor != nil, opts)
     end
   end
 

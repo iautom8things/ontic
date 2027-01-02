@@ -88,7 +88,7 @@ defmodule OnticWeb.ThreadLive do
   alias Ontic.Runtime.{Inbox, Notices}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Session, as: LiveSession
-  alias Ontic.Sessions.{Fill, Session, Turn}
+  alias Ontic.Sessions.{Compactions, Fill, Session, Turn}
   alias Ontic.Fleet.Peer
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Tickets
@@ -329,6 +329,11 @@ defmodule OnticWeb.ThreadLive do
       expanded_outputs: MapSet.new(),
       subagent_drawer: nil,
       compact: nil,
+      # How the read of older compactions of a session went, and the row to go back to.
+      compactions_read: nil,
+      compactions_reveal: nil,
+      # Whether the page showed anything before the address it follows now.
+      arrived?: false,
       compact_links: %{},
       pinned_id: nil,
       item: nil,
@@ -447,6 +452,7 @@ defmodule OnticWeb.ThreadLive do
      |> Remote.find_item(params["item"])
      |> Remote.activity(params)
      |> Remote.council(params)
+     |> assign(arrived?: same?)
      |> Remote.compaction(params["compact"])
      |> OnticWeb.ThreadLive.RemoteBoard.open(params)
      |> Remote.fact(params)
@@ -533,6 +539,7 @@ defmodule OnticWeb.ThreadLive do
      |> stand()
      |> open_artifacts(params["artifacts"])
      |> open_turn(params["turn"], params["session"])
+     |> assign(arrived?: true)
      |> assign_presence()}
   end
 
@@ -1294,7 +1301,7 @@ defmodule OnticWeb.ThreadLive do
     socket = if tab == "usage", do: maybe_refresh_quota(socket), else: socket
 
     # A tab of the phone adds nothing to the browser's history.
-    if a.evidence,
+    if a.evidence || a.compact,
       do:
         push_patch(socket,
           to: call_path(a.path, a.call_query, nil),
@@ -1891,7 +1898,9 @@ defmodule OnticWeb.ThreadLive do
   defp editor_error_words(_reason), do: "Could not open that path on this machine."
 
   defp maybe_refresh_context_tab(socket) do
-    if socket.assigns[:inspector] == "context", do: load_context_tab(socket), else: socket
+    if socket.assigns[:inspector] == "context",
+      do: socket |> load_context_tab() |> read_compactions(),
+      else: socket
   end
 
   # The groups and the thread's own, read as Session info opens. Home and a
@@ -3388,24 +3397,28 @@ defmodule OnticWeb.ThreadLive do
 
   ## The compaction summary
 
-  # ?compact=<compaction id> opens the summary Claude wrote when it
-  # compacted the context (ontic.web.threads.req.compact_divider), read on
-  # open from the session's own file and kept only while the drawer shows.
-  defp open_compact(socket, nil), do: assign(socket, compact: nil)
+  # ?compact=<compaction id> opens the summary of a compaction in the place of
+  # Context (ontic.web.threads.req.compactions), read on open from the
+  # session's own files and kept only while it shows.
+  defp open_compact(%{assigns: %{compact: nil}} = socket, nil), do: socket
+
+  defp open_compact(%{assigns: %{compact: %{id: id}}} = socket, nil),
+    do: socket |> assign(compact: nil) |> reveal_compactions(id)
+
   defp open_compact(%{assigns: %{compact: %{id: id}}} = socket, id), do: socket
 
   defp open_compact(socket, id) do
+    a = socket.assigns
+    # Escape goes back to what opened it: the divider in the thread, or the list.
+    divider? = a.arrived? and a[:inspector] != "context" and a.compact == nil
+
     socket =
-      assign(socket,
-        compact: %{
-          id: id,
-          state: :loading,
-          trigger: nil,
-          pre_tokens: nil,
-          post_tokens: nil,
-          at: nil,
-          request: nil
-        }
+      socket
+      |> assign(compact: nil)
+      |> open_context()
+      |> assign(
+        compact:
+          Map.merge(Compactions.unread(Compactions.shown(a.session), id), %{divider?: divider?})
       )
 
     if connected?(socket) and is_nil(socket.assigns.loading_history),
@@ -3414,13 +3427,61 @@ defmodule OnticWeb.ThreadLive do
   end
 
   # The summary lives in the session whose stored history drew the divider.
-  defp load_compact(%{assigns: %{compact: %{id: id} = drawer}} = socket) do
+  defp load_compact(%{assigns: %{compact: %{id: id} = compact}} = socket) do
     session = find_session(socket)
 
     socket
-    |> assign(compact: %{drawer | request: id})
-    |> start_async({:compaction, id}, fn -> Thread.compaction(session, id) end)
+    |> assign(compact: %{compact | request: id})
+    |> start_async({:compaction, id}, fn -> Thread.find_compaction(session, id) end)
   end
+
+  defp open_context(socket) do
+    socket
+    |> inspect_tab("context")
+    |> Panel.read_tab("context")
+    |> assign(compactions_read: nil)
+    |> read_compactions()
+  end
+
+  defp reveal_compactions(socket, id),
+    do: assign(socket, compactions_reveal: {System.unique_integer([:positive]), id})
+
+  # What the transcript says of older ones is read when somebody first looks at the list, and
+  # never for the page itself. One that failed is read again the next time it opens.
+  defp read_compactions(
+         %{assigns: %{session: %Session{id: id} = session, compactions_read: read}} = socket
+       )
+       when read == nil or elem(read, 0) != id do
+    if connected?(socket) and Compactions.unread?(session) do
+      socket
+      |> assign(compactions_read: {id, :reading})
+      |> start_async({:compactions, id}, fn -> Thread.read_compactions(session) end)
+    else
+      socket
+    end
+  end
+
+  defp read_compactions(socket), do: socket
+
+  defp take_compactions(%{assigns: %{session: session}} = socket) do
+    case Thread.session(session.id) do
+      nil ->
+        socket
+
+      row ->
+        kept = [:compactions, :compactions_total, :compactions_backfilled_at]
+        assign(socket, session: Map.merge(session, Map.take(row, kept)))
+    end
+  end
+
+  defp compactions(%{id: id} = session, {id, :failed}),
+    do: %{Compactions.shown(session) | state: :failed}
+
+  defp compactions(session, _read), do: Compactions.shown(session)
+
+  # Whether Escape steps from a summary back to the list.
+  defp from_list?("context", %{divider?: false}), do: true
+  defp from_list?(_tab, _compact), do: false
 
   @doc false
   def compact_path(path, query, nil), do: call_path(path, query, nil)
@@ -5177,7 +5238,9 @@ defmodule OnticWeb.ThreadLive do
   def handle_async({:compaction, id}, result, %{assigns: %{compact: %{id: id} = drawer}} = socket) do
     drawer =
       case result do
-        {:ok, {:ok, found}} -> Map.merge(drawer, Map.put(found, :state, :ok))
+        {:ok, {:ok, found}} -> Compactions.read(drawer, found)
+        {:ok, {:error, {:not_copied, _machine} = reason}} -> %{drawer | state: reason}
+        {:ok, {:error, :encrypted}} -> %{drawer | state: :encrypted}
         _gone -> %{drawer | state: :gone}
       end
 
@@ -5185,6 +5248,14 @@ defmodule OnticWeb.ThreadLive do
   end
 
   def handle_async({:compaction, _id}, _result, socket), do: {:noreply, socket}
+
+  def handle_async({:compactions, id}, result, %{assigns: %{session: %{id: id}}} = socket) do
+    socket = take_compactions(socket)
+    read = if result == {:ok, :ok}, do: :ok, else: :failed
+    {:noreply, assign(socket, compactions_read: {id, read})}
+  end
+
+  def handle_async({:compactions, _id}, _result, socket), do: {:noreply, socket}
 
   def handle_async({:content, request}, result, socket) do
     entries =
@@ -6251,12 +6322,11 @@ defmodule OnticWeb.ThreadLive do
      |> assign(selected_profile: key, usage_reveal: System.unique_integer())}
   end
 
-  def handle_event("inspect_tab", %{"tab" => "context"}, socket) do
-    {:noreply,
-     socket
-     |> inspect_tab("context")
-     |> Panel.read_tab("context")}
-  end
+  def handle_event("inspect_tab", %{"tab" => "context"}, socket),
+    do: {:noreply, open_context(socket)}
+
+  def handle_event("open_compactions", _params, socket),
+    do: {:noreply, socket |> open_context() |> reveal_compactions(nil)}
 
   def handle_event("inspect_tab", %{"tab" => "evidence"}, socket) do
     a = socket.assigns
@@ -10013,8 +10083,13 @@ defmodule OnticWeb.ThreadLive do
   # The row has the compaction before the event comes.
   defp after_event(%{assigns: %{session: %Session{id: id} = session}} = socket, %{
          event: {:compacted, _}
-       }),
-       do: assign(socket, session: Thread.session(id) || session)
+       }) do
+    socket =
+      assign(socket, session: Thread.session(id) || session, compactions_read: nil)
+
+    # One with a made up id is in the transcript alone.
+    if socket.assigns.inspector == "context", do: read_compactions(socket), else: socket
+  end
 
   defp after_event(socket, %{event: {:tool_started, %{call: %{detail_refs: _}}}}),
     do: scope_live_writes(socket)
@@ -12388,6 +12463,7 @@ defmodule OnticWeb.ThreadLive do
           thread={@thread}
           thread_key={lineage_key(@thread)}
           fill={Fill.read(@session)}
+          compactions={Compactions.shown(@session)}
           harness={(@session && @session.harness) || (@thread.runs && @thread.runs[:harness])}
           threads={@threads}
           focus={@domain_focus}
@@ -12435,7 +12511,13 @@ defmodule OnticWeb.ThreadLive do
           pad={false}
           detents={[:large, :medium]}
           stand_in="panel-opening"
-          close="close_inspector"
+          close={
+            if(from_list?(@inspector, @compact),
+              do: JS.patch(compact_path(@path, @call_query, nil)),
+              else: "close_inspector"
+            )
+          }
+          back={from_list?(@inspector, @compact)}
           role="dialog"
           aria-label="Inspector"
         >
@@ -12444,13 +12526,23 @@ defmodule OnticWeb.ThreadLive do
             tab={@inspector}
             only={OnticWeb.Inspector.all(@diff_available)}
           />
-          <div
-            :if={Panel.first_read?(@inspector_loading, @inspector, @inspected, @thread)}
-            id="inspector-loading"
-            role="status"
-            class="flex items-center gap-2 border-b border-line px-4 py-2 text-meta text-graphite"
-          >
-            <.spinner size="sm" /> Loading
+          <OnticWeb.Components.Compactions.summary
+            :if={@inspector == "context" && @compact}
+            compact={@compact}
+            window={Fill.read(@session).window}
+            back={compact_path(@path, @call_query, nil)}
+            now={DateTime.utc_now()}
+          />
+          <%!-- It holds its place, since a tab that moves up when Loading goes loses the focus in it. --%>
+          <div class="contents">
+            <div
+              :if={Panel.first_read?(@inspector_loading, @inspector, @inspected, @thread)}
+              id="inspector-loading"
+              role="status"
+              class="flex items-center gap-2 border-b border-line px-4 py-2 text-meta text-graphite"
+            >
+              <.spinner size="sm" /> Loading
+            </div>
           </div>
           <OnticWeb.Inspector.usage
             :if={@inspector == "usage"}
@@ -12472,7 +12564,7 @@ defmodule OnticWeb.ThreadLive do
             reveal={@usage_reveal}
           />
           <ThreadContextComponents.inspector_context
-            :if={@inspector == "context"}
+            :if={@inspector == "context" && !@compact}
             snapshot={@context_snapshot}
             autonomy={@context_autonomy}
             autonomy_pill={
@@ -12484,6 +12576,9 @@ defmodule OnticWeb.ThreadLive do
             session={@session}
             fill={Fill.read(@session)}
             usage={@session}
+            compactions={compactions(@session, @compactions_read)}
+            compaction_href={&compact_path(@path, @call_query, &1)}
+            reveal={@compactions_reveal}
             live={@session_id != nil}
             mcp={@mcp}
             refreshing={@mcp_refreshing}
@@ -13191,14 +13286,6 @@ defmodule OnticWeb.ThreadLive do
             drawer={@shown_subagent}
             close={subagent_path(@path, @call_query, nil)}
             href={&subagent_path(@path, @call_query, &1)}
-          />
-          <.compact_drawer
-            :if={
-              @compact && !@detail && !@subagent_drawer &&
-                !Panel.evidence_run(@evidence, @runs, @progress)
-            }
-            drawer={@compact}
-            close={compact_path(@path, @call_query, nil)}
           />
           <.council_room
             :if={

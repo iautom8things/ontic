@@ -12,12 +12,14 @@ defmodule OnticWeb.Components.ContextFill do
   import OnticWeb.StudioComponents, only: [thousands: 1]
 
   alias Ontic.{Stamp, Tokens}
+  alias OnticWeb.Components.Compactions
   alias OnticWeb.SessionComponents
 
   attr :fill, :map, required: true
   attr :harness, :atom, default: nil
   attr :open, :boolean, default: false
   attr :first, :boolean, default: false, doc: "whether nothing stands above it"
+  attr :compactions, :map, default: nil, doc: "how many there were and when last, where known"
   attr :target, :any, required: true
 
   def workbench(assigns) do
@@ -71,6 +73,11 @@ defmodule OnticWeb.Components.ContextFill do
       </h3>
       <div :if={@fill.used && @open} id="workbench-context-parts" class="min-w-0 pb-2">
         <.parts fill={@fill} harness={@harness} />
+        <Compactions.chip
+          :if={@compactions && @compactions.count > 0}
+          compactions={@compactions}
+          now={DateTime.utc_now()}
+        />
       </div>
     </section>
     """

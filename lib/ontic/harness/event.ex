@@ -179,6 +179,12 @@ defmodule Ontic.Harness.Event do
                optional(:trigger) => :auto | :manual,
                optional(:pre_tokens) => non_neg_integer(),
                optional(:post_tokens) => non_neg_integer(),
+               # When it was, where its harness tells it only later.
+               optional(:at) => String.t(),
+               # Whether the harness keeps a summary that opens by this id.
+               optional(:summary?) => boolean(),
+               # The conversation an id belongs to, where it can stand in another one too.
+               optional(:conversation) => String.t(),
                # Its harness gave no id, so no later read knows this one.
                optional(:made_up_id?) => true
              }}
