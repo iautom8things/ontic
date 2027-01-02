@@ -4,8 +4,9 @@ defmodule Ontic.Concurrency.OwnerClaimTest do
   # succeeds and the claim is consumed atomically.
   use ExUnit.Case, async: false
 
-  alias Ontic.{Accounts, Repo}
+  alias Ontic.{Accounts, Repo, Settings}
   alias Ontic.Accounts.{SetupClaim, User}
+  alias Ontic.Safety.Presets
 
   @moduletag :concurrency
   @moduletag timeout: 120_000
@@ -39,6 +40,7 @@ defmodule Ontic.Concurrency.OwnerClaimTest do
   end
 
   @tag spec: "ontic.access.req.loopback_owner_claim"
+  @tag spec: "ontic.access.req.claim_preset"
   @tag spec: "ontic.access.req.single_owner"
   test "concurrent claim_owner submissions allow exactly one owner and consume the claim once",
        ctx do
@@ -50,10 +52,11 @@ defmodule Ontic.Concurrency.OwnerClaimTest do
         fn email ->
           Repo.put_dynamic_repo(ctx.repo)
 
-          Accounts.claim_owner(code, %{
-            email: email,
-            password: "correct horse battery staple"
-          })
+          Accounts.claim_owner(
+            code,
+            %{email: email, password: "correct horse battery staple"},
+            preset: "locked"
+          )
         end,
         max_concurrency: 4,
         timeout: :infinity
@@ -67,6 +70,10 @@ defmodule Ontic.Concurrency.OwnerClaimTest do
     assert length(refusals) == 3, inspect(results)
     assert Repo.aggregate(User, :count) == 1
     assert Enum.all?(Repo.all(SetupClaim), &(&1.consumed_at != nil))
+
+    # The pick was saved once and counts as soon as the claim returns.
+    assert Settings.current(:workspace).version == 1
+    assert Presets.picked() == :locked
   end
 
   @tag spec: "ontic.access.req.single_owner"

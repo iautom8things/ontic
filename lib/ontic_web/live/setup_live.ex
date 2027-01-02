@@ -16,7 +16,8 @@ defmodule OnticWeb.SetupLive do
   alias Ontic.Accounts
   alias Ontic.Accounts.SetupClaim
   alias Ontic.Instances
-  alias OnticWeb.ShellComponents
+  alias Ontic.Safety.Presets
+  alias OnticWeb.{SafetyWords, ShellComponents}
 
   @email_regex ~r/^[^@,;\s]+@[^@,;\s]+$/
 
@@ -36,6 +37,7 @@ defmodule OnticWeb.SetupLive do
       "Too many wrong setup codes. Run #{Instances.setup_command()} on this machine to print a fresh one."
 
   def message(:password_mismatch), do: "Passwords do not match."
+  def message(:unknown_preset), do: "Pick Standard or Locked."
 
   def message({:invalid_code, 1}),
     do: "That setup code did not match. 1 try left before it locks."
@@ -54,7 +56,13 @@ defmodule OnticWeb.SetupLive do
      |> assign(:claim_status, status)
      |> assign(:error, Phoenix.Flash.get(socket.assigns.flash, :error))
      |> assign(:claiming, false)
+     |> assign(:preset, preset(Phoenix.Flash.get(socket.assigns.flash, :preset)))
      |> assign(:form, to_form(%{"email" => ""}, as: "setup"))}
+  end
+
+  # What was picked when the claim was refused, or the first one.
+  defp preset(refused) do
+    Enum.find(Presets.first_run(), hd(Presets.first_run()), &(to_string(&1) == refused))
   end
 
   @impl Phoenix.LiveView
@@ -239,6 +247,27 @@ defmodule OnticWeb.SetupLive do
                 Enter the single-use setup code from your terminal. It expires in 10 minutes.
               </span>
             <% end %>
+          </p>
+
+          <%!-- The browser keeps the pick, so no update from here sets it back. --%>
+          <.radio_list
+            id="setup-presets"
+            legend="How agents work on this computer"
+            phx-update="ignore"
+          >
+            <.radio_card
+              :for={name <- Presets.first_run()}
+              id={"setup-preset-#{name}"}
+              name="setup[preset]"
+              value={to_string(name)}
+              label={SafetyWords.preset(name)}
+              description={SafetyWords.first_run(name)}
+              checked={name == @preset}
+              in_list
+            />
+          </.radio_list>
+          <p class="mx-1 mt-2 mb-5 text-meta text-graphite">
+            You can change this at any time in Settings, Safety.
           </p>
 
           <.button

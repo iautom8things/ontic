@@ -87,6 +87,36 @@ defmodule Ontic.Safety.Presets do
   @spec names() :: [name()]
   def names, do: @names
 
+  # Open stands on the page alone.
+  @first_run [:standard, :locked]
+
+  @doc "Those the owner picks from when they claim Ontic, the one that is picked first."
+  @spec first_run() :: [name()]
+  def first_run, do: @first_run
+
+  @doc """
+  The settings that say one of those, for `Ontic.Accounts.claim_owner/3` to save with the owner.
+  Nothing is there to take back yet, and the agents made later start as they say. None says nothing.
+  """
+  @spec at_claim(term()) :: {:ok, %{String.t() => term()}} | {:error, :unknown_preset}
+  def at_claim(nil), do: {:ok, %{}}
+
+  def at_claim(picked) do
+    case Enum.find(@first_run, &(to_string(&1) == picked)) do
+      nil ->
+        {:error, :unknown_preset}
+
+      preset ->
+        switches =
+          for {switch, _read} <- @switches, into: %{}, do: {key(switch), value(preset, switch)}
+
+        {:ok, Map.merge(switches, pick(preset))}
+    end
+  end
+
+  defp key(:terminals), do: "terminals"
+  defp key(switch), do: Switches.key(switch)
+
   @doc "The preset the owner picked, or nil. The switch for how all agents run is none."
   @spec picked() :: name() | nil
   def picked do
@@ -361,8 +391,10 @@ defmodule Ontic.Safety.Presets do
   end
 
   # New agents start as `permission` says from now on (`Ontic.Safety.AskFirst.default/1`).
-  defp save(preset) do
+  defp save(preset), do: Settings.put_now(:owner, pick(preset))
+
+  defp pick(preset) do
     permission = if value(preset, :free), do: "run_free", else: "ask"
-    Settings.put_now(:owner, %{"permission" => permission, "safety_preset" => to_string(preset)})
+    %{"permission" => permission, "safety_preset" => to_string(preset)}
   end
 end

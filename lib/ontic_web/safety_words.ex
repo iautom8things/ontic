@@ -6,6 +6,7 @@ defmodule OnticWeb.SafetyWords do
   import OnticWeb.Components.Marks, only: [domain_word: 1]
 
   alias Ontic.{Instances, Safety}
+  alias Ontic.Runtime.Profiles
   alias Ontic.Safety.Presets
   alias OnticWeb.ShellComponents
 
@@ -62,6 +63,18 @@ defmodule OnticWeb.SafetyWords do
   def about(:locked, state), do: "#{asking(state)} #{@links_nothing}"
   def about(:standard, state), do: "#{asking(state)} #{@links_keep}"
   def about(:open, _state), do: "Agents run free. #{@some_ask} #{@links_keep}"
+
+  @doc "What a preset means to somebody who claims Ontic, before there is an agent or a link."
+  @spec first_run(:standard | :locked) :: String.t()
+  def first_run(:standard) do
+    asking = asking(%{codex_sandbox?: Profiles.native_policy?(:codex)})
+    "#{asking} A new link starts with most rights ticked."
+  end
+
+  def first_run(:locked),
+    do:
+      "Agents ask in the same way, and what they start asks too. Terminals are off. " <>
+        "Linked machines may do nothing until you allow it."
 
   defp asking(%{codex_sandbox?: true}), do: "#{@asking} #{@codex}"
   defp asking(_state), do: @asking

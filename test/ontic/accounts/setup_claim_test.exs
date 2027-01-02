@@ -9,7 +9,8 @@ defmodule Ontic.Accounts.SetupClaimTest do
 
   alias Ontic.Accounts
   alias Ontic.Accounts.{SetupClaim, User}
-  alias Ontic.Repo
+  alias Ontic.{Agents, Repo, Settings}
+  alias Ontic.Safety.{AskFirst, Presets}
 
   setup do
     Repo.delete_all(User)
@@ -75,6 +76,67 @@ defmodule Ontic.Accounts.SetupClaimTest do
 
     assert {:error, :owner_exists} =
              Accounts.issue_setup_claim(now: DateTime.add(t0, 40, :second))
+  end
+
+  @owner %{email: "owner@example.com", password: "correct horse battery staple"}
+  @switches ~w(permission safety_preset ask_first_starts_free terminals new_links_allowed
+               setup_pages_here)
+
+  defp saved, do: Map.take(Settings.Resolve.export(), @switches)
+
+  defp claim(opts, attrs \\ @owner) do
+    {:ok, %{code: code}} = Accounts.issue_setup_claim()
+    Accounts.claim_owner(code, attrs, opts)
+  end
+
+  @tag spec: "ontic.access.req.claim_preset"
+  test "the picked preset and its switches are saved with the owner, and new agents follow it" do
+    Ontic.TestEnv.put(Ontic.Terminals, backends: [])
+
+    for {picked, on?} <- [{"standard", true}, {"locked", false}] do
+      Repo.delete_all(User)
+      assert {:ok, %User{}} = claim(preset: picked)
+
+      assert saved() == %{
+               "permission" => "ask",
+               "safety_preset" => picked,
+               "ask_first_starts_free" => on?,
+               "terminals" => on?,
+               "new_links_allowed" => on?,
+               "setup_pages_here" => on?
+             }
+
+      assert to_string(Presets.picked()) == picked
+      assert Presets.plan(Presets.picked()).switches == []
+      assert AskFirst.starts_free?() == on?
+      assert AskFirst.default(:run_free) == :ask
+      assert Agents.Blueprints.apply_to_draft(%{}, "project_pm").permission == :ask
+    end
+  end
+
+  @tag spec: "ontic.access.req.claim_preset"
+  test "a claim that is refused saves no preset, and only Standard and Locked can be picked" do
+    before = Settings.current(:workspace)
+
+    for other <- ["open", "by_hand", "", "Locked", :locked, %{"a" => "b"}] do
+      assert {:error, :unknown_preset} = claim(preset: other)
+    end
+
+    # None of them counted as a try, or used the code up.
+    assert {:active, %{attempts_left: 5}} = Accounts.setup_claim_status()
+
+    assert {:error, {:invalid_code, 4}} =
+             Accounts.claim_owner("ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ", @owner, preset: "locked")
+
+    assert {:error, %Ecto.Changeset{}} = claim([preset: "locked"], %{@owner | password: "short"})
+    assert Accounts.owner() == nil
+    assert Settings.current(:workspace) == before
+
+    # A claim without a pick leaves the settings alone.
+    assert {:ok, _owner} = claim([])
+    assert {:error, :owner_exists} = Accounts.claim_owner("any", @owner, preset: "locked")
+    assert Settings.current(:workspace) == before
+    refute AskFirst.picked?()
   end
 
   @tag spec: "ontic.access.req.single_owner"

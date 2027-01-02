@@ -5,26 +5,32 @@ defmodule OnticWeb.SetupController do
 
   Runs behind `OnticWeb.Plugs.LoopbackOnly`, CSRF protection, and
   `UserAuth.require_no_owner/2`. Atomically verifies and consumes the setup
-  claim while creating the single owner, then signs the owner in with the
+  claim while creating the single owner and saving how agents work here, then signs the owner in with the
   60-day session cookie.
   """
   use OnticWeb, :controller
 
   alias Ontic.Accounts
+  alias Ontic.Safety.Presets
   alias OnticWeb.{SetupLive, UserAuth}
 
   def create(conn, %{"setup" => params}) when is_map(params) do
     code = Map.get(params, "code", "")
-    email = Map.get(params, "email", "")
     password = Map.get(params, "password", "")
     confirmation = Map.get(params, "password_confirmation")
+    preset = Map.get(params, "preset")
+    # When the claim is refused, the page comes back with the pick as it was.
+    picked? = match?({:ok, _settings}, Presets.at_claim(preset))
+    conn = if picked?, do: put_flash(conn, :preset, preset), else: conn
 
     if not is_binary(confirmation) or confirmation != password do
       refuse(conn, SetupLive.message(:password_mismatch))
     else
-      case Accounts.claim_owner(code, %{email: email, password: password}) do
+      owner = Map.take(params, ~w(email password))
+
+      case Accounts.claim_owner(code, owner, preset: preset) do
         {:ok, user} ->
-          UserAuth.log_in_user(conn, user)
+          conn |> clear_flash() |> UserAuth.log_in_user(user)
 
         {:error, :owner_exists} ->
           UserAuth.owner_exists_not_found(conn)

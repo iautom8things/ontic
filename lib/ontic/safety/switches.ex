@@ -20,14 +20,18 @@ defmodule Ontic.Safety.Switches do
     setup_pages: "setup_pages_here"
   }
 
+  @doc "The workspace setting that holds it."
+  @spec key(name()) :: String.t()
+  def key(name), do: Map.fetch!(@keys, name)
+
   @doc "Whether the switch is on."
   @spec on?(name()) :: boolean()
-  def on?(name), do: Settings.Resolve.committed()[Map.fetch!(@keys, name)].value
+  def on?(name), do: Settings.Resolve.committed()[key(name)].value
 
   @doc "Turns it on or off for this machine, at once."
   @spec switch(Ontic.Ledger.actor(), name(), boolean()) :: :ok | {:error, term()}
   def switch(:owner, name, on?) when is_boolean(on?),
-    do: Settings.put_now(:owner, Map.fetch!(@keys, name), on?)
+    do: Settings.put_now(:owner, key(name), on?)
 
   def switch(_agent_or_system, _name, _on?), do: {:error, :owner_only}
 
