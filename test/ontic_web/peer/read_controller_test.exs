@@ -2169,6 +2169,13 @@ defmodule OnticWeb.Peer.ReadControllerTest do
       end)
 
     assert_receive {:fleet_stream, 1, "event: ready\ndata: {}\n\n"}, 5_000
+
+    # Other domains leave it open, so that machine does not read as offline.
+    FleetStub.link!("annex", [:work])
+    :ok = Ontic.Fleet.Manager.check_now()
+    send(stream.pid, :peer_heartbeat)
+    assert_receive {:fleet_stream, 1, ": heartbeat\n\n"}, 5_000
+
     :ok = Ontic.Fleet.Links.switch_off("annex")
     :ok = Ontic.Fleet.Manager.check_now()
     assert {:ok, %Plug.Conn{}} = Task.yield(stream, 5_000)

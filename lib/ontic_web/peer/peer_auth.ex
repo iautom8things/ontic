@@ -134,6 +134,14 @@ defmodule OnticWeb.Peer.PeerAuth do
     end
   end
 
+  @doc """
+  Whether the machine of `link` may still call here with its key, also when its domains or what it
+  gets of shared projects changed. For a stream that only says what to ask for again.
+  """
+  @spec calls?(link()) :: boolean()
+  def calls?(%{name: name, scope: scope, digest: digest}),
+    do: match?({:ok, ^scope}, scope(name, digest))
+
   defp digest(key), do: :crypto.hash(:sha256, key)
 
   # The owner's pages there see what the entry here allows. Agents get the domains that both

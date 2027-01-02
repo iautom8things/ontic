@@ -336,7 +336,13 @@ defmodule OnticWeb.TeardownSectionTest do
     assert has_element?(view, "#link-may-call-here[checked]")
     assert has_element?(view, "#link-agents-write [checked]")
     refute has_element?(view, "#link-agents-ask [checked]")
-    view |> form("#link-form") |> render_submit()
+
+    # Save tapped before the box shows its new tick sends the old one.
+    view
+    |> element("#link-form")
+    |> render_submit(%{
+      "link" => %{"enabled" => "true", "may_call_here" => "false", "domains" => ~w(work personal)}
+    })
 
     assert %{"enabled" => true, "may_call_here" => true, "may_ask_here" => false} = entry()
     assert %{"may_write_here" => true, "may_start_here" => true} = entry()
@@ -498,6 +504,7 @@ defmodule OnticWeb.TeardownSectionTest do
 
       :ok = Preparing.retire("studio")
       {:ok, view, _html} = live(conn, "/instances")
+      render_async(view)
       html = view |> element("#instance-temporary-switch") |> render_click()
       assert html =~ "This machine is retired. Tap Keep using it first."
       assert Instances.temporary?()

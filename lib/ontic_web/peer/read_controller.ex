@@ -2136,11 +2136,11 @@ defmodule OnticWeb.Peer.ReadController do
       :peer_heartbeat ->
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
         timers = %{timers | heartbeat: heartbeat}
-        if stands?(conn), do: send_event(conn, ": heartbeat\n\n", timers), else: conn
+        if calls?(conn), do: send_event(conn, ": heartbeat\n\n", timers), else: conn
 
-      # The owner changed a link. A machine whose own lost something has to ask again.
+      # The owner changed a link. This one ends when its machine may not call any more.
       :links_changed ->
-        if stands?(conn), do: stream(conn, timers), else: conn
+        if calls?(conn), do: stream(conn, timers), else: conn
 
       :peer_outbox_retry ->
         send_event(conn, "event: outbox\ndata: {}\n\n", %{timers | outbox_retry: nil})
@@ -2261,7 +2261,8 @@ defmodule OnticWeb.Peer.ReadController do
     end
   end
 
-  defp stands?(conn), do: PeerAuth.stands?(PeerAuth.link(conn))
+  # It names nothing of a domain, and a machine whose domains changed asks again over it.
+  defp calls?(conn), do: PeerAuth.calls?(PeerAuth.link(conn))
 
   defp artifacts?({:ledger_changed, %{tables: tables}}), do: "nodes" in tables
   defp artifacts?(_other), do: false
