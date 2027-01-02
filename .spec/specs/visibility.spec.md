@@ -85,7 +85,7 @@ decisions:
   statement: "After a turn ends, no text, varchar or jsonb column of any Ontic table holds text from that turn's messages, replies, tool call arguments or tool results, except a fact excerpt in `fact_sources`, or a draft payload in `holds`. `sessions` and `turns` rows keep ids, times, status, end reason, usage and the pointer to harness storage."
 - id: ontic.visibility.launch_secrets_unlogged
   priority: must
-  statement: "`Ontic.Runtime.Launch.build/3` puts no MCP bearer token in argv for any of the four harnesses. Nothing Ontic logs while it builds, starts, runs or ends a session contains the argv, the value of an environment variable it passes to the harness, or the bearer token. That holds for a crash report of the session process too, which shows the session's id and status and never its state or last message."
+  statement: "`Ontic.Runtime.Launch.build/3` puts no MCP bearer token in argv for any of the four harnesses. Nothing Ontic logs while it builds, starts, runs or ends a session contains the argv, the value of an environment variable it passes to the harness, or the bearer token. That holds for a crash report of the session process too, which shows the session's id and status and never its state, its last message or an argument in the stack trace."
 - id: ontic.visibility.claude_mcp_config_private
   priority: must
   statement: "The Claude MCP config file that Launch writes into the session's workdir has mode 0600 before the harness starts. When the file holds the bearer token itself, because the installed Claude does not expand ${ONTIC_MCP_TOKEN} in config files, Ontic deletes it when the session ends, whatever the end reason."

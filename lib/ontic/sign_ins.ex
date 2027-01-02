@@ -243,7 +243,8 @@ defmodule Ontic.SignIns do
       %{run: %{} = run} = state -> %{state | run: %{run | wrote: "..."}}
       state -> state
     end)
-    |> Map.replace(:message, "...")
+    # It also keeps the arguments out of the stack trace (Ontic.Terminals.CrashReport).
+    |> Map.replace(:message, :left_out)
     |> Map.replace(:log, [])
   end
 end

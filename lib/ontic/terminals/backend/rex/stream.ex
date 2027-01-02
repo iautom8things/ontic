@@ -28,6 +28,8 @@ defmodule Ontic.Terminals.Backend.Rex.Stream do
   @impl true
   def init({ref, sink, callers}) do
     Ontic.Env.adopt_callers(callers)
+    # It has no name, and a crash report has to say which terminal it was.
+    Process.set_label({:terminal, ref["block"]})
     Process.monitor(sink)
 
     with {:ok, socket} <- Rex.socket(),

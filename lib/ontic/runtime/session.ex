@@ -897,7 +897,8 @@ defmodule Ontic.Runtime.Session do
   def format_status(status) do
     status
     |> Map.replace_lazy(:state, fn s -> %{session_id: s.session.id, status: s.core.status} end)
-    |> Map.replace(:message, :redacted)
+    # It also keeps the arguments out of the stack trace (Ontic.Terminals.CrashReport).
+    |> Map.replace(:message, :left_out)
   end
 
   ## Output

@@ -159,7 +159,7 @@ async (page, {act}) => {
       await press("#terminal-hand-back")
       await el("#terminal-says[data-says=typing]").waitFor()
       await act("terminal-asks")
-      await el("#terminal-says", {hasText: "started what asks here"}).waitFor()
+      await el("#terminal-says", {hasText: "opened this terminal"}).waitFor()
       const asks = await tab.evaluate(() => {
         const foot = document.getElementById("terminal-foot").getBoundingClientRect(), says = document.getElementById("terminal-says").getBoundingClientRect()
         return says.right <= foot.right + 1 && document.documentElement.scrollWidth <= innerWidth
