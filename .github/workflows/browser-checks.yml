@@ -12,7 +12,7 @@ concurrency:
   group: browser-checks-${{ github.ref }}
 
 env:
-  OTP_VERSION: "28.3.1"
+  OTP_VERSION: "28.5.0.11"
   ELIXIR_VERSION: "1.19.5"
 
 # A private copy of the repository pays for its minutes, so there it runs only by hand.

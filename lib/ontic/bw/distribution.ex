@@ -66,7 +66,7 @@ defmodule Ontic.Bw.Distribution do
     env = [
       {"GIT_TERMINAL_PROMPT", "0"},
       {"CGO_ENABLED", "0"},
-      {"GOTOOLCHAIN", "go1.26.0"},
+      {"GOTOOLCHAIN", "go1.26.12"},
       {"GOWORK", "off"},
       {"GOFLAGS", ""} | clean_git
     ]

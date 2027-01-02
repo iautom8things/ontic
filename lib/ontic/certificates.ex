@@ -3,11 +3,11 @@ defmodule Ontic.Certificates do
   The system's certificates that every HTTPS request of this VM trusts
   (ontic.platform.readable_certificates).
 
-  OTP loads a certificate whose name breaks the format's rules. The HTTP client
-  then reads each certificate once more, more strictly, and raises on that one, so a
-  single such certificate in a keychain breaks every HTTPS request. `use_readable/0`
-  leaves it out of OTP's own store, which is where each client looks. No request
-  needs options for it.
+  OTP loads a certificate whose name breaks the format's rules. An HTTP client may
+  read each certificate once more, more strictly. Mint before 1.12.1 raised on that
+  one, so a single such certificate in a keychain broke every HTTPS request.
+  `use_readable/0` leaves it out of OTP's own store, which is where each client
+  looks. No request needs options for it.
   """
   require Logger
 

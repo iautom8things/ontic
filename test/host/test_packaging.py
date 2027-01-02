@@ -129,6 +129,7 @@ class PackagingTests(unittest.TestCase):
             fixtures = {
                 "erts-16.2/bin/ct_run": b"/home/test/otp-OTP-28.3.1/erts/main.c",
                 "erts-16.2/bin/start": b"/home/other/work/_temp/.setup-beam/otp",
+                "erts-16.4.0.10/bin/epmd": b"/home/test/otp-4935b083eeba672cd6c6787483f2e5fb287f4cb1/erts/epmd.c",
                 "lib/crypto-5.8/priv/lib/crypto.so": b"/home/test/otp-OTP-28.3.1/lib/crypto",
                 "lib/erlexec-2.6.3/priv/exec-port": b"/home/other/work/_temp/source/main.cpp",
                 "lib/mdex_native-0.3.6/priv/native/mdex.so": b"/home/other/.rustup/toolchains/main.rs",

@@ -7,7 +7,9 @@ import subprocess as sp
 import sys
 
 # OTP, Elixir and Rust embed upstream CI filenames even in stripped releases.
-UPSTREAM = rb"/(?:Users|home)/[\w.-]+/(?:work|\.cargo|\.rustup|\.elixir-install|otp-OTP-[0-9.]+)(?=/)"
+# A download of OTP is built in a directory named after its tag or its commit.
+UPSTREAM = (rb"/(?:Users|home)/[\w.-]+/"
+            rb"(?:work|\.cargo|\.rustup|\.elixir-install|otp-(?:OTP-[0-9.]+|[0-9a-f]{40}))(?=/)")
 
 
 def normalize(release):
