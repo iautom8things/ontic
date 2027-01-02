@@ -10,9 +10,8 @@ defmodule OnticWeb.LinkedProjectEdit do
   is `stale`, and then nothing is saved.
   """
   alias Ontic.Fleet.{Protocol, Reach, Store}
-  alias Ontic.{Files, Handover, Paths, Projects}
-  alias Ontic.Projects.Project
-  alias Ontic.Repos.Domain
+  alias Ontic.{Handover, Projects}
+  alias Ontic.Projects.{Project, VaultFolder}
   alias OnticWeb.{LinkedAsk, LinkedProjects}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ProjectLive.Form
@@ -174,38 +173,13 @@ defmodule OnticWeb.LinkedProjectEdit do
 
       now[:workdir] not in [nil, ""] and
           (not Scope.folder?(seen.only, now.workdir) or
-             (seen.only != nil and meets_vault?(now.workdir))) ->
+             (seen.only != nil and VaultFolder.near?(now.workdir))) ->
         "This folder cannot be used for this project. Pick another folder."
 
       true ->
         nil
     end
   end
-
-  # Whether the folder is the vault, lies in it or has it inside. The vault has notes of both
-  # domains, and a project's files go over its link.
-  defp meets_vault?(folder) do
-    folder = real(folder)
-    vault = Paths.vault_dir()
-
-    Enum.any?([real(vault), plain(Path.expand(vault))], fn vault ->
-      Domain.inside?(folder, vault) or Domain.inside?(vault, folder)
-    end)
-  end
-
-  # Follows the links of the part that exists, since a folder can be named before it is made.
-  defp real(path) do
-    path = Path.expand(path)
-
-    case Files.realpath(path) do
-      {:ok, real} -> plain(real)
-      _missing when path == "/" -> path
-      _missing -> Path.join(real(Path.dirname(path)), plain(Path.basename(path)))
-    end
-  end
-
-  # A Mac disk reads names in any letter case and either Unicode form.
-  defp plain(path), do: path |> String.normalize(:nfc) |> String.downcase()
 
   # The words for this machine's own form name the repo in the folder.
   defp folder_refusal(changeset, only) do

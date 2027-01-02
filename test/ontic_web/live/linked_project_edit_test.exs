@@ -393,6 +393,24 @@ defmodule OnticWeb.LinkedProjectEditTest do
              {other.project.id, other.pm.id, project.workdir, :personal, slug}
   end
 
+  # More ways a Mac names the vault and what is around it.
+  defp other_paths(vault) do
+    {:ok, real} = Ontic.Files.realpath(vault)
+
+    if match?({:unix, :darwin}, :os.type()) do
+      %{major_device: device, inode: inode} = File.stat!(Path.join(vault, "daily"))
+
+      for(
+        top <- ~w(/System/Volumes/Data /.nofollow),
+        to <- [real, Path.dirname(real)],
+        do: top <> to
+      ) ++
+        ["/System/Volumes/Data", "/System/Volumes", "/.nofollow", "/.vol/#{device}/#{inode}"]
+    else
+      []
+    end
+  end
+
   test "a link for one domain cannot set the working folder to the vault or around it", c do
     root = Ontic.TestTmp.dir!("linked-edit-vault")
     vault = Path.join(root, "notes/vault")
@@ -419,6 +437,7 @@ defmodule OnticWeb.LinkedProjectEditTest do
           Path.join(link, "not-made-yet"),
           Path.join(beside, "../vault"),
           Path.join(root, "notes/VAULT")
+          | other_paths(vault)
         ] do
       assert {:error, "This folder cannot be used" <> _} = save.(folder, [:personal])
       assert Repo.reload!(c.project).workdir == c.project.workdir

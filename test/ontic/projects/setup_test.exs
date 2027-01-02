@@ -57,5 +57,26 @@ defmodule Ontic.Projects.SetupTest do
     assert {:refused, _closed} = run(request("/etc"), [:work, :personal])
   end
 
+  test "a link for one domain makes no project in the vault or around it", c do
+    vault = Path.join(c.root, "notes/vault")
+    File.mkdir_p!(vault)
+    env = Ontic.Env.get(Ontic.Paths, [])
+    Ontic.TestEnv.put(Ontic.Paths, Keyword.put(env, :vault, vault))
+
+    # The root is a folder on the way to the work folder, so the link sees it.
+    for folder <- [vault, Path.join(c.root, "notes"), c.root] do
+      request = request(folder)
+      assert {:refused, _why} = run(request, [:work])
+      refute Projects.get_by_slug(request["slug"], as: :owner)
+    end
+
+    assert {:refused, why} = run(request(c.root), [:work])
+    assert why =~ "cannot be used for this project"
+
+    root = c.root
+    request = request(root, %{"no_pm" => true})
+    assert {:ok, %{workdir: ^root}, _note} = run(request, [:work, :personal])
+  end
+
   defp run(request, domains), do: Setup.run(request, domains, :owner, "annex")
 end
