@@ -8,7 +8,7 @@ defmodule OnticWeb.ThreadInfoTest do
   import Phoenix.LiveViewTest
   import Ontic.RuntimeCase, only: [eventually: 2]
 
-  alias Ontic.{FleetStub, Projects, Repo, TestEnv, TestTmp, Threads, ToolsHelpers}
+  alias Ontic.{FleetStub, HostCatalog, Projects, Repo, TestEnv, TestTmp, Threads, ToolsHelpers}
   alias Ontic.Bw.{Opened, Store}
   alias Ontic.PrWatcher.Watch
   alias Ontic.Worktrees.Diff
@@ -269,6 +269,59 @@ defmodule OnticWeb.ThreadInfoTest do
     assert %{folder: "" <> _, branch: "slots"} = about.(:work)
   end
 
+  test "About names the login under the model, and a link of the other domain never hears it",
+       c do
+    session = busy!(c)
+    record = Repo.reload!(c.thread)
+    login = {record.harness, record.profile}
+    thread = Thread.load(c.thread.id)
+    key = "thread:" <> c.thread.id
+    assert thread.runs.domain == :work
+
+    HostCatalog.put_for_test(%{
+      accounts: %{login => %{signed_in?: true, name: "Harbor Office", at: DateTime.utc_now()}}
+    })
+
+    account = Ontic.Logins.name(login)
+    assert account =~ "Harbor Office"
+
+    said = %{profile: record.profile, account: account, domain: :work}
+    hidden = %{profile: nil, account: nil, domain: nil}
+    about = &Map.take(&1, Map.keys(said))
+
+    assert about.(Info.read(key, thread, session, :all).about) == said
+    assert about.(told(c, thread, session, nil)["about"]) == said
+    assert about.(told(c, thread, session, :work)["about"]) == said
+    assert about.(told(c, thread, session, :personal)["about"]) == hidden
+    assert about.(told(c, thread, session, {:opened, :work})["about"]) == said
+    assert about.(told(c, thread, session, {:opened, :personal})["about"]) == hidden
+
+    view = open!(c.conn, "/chat/" <> c.thread.id)
+    row = "#workbench-about dl > div:nth-child(2)"
+    wait_for(view, row, "Login")
+    tag = "[data-profile='#{record.profile}'][data-domain=work]"
+    assert has_element?(view, row <> " " <> tag, "Harbor Office")
+  end
+
+  @tag spec: "ontic.web.threads.req.harness_select"
+  test "a helper's and a worker's page name the login in the header and in About", c do
+    parent = busy!(c)
+    agent = Thread.load(c.thread.id).agent
+    runs = %{harness: :claude, model: "claude-opus-5-5", profile: "work", domain: :work}
+    helper = %{kind: :helper, parent_session_id: parent.id, title: "Compare the rope offers"}
+    helper = ToolsHelpers.session!(agent, Map.merge(runs, helper))
+    ToolsHelpers.session!(agent, Map.merge(runs, %{kind: :worker, ticket_ref: "quay-5e"}))
+
+    for slug <- [helper.id, "quay-5e"] do
+      view = open!(c.conn, "/chat/" <> slug)
+      tag = "[data-profile=work][data-domain=work]"
+      assert has_element?(view, "#thread-runs.o-keep-login " <> tag)
+      wait_for(view, "#workbench-about " <> tag)
+      # A helper's line has its model already, so the tags do not say it twice.
+      assert has_element?(view, "#thread-runs [data-slot=model]") == (slug == "quay-5e")
+    end
+  end
+
   defp told(c, thread, session, only),
     do: Info.to_json("thread:" <> c.thread.id, thread, session, only)
 
@@ -289,7 +342,8 @@ defmodule OnticWeb.ThreadInfoTest do
       usage = %{"usd" => 4.5, "unpriced" => 0, "with" => "workers", "month?" => true}
       usage = Map.put(usage, "away", %{"workers" => 2, "helpers" => 0})
       about = %{"harness" => "claude", "model" => "Claude Opus", "branch" => "copy", "began" => 7}
-      about = Map.put(about, "usage", usage)
+      login = %{"profile" => "studio", "account" => "Annex Studio", "domain" => "work"}
+      about = about |> Map.put("usage", usage) |> Map.merge(login)
 
       FleetStub.online!("annex", c.snapshot, fn call ->
         if call.request_path =~ ~r{/info\z},
@@ -304,6 +358,8 @@ defmodule OnticWeb.ThreadInfoTest do
       refute has_element?(view, "#workbench-tickets a[href$=app-2] > span + span")
       assert has_element?(view, "#workbench-about", "copy")
       refute has_element?(view, "#workbench-about", "Began")
+      login = "#workbench-about [data-profile=studio][data-domain=work]"
+      assert has_element?(view, login, "Annex Studio")
       wait_for(view, "#about-usage", ~r/\$4.50\s+API price this month, with workers/)
       assert has_element?(view, "#about-usage[title='Without 2 workers on other machines.']")
       refute has_element?(view, "#workbench-changes")
@@ -330,6 +386,8 @@ defmodule OnticWeb.ThreadInfoTest do
       # Whom that pull request wakes comes with the page, so none is this thread's yet.
       view = open!(conn, "/instances/annex/chat/" <> id)
       wait_for(view, "#workbench-about", "copy")
+      # Its Ontic is older and names no login.
+      refute has_element?(view, "#workbench-about", "Login")
       refute has_element?(view, "#workbench-pulls")
     end
 

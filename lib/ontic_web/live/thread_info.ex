@@ -237,7 +237,7 @@ defmodule OnticWeb.ThreadInfo do
       </.part>
 
       <.part :if={@about != [] or @usage} id="workbench-about" label="About" target={@myself}>
-        <dl class="grid gap-1 pb-1">
+        <dl class="grid grid-cols-1 gap-1 pb-1">
           <div :for={{label, value} <- @about} class="flex min-w-0 items-baseline gap-3 text-meta">
             <dt class="w-18 shrink-0 text-graphite">{label}</dt>
             <dd class="flex min-w-0 flex-1 items-center gap-1.5 text-ink-2">
@@ -246,7 +246,14 @@ defmodule OnticWeb.ThreadInfo do
                 harness={@info.about.harness}
                 class="size-3"
               />
-              <span class="min-w-0 truncate" title={value}>{value}</span>
+              <Marks.profile_tag
+                :if={label == "Login"}
+                profile={value}
+                account={@info.about.account}
+                domain={@info.about.domain}
+                class="min-w-0 max-w-full shrink! *:last:truncate"
+              />
+              <span :if={label != "Login"} class="min-w-0 truncate" title={value}>{value}</span>
             </dd>
           </div>
         </dl>
@@ -326,6 +333,7 @@ defmodule OnticWeb.ThreadInfo do
   defp facts(about) do
     [
       {"Model", about.model},
+      {"Login", about.profile},
       {"Folder", about.folder},
       {"Branch", about.branch},
       {"Began", about.began && Ontic.Stamp.stamp(about.began)},

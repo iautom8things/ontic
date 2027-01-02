@@ -13,6 +13,7 @@ defmodule OnticWeb.ThreadLive.Info do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Tickets
   alias Ontic.Harness.Models
+  alias Ontic.Logins
   alias Ontic.PrWatcher
   alias Ontic.Repo
   alias Ontic.Sessions.Session
@@ -37,6 +38,9 @@ defmodule OnticWeb.ThreadLive.Info do
   @type about :: %{
           harness: atom() | nil,
           model: String.t() | nil,
+          profile: String.t() | nil,
+          account: String.t() | nil,
+          domain: :work | :personal | nil,
           folder: String.t() | nil,
           branch: String.t() | nil,
           began: DateTime.t() | nil,
@@ -153,6 +157,9 @@ defmodule OnticWeb.ThreadLive.Info do
     %{
       harness: runs[:harness],
       model: runs[:model] && Models.with_effort(runs[:model], session && session.effort),
+      profile: runs[:profile],
+      account: runs[:profile] && Logins.name({runs[:harness], runs[:profile]}),
+      domain: runs[:profile] && runs[:domain],
       folder: cwd && Place.name(cwd),
       branch: root && Worktrees.branch(root),
       began: began,
@@ -187,7 +194,7 @@ defmodule OnticWeb.ThreadLive.Info do
   @spec to_json(String.t(), Thread.t(), Session.t() | nil, Scope.reach()) :: map()
   def to_json(key, thread, session, {:opened, only} = reach) do
     root = DiffDrawer.root(thread, session)
-    about = facts(key, thread, session, only: reach, linked: true)
+    about = key |> facts(thread, session, only: reach, linked: true) |> own_login(thread, only)
     reads? = root == nil or Scope.thread_folder?(thread, only, root)
 
     %{
@@ -211,8 +218,16 @@ defmodule OnticWeb.ThreadLive.Info do
       "about" =>
         key
         |> facts(thread, session, only: only || :all, linked: true)
+        |> own_login(thread, only)
         |> of_link(DiffDrawer.root(thread, session), only)
     }
+  end
+
+  # A link that serves one domain hears no login of the other one, as in the thread's header.
+  defp own_login(facts, thread, only) do
+    if Remote.own_login?(thread, only),
+      do: facts,
+      else: %{facts | profile: nil, account: nil, domain: nil}
   end
 
   # A thread of one domain can work in a folder that a project of the other one has.
@@ -252,6 +267,9 @@ defmodule OnticWeb.ThreadLive.Info do
     %{
       harness: Enum.find(@harnesses, &(Atom.to_string(&1) == json["harness"])),
       model: text(json["model"]),
+      profile: text(json["profile"]),
+      account: text(json["account"]),
+      domain: Enum.find([:work, :personal], &(Atom.to_string(&1) == json["domain"])),
       folder: text(json["folder"]),
       branch: text(json["branch"]),
       began: time(json["began"]),

@@ -5710,6 +5710,20 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
+/* A worker's permission goes before all of them: its session has it too. */
+@container runs-on (width < 18.25rem) {
+  .o-keep-domain > [data-slot="permission"] {
+    position: absolute;
+    top: 100%;
+  }
+}
+
+/* A helper or a worker has no switches in its message field, so its head alone names the login.
+   The words beside it shorten first, and the login always has room for its mark and its name. */
+.o-keep-login {
+  min-width: calc(var(--spacing) * 26);
+}
+
 .o-cut-name {
   flex: 1 1 calc(var(--spacing) * 6);
   max-width: max-content;

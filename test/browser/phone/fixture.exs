@@ -245,6 +245,7 @@ defmodule Ontic.PhoneProbes do
       "seed-wakes" => &seed_wave61/0,
       "seed-tide-desk" => fn -> Agents.get("tide-desk") || seed_wave69() end,
       "seed-long-usage" => fn -> Agents.get("grain-store") || seed_wave80() end,
+      "seed-logins-shown" => &seed_wave84/0,
       "tide-desk-works" => &work_wave69/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
@@ -2485,6 +2486,45 @@ defmodule Ontic.PhoneProbes do
       %{message_id: "tide-ask-#{n}", role: :user, text: ask, tools: [], at: at.(0)},
       %{message_id: "tide-#{n}", role: :assistant, text: reply, tools: tools, at: at.(40)}
     ]
+  end
+
+  # A helper and a worker with long names, whose pages have no switches that name the login.
+  defp seed_wave84 do
+    crew = Agents.get("triage-pm")
+
+    runs = %{
+      harness: :claude,
+      model: "claude-opus-5-5",
+      effort: :high,
+      profile: "work",
+      domain: :work,
+      cwd: "/made-up/harbor-scheduler-with-a-long-folder-name",
+      usage: %{"context_tokens" => 76_000, "context_window" => 200_000}
+    }
+
+    parent = ToolsHelpers.session!(crew, runs)
+
+    ToolsHelpers.session!(
+      crew,
+      Map.merge(runs, %{
+        id: "01a2c000-0000-7000-8000-000000000084",
+        kind: :helper,
+        parent_session_id: parent.id,
+        title: "Compare the three offers for the new mooring ropes"
+      })
+    )
+
+    worker = %{kind: :worker, ticket_ref: "harbor-84a", status: :running}
+    session = ToolsHelpers.session!(crew, Map.merge(runs, worker))
+
+    Ontic.WorkersHelpers.insert_worker!(%{
+      ticket_ref: "harbor-84a",
+      title: "Show the tide table beside every berth of the north quay",
+      repo: "/made-up/harbor",
+      domain: :work,
+      session_id: session.id,
+      status: :started
+    })
   end
 
   # A thread whose Usage has long words in each row: many models, workers and harnesses.
