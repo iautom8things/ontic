@@ -382,6 +382,151 @@ defmodule Ontic.HelpersTest do
     assert eventually(fn -> mode(id) == :ask end)
   end
 
+  describe "switch" do
+    @to %{model: "sonnet", effort: :high, access_program: nil}
+    @was %{model: "opus", effort: nil, access_program: nil}
+
+    defp slow_turn! do
+      file = Path.join(Ontic.TestTmp.dir!("helper-switch"), "turn.jsonl")
+
+      File.write!(file, """
+      {"event": "text_delta", "message_id": "a1", "text": "The claims hold."}
+      {"event": "message_done", "message_id": "a1"}
+      {"sleep": 1500}
+      """)
+
+      "!replay " <> file
+    end
+
+    defp runs(id), do: Repo.get!(Session, id) |> Map.take([:model, :effort, :access_program])
+
+    defp ran(id),
+      do:
+        Repo.all(from t in Turn, where: t.session_id == ^id, order_by: t.seq)
+        |> Enum.map(& &1.ran)
+
+    defp starts(log, id), do: Enum.filter(FakeHarness.starts(log), &(&1["session"] == id))
+
+    @tag spec: "ontic.helpers.switch"
+    test "a pick made while a turn runs waits for its end, and the parent still gets the answer",
+         %{seeded: s, log: log} do
+      pm = start!(s.pm)
+      {:ok, %{session_id: id}} = ask(pm, %{"brief" => slow_turn!(), "harness" => "claude"})
+      assert eventually(fn -> said(log, id) != [] end)
+
+      assert :ok = Helpers.switch(id, @to)
+      assert runs(id) == @was
+      assert %{switching?: true, pick: @to} = Runtime.info(id)
+
+      assert eventually(
+               fn ->
+                 Enum.any?(said(log, pm), &(&1 =~ "Claude Opus answered:\n\nThe claims hold."))
+               end,
+               8_000
+             )
+
+      assert eventually(fn -> Runtime.whereis(id) == nil end, 5_000)
+      assert runs(id) == @to
+      assert [%{"model" => "opus"}] = ran(id)
+      assert [_once] = starts(log, id)
+    end
+
+    @tag spec: "ontic.helpers.switch"
+    test "a message behind the turn runs on the pick in the same conversation, and its answer goes to the parent",
+         %{seeded: s, log: log} do
+      pm = start!(s.pm)
+      {:ok, %{session_id: id}} = ask(pm, %{"brief" => slow_turn!(), "harness" => "claude"})
+      assert eventually(fn -> said(log, id) != [] end)
+
+      assert :ok = Helpers.switch(id, @to)
+      :ok = Runtime.send_message(id, "m-next", "!reply On the new model.")
+
+      assert eventually(
+               fn -> Enum.any?(said(log, pm), &(&1 =~ "answered:\n\nOn the new model.")) end,
+               10_000
+             )
+
+      refute Enum.any?(said(log, pm), &(&1 =~ "ended without an answer"))
+      refute Enum.any?(said(log, pm), &(&1 =~ "The claims hold."))
+      assert [_first, %{"resume" => resume}] = starts(log, id)
+      assert resume == Repo.get!(Session, id).harness_session_id
+      assert [%{"model" => "opus"}, nil] = ran(id)
+      assert [_one] = helpers(pm)
+    end
+
+    @tag spec: "ontic.helpers.switch"
+    test "a start on the pick that fails tells the parent", %{seeded: s, log: log} do
+      pm = start!(s.pm)
+      {:ok, %{session_id: id}} = ask(pm, %{"brief" => slow_turn!(), "harness" => "claude"})
+      assert eventually(fn -> said(log, id) != [] end)
+
+      assert :ok = Helpers.switch(id, @to)
+      :ok = Runtime.send_message(id, "m-next", "!reply Never said.")
+      launch = Ontic.Env.get(Ontic.Runtime.Launch, [])
+      gone = Keyword.put(launch, :shim_dir, Ontic.TestTmp.dir!("no-harness"))
+      FakeHarness.put_env(Ontic.Runtime.Launch, gone)
+
+      assert eventually(
+               fn ->
+                 Enum.any?(
+                   said(log, pm),
+                   &(&1 =~ "Claude Opus ended without an answer: it hit an error.")
+                 )
+               end,
+               10_000
+             )
+
+      assert %{status: :ended, end_reason: :error} = Repo.get!(Session, id)
+    end
+
+    @tag spec: "ontic.helpers.switch"
+    test "picking again what runs takes the waiting pick back", %{seeded: s, log: log} do
+      pm = start!(s.pm)
+      {:ok, %{session_id: id}} = ask(pm, %{"brief" => slow_turn!(), "harness" => "claude"})
+      assert eventually(fn -> said(log, id) != [] end)
+
+      assert :ok = Helpers.switch(id, @to)
+      assert :ok = Helpers.switch(id, @was)
+      assert %{switching?: false} = Runtime.info(id)
+      :ok = Runtime.send_message(id, "m-next", "!reply Still the same.")
+
+      assert eventually(
+               fn -> Enum.any?(said(log, pm), &(&1 =~ "answered:\n\nStill the same.")) end,
+               10_000
+             )
+
+      assert [_once] = starts(log, id)
+      assert runs(id) == @was
+    end
+
+    @tag spec: "ontic.helpers.switch"
+    test "an ended helper starts on the pick, and an idle one starts again for its next message",
+         %{seeded: s, log: log} do
+      pm = start!(s.pm)
+      {:ok, %{session_id: id}} = ask(pm, %{"brief" => "!reply Done.", "harness" => "claude"})
+      assert eventually(fn -> Runtime.whereis(id) == nil end, 5_000)
+
+      assert :ok = Helpers.switch(id, @to)
+      assert runs(id) == @to
+      assert {:ok, ^id} = OnticWeb.SessionLive.resume(Repo.get!(Session, id))
+      launch = :sys.get_state(Runtime.whereis(id)).launch
+      assert {launch.model, launch.effort} == {"sonnet", "high"}
+
+      :ok = Runtime.send_message(id, "m-2", "!reply Two.")
+      assert eventually(fn -> match?(%{status: :idle, turn_seq: 2}, Runtime.info(id)) end, 5_000)
+
+      haiku = %{@to | model: "haiku", effort: nil}
+      assert :ok = Helpers.switch(id, haiku)
+      assert runs(id) == haiku
+      assert %{status: :idle, switching?: false} = Runtime.info(id)
+      assert :ok = Runtime.send_message(id, "m-3", "!reply Three.")
+      assert eventually(fn -> match?(%{status: :idle, turn_seq: 3}, Runtime.info(id)) end, 8_000)
+      assert :sys.get_state(Runtime.whereis(id)).launch.model == "haiku"
+      assert [%{"model" => "opus"}, %{"model" => "sonnet", "effort" => "high"}, nil] = ran(id)
+      assert "!reply Three." in Enum.map(said(log, id), &String.trim/1)
+    end
+  end
+
   @tag spec: "ontic.helpers.first_class"
   @tag spec: "ontic.runtime.floor.hello_or_ask_him"
   test "Run free on a helper with no live session waits gate-answered, so its next start never runs unchecked",

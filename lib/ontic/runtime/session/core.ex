@@ -236,6 +236,7 @@ defmodule Ontic.Runtime.Session.Core do
             timers: %{},
             next_token: 0,
             end_after_turn: nil,
+            pick: nil,
             reload?: false,
             idle_rechecks: 0,
             pace: %Pace{},
@@ -280,6 +281,7 @@ defmodule Ontic.Runtime.Session.Core do
           | :switch_harness
           | :switch_after_turn
           | :keep_harness
+          | {:runs, map(), boolean()}
           | {:own_servers, {boolean(), boolean()}}
           | :ensure_idle
           | {:end, atom()}
@@ -310,6 +312,7 @@ defmodule Ontic.Runtime.Session.Core do
           | {:fill, Fill.stored()}
           | {:compacted, %{fill: Fill.stored(), row: map() | nil}}
           | {:mode, :run_free | :ask | :gate_answered}
+          | {:runs, map()}
           | {:foreign_servers, [String.t()]}
   @type effect ::
           {:arm, timer(), non_neg_integer(), pos_integer()}
@@ -1124,6 +1127,16 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp on_command(acc, :keep_harness, _now), do: acc
 
+  # The owner picked what a helper runs on. Its row says what answers now, so a pick made
+  # while a turn runs, or before the first, waits for that turn's end. The program starts
+  # again for the next message alone: nobody hears of an end, and its answer still counts.
+  defp on_command({s, effects}, {:runs, runs, same?}, _now) do
+    {%{s | pick: runs, end_after_turn: if(not same?, do: :harness_switched)}, effects}
+    |> then(fn {s, _} = acc ->
+      if s.turn == nil and s.turn_seq > 0, do: settle_pick(acc), else: acc
+    end)
+  end
+
   # The owner switched the program's own MCP servers. A program loads its servers
   # as it starts, so this one ends once it has nothing left to do, and the next
   # message goes to one that has them, with the conversation kept
@@ -1233,8 +1246,9 @@ defmodule Ontic.Runtime.Session.Core do
 
   defp next_turn({%{steering: pending}, _} = acc, _now) when map_size(pending) > 0, do: acc
 
-  defp next_turn({%{end_after_turn: :harness_switched, turn: nil}, _} = acc, now),
-    do: end_session(acc, :harness_switched, now)
+  defp next_turn({%{end_after_turn: :harness_switched, turn: nil, kind: kind}, _} = acc, now)
+       when kind != :helper,
+       do: end_session(acc, :harness_switched, now)
 
   defp next_turn({%{end_after_turn: :restarted, turn: nil} = s, _} = acc, now) do
     if s.approvals == %{} and s.work == %{} and s.jobs == %{},
@@ -1267,6 +1281,10 @@ defmodule Ontic.Runtime.Session.Core do
         else: {[], queue}
 
     case ready do
+      # The next start of this helper, on the owner's pick, reads them (`Ontic.Helpers.go_on/1`).
+      [_ | _] when s.end_after_turn == :harness_switched and s.turn_seq > 0 ->
+        end_session(acc, :harness_switched, now)
+
       [msg | rest] ->
         case Notices.take(ready) do
           {[_, _ | _] = notices, rest} ->
@@ -1555,6 +1573,7 @@ defmodule Ontic.Runtime.Session.Core do
     |> disarm(:hang)
     |> disarm(:cancel_wait)
     |> maybe_arm_steer_wait()
+    |> settle_pick()
     |> status(if(work_asks == %{}, do: :idle, else: :waiting), now)
     |> arm(:idle, s.limits.idle_ms)
     |> then(fn {next_s, _} = next_acc ->
@@ -1568,6 +1587,9 @@ defmodule Ontic.Runtime.Session.Core do
       end
     end)
   end
+
+  defp settle_pick({%{pick: nil}, _} = acc), do: acc
+  defp settle_pick({s, effects}), do: record({%{s | pick: nil}, effects}, {:runs, s.pick})
 
   # The harness tells its agent that the user stopped it, and the agent then waits for them.
   # So the next prompt says who it was.
@@ -2011,6 +2033,7 @@ defmodule Ontic.Runtime.Session.Core do
       end
 
     acc
+    |> settle_pick()
     |> disarm(:idle)
     |> disarm(:hang)
     |> disarm(:cancel_wait)

@@ -48,8 +48,6 @@ defmodule Ontic.Helpers.Watcher do
   """
   use GenServer, restart: :temporary
 
-  import Ecto.Query, only: [from: 2]
-
   alias Ontic.{Helpers, Repo, Runtime}
   alias Ontic.Agents.Presence
   alias Ontic.Helpers.Open
@@ -218,8 +216,15 @@ defmodule Ontic.Helpers.Watcher do
   end
 
   def handle_info({:session, id, {:status, :ended}}, %{helper_id: id} = state) do
-    reason = Repo.one(from s in Session, where: s.id == ^id, select: s.end_reason) || :error
-    finish(state, {:ended, reason})
+    row = Repo.get(Session, id)
+
+    if row && Helpers.goes_on?(row) do
+      # It starts again on the owner's pick, and a message that waits has its next turn.
+      demonitor_helper(state.helper_monitor)
+      {:noreply, %{state | helper_monitor: nil, awaiting_launch: true}}
+    else
+      finish(state, {:ended, (row && row.end_reason) || :error})
+    end
   end
 
   # A council member's status, a wait on the owner included, nudges its

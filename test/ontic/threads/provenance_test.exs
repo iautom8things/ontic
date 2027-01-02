@@ -53,6 +53,22 @@ defmodule Ontic.Threads.ProvenanceTest do
     assert [%{model: "gemini-4-neon", confirmed?: false}] = answers(:antigravity, nil, [asked])
   end
 
+  test "a helper's turn from before a pick keeps what it ran on, and the pick is no reroute" do
+    ran = %{"model" => "opus", "effort" => nil, "access_program" => nil}
+    [first, second, third] = turns("a", [said("claude-opus-5-6"), said("claude-sonnet-5-6"), nil])
+    helper = "a" |> session(:claude, "sonnet") |> Map.put(:kind, :helper)
+
+    assert [
+             %{asked: "opus", effort: nil, switched?: false},
+             %{asked: "sonnet", effort: :high, switched?: true, rerouted?: false},
+             %{model: "claude-sonnet-5-6", switched?: false}
+           ] =
+             answers =
+             Provenance.for_thread([Map.put(first, :ran, ran), second, third], [helper])
+
+    assert [%{model: "claude-sonnet-5-6", reroute?: false}] = Provenance.reroutes(answers)
+  end
+
   test "another model inside a session is a switch, there and back" do
     usages = Enum.map(~w(gpt-6.3-astra gpt-6.2-sol gpt-6.2-sol gpt-6.3-astra), &said/1)
     answers = answers(:codex, "gpt-6.3-astra", usages)

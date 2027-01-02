@@ -288,7 +288,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   as `note` its harness and model where the thread runs on another one `now`
   (`Ontic.Threads.Provenance.current/2`, ontic.web.threads.req.turn_provenance). A plain
   thread, whose `mark` is `:harness`, speaks as its harness: there `name` is the one that
-  answered, and `note` the model alone.
+  answered, and `note` the model alone. A helper's `name` is what that turn ran on.
   """
   @spec answered([map()], [map()], map(), term()) :: [map()]
   def answered(entries, answers, now, mark) do
@@ -304,6 +304,16 @@ defmodule OnticWeb.ThreadLive.Entries do
       entry ->
         entry
     end)
+  end
+
+  # A helper goes by what it runs, so a turn from before a pick keeps the name it had then.
+  defp told(%{helper?: true} = answer, now, _mark) do
+    moved? = Provenance.earlier?(answer, %{harness: answer.harness, model: answer.asked})
+
+    note =
+      if moved? and Provenance.earlier?(answer, now), do: ThreadComponents.answer_words(answer)
+
+    %{harness: answer.harness, name: Ontic.Helpers.label(answer.asked, answer.effort), note: note}
   end
 
   defp told(answer, now, :harness) do

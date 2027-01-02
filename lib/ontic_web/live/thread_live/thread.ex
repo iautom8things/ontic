@@ -71,6 +71,7 @@ defmodule OnticWeb.ThreadLive.Thread do
     :key,
     :name,
     :helper_title,
+    :picks,
     :parent,
     :record,
     :cwd,
@@ -253,11 +254,22 @@ defmodule OnticWeb.ThreadLive.Thread do
         key: {:session, session.id},
         cwd: cwd(nil, session),
         helper_title: session.title,
+        picks: picks(session),
         name: Ontic.Helpers.label(session),
         parent: owner && %{name: owner.name, path: parent_path(parent, owner)}
       }
     else
       _ -> nil
+    end
+  end
+
+  # What its next turn runs on: the pick that waits for the running turn, or its row's.
+  defp picks(session) do
+    with true <- session.status in [:starting, :running, :waiting],
+         %{pick: %{} = pick} <- Runtime.info(session.id) do
+      pick
+    else
+      _none -> Map.take(session, [:model, :effort, :access_program])
     end
   end
 
@@ -645,7 +657,18 @@ defmodule OnticWeb.ThreadLive.Thread do
     {pairs |> Enum.reverse() |> Logins.one_each(runs), Enum.reverse(refused), snapshot.profiles}
   end
 
+  # A helper keeps its conversation, which is on its own login.
+  def choices(%__MODULE__{kind: :helper, version: %{}} = thread) do
+    {pairs, _refused, domains} = choices(%{thread | kind: :chat})
+    {Enum.filter(pairs, &own_login?(&1, thread.version)), [], domains}
+  end
+
   def choices(_thread), do: {[], [], %{}}
+
+  defp own_login?(%{harness: harness, profile: profile}, %{harness: harness, profile: own}),
+    do: Ontic.Runtime.Profiles.same_login?(harness, profile, own)
+
+  defp own_login?(_pair, _runs), do: false
 
   @doc """
   Whether the thread is a plain one: a standalone thread on the plain chat
@@ -717,7 +740,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   another machine's alike: `"pick"` is "harness:profile:model" and keeps the
   effort and the speed tier the new model takes, `"effort"` is a level the
   model takes, `"tier"` a speed tier, or "" for its default, and `"daybreak"` is "on" or "". A model
-  pick keeps Daybreak where the login has it for that model. `:error` for a pick no switch offers.
+  pick keeps Daybreak where the login has it for that model. `:error` for a pick no switch
+  offers, and for another login or a speed tier on a helper, which keeps its conversation.
   """
   @spec picked(t(), map()) :: {:ok, map()} | :error
   def picked(thread, %{"pick" => pick}) when is_binary(pick) do
@@ -725,6 +749,8 @@ defmodule OnticWeb.ThreadLive.Thread do
 
     with [h, profile, model] <- String.split(pick, ":", parts: 3),
          harness when not is_nil(harness) <- Grid.harness(h),
+         true <-
+           thread.kind != :helper or own_login?(%{harness: harness, profile: profile}, current),
          true <- offered?(harness, profile, model, current) do
       effort =
         if to_string(current.effort) in Models.efforts(harness, profile, model),
@@ -766,10 +792,12 @@ defmodule OnticWeb.ThreadLive.Thread do
       else: :error
   end
 
-  def picked(%__MODULE__{record: %{}} = thread, %{"daybreak" => ""}),
-    do: {:ok, %{ThreadComponents.current_runs(thread) | access_program: nil}}
+  def picked(%__MODULE__{record: record, kind: kind} = thread, %{"daybreak" => ""})
+      when is_map(record) or kind == :helper,
+      do: {:ok, %{ThreadComponents.current_runs(thread) | access_program: nil}}
 
-  def picked(%__MODULE__{record: %{}} = thread, %{"daybreak" => "on"}) do
+  def picked(%__MODULE__{record: record, kind: kind} = thread, %{"daybreak" => "on"})
+      when is_map(record) or kind == :helper do
     current = ThreadComponents.current_runs(thread)
 
     case Models.daybreak(current.harness, current.profile, current.model) do
@@ -788,13 +816,23 @@ defmodule OnticWeb.ThreadLive.Thread do
   end
 
   @doc """
-  Saves `picked` as what the thread runs on: a project thread's own picks, or
-  a new version of a chat agent's definition. A refusal comes back in words.
+  Saves `picked` as what the thread runs on: a project thread's own picks, a
+  new version of a chat agent's definition, or a helper's next turn. A refusal comes back in words.
   """
   @spec save_switch(t(), map(), term()) ::
           :ok | {:error, :no_change | {:refused | :stale, String.t()}}
   def save_switch(%__MODULE__{kind: :chat} = thread, picked, actor),
     do: thread |> save_picks(picked, actor) |> saved_switch()
+
+  def save_switch(%__MODULE__{kind: :helper, slug: id} = thread, picked, _actor) do
+    with true <- own_login?(picked, thread.version),
+         :ok <- Ontic.Helpers.switch(id, picked) do
+      :ok
+    else
+      false -> {:error, {:refused, "A helper stays on its own login."}}
+      {:error, :not_found} -> {:error, {:refused, start_refusal(thread, :gone, nil)}}
+    end
+  end
 
   defp save_picks(%{record: %Ontic.Threads.Thread{} = record}, picked, actor),
     do: Ontic.Threads.update(record, picked, by: actor)

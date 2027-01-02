@@ -620,7 +620,14 @@ defmodule OnticWeb.ThreadLive do
         _another -> thread.runs[:harness]
       end
 
-    name = if thread.mark == :harness and harness != nil, do: Models.name(harness)
+    name =
+      cond do
+        # It goes by what it runs, which the owner can change for its next turn.
+        thread.kind == :helper -> thread.name
+        thread.mark == :harness and harness != nil -> Models.name(harness)
+        true -> nil
+      end
+
     Map.put(entry, :answer, %{harness: harness, name: name, note: nil})
   end
 
@@ -7847,6 +7854,10 @@ defmodule OnticWeb.ThreadLive do
   # message replaces the single pending divider in place, and returning to the
   # starting pick removes it instead of piling up dividers in history. It has no
   # time (`at` nil) until the next message comes, as put_entries/3 sees.
+  # A helper goes on in one session, so its turns draw the divider (put_answers/2).
+  defp put_switch(%{assigns: %{thread: %{kind: :helper}}} = socket, _before, _picked, _at),
+    do: socket
+
   defp put_switch(socket, before, picked, at) do
     run =
       picked
@@ -7941,6 +7952,12 @@ defmodule OnticWeb.ThreadLive do
       true ->
         "#{Thread.pair_label(picked.harness, picked.profile)}, #{switch_label(picked)}"
     end
+  end
+
+  # A helper's session took the pick itself (`Ontic.Helpers.switch/2`).
+  defp switched(%{assigns: %{thread: %{kind: :helper}}} = socket, _picked) do
+    broadcast(socket, :switched)
+    reload_helper(socket)
   end
 
   # The session's end line goes in first, under the id its end event
@@ -8123,6 +8140,10 @@ defmodule OnticWeb.ThreadLive do
     |> assign_switching()
     |> refresh_proposals()
   end
+
+  # Its session's row changes with a pick, and Session info and the switches read it.
+  defp reload_helper(%{assigns: %{session: session}} = socket),
+    do: socket |> assign(session: session && Thread.session(session.id)) |> reload_thread()
 
   # The page goes along when its thread goes on on another machine.
   defp follow_move(%{assigns: %{thread: %{record: %{} = record}}} = socket, before) do
@@ -9861,6 +9882,9 @@ defmodule OnticWeb.ThreadLive do
     end
   end
 
+  # A helper's turn ended, and the pick that waited for it counts now.
+  defp on_session(socket, :switched), do: reload_helper(socket)
+
   defp on_session(socket, {:mode, mode}), do: assign(socket, mode: mode)
 
   # Each reply says how full the context is, and the row has it at the turn's end.
@@ -10139,6 +10163,10 @@ defmodule OnticWeb.ThreadLive do
 
       :restarted ->
         restarted(socket, id)
+
+      # A helper's next start, on the pick, reads the message that waits.
+      :harness_switched when socket.assigns.thread.kind == :helper ->
+        socket
 
       :harness_switched ->
         socket |> switch_line(id, session.ended_at) |> put_move() |> coming_switch()

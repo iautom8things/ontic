@@ -79,7 +79,8 @@ defmodule OnticWeb.ThreadHelpersTest do
 
     {:ok, %{session_id: id}} = ask(pm, args)
     {:ok, view, _html} = live(conn, ~p"/chat/#{id}")
-    refute has_element?(view, "[data-daybreak-glyph]")
+    refute has_element?(view, "#thread-title-line [data-daybreak-glyph]")
+    assert has_element?(view, "#composer-daybreak[aria-pressed=false]")
 
     call = Helpers.call_words(%{tool: "helpers.ask"}, Map.put(args, "daybreak", true))
     assert call.target =~ "Codex · Daybreak"
@@ -447,6 +448,187 @@ defmodule OnticWeb.ThreadHelpersTest do
     # The link back is a patch on the same socket.
     view |> element("#thread-parent") |> render_click()
     assert_patch(view, "/chat/triage-pm")
+  end
+
+  @tag spec: [
+         "ontic.helpers.switch",
+         "ontic.web.threads.req.helper_switch",
+         "ontic.web.threads.req.daybreak"
+       ]
+  test "a helper's composer picks its model, effort and Daybreak for its next turn, on its own login",
+       %{conn: conn, s: s, log: log} do
+    Ontic.HostCatalog.put_for_test(%{profiles: %{codex: ["work", "personal"], claude: ["work"]}})
+
+    Ontic.Harness.Models.Catalog.put_for_test(:codex, "work", [
+      %{id: "gpt-6.3-astra", efforts: ["low", "high"], tiers: [%{id: "fast", name: "Fast"}]},
+      %{id: "gpt-6-sol", efforts: ["low", "high"], daybreak: "daybreakBlue"}
+    ])
+
+    pm = start!(s.pm)
+    seen = Path.join(Ontic.TestTmp.dir!("helper-pick"), "seen")
+
+    file =
+      replay!([
+        %{event: "text_delta", message_id: "h1", text: "On the first model."},
+        %{event: "message_done", message_id: "h1"},
+        %{until: seen}
+      ])
+
+    {:ok, %{session_id: id}} =
+      ask(pm, %{
+        "brief" => "!replay " <> file,
+        "harness" => "codex",
+        "profile" => "work",
+        "model" => "gpt-6.3-astra"
+      })
+
+    assert eventually(fn ->
+             Enum.any?(Runtime.info(id).ring, &match?(%{event: {:message_done, _}}, &1))
+           end)
+
+    {:ok, view, _html} = live(conn, ~p"/chat/#{id}")
+    render_async(view, 5_000)
+    menu = "#composer-model-picker"
+    assert has_element?(view, menu, "Applies on the next turn.")
+    refute has_element?(view, menu, "Switching ends")
+    assert has_element?(view, menu <> " [data-value='codex:work:gpt-6-sol']")
+    refute has_element?(view, menu <> " [data-value^='claude:']")
+    refute has_element?(view, menu <> " [data-value^='codex:personal:']")
+    assert has_element?(view, "#composer-effort-picker")
+    assert has_element?(view, "#permission-switch")
+    # Another speed starts a new conversation, and this model has no Daybreak.
+    refute has_element?(view, "#composer-fast")
+    refute has_element?(view, "#composer-daybreak")
+
+    for {event, pick} <- [
+          {"pick_model", %{"pick" => "claude:work:opus"}},
+          {"pick_model", %{"pick" => "codex:personal:gpt-6-sol"}},
+          {"pick_harness", %{"pair" => "claude:work"}},
+          {"pick_tier", %{"tier" => "fast"}}
+        ] do
+      render_click(view, event, pick)
+      refute has_element?(view, "#composer-switching")
+    end
+
+    render_click(view, "pick_model", %{"pick" => "codex:work:gpt-6-sol"})
+    render_click(view, "pick_effort", %{"effort" => "high"})
+    view |> element("#composer-daybreak[aria-pressed=false]") |> render_click()
+    assert has_element?(view, "#composer-daybreak[aria-pressed=true]")
+
+    assert has_element?(
+             view,
+             "#composer-switching",
+             "GPT-6 Sol · High · Daybreak after this turn."
+           )
+
+    assert has_element?(view, "#thread-title", "GPT-6.3 Astra")
+    assert %{model: "gpt-6.3-astra", access_program: nil} = Repo.get!(Session, id)
+
+    # A page opened now reads the same.
+    {:ok, other, _html} = live(conn, ~p"/chat/#{id}")
+    assert has_element?(other, "#composer-switching", "GPT-6 Sol · High · Daybreak")
+
+    view
+    |> element("#composer")
+    |> render_hook("send", %{"text" => "!reply On the second model.", "message_id" => "m-2"})
+
+    File.touch!(seen)
+    heads = fn view -> view |> element("#entries") |> render() |> heads() end
+    assert eventually(fn -> has_element?(view, "#entries", "On the second model.") end, 10_000)
+    assert eventually(fn -> has_element?(view, "#thread-title", "GPT-6 Sol high") end)
+    refute has_element?(view, "#composer-switching")
+    assert eventually(fn -> heads.(view) == ["GPT-6.3 Astra", "GPT-6 Sol high"] end)
+
+    assert %{model: "gpt-6-sol", effort: :high, access_program: "daybreakBlue"} =
+             Repo.get!(Session, id)
+
+    # It owed its parent an answer, and the turn on the new model gave it.
+    assert eventually(
+             fn ->
+               Enum.any?(
+                 FakeHarness.prompts(log),
+                 &(&1["session"] == pm and &1["text"] =~ "answered:\n\nOn the second model.")
+               )
+             end,
+             8_000
+           )
+
+    assert eventually(fn -> Runtime.whereis(id) == nil end, 8_000)
+    {:ok, later, _html} = live(conn, ~p"/chat/#{id}")
+    render_async(later, 5_000)
+
+    # It has ended, so its row takes the pick at once for the next message.
+    render_click(later, "pick_model", %{"pick" => "codex:work:gpt-6.3-astra"})
+    refute has_element?(later, "#composer-switching")
+    refute has_element?(later, "#composer-daybreak")
+    assert %{model: "gpt-6.3-astra", access_program: nil} = Repo.get!(Session, id)
+  end
+
+  @tag spec: ["ontic.helpers.switch", "ontic.web.threads.req.turn_provenance"]
+  test "a pick renames no reply from before it, also on a page opened later", %{conn: conn, s: s} do
+    FakeHarness.put_env(Ontic.Harness, modules: %{})
+    home = Ontic.TestTmp.dir!("helper-renamed")
+    store = Path.join(home, "projects/helper/fixture.jsonl")
+    File.mkdir_p!(Path.dirname(store))
+
+    session =
+      Ontic.ToolsHelpers.session!(Agents.get("helper"), %{
+        kind: :helper,
+        status: :ended,
+        end_reason: :finished,
+        model: "opus",
+        effort: :high,
+        parent_session_id: Ontic.ToolsHelpers.session!(s.pm, %{status: :ended}).id,
+        harness_session_id: "fixture",
+        pointer: %{"home" => home, "id" => "fixture", "harness" => "claude", "store" => store},
+        turn: 0
+      })
+
+    say = fn seq ->
+      at = DateTime.add(~U[2026-12-01 00:00:00.000000Z], seq, :minute)
+
+      Repo.insert!(%Ontic.Sessions.Turn{
+        session_id: session.id,
+        seq: seq,
+        by: :owner,
+        started_at: at,
+        ended_at: DateTime.add(at, 5),
+        project_id: s.triage.id
+      })
+
+      prompt = %{type: "user", uuid: "p-#{seq}", timestamp: at, message: %{content: "Ask #{seq}"}}
+      content = [%{type: "text", text: "Reply #{seq}"}]
+      message = %{id: "r-#{seq}", role: "assistant", content: content}
+      reply = %{type: "assistant", uuid: "r-#{seq}", timestamp: DateTime.add(at, 2)}
+      lines = [prompt, Map.put(reply, :message, message)]
+      File.write!(store, Enum.map(lines, &(Jason.encode!(&1) <> "\n")), [:append])
+    end
+
+    page = fn ->
+      {:ok, view, _html} = live(conn, ~p"/chat/#{session.id}")
+      render_async(view, 5_000)
+      view
+    end
+
+    say.(1)
+    view = page.()
+    assert view |> render() |> heads() == ["Claude Opus high"]
+    render_click(view, "pick_model", %{"pick" => "claude:#{session.profile}:sonnet"})
+    assert has_element?(view, "#thread-title", "Claude Sonnet high")
+    assert view |> render() |> heads() == ["Claude Opus high"]
+
+    say.(2)
+    view = page.()
+    assert view |> render() |> heads() == ["Claude Opus high", "Claude Sonnet high"]
+    assert has_element?(view, "#entries [data-entry=switch-divider]", "Sonnet")
+    refute has_element?(view, "#entries [data-entry=switch-divider]", "rerouted")
+  end
+
+  defp heads(html) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("[data-row=agent-head] b")
+    |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
   end
 
   @tag spec: [

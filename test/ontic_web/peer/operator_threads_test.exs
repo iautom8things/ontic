@@ -2609,6 +2609,61 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     assert Repo.reload!(thread).access_program == nil
   end
 
+  @tag spec: ["ontic.helpers.switch", "ontic.web.threads.req.helper_switch"]
+  test "a linked machine picks what a helper here runs on, and the page says when it counts", %{
+    s: s
+  } do
+    grant!([:personal, :work])
+    Ontic.HostCatalog.put_for_test(%{profiles: %{codex: ["work", "personal"], claude: ["work"]}})
+
+    :ok =
+      Catalog.put_for_test(:codex, "work", [
+        %{id: "gpt-6.3-astra", efforts: ["high"], tiers: [%{id: "fast", name: "Fast"}]},
+        %{id: "gpt-6-sol", efforts: ["high"], daybreak: "daybreakBlue"}
+      ])
+
+    ctx = Ontic.ToolsHelpers.ctx(Repo.get!(Ontic.Sessions.Session, start!(s.pm)))
+
+    {:ok, %{session_id: id}} =
+      Ontic.Tools.call(ctx, "helpers.ask", %{
+        "brief" => "!approval Bash",
+        "harness" => "codex",
+        "profile" => "work",
+        "model" => "gpt-6.3-astra"
+      })
+
+    assert eventually(fn -> match?(%{status: :waiting}, Runtime.info(id)) end)
+    url = "/peer/v1/operator/threads/#{id}"
+    stream = open_stream(id)
+    %{"thread" => %{"switch" => switch}} = await_sse("page", id)
+    assert %{"tiers" => [], "others" => [], "logins" => [%{"own" => true}]} = switch
+    pick = &call("operator-key", :post, url <> "/switch", &1).status
+
+    for refused <- [
+          %{"pick" => "claude:work:opus"},
+          %{"pick" => "codex:personal:gpt-6-sol"},
+          %{"tier" => "fast"},
+          %{"daybreak" => "on"}
+        ],
+        do: assert(pick.(refused) == 422)
+
+    assert pick.(%{"pick" => "codex:work:gpt-6-sol"}) == 200
+    assert pick.(%{"daybreak" => "on"}) == 200
+
+    assert %{"model" => "gpt-6.3-astra", "switch" => %{"daybreak" => true}} =
+             await_sse("thread", ~s("switching":"GPT-6 Sol · Daybreak"))
+
+    call("operator-key", :post, url <> "/stop")
+
+    assert %{"switching" => nil, "helper_label" => "GPT-6 Sol"} =
+             await_sse("thread", ~s("model":"gpt-6-sol"))
+
+    assert %{model: "gpt-6-sol", access_program: "daybreakBlue"} =
+             Repo.get!(Ontic.Sessions.Session, id)
+
+    FleetStreamAdapter.stop(stream)
+  end
+
   @tag spec: "ontic.web.threads.req.linked_panels"
   test "a session that does not end for a fresh one is an error, here and over the link" do
     grant!([:personal, :work])

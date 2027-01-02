@@ -305,7 +305,8 @@ defmodule OnticWeb.ThreadInfoTest do
   end
 
   @tag spec: "ontic.web.threads.req.harness_select"
-  test "a helper's and a worker's page name the login in the header and in About", c do
+  test "a worker's header and a helper's model picker name the login, and About does for both",
+       c do
     parent = busy!(c)
     agent = Thread.load(c.thread.id).agent
     runs = %{harness: :claude, model: "claude-opus-5-5", profile: "work", domain: :work}
@@ -313,13 +314,17 @@ defmodule OnticWeb.ThreadInfoTest do
     helper = ToolsHelpers.session!(agent, Map.merge(runs, helper))
     ToolsHelpers.session!(agent, Map.merge(runs, %{kind: :worker, ticket_ref: "quay-5e"}))
 
-    for slug <- [helper.id, "quay-5e"] do
+    shown = [
+      {helper.id, "#composer-model-picker-button"},
+      {"quay-5e", "#thread-runs.o-keep-login"}
+    ]
+
+    for {slug, where} <- shown do
       view = open!(c.conn, "/chat/" <> slug)
       tag = "[data-profile=work][data-domain=work]"
-      assert has_element?(view, "#thread-runs.o-keep-login " <> tag)
+      assert has_element?(view, where <> " " <> tag)
       wait_for(view, "#workbench-about " <> tag)
-      # A helper's line has its model already, so the tags do not say it twice.
-      assert has_element?(view, "#thread-runs [data-slot=model]") == (slug == "quay-5e")
+      assert has_element?(view, "#thread-runs") == (slug == "quay-5e")
     end
   end
 

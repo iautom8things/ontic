@@ -55,6 +55,9 @@ decisions:
 - id: ontic.helpers.daybreak
   priority: must
   statement: "`helpers.ask`, and each member of `helpers.council`, takes an optional boolean `daybreak`. True on Codex starts the helper with the access program `Models.daybreak/3` gives for its login and model, the one the composer's toggle saves (ontic.harness.codex.req.daybreak). The helper's row keeps it, so each turn carries it, after a wait in line, a Resume and a restart too. With no model named, the newest model of that login that has Daybreak runs (`Models.with_daybreak/2`, by the version in its id, and of one version the catalog's first). A model the login has no Daybreak for starts nothing, and the answer is one sentence that lists the login's models that have it, newest first, or says that none does. On another harness nothing starts either, and the answer says that only Codex has Daybreak. Any value but true or false is refused. A council refuses with the member's number and starts no member. The answer names the model and says in `daybreak` whether it is on, for each member of a council too. With `instance` the other machine checks it against its own login, and one on an older Ontic starts the helper without it, which the answer says as `daybreak` false. Left out or false, a helper runs without Daybreak, also when its parent has it. The helper's thread shows `<.daybreak_glyph>` after its model in the header and in Session info."
+- id: ontic.helpers.switch
+  priority: must
+  statement: "`Ontic.Helpers.switch/2` takes the owner's pick of a helper's model, effort and access program, never of its login, where its conversation is kept. While a turn runs, or before the first, the session keeps the pick and the row keeps what runs. The turn's end writes it to the row, as the end of the session and a stop of Ontic do. With no turn running the row takes it at once. The helper's program then starts again for its next message alone, in the same row with the conversation resumed, so an answer that waits for nothing more goes to the parent first and nobody hears of an end. A message that waits behind the turn runs on the pick, and the parent gets that turn's answer. A start that fails tells the parent that the helper ended. A pick of what runs already takes the waiting one back. Each turn from before a pick keeps in `ran` what it ran on."
 - id: ontic.helpers.profile_default
   priority: must
   statement: "A profile left out of the call is the caller's when the helper runs on the caller's harness, else the harness's default for the caller's project (`Domains.default_profile/2`). An Antigravity helper runs on its one login, default."
@@ -141,6 +144,7 @@ decisions:
     - ontic.helpers.models_refresh
     - ontic.helpers.ask_starts_helper
     - ontic.helpers.daybreak
+    - ontic.helpers.switch
     - ontic.helpers.profile_default
     - ontic.helpers.refusals_write_nothing
     - ontic.helpers.any_agent

@@ -216,7 +216,8 @@ defmodule OnticWeb.ThreadLive.Marks do
     ids = every |> Enum.map(& &1.session_id) |> Enum.uniq()
 
     fields =
-      [:id, :harness, :profile, :model, :effort, :service_tier, :access_program, :started_at]
+      [:id, :kind, :harness, :profile, :model, :effort, :service_tier, :access_program] ++
+        [:started_at]
 
     Repo.all(
       from s in Session, where: s.id in ^ids, order_by: s.started_at, select: map(s, ^fields)
@@ -301,7 +302,8 @@ defmodule OnticWeb.ThreadLive.Marks do
             by: t.by,
             via: t.via,
             sender_name: t.sender_name,
-            usage: t.usage
+            usage: t.usage,
+            ran: t.ran
           }
       )
 
