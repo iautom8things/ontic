@@ -500,20 +500,17 @@ defmodule Ontic.Memory do
   @doc "The ledger's actor kind and the name of who wrote each fact on this machine, by its id."
   @spec writers([String.t()]) :: %{String.t() => {atom(), String.t()}}
   def writers(ids) do
-    # SQLite takes only so many values in one query.
+    # SQLite takes only so many values in one query. The ledger is asked by the ids alone: joined
+    # to the facts, Postgres with old statistics compared each fact with each row of the ledger.
     changes =
       for some <- Enum.chunk_every(ids, 10_000),
           change <-
             Repo.all(
-              from f in Fact,
-                join: r in "change_rows",
-                on:
-                  r.table_name == "facts" and r.row_id == type(f.id, :string) and
-                    r.op == "INSERT",
+              from r in "change_rows",
                 join: c in Ledger.Change,
                 on: c.id == type(r.change_id, Ecto.UUID),
-                where: f.id in ^some,
-                select: {f.id, c.actor_kind, c.actor_id}
+                where: r.table_name == "facts" and r.op == "INSERT" and r.row_id in ^some,
+                select: {r.row_id, c.actor_kind, c.actor_id}
             ),
           do: change
 
