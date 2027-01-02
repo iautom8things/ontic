@@ -124,6 +124,14 @@ defmodule OnticWeb.Components.OwnWords do
             }, {capture: true, signal: this.off.signal})
             this.field.addEventListener("input", () => this.changed())
             this.field.addEventListener("focus", () => this.inReach())
+            // The keyboard came, or its row of suggestions.
+            window.addEventListener("ontic:viewport", () => {
+              const {height} = window.visualViewport
+              if (this.room !== height && document.activeElement === this.field) this.inReach()
+              this.room = height
+            }, {signal: this.off.signal})
+            // Where they scroll to by themselves, they stay.
+            document.addEventListener("touchmove", () => this.stay(), {passive: true, signal: this.off.signal})
             this.field.addEventListener("keydown", e => {
               if (e.isComposing || e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return
               e.preventDefault()
@@ -248,20 +256,24 @@ defmodule OnticWeb.Components.OwnWords do
             }
             this.told()
           },
-          // The phone's keyboard takes half the screen: the field and the buttons under it stay
-          // above it, the field first.
+          // The phone's keyboard takes half the screen: the field and the button right under it
+          // stay above it, the field first. All the buttons can be higher than what is left.
           inReach() {
             const show = () => {
-              this.card().querySelector("[id$=-controls]")?.scrollIntoView({block: "nearest"})
+              if (!document.documentElement.hasAttribute("data-keyboard-open")) return
+              const top = el => el.getBoundingClientRect().top
+              const [next] = [...this.card().querySelectorAll("[id$=-controls] button")]
+                .filter(el => el.getClientRects().length).sort((a, b) => top(a) - top(b))
+              next?.scrollIntoView({block: "nearest"})
               this.field.scrollIntoView({block: "nearest"})
             }
-            const signal = this.off.signal
-            for (const ms of [150, 400, 700]) setTimeout(() => {
-              if (!signal.aborted && document.documentElement.hasAttribute("data-keyboard-open")) show()
-            }, ms)
+            this.stay()
+            this.shows = [150, 400, 700].map(ms => setTimeout(show, ms))
           },
+          stay() { this.shows?.forEach(clearTimeout) },
           destroyed() {
             this.off.abort()
+            this.stay()
             if (this.save) this.keep()
             // Gone after a tap, so it went. Without a connection the draft is all there is.
             if (this.sent && window.liveSocket?.isConnected()) dropDraft(this.el.dataset.draft)

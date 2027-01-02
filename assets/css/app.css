@@ -323,7 +323,7 @@
   --o-update-row: calc(var(--o-hit) + var(--o-sp-1));
 }
 
-#update-row[data-shown] + #page-column {
+:root:not([data-keyboard-open]) #update-row[data-shown] + #page-column {
   --o-over-tabbar: var(--o-update-row);
 }
 
@@ -3068,7 +3068,7 @@ a:has(> .md-url-icon):focus-visible::before {
   height: var(--o-vv-h);
 }
 
-:root[data-keyboard-open] #tabbar {
+:root[data-keyboard-open] :is(#tabbar, #phone-update-button) {
   display: none;
 }
 
@@ -3181,9 +3181,21 @@ a:has(> .md-url-icon):focus-visible::before {
   }
 }
 
-/* While they write on a card, the thread's message field leaves its room to the card. */
-:root[data-keyboard-open]:has(.o-own-words textarea:focus) #composer-dock {
+/* While they write on a card, the thread's message field and a question kept in sight leave
+   their room to the card. */
+:root[data-keyboard-open]:has(.o-own-words textarea:focus) #composer-dock,
+:root[data-keyboard-open]:has(.o-own-words textarea:focus) #ask-kept {
   display: none;
+}
+
+/* What they write stays clear of the page's sticky header, and the button under it of the
+   keyboard (the .OwnWords hook). */
+:root[data-keyboard-open] #main .o-own-words:not(.o-sheet *) textarea {
+  scroll-margin-top: calc(var(--o-row-lg) + var(--o-sp-2));
+}
+
+:root[data-keyboard-open] [data-own-words] [id$="-controls"] button {
+  scroll-margin-bottom: var(--o-sp-2);
 }
 
 /* Send as my answer shows once there are words of their own, or a file. */
