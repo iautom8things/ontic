@@ -79,6 +79,47 @@ defmodule Ontic.Git.InertTest do
     refute File.exists?(mark)
   end
 
+  # It leaves a mark beside the repo when it runs, and takes each x out of the text.
+  defp filter!(ctx, name) do
+    {mark, script} = {Path.join(ctx.root, name <> ".ran"), Path.join(ctx.root, name <> ".sh")}
+    File.write!(script, "#!/bin/sh\ntouch #{mark}\ntr -d x\n")
+    File.chmod!(script, 0o755)
+    {mark, script}
+  end
+
+  test "a filter of the user's own config runs, and one that the repo sets does not", ctx do
+    repo = repo!(ctx, "app")
+    {users, script} = filter!(ctx, "users")
+    {repos, other} = filter!(ctx, "repos")
+    git!(repo, ctx.env, ["config", "--global", "filter.lfs.clean", script])
+    git!(repo, ctx.env, ~w(config --global filter.lfs.required true))
+    File.write!(Path.join(repo, ".gitattributes"), "*.txt filter=lfs\n")
+    File.write!(Path.join(repo, "a.txt"), "xxone\n")
+    git!(repo, ctx.env, ~w(add -A))
+    git!(repo, ctx.env, ~w(commit -q -m attributes))
+    # As long as before, and the filter makes of it what was committed.
+    File.write!(Path.join(repo, "a.txt"), "xoxne\n")
+    File.rm(users)
+
+    assert %{files: []} = Status.work(repo)
+    assert File.exists?(users)
+
+    # The repo's own word for it, and a command that Git LFS would run for the repo.
+    for key <- ["filter.lfs.clean", "lfs.extension.more.clean"] do
+      File.rm(users)
+      git!(repo, ctx.env, ["config", key, other])
+      assert %{files: ["a.txt"]} = Status.work(repo)
+      refute File.exists?(repos) or File.exists?(users)
+      git!(repo, ctx.env, ["config", "--unset", key])
+    end
+
+    # A worktree's config is the repo's own too.
+    git!(repo, ctx.env, ~w(config extensions.worktreeConfig true))
+    git!(repo, ctx.env, ["config", "--worktree", "filter.lfs.clean", other])
+    assert %{files: ["a.txt"]} = Status.work(repo)
+    refute File.exists?(repos) or File.exists?(users)
+  end
+
   test "a name that cannot be passed on refuses the read", ctx do
     repo = repo!(ctx, "app")
     git!(repo, ctx.env, ["config", "filter.a b.clean", "cat"])

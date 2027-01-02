@@ -1,20 +1,22 @@
 defmodule Ontic.Git.Inert do
   @moduledoc """
-  Options for a git that reads a folder an agent can write, so that no program the repo's own
-  config names runs (ontic.git_diff.git_safety). Ontic reads such a folder outside the Gate.
+  Options for a git that reads a folder an agent can write, so that no program runs that the
+  repo's own config names (ontic.git_diff.git_safety). Ontic reads such a folder outside the Gate.
 
   `flags/0` switches off hooks, the file monitor and signature checks. It is enough for a read of
-  commits and refs. `flags/1` also gives each content filter and merge driver that the config of
-  the repo or of a submodule names a command that does nothing. A git that looks at files needs it.
-  `env/0` keeps git from fetching an object that is missing, since a repo says how to fetch.
+  commits and refs. `flags/1` is for a git that looks at files. It switches off each content filter
+  and merge driver that the own config of the repo, of its worktree or of a submodule names.
+  One that stands only in the config of the user or the system is theirs and runs, and so does
+  their file monitor. Without its filter, each file of Git LFS in a new worktree shows as changed.
 
-  A file of Git LFS that was touched can show as changed without its filter.
+  `env/0` keeps git from fetching an object that is missing, since a repo says how to fetch.
   """
 
   alias Ontic.Worktrees
 
-  @flags ~w(--no-pager --no-optional-locks -c core.fsmonitor=false -c core.hooksPath=/dev/null
-            -c log.showSignature=false)
+  @files ~w(--no-pager --no-optional-locks -c core.hooksPath=/dev/null -c log.showSignature=false)
+  @no_monitor ~w(-c core.fsmonitor=false)
+  @flags @files ++ @no_monitor
   @timeout to_timeout(second: 5)
   @max_bytes 64 * 1024 * 1024
 
@@ -34,10 +36,12 @@ defmodule Ontic.Git.Inert do
   def flags(dir) do
     with {:ok, programs} <- programs(dir) do
       if Enum.all?(programs, fn {_kind, name} -> name =~ ~r/\A[A-Za-z0-9._-]+\z/ end),
-        do: {:ok, @flags ++ (programs |> Enum.uniq() |> Enum.flat_map(&off/1))},
+        do: {:ok, @files ++ (programs |> Enum.uniq() |> Enum.flat_map(&off/1))},
         else: {:error, :unnamed}
     end
   end
+
+  defp off({"core", "fsmonitor"}), do: @no_monitor
 
   defp off({"filter", name}),
     do: ["-c", "filter.#{name}.clean=", "-c", "filter.#{name}.process="] ++ optional(name)
@@ -49,9 +53,13 @@ defmodule Ontic.Git.Inert do
 
   # Git reads a submodule with its own config, and with the options that it got itself.
   defp programs(dir) do
-    with {:ok, keys} <- git(dir, ~w(config --list --name-only -z)),
+    with {:ok, keys} <- git(dir, ~w(config --list --show-scope --name-only -z)),
          {:ok, index} <- git(dir, ~w(ls-files --stage -z)) do
-      own = for key <- split(keys), program = program(key), do: program
+      own =
+        for [scope, key] <- keys |> split() |> Enum.chunk_every(2),
+            scope in ~w(local worktree),
+            program = program(key),
+            do: program
 
       subs =
         for "160000 " <> _ = entry <- split(index),
@@ -69,6 +77,8 @@ defmodule Ontic.Git.Inert do
     end
   end
 
+  defp program("core.fsmonitor"), do: {"core", "fsmonitor"}
+
   defp program(key) do
     case Regex.run(
            ~r/\A(?:(filter)\.(.+)\.(?:clean|smudge|process|required)|(merge)\.(.+)\.driver)\z/s,
@@ -76,7 +86,8 @@ defmodule Ontic.Git.Inert do
          ) do
       [_key, "filter", name] -> {"filter", name}
       [_key, "", "", "merge", name] -> {"merge", name}
-      nil -> nil
+      # Git LFS runs the commands of its extensions, so the user's own filter would run them.
+      nil -> if key =~ ~r/\Alfs\.extension\./i, do: {"filter", "lfs"}
     end
   end
 
