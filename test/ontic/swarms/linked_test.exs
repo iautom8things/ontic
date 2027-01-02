@@ -919,6 +919,15 @@ defmodule Ontic.Swarms.LinkedTest do
       assert {:error, "You are in no such swarm."} = from_annex!("lead", id, told)
       assert Swarms.get(id) == nil
     end
+
+    # A move from an older Ontic names no swarms, only the machine the thread came from.
+    was = Repo.get_by!(Session, thread_id: thread.id)
+    was = was |> Ecto.Changeset.change(pointer: %{"from" => "nas"}) |> Repo.update!()
+    assert {:error, "You are in no such swarm."} = from_annex!("lead", id, told)
+
+    was |> Ecto.Changeset.change(pointer: %{"from" => "annex"}) |> Repo.update!()
+    assert {:ok, _} = from_annex!("lead", id, told)
+    assert %{home: "annex", status: :running} = Swarms.of_coordinator({:thread, thread.id})
   end
 
   @tag spec: "ontic.swarms.linked"

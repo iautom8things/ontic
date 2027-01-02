@@ -288,12 +288,18 @@ defmodule Ontic.Threads.AwayTest do
     refute Away.brought_swarm?(came, there.id, "studio")
     assert length(Place.last(came).pointer["swarms"]) == 2
 
-    # An older Ontic names none, and what is no swarm is left out.
-    for swarms <- [nil, "x", [%{"id" => "x"}, 1]] do
+    # One that leads none says so, and what is no swarm is left out.
+    for swarms <- [[], nil, "x", [%{"id" => "x"}, 1]] do
       pack = Map.put(pack, "swarms", swarms)
       {:ok, came} = Away.arrive(ThreadAway.id(), pack, nil, nil, "studio")
       assert Place.last(came).pointer["swarms"] == []
+      refute Away.brought_swarm?(came, here.id, "studio")
     end
+
+    # An older Ontic says nothing of swarms, so the board has to be where the thread came from.
+    {:ok, came} = Away.arrive(ThreadAway.id(), Map.delete(pack, "swarms"), nil, nil, "studio")
+    assert Away.brought_swarm?(came, here.id, "studio")
+    refute Away.brought_swarm?(came, there.id, "attic")
   end
 
   @tag spec: "ontic.runtime.session.req.thread_away"

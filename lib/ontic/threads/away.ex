@@ -506,7 +506,7 @@ defmodule Ontic.Threads.Away do
           thread_id: thread.id,
           cwd: was["cwd"],
           harness_session_id: native,
-          pointer: Map.merge(pointer, %{"from" => from, "swarms" => swarms}),
+          pointer: pointer |> Map.put("from", from) |> Map.merge(swarms),
           status: :ended,
           end_reason: :harness_switched,
           started_at: time(was["started_at"]) || now,
@@ -520,15 +520,19 @@ defmodule Ontic.Threads.Away do
     end
   end
 
-  # The running swarms it leads, each with the machine of its board. An older Ontic names none.
-  defp swarms(%{"swarms" => [_ | _] = swarms}, from) do
-    for %{"id" => id} = swarm <- swarms, {:ok, id} <- [Ecto.UUID.cast(id)] do
-      home = if is_binary(swarm["home"]), do: swarm["home"], else: from
-      %{"id" => id, "home" => home}
-    end
+  # The running swarms it leads, each with the machine of its board. An older Ontic says
+  # nothing of them, which is kept apart from a thread that leads none.
+  defp swarms(%{"swarms" => swarms}, from) do
+    named =
+      for %{"id" => id} = swarm <- List.wrap(swarms), {:ok, id} <- [Ecto.UUID.cast(id)] do
+        home = if is_binary(swarm["home"]), do: swarm["home"], else: from
+        %{"id" => id, "home" => home}
+      end
+
+    %{"swarms" => named}
   end
 
-  defp swarms(_pack, _from), do: []
+  defp swarms(_older, _from), do: %{}
 
   # Where the conversation's file goes, and the id the harness resumes it by. Without one
   # Ontic reads the file for the handoff.
@@ -670,11 +674,17 @@ defmodule Ontic.Threads.Away do
 
   def carried_from(_thread), do: nil
 
-  @doc "Whether `thread` came here in a move that named the swarm `id` with its board on `home`."
+  @doc """
+  Whether `thread` came here in a move that named the swarm `id` with its board on `home`.
+  A move from an older Ontic names no swarms, and then it has to have come from `home`.
+  """
   @spec brought_swarm?(Thread.t(), String.t(), String.t()) :: boolean()
   def brought_swarm?(%Thread{id: thread_id}, id, home) do
     Repo.all(from s in Session, where: s.thread_id == ^thread_id, select: s.pointer)
-    |> Enum.any?(&(%{"id" => id, "home" => home} in List.wrap(&1["swarms"])))
+    |> Enum.any?(fn
+      %{"swarms" => swarms} -> %{"id" => id, "home" => home} in swarms
+      pointer -> is_map(pointer) and pointer["from"] == home
+    end)
   end
 
   @doc "Whether `harness` resumes a conversation from its file on another machine."
