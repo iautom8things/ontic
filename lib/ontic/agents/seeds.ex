@@ -389,6 +389,29 @@ defmodule Ontic.Agents.Seeds do
     end
   end
 
+  @built_in %{
+    "chief-of-staff" => :chat,
+    "plain" => :chat,
+    "worker" => :worker_template,
+    "helper" => :worker_template,
+    "project-manager" => :worker_template,
+    "backfill-extractor" => :system
+  }
+
+  @doc """
+  Whether `agent` is one of Ontic's own definitions: no project, and the slug and kind that the
+  seeds give it. Somebody's own agent can hold the slug `operator`, so `Ontic.Operator` says
+  which one the Operator is.
+  """
+  @spec built_in?(Agent.t()) :: boolean()
+  def built_in?(%Agent{project_id: nil, slug: slug, kind: kind} = agent) do
+    if slug in Operator.slugs(),
+      do: match?(%Agent{id: id} when id == agent.id, Operator.agent()),
+      else: @built_in[slug] == kind
+  end
+
+  def built_in?(%Agent{}), do: false
+
   @doc """
   Whether `harness` supports tool-free background extraction (`builtin_tools: false`).
   Only Claude supports turning built-in shell and file tools off at launch today.

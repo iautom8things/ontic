@@ -155,7 +155,7 @@ defmodule Ontic.Tools.Context do
   @doc """
   Those of `agents` that the call may read. A call from work leaves out each agent that is personal
   by its project, the project it leads or its login (`Ontic.ThreadGroups.agent_domains/1`). Ontic's
-  own agents with no project, the chief of staff and the Operator, serve both domains and stay.
+  own definitions serve both domains and stay (`Ontic.Agents.Seeds.built_in?/1`).
   """
   @spec visible_agents(t(), [Agent.t()]) :: [Agent.t()]
   def visible_agents(ctx, agents) do
@@ -163,15 +163,12 @@ defmodule Ontic.Tools.Context do
       domains = ThreadGroups.agent_domains(for agent <- agents, do: agent.id)
 
       for agent <- agents,
-          own_agent?(agent) or sees?(ctx, domains[agent.id], agent.project_id),
+          Agents.Seeds.built_in?(agent) or sees?(ctx, domains[agent.id], agent.project_id),
           do: agent
     else
       agents
     end
   end
-
-  defp own_agent?(agent),
-    do: agent.project_id == nil and agent.slug in OnticWeb.DomainFocus.own_agents()
 
   @doc "Whether the call reads the work domain only."
   @spec work?(t()) :: boolean()

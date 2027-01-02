@@ -173,7 +173,8 @@ defmodule Ontic.Tools.StatusToolsTest do
 
   @tag spec: "ontic.tools.reads_scoped"
   @tag spec: "ontic.domains.req.scoped_reads"
-  test "a work session neither lists nor reaches a personal agent with no project", ctx do
+  test "a work session reaches Ontic's own definitions, and no personal agent with no project",
+       ctx do
     [personal, work] =
       for profile <- ["personal", "work"] do
         slug = "loose-#{profile}-#{System.unique_integer([:positive])}"
@@ -202,8 +203,13 @@ defmodule Ontic.Tools.StatusToolsTest do
       for agent <- agents, do: agent.slug
     end
 
+    built_in = ~w(chief-of-staff operator plain worker helper project-manager)
+    helper = Agents.get("helper")
+    assert Agents.current_version(helper).profile == "personal"
+    refute Agents.Seeds.built_in?(%{helper | kind: :chat})
+
     refute personal.slug in listed.(pm)
-    assert [] == [work.slug, ctx.pm.slug, "chief-of-staff", "operator"] -- listed.(pm)
+    assert [] == [work.slug, ctx.pm.slug | built_in] -- listed.(pm)
     assert [] == [work.slug, personal.slug] -- listed.(chief)
 
     for {tool, args} <- [
@@ -215,8 +221,16 @@ defmodule Ontic.Tools.StatusToolsTest do
                {:error, "Unknown agent #{personal.slug}."}
     end
 
-    for slug <- [work.slug, "chief-of-staff", "operator"],
-        do: assert({:ok, _} = Tools.Agents.call("agents.get", %{"agent" => slug}, pm))
+    # A change gets past the agent here and stops at the next argument, so no seeded row is written.
+    for slug <- [work.slug | built_in] do
+      assert {:ok, _} = Tools.Agents.call("agents.get", %{"agent" => slug}, pm)
+
+      assert Tools.Agents.call("agents.update", %{"agent" => slug, "project" => "nowhere"}, pm) ==
+               {:error, "Unknown project nowhere."}
+
+      assert Tools.Agents.call("agents.restore_version", %{"agent" => slug}, pm) ==
+               {:error, "version is required."}
+    end
 
     assert {:ok, _} = Tools.Agents.call("agents.get", %{"agent" => personal.slug}, chief)
   end
