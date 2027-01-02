@@ -68,6 +68,7 @@ defmodule OnticWeb.Nav do
     ServicesLive,
     SettingsLive,
     ProjectLive,
+    SafetyLive,
     SessionComponents,
     SessionLive,
     SetupPageLive,
@@ -315,6 +316,15 @@ defmodule OnticWeb.Nav do
       icon_mini: "hero-adjustments-horizontal-mini"
     },
     %{
+      key: :safety,
+      place: :settings,
+      tab: "safety",
+      label: "Safety",
+      path: "/settings/safety",
+      icon: "hero-shield-check",
+      icon_mini: "hero-shield-check-mini"
+    },
+    %{
       key: :shortcuts,
       place: :settings,
       tab: "shortcuts",
@@ -490,6 +500,7 @@ defmodule OnticWeb.Nav do
       from: "/instances/:instance/evals/:id",
       via: "matrix-first-:n"
     },
+    "/settings/safety" => %{place: :settings, via: "settings-nav-safety"},
     "/settings/services" => %{place: :settings, via: "settings-nav-services"},
     "/settings/shortcuts" => %{place: :settings, via: "settings-nav-shortcuts"},
     "/settings/devices" => %{place: :settings, via: "settings-nav-devices"},
@@ -826,6 +837,7 @@ defmodule OnticWeb.Nav do
   def active(LookLive, _action, _params), do: :look
   def active(UpdatesLive, _action, _params), do: :updates
   def active(SettingsLive, _action, _params), do: :settings
+  def active(SafetyLive, _action, _params), do: :settings
   def active(ServicesLive, _action, _params), do: :settings
   def active(ShortcutsLive, _action, _params), do: :settings
   def active(DevicesLive, _action, _params), do: :settings
@@ -1040,6 +1052,9 @@ defmodule OnticWeb.Nav do
         ]
     end
   end
+
+  def crumbs(SafetyLive, _action, _params),
+    do: setting_crumbs(setting(:settings, "safety"))
 
   def crumbs(ServicesLive, _action, _params),
     do: setting_crumbs(setting(:settings, "services"))

@@ -26,6 +26,7 @@ defmodule OnticWeb.PageLinks do
     "/evals" => [],
     "/instances" => [],
     "/settings" => [],
+    "/settings/safety" => [],
     "/settings/services" => [],
     "/settings/devices" => [],
     "/settings/shortcuts" => [],
