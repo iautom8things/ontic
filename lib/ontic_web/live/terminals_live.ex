@@ -103,6 +103,9 @@ defmodule OnticWeb.TerminalsLive do
     {:noreply, say(socket, :error, "Open #{row.app} and connect it to #{machine} first.")}
   end
 
+  def handle_async({:native, _key}, {:ok, {_row, {:error, "" <> _ = words}}}, socket),
+    do: {:noreply, say(socket, :error, words)}
+
   def handle_async({:native, _key}, {:ok, {row, {:error, why}}}, socket),
     do: {:noreply, say(socket, :error, refused(row, why, "did not open in #{row.app}"))}
 

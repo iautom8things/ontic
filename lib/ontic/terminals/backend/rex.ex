@@ -9,8 +9,9 @@ defmodule Ontic.Terminals.Backend.Rex do
   ids of the session, the tab and the block. The session is found by the id in the last ref, and by
   its name only when that one is gone.
 
-  `config :ontic, Ontic.Terminals.Backend.Rex, socket: path` names another socket than Rex's own, and
-  `program: path` another command.
+  `config :ontic, Ontic.Terminals.Backend.Rex, socket: path` names another socket than Rex's own,
+  `program: path` another command, `open: path` another `/usr/bin/open`, and `os:` another system
+  than `:os.type/0` tells.
   """
   @behaviour Ontic.Terminals.Backend
 
@@ -26,6 +27,7 @@ defmodule Ontic.Terminals.Backend.Rex do
   @app_ms 5_000
   # Less than a linked machine waits for its answer.
   @start_ms 10_000
+  @open_ms 5_000
   @shells ~w(sh bash zsh fish dash ksh tcsh csh nu elvish xonsh pwsh)
 
   @doc "The socket of this machine's Rex, when there is one."
@@ -310,15 +312,70 @@ defmodule Ontic.Terminals.Backend.Rex do
     end
   end
 
-  # Rex starts no app. It asks one that is connected to this server, here or on another machine.
-  # Rex.app refuses while Remote Control is off in its settings, which is the default. It can open a
-  # window, but not on a session that we name, and Rex does not tell which sessions a window shows.
+  # On a Mac its own Rex.app takes a link, also while Remote Control is off in its settings, which is
+  # the default. Elsewhere Rex's server asks an app that is connected to it, here or on another
+  # machine, and that one can refuse.
   @impl true
-  def open_native(%{"session" => session, "block" => block} = ref) do
+  def open_native(ref) do
+    case Ontic.Env.get(__MODULE__, [])[:os] || :os.type() do
+      {:unix, :darwin} -> open_link(ref)
+      _other -> ask_app(ref)
+    end
+  end
+
+  # Rex.app shows the session in a window that has it, and else in one of its open windows.
+  defp open_link(%{"session" => session, "block" => block} = ref) do
+    with {:ok, window} <- window(ref),
+         {:ok, %{"instance_id" => instance}} <- Link.request("server.status", %{}),
+         {:ok, link} <- link(session, instance, window, block) do
+      open(link)
+    else
+      {:error, :gone} -> {:error, "This terminal is no longer in Rex."}
+      {:error, "" <> _ = words} -> {:error, words}
+      _no_answer -> {:error, "Rex did not answer. Try again in a moment."}
+    end
+  end
+
+  @doc false
+  # The link as Rex.app reads it. `instance_id` names this run of the server.
+  def link(session, instance, window, block) do
+    if Enum.all?([session, instance, window, block], &(is_binary(&1) and &1 != "")) do
+      query = [instance_id: instance, window_id: window, block_id: block]
+      path = URI.encode(session, &URI.char_unreserved?/1)
+      {:ok, "rex://session/#{path}?#{URI.encode_query(query, :rfc3986)}"}
+    else
+      :error
+    end
+  end
+
+  defp open(link) do
+    program = Ontic.Env.get(__MODULE__, [])[:open] || "/usr/bin/open"
+
+    case Cmd.run_leaf(program, [link], timeout: @open_ms, stderr_to_stdout: true) do
+      {:ok, {_output, 0}} ->
+        :ok
+
+      _failed ->
+        {:error, "Rex.app did not open. Check that it is installed on the Mac of this terminal."}
+    end
+  end
+
+  # The tab can be another one than in the ref, since the owner moves panes.
+  defp window(%{"session" => session, "block" => block}) do
     with {:ok, %{"blocks" => blocks}} <-
-           Link.request("session.list_blocks", %{session_id: session}),
-         %{"window_id" => window} when window != nil <-
-           Enum.find(blocks || [], {:error, :gone}, &(&1["block_id"] == block)),
+           Link.request("session.list_blocks", %{session_id: session}) do
+      case Enum.find(blocks || [], &(&1["block_id"] == block)) do
+        nil -> {:error, :gone}
+        %{"window_id" => "" <> _ = window} -> {:ok, window}
+        _in_none -> {:error, "This terminal stands in no window of Rex."}
+      end
+    end
+  end
+
+  # Rex can open a window, but not on a session that we name, and does not tell which sessions a
+  # window shows.
+  defp ask_app(%{"session" => session} = ref) do
+    with {:ok, window} <- window(ref),
          {:ok, %{"clients" => clients}} <- Link.request("client.list", %{kinds: ["app"]}),
          [_ | _] = apps <- apps(clients || []),
          # The window can hold more than this terminal, and the app goes to the window.
@@ -326,7 +383,6 @@ defmodule Ontic.Terminals.Backend.Rex do
       go(apps, %{session_id: session, window_id: window})
     else
       [] -> {:error, :no_app}
-      %{} -> {:error, "This terminal stands in no window of Rex."}
       error -> error
     end
   end

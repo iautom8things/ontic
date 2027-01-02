@@ -851,7 +851,7 @@ defmodule OnticWeb.TerminalComponents do
             "Open #{@app} and connect it to #{if @far, do: @far.machine, else: "this machine"} first"
 
           :failed ->
-            "It did not open in #{@app}"
+            @native.words || "It did not open in #{@app}"
         end}
       </p>
       <.button

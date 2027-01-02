@@ -17,7 +17,10 @@ defmodule Ontic.RexReplay do
 
   def recorded, do: @fixture |> File.read!() |> Jason.decode!()
 
-  @doc "Starts one and points `Ontic.Terminals.Backend.Rex` of this test at it."
+  @doc """
+  Starts one and points `Ontic.Terminals.Backend.Rex` of this test at it. `env:` adds to that
+  config. It is no Mac without it, so that no test opens an app.
+  """
   def start!(opts \\ []) do
     socket = Path.join(Ontic.TestTmp.dir!("rex"), "s")
     link = {:global, {__MODULE__, make_ref()}}
@@ -27,7 +30,8 @@ defmodule Ontic.RexReplay do
       {Bandit, plug: plug, ip: {:local, socket}, port: 0, startup_log: false}
     )
 
-    Ontic.TestEnv.put(Ontic.Terminals.Backend.Rex, socket: socket, link: link)
+    env = Keyword.merge([socket: socket, link: link, os: {:unix, :linux}], opts[:env] || [])
+    Ontic.TestEnv.put(Ontic.Terminals.Backend.Rex, env)
     callers = Ontic.Env.test_callers()
 
     ExUnit.Callbacks.start_supervised!(

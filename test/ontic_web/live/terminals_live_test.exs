@@ -203,6 +203,9 @@ defmodule OnticWeb.TerminalsLiveTest do
     Fake.put_facts(terminal.backend_ref, native: {:error, :no_app})
     view |> element(native) |> render_click()
     soon(view, "#terminals-toast", "connect it to this machine first")
+    Fake.put_facts(terminal.backend_ref, native: {:error, "Rex.app did not open."})
+    view |> element(native) |> render_click()
+    soon(view, "#terminals-toast", "Rex.app did not open.")
   end
 
   @tag spec: "ontic.terminals.page_off"

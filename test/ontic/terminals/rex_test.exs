@@ -301,6 +301,97 @@ defmodule Ontic.Terminals.RexTest do
     end
   end
 
+  describe "Rex's own app on a Mac" do
+    @describetag spec: "ontic.terminals.native_app"
+
+    # Stands for `/usr/bin/open`: it keeps what it got, an argument a line, and ends with `code`.
+    defp mac!(code, replies \\ %{}) do
+      dir = Ontic.TestTmp.dir!("open")
+      open = Path.join(dir, "open")
+      File.write!(open, ~s(#!/bin/sh\nprintf '%s\\n' "$@" > "${0%/*}/got"\nexit #{code}\n))
+      File.chmod!(open, 0o755)
+      block = RexReplay.recorded()["replies"]["session.new_window"]["block_ids"] |> hd()
+
+      recorded = %{
+        "session.list_blocks" => %{
+          "blocks" => [%{"block_id" => block, "window_id" => "window:1"}]
+        },
+        "server.status" => %{"instance_id" => "run 1&2"}
+      }
+
+      RexReplay.start!(
+        replies: Map.merge(recorded, replies),
+        env: [os: {:unix, :darwin}, open: open]
+      )
+
+      {:ok, ref} = Rex.create(@spec_)
+      refute File.exists?(Path.join(dir, "got"))
+      {ref, Path.join(dir, "got")}
+    end
+
+    test "gets one link to the session, the tab and the block, and no app is asked" do
+      {ref, got} = mac!(0)
+      assert :ok = Rex.open_native(ref)
+      assert [link] = got |> File.read!() |> String.split("\n", trim: true)
+      uri = URI.parse(link)
+      assert {uri.scheme, uri.host} == {"rex", "session"}
+      assert "/" <> session = uri.path
+      assert URI.decode(session) == ref["session"]
+
+      assert URI.decode_query(uri.query, %{}, :rfc3986) == %{
+               "instance_id" => "run 1&2",
+               "window_id" => "window:1",
+               "block_id" => ref["block"]
+             }
+
+      refute_received {:rex, :asked, "client.perform", _}
+    end
+
+    test "has each part of the link encoded, and there is none with a part missing" do
+      assert Rex.link("session:a/b", "i&d", "window:1 2", "block:?") ==
+               {:ok,
+                "rex://session/session%3Aa%2Fb?instance_id=i%26d&window_id=window%3A1%202&block_id=block%3A%3F"}
+
+      parts = ["session:1", "run", "window:1", "block:1"]
+
+      for at <- 0..3,
+          missing <- [nil, ""],
+          do: assert(apply(Rex, :link, List.replace_at(parts, at, missing)) == :error)
+    end
+
+    test "that does not open is said in words" do
+      {ref, got} = mac!(1)
+      assert {:error, "Rex.app did not open." <> _} = Rex.open_native(ref)
+      assert File.exists?(got)
+    end
+
+    test "opens nothing when Rex does not say where the terminal is" do
+      unplaced = fn _args ->
+        %{
+          "blocks" => [
+            %{
+              "block_id" =>
+                RexReplay.recorded()["replies"]["session.new_window"]["block_ids"] |> hd()
+            }
+          ]
+        }
+      end
+
+      for {replies, words} <- [
+            {%{"server.status" => %{}}, "Rex did not answer."},
+            {%{"session.list_blocks" => %{"blocks" => nil}},
+             "This terminal is no longer in Rex."},
+            {%{"session.list_blocks" => unplaced}, "This terminal stands in no window of Rex."}
+          ] do
+        {ref, got} = mac!(0, replies)
+        assert {:error, said} = Rex.open_native(ref)
+        assert said =~ words
+        refute File.exists?(got)
+        stop_supervised!(Ontic.Terminals.Backend.Rex.Link)
+      end
+    end
+  end
+
   test "where a message ends makes no difference, and a program cannot speak for Rex" do
     recorded = RexReplay.recorded()["stream"]
     part = &for(%{"op" => "binary", "data" => data} <- recorded[&1], do: Base.decode64!(data))
