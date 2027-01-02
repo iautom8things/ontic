@@ -2660,6 +2660,9 @@ defmodule Ontic.Runtime do
   defp prepare_launch(%Launch{harness: :antigravity} = launch),
     do: Ontic.OwnServers.Antigravity.prepare(launch)
 
+  defp prepare_launch(%Launch{harness: :claude} = launch),
+    do: {:ok, Ontic.Runtime.ClaudeProject.prepare(launch)}
+
   defp prepare_launch(launch), do: {:ok, launch}
 
   defp codex_project(launch) do

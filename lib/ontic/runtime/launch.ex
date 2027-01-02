@@ -133,6 +133,7 @@ defmodule Ontic.Runtime.Launch do
     :permission,
     :room,
     :own_servers,
+    :notice,
     layers: [],
     native?: false,
     plan_tool?: false,
@@ -172,6 +173,7 @@ defmodule Ontic.Runtime.Launch do
             | Ontic.OwnServers.Codex.plan()
             | Ontic.OwnServers.Antigravity.plan()
             | nil,
+          notice: String.t() | nil,
           mcpd_mounts: [String.t()],
           skills: [String.t()],
           autonomy: map()
