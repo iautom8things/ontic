@@ -151,6 +151,36 @@ defmodule OnticWeb.LiveRailTest do
     end)
   end
 
+  # The next read of the threads for each of the pages `pids` stops after the query with `words`,
+  # says `{:read, page, reader}` and goes on once its reader gets `:go`. Detach the id to hold no
+  # more.
+  defp hold_reads(pids, words) do
+    test = self()
+    id = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      id,
+      [:ontic, :repo, :query],
+      fn _, _, meta, _ ->
+        page = Enum.find(pids, &(&1 in Process.get(:"$callers", [])))
+
+        if page && meta.query =~ words do
+          send(test, {:read, page, self()})
+
+          receive do
+            :go -> :ok
+          after
+            5_000 -> :ok
+          end
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+    id
+  end
+
   # The read the page has armed: its token and its timer.
   defp armed(view), do: :sys.get_state(view.pid).socket.private[:ontic_threads]
 
@@ -370,30 +400,8 @@ defmodule OnticWeb.LiveRailTest do
       end
 
       # Each page's next read stops once it knows the last turns, before the reply is there.
-      test = self()
       pids = [home.pid, chat.pid]
-      id = {__MODULE__, make_ref()}
-
-      :telemetry.attach(
-        id,
-        [:ontic, :repo, :query],
-        fn _, _, meta, _ ->
-          page = Enum.find(pids, &(&1 in Process.get(:"$callers", [])))
-
-          if page && meta.query =~ ~s("stop_reason") do
-            send(test, {:read, page, self()})
-
-            receive do
-              :go -> :ok
-            after
-              5_000 -> :ok
-            end
-          end
-        end,
-        nil
-      )
-
-      on_exit(fn -> :telemetry.detach(id) end)
+      id = hold_reads(pids, ~s("stop_reason"))
       for pid <- pids, do: send(pid, {:thread_changed, {:thread, two.id}})
       readers = for pid <- pids, do: assert_receive({:read, ^pid, _reader}, 5_000)
 
@@ -454,9 +462,16 @@ defmodule OnticWeb.LiveRailTest do
 
       OnticWeb.ShellCache.invalidate()
 
+      # The next read begins 200 ms after the focus, and could end before the page is looked at.
+      pid = view.pid
+      id = hold_reads([pid], ~s("lines"))
       read = queries(view, fn -> OnticWeb.DomainFocus.set(:work) end)
       for source <- ~w(holds lines), do: refute(is_map_key(read, source))
       assert has_element?(view, row, "First crate")
+
+      assert_receive {:read, ^pid, reader}, 5_000
+      :telemetry.detach(id)
+      send(reader, :go)
 
       assert Ontic.RuntimeCase.eventually(
                fn -> has_element?(view, row, "Moved box") end,

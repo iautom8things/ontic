@@ -6,11 +6,12 @@ defmodule OnticWeb.TeardownSectionTest do
   @moduletag :web_pages
   @moduletag spec: "ontic.web.shell.req.teardown"
 
+  import Ontic.RuntimeCase, only: [eventually: 1]
   import Phoenix.LiveViewTest
 
   alias OnticWeb.FramedPage
   alias Ontic.{ExternalSessions, FleetStub, HostCatalog, Instances, Paths, TestEnv}
-  alias Ontic.Fleet.{Copies, Links, Protocol, Served, Store}
+  alias Ontic.Fleet.{Copies, Links, Peer, Protocol, Served, Store}
   alias Ontic.Fleet.Copies.{Check, Kept, Preparing, Retire}
   alias Ontic.Harness.Antigravity
   alias OnticWeb.LinkedTeardown
@@ -279,12 +280,18 @@ defmodule OnticWeb.TeardownSectionTest do
   test "the link switched on again undoes it, and that machine hears so once" do
     told = linked!(@retired)
     Instances.reconcile_peers!([%{name: "buildbox", allowed_domains: @both}])
+    connection = Process.monitor(Peer.whereis("buildbox"))
     assert :ok = Retire.keep("buildbox", ~U[2027-01-01 18:04:00.000000Z])
     assert :ok = Retire.undo("buildbox")
     refute_received {:asked, _nothing}
 
+    # The link that is off ends its connection, and that machine hears nothing until the next one.
+    assert_receive {:DOWN, ^connection, :process, _pid, _reason}, 5_000
+    assert Store.get("buildbox").status == :offline
+
     File.write!(Instances.peers_path(), Jason.encode!([Map.put(entry(), "enabled", true)]))
-    Store.update("buildbox", &%{&1 | status: :online, enabled: true})
+    Store.update("buildbox", &%{&1 | enabled: true})
+    assert eventually(fn -> Store.get("buildbox").status == :online end)
     assert Retire.at("buildbox") == nil
     Agent.update(told, fn _retired -> @off end)
     assert :ok = Retire.undo("buildbox")
@@ -299,7 +306,7 @@ defmodule OnticWeb.TeardownSectionTest do
   } do
     linked!(@retired)
     Instances.reconcile_peers!([%{name: "buildbox", allowed_domains: @both}])
-    key = Ontic.Fleet.Peer.key_path("buildbox")
+    key = Peer.key_path("buildbox")
     File.write!(key, "key")
     # Any file that is there stands for the SSH key, so none is made.
     had = Map.merge(entry(), %{"may_ask_here" => false, "ssh_key_path" => key})
@@ -534,7 +541,7 @@ defmodule OnticWeb.TeardownSectionTest do
       view = sheet.()
       assert has_element?(view, "#link-accepts-offload:not([checked])")
       assert has_element?(view, "#link-copies", "GB free here")
-      File.write!(Ontic.Fleet.Peer.key_path("buildbox"), "key")
+      File.write!(Peer.key_path("buildbox"), "key")
 
       view
       |> form("#link-form", link: %{accepts_offload: "true", enabled: "false"})
@@ -552,7 +559,7 @@ defmodule OnticWeb.TeardownSectionTest do
     end
 
     defp link do
-      File.write!(Ontic.Fleet.Peer.key_path("buildbox"), "key")
+      File.write!(Peer.key_path("buildbox"), "key")
 
       %{
         name: "buildbox",
