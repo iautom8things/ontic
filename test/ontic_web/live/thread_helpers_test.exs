@@ -465,7 +465,8 @@ defmodule OnticWeb.ThreadHelpersTest do
     ])
 
     pm = start!(s.pm)
-    seen = Path.join(Ontic.TestTmp.dir!("helper-pick"), "seen")
+    dir = Ontic.TestTmp.dir!("helper-pick")
+    [seen, drawn] = for name <- ~w(seen drawn), do: Path.join(dir, name)
 
     file =
       replay!([
@@ -526,11 +527,21 @@ defmodule OnticWeb.ThreadHelpersTest do
 
     # A page opened now reads the same.
     {:ok, other, _html} = live(conn, ~p"/chat/#{id}")
+    render_async(other, 5_000)
     assert has_element?(other, "#composer-switching", "GPT-6 Sol · High · Daybreak")
+
+    # The fake keeps no transcript, so the reply shows only while its turn runs. The turn
+    # waits until the page drew it, or the helper can answer and close before the page attaches.
+    second =
+      replay!([
+        %{event: "text_delta", message_id: "h2", text: "On the second model."},
+        %{event: "message_done", message_id: "h2"},
+        %{until: drawn}
+      ])
 
     view
     |> element("#composer")
-    |> render_hook("send", %{"text" => "!reply On the second model.", "message_id" => "m-2"})
+    |> render_hook("send", %{"text" => "!replay " <> second, "message_id" => "m-2"})
 
     File.touch!(seen)
     heads = fn view -> view |> element("#entries") |> render() |> heads() end
@@ -538,6 +549,7 @@ defmodule OnticWeb.ThreadHelpersTest do
     assert eventually(fn -> has_element?(view, "#thread-title", "GPT-6 Sol high") end)
     refute has_element?(view, "#composer-switching")
     assert eventually(fn -> heads.(view) == ["GPT-6.3 Astra", "GPT-6 Sol high"] end)
+    File.touch!(drawn)
 
     assert %{model: "gpt-6-sol", effort: :high, access_program: "daybreakBlue"} =
              Repo.get!(Session, id)
