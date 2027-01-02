@@ -97,7 +97,7 @@ defmodule Ontic.Tools.ConversationsTest do
     assert ["system", nil, "agent", nil, "tool"] = Enum.map(who.(), & &1[:from])
     refute inspect(who.()) =~ "skills/review"
 
-    # A command goes out without a header, so once an agent sent one, nobody knows whose this is.
+    # Some commands go out without a sender's line, so once an agent sent one, nobody knows whose this is.
     command = %{session_id: past.id, by: :peer, message_id: "command-peer:#{past.id}:m-1"}
     Repo.insert!(struct!(Ontic.Runtime.Inbox.Row, command))
     assert ["system", nil, "agent", "unknown", "tool"] = Enum.map(who.(), & &1[:from])

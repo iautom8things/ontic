@@ -39,6 +39,7 @@ defmodule Ontic.Runtime.Inbox do
   alias Ontic.Agents.Agent
   alias Ontic.CommandRoutines.Tell
   alias Ontic.Compat.LegacyOwner
+  alias Ontic.Harness.Models
   alias Ontic.Ontology.Impact
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Inbox.Row
@@ -55,7 +56,8 @@ defmodule Ontic.Runtime.Inbox do
   @signed ~r/\A(?<command>.+)\n\n\[Ontic: (?<header>[^\[\]\n]+)\]\z/su
   # Commands a harness runs itself. With no words after them they ask the model for nothing.
   @settings ~w(clear compact context cost effort model usage)
-  @picks ~w(effort model)
+  # A Claude model by its short or full name, such as opus or claude-opus-4-1-20250805[1m].
+  @claude_model ~r/\A(?:claude-)?(?:opus|sonnet|haiku|fable|mythos)(?:-\d{1,8}){0,3}(?:\[1m\])?\z/
 
   # What a reader does not see: spaces, format and control characters, and blank letters.
   # Line breaks are left out, since each one starts a line of its own.
@@ -651,8 +653,12 @@ defmodule Ontic.Runtime.Inbox do
   defp form(nil, _recipient), do: :text
   defp form({"/", name, ""}, _recipient) when name in @settings, do: :bare
 
-  defp form({"/", name, pick}, _recipient) when name in @picks,
-    do: if(pick =~ ~r/\A\S+\z/, do: :bare, else: :command)
+  # Only a real value goes bare. A harness without the command reads the rest as a prompt.
+  defp form({"/", "effort", level}, _recipient),
+    do: if(level in Models.levels(), do: :bare, else: :command)
+
+  defp form({"/", "model", model}, _recipient),
+    do: if(model?(model), do: :bare, else: :command)
 
   defp form({"/", _name, _rest}, _recipient), do: :command
 
@@ -660,6 +666,11 @@ defmodule Ontic.Runtime.Inbox do
     catalog = Rows.commands(recipient)
     if catalog && Commands.lists?(catalog.commands, name), do: :command, else: :text
   end
+
+  defp model?("default"), do: true
+
+  defp model?(name),
+    do: name =~ @claude_model or Enum.any?(Models.harnesses(), &(name in Models.models(&1)))
 
   defp signed(text) do
     with true <- String.ends_with?(text, "]") and command?(text),
