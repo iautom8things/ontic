@@ -20,6 +20,7 @@ defmodule Ontic.Terminals.Backend.Rex do
   alias Ontic.Terminals.Backend.Rex.{Link, Stream}
 
   @terminal "com.superlogical.terminal."
+  @app "com.superlogical.rex"
   # The most Rex answers at once.
   @most 983_040
   @session "Ontic"
@@ -353,6 +354,9 @@ defmodule Ontic.Terminals.Backend.Rex do
 
     case Cmd.run_leaf(program, [link], timeout: @open_ms, stderr_to_stdout: true) do
       {:ok, {_output, 0}} ->
+        # The link alone leaves Rex.app behind Ontic's own window. The terminal is open by now, so a
+        # raise that fails is no error.
+        Cmd.run_leaf(program, ["-b", @app], timeout: @open_ms, stderr_to_stdout: true)
         :ok
 
       _failed ->

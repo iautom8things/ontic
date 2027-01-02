@@ -304,11 +304,19 @@ defmodule Ontic.Terminals.RexTest do
   describe "Rex's own app on a Mac" do
     @describetag spec: "ontic.terminals.native_app"
 
-    # Stands for `/usr/bin/open`: it keeps what it got, an argument a line, and ends with `code`.
-    defp mac!(code, replies \\ %{}) do
+    # Stands for `/usr/bin/open`: it keeps what it got, an argument a line, and ends with `code`, or
+    # with `raise` when it gets an app instead of a link.
+    defp mac!(code, replies \\ %{}, raise \\ 0) do
       dir = Ontic.TestTmp.dir!("open")
       open = Path.join(dir, "open")
-      File.write!(open, ~s(#!/bin/sh\nprintf '%s\\n' "$@" > "${0%/*}/got"\nexit #{code}\n))
+
+      File.write!(open, """
+      #!/bin/sh
+      printf '%s\\n' "$@" >> "${0%/*}/got"
+      [ "$1" = -b ] && exit #{raise}
+      exit #{code}
+      """)
+
       File.chmod!(open, 0o755)
       block = RexReplay.recorded()["replies"]["session.new_window"]["block_ids"] |> hd()
 
@@ -329,10 +337,13 @@ defmodule Ontic.Terminals.RexTest do
       {ref, Path.join(dir, "got")}
     end
 
-    test "gets one link to the session, the tab and the block, and no app is asked" do
+    test "gets one link to the session, the tab and the block, then comes to the front, and no app is asked" do
       {ref, got} = mac!(0)
       assert :ok = Rex.open_native(ref)
-      assert [link] = got |> File.read!() |> String.split("\n", trim: true)
+
+      assert [link, "-b", "com.superlogical.rex"] =
+               got |> File.read!() |> String.split("\n", trim: true)
+
       uri = URI.parse(link)
       assert {uri.scheme, uri.host} == {"rex", "session"}
       assert "/" <> session = uri.path
@@ -362,7 +373,13 @@ defmodule Ontic.Terminals.RexTest do
     test "that does not open is said in words" do
       {ref, got} = mac!(1)
       assert {:error, "Rex.app did not open." <> _} = Rex.open_native(ref)
-      assert File.exists?(got)
+      assert ["rex://" <> _] = got |> File.read!() |> String.split("\n", trim: true)
+    end
+
+    test "that does not come to the front has still opened" do
+      {ref, got} = mac!(0, %{}, 1)
+      assert :ok = Rex.open_native(ref)
+      assert File.read!(got) =~ "-b\ncom.superlogical.rex\n"
     end
 
     test "opens nothing when Rex does not say where the terminal is" do
