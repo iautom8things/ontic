@@ -459,6 +459,43 @@ defmodule OnticWeb.LinkedTerminalsTest do
     assert eventually(fn -> not has_element?(view, "#terminal-machine-away") end)
   end
 
+  test "Try says that the machine is still away, also when the page reads the list again meanwhile",
+       c do
+    view = page!(c)
+    open!(view)
+    LinkInMiddle.down(c.middle)
+    assert eventually(fn -> Terminals.Linked.way("annex") == {:error, :offline} end)
+
+    # The page finds its stream gone at its own time. Here it reads again right after the tap.
+    page = view.pid
+    id = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      id,
+      [:phoenix, :live_component, :handle_event, :start],
+      fn _event, _at, %{event: event}, _config ->
+        if self() == page and event == "terminal_try",
+          do:
+            Phoenix.LiveView.send_update(OnticWeb.ThreadPanel,
+              id: "workbench-linked",
+              terminals_changed: true
+            )
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    Phoenix.LiveView.send_update(page, OnticWeb.ThreadPanel,
+      id: "workbench-linked",
+      terminals_changed: true
+    )
+
+    soon(view, "#terminal-machine-away", "annex is away.")
+    view |> element("#terminal-machine-try") |> render_click()
+    soon(view, "#terminal-machine-away", "annex is still away.")
+  end
+
   defp window!(c, id) do
     {:ok, window, _html} = live(c.conn, "/instances/annex/chat/#{c.thread.id}/terminal/#{id}")
     window
