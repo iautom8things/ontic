@@ -218,7 +218,7 @@ defmodule OnticWeb.InstancesLinkTest do
     refute has_element?(view, "#peer-sheet-one-way")
 
     assert view |> element("#peer-sheet-agents p") |> render() =~
-             "They may write to agents and read threads and memory. They may not start work."
+             "They may write to agents, read threads and read and change memory. They may not start work."
 
     # Work comes by itself only from a machine that may start some, and by its own tick.
     view |> element("#peer-instance-#{name}") |> render_click()

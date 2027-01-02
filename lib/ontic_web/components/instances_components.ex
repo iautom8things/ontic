@@ -1334,7 +1334,8 @@ defmodule OnticWeb.InstancesComponents do
   defp acts(peer),
     do: [
       {"write to agents", peer[:may_write_here] != false},
-      {"read threads and memory", peer[:may_ask_here] != false},
+      {"read threads", peer[:may_ask_here] != false},
+      {"read and change memory", peer[:may_ask_here] != false},
       {"start work", peer[:may_start_here] != false}
     ]
 
