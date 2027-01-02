@@ -11,6 +11,7 @@ defmodule Ontic.Safety do
   alias Ontic.{Threads, Workers}
   alias Ontic.OwnServers.Pick
   alias Ontic.Runtime.Profiles
+  alias Ontic.Safety.Switches
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
@@ -60,6 +61,8 @@ defmodule Ontic.Safety do
           links: [link()],
           links_error: String.t() | nil,
           shared: [shared()],
+          new_links?: boolean(),
+          setup_pages?: boolean(),
           only: String.t() | nil
         }
 
@@ -102,6 +105,8 @@ defmodule Ontic.Safety do
       links: Enum.map(links, &elem(&1, 0)),
       links_error: links_error,
       shared: for(project <- shared, do: %{project: project, links: users(project, links)}),
+      new_links?: Switches.on?(:new_links),
+      setup_pages?: Switches.on?(:setup_pages),
       only: only
     }
   end

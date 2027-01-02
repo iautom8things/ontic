@@ -329,6 +329,97 @@ defmodule OnticWeb.InstancesLinkTest do
     assert has_element?(view, "#link-whole-machine[checked]")
   end
 
+  describe "with new links that start with no right" do
+    @describetag spec: "ontic.platform.peer_links"
+
+    setup do
+      Ontic.TestEnv.put(Ontic.Terminals, backends: [], on?: true)
+      :ok = Ontic.Safety.Switches.switch(:owner, :new_links, false)
+    end
+
+    defp touch(view, link) do
+      [field] = Map.keys(link)
+      form = form(view, "#link-form", link: link)
+      render_change(form, %{"_target" => ["link", to_string(field)]})
+    end
+
+    test "nothing is ticked, a tick brings no other, and terminals are saved as a no", c do
+      view = open(c.conn)
+      view |> element("#link-machine") |> render_click()
+      ticks = ~w(may-call-here agents-write agents-ask agents-start whole-machine domain-work
+                 domain-personal may-terminal-here)
+
+      ticked = fn ->
+        for t <- ticks, has_element?(view, "#link-#{t}:is([checked], :has([checked]))"), do: t
+      end
+
+      assert ticked.() == []
+
+      touch(view, %{name: c.name})
+      touch(view, %{enabled: "false"})
+      touch(view, %{may_call_here: "true"})
+      assert ticked.() == ~w(may-call-here)
+      view |> form("#link-form", link: %{key_token: random_key()}) |> render_submit()
+      assert has_element?(view, "#link-form", "Pick at least one.")
+
+      touch(view, %{domains: ["work"]})
+      touch(view, %{domains: ["work", "personal"]})
+      touch(view, %{agents: ["start"]})
+      assert ticked.() == ~w(may-call-here agents-start domain-work domain-personal)
+      view |> form("#link-form", link: %{key_token: random_key()}) |> render_submit()
+
+      assert [%{"may_start_here" => true, "may_write_here" => false, "whole_machine" => false}] =
+               entries()
+
+      assert [%{"may_terminal_here" => false, "terminals_off" => true}] = entries()
+      refute Instances.may_terminal_here?(c.name)
+    end
+
+    test "a link that is there keeps what it may do and gains only what is ticked", c do
+      entry = %{name: c.name, enabled: false, allowed_domains: ["work"], may_start_here: false}
+      Ontic.FleetStub.write_key!(c.name, "one-key")
+      File.write!(Instances.peers_path(), Jason.encode!([entry]))
+      File.chmod!(Instances.peers_path(), 0o600)
+      {:ok, _} = Instances.load_peers()
+
+      sheet = fn view ->
+        view |> element("#peer-instance-#{c.name}") |> render_click()
+        view |> element("#peer-sheet-link") |> render_click()
+      end
+
+      # Terminals are not shown, and still do not come later with the right to start work.
+      Ontic.TestEnv.put(Ontic.Terminals, backends: [], on?: false)
+      view = open(c.conn)
+      sheet.(view)
+      touch(view, %{agents: ["write", "ask", "start"]})
+      view |> form("#link-form") |> render_submit()
+      Ontic.TestEnv.put(Ontic.Terminals, backends: [], on?: true)
+      assert Instances.may_start_here?(c.name)
+      refute Instances.may_terminal_here?(c.name)
+
+      # One that has them by its right to start work keeps them over another change.
+      File.write!(Instances.peers_path(), Jason.encode!([%{entry | may_start_here: true}]))
+      {:ok, _} = Instances.load_peers()
+      view = open(c.conn)
+      sheet.(view)
+      touch(view, %{shared_projects: "files"})
+      assert has_element?(view, "#link-may-terminal-here[checked]")
+      view |> form("#link-form") |> render_submit()
+      assert Instances.may_terminal_here?(c.name)
+
+      # Taken away with that right, they do not come back with it.
+      sheet.(view)
+      touch(view, %{agents: ["write"]})
+      touch(view, %{agents: ["write", "start"]})
+      refute has_element?(view, "#link-may-terminal-here[checked]")
+      touch(view, %{domains: ["work", "personal"]})
+      refute has_element?(view, "#link-whole-machine[checked]")
+      touch(view, %{whole_machine: "true"})
+      touch(view, %{domains: ["work"]})
+      refute has_element?(view, "#link-whole-machine[checked]")
+    end
+  end
+
   describe "Allow terminals here" do
     @describetag spec: "ontic.platform.peer_links"
 

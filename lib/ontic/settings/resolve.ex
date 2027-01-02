@@ -41,6 +41,7 @@ defmodule Ontic.Settings.Resolve do
 
     if changed["terminals"], do: Ontic.Terminals.switched(current["terminals"].value)
     if changed["temporary"], do: Ontic.Fleet.Copies.switched()
+    Ontic.Safety.Switches.switched(changed)
 
     if changes != %{} do
       Phoenix.PubSub.broadcast(

@@ -91,6 +91,18 @@ defmodule Ontic.Instances do
   @spec name() :: String.t()
   def name, do: Config.get(:name)
 
+  @doc """
+  The address at which the owner's other devices open this machine in a browser, such as the one
+  on the tailnet. Nil where only this machine itself can.
+  """
+  @spec web_address() :: String.t() | nil
+  def web_address do
+    Ontic.Env.get(OnticWeb.Endpoint, [])[:check_origin]
+    |> List.wrap()
+    |> Enum.filter(&(is_binary(&1) and String.starts_with?(&1, "https://")))
+    |> List.last()
+  end
+
   @doc "The domains this host serves."
   @spec local_domains() :: [:work | :personal]
   def local_domains, do: Config.get(:domains)

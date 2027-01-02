@@ -69,7 +69,7 @@ defmodule Ontic.Fleet.Copies do
         {:error, "Ontic does not offer temporary machines now."}
 
       on? ->
-        save(on?, 2)
+        Settings.put_now(:owner, "temporary", on?)
 
       Preparing.retired() ->
         {:error, "This machine is retired. Tap Keep using it first."}
@@ -79,22 +79,11 @@ defmodule Ontic.Fleet.Copies do
          "This machine is prepared for teardown. End that first, with the button at the top of this card."}
 
       true ->
-        save(on?, 2)
+        Settings.put_now(:owner, "temporary", on?)
     end
   end
 
   def switch(_agent_or_system, _on?), do: {:error, :owner_only}
-
-  # Another change of the settings can land between the read and the write.
-  defp save(on?, tries) do
-    head = Settings.current(:workspace)
-
-    case Settings.put(:owner, :workspace, "temporary", on?, (head && head.version) || 0) do
-      {:error, {:stale, _}} when tries > 1 -> save(on?, tries - 1)
-      {:error, why} -> {:error, why}
-      _saved -> Settings.Resolve.catch_up()
-    end
-  end
 
   @doc "The topic for `:temporary_switched`, when the owner used the switch."
   @spec switch_topic() :: String.t()

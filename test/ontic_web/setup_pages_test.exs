@@ -48,6 +48,28 @@ defmodule OnticWeb.SetupPagesTest do
     assert SetupPages.why_not("annex") =~ "annex only connects to this machine"
   end
 
+  test "with the switch off none opens here, and that machine's own address is offered if it is one" do
+    annex!()
+    :ok = Ontic.Safety.Switches.switch(:owner, :setup_pages, false)
+    assert SetupPages.why_not("annex") =~ "You turned that off in Settings, Safety."
+    assert SetupPages.path("annex") == nil
+    assert LinkedEvals.way("annex", "/e-1") == "/instances/annex/evals/e-1"
+
+    for {address, there} <- [
+          {nil, nil},
+          {"https://annex.example", "https://annex.example/settings"},
+          {"https://annex.example:8443/", "https://annex.example:8443/settings"},
+          {"http://annex.example", nil},
+          {"https://", nil},
+          {"https://me@annex", nil},
+          {"https://annex.example/x?y=", nil},
+          {"javascript:alert(1)", nil}
+        ] do
+      Store.update("annex", &put_in(&1, [:snapshot, "address"], address))
+      assert {address, SetupPages.there("annex", "/settings")} == {address, there}
+    end
+  end
+
   test "a link out of the frame leads to the page here that shows it, or nowhere" do
     for {path, to} <- [
           {"/chat/shop?item=h-1", "/instances/annex/chat/shop?item=h-1"},

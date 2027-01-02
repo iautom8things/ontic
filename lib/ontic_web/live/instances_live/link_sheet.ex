@@ -15,10 +15,14 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   Allow terminals here follows what the other machine may do here until the owner ticks or unticks
   it (`Ontic.Instances.may_terminal_here?/1`). While no page shows terminals, the sheet does not
   have it, and a save leaves what the link says of it as it is.
+
+  While new links start with no right (`Ontic.Safety.Switches`), no tick brings another one with
+  it, on a link that is there already too. Terminals that are not on then are saved as a no.
   """
   use OnticWeb, :live_component
 
   alias Ontic.Fleet.{Links, Served, Store}
+  alias Ontic.Safety.Switches
   alias Ontic.Terminals
   alias OnticWeb.Paths
 
@@ -53,7 +57,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   def handle_event("change", %{"link" => params} = event, socket) do
     touched = event |> Map.get("_target", []) |> Enum.at(1)
     errors = Map.reject(socket.assigns.errors, fn {field, _} -> field(field) == touched end)
-    was = socket.assigns.form
+    was = settled(socket.assigns.form)
     terminals = terminals_word(was, params["may_terminal_here"], touched)
 
     form =
@@ -71,7 +75,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     # may do, and the terminals. Save can be tapped while the boxes still show what they were
     # before that change turned them.
     kept = Map.take(socket.assigns.form, ["may_call_here", "agents", "may_terminal_here"])
-    form = socket.assigns.form |> merge(params) |> Map.merge(kept)
+    form = socket.assigns.form |> merge(params) |> Map.merge(kept) |> settled()
 
     link = %{
       name: form["name"],
@@ -91,7 +95,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
     }
 
     link =
-      if Terminals.on?(),
+      if Terminals.on?() or form["may_terminal_here"] == "false",
         do: Map.put(link, :may_terminal_here, said(form["may_terminal_here"])),
         else: link
 
@@ -165,10 +169,19 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
 
   defp terminals?(form), do: form["may_terminal_here"] == "true"
 
+  # An empty word would bring terminals with the right to start work or to manage this machine.
+  defp settled(%{"may_terminal_here" => ""} = form) do
+    if terminals?(form) or Switches.on?(:new_links),
+      do: form,
+      else: Map.put(form, "may_terminal_here", "false")
+  end
+
+  defp settled(form), do: form
+
   # Turning the whole machine away or letting it in answers for its agents too, so
   # nothing stays allowed unseen. Each one can be picked again after that.
   defp follow(%{"may_call_here" => "true"} = form, "may_call_here"),
-    do: Map.put(form, "agents", @acts)
+    do: if(Switches.on?(:new_links), do: Map.put(form, "agents", @acts), else: form)
 
   defp follow(form, "may_call_here") do
     no = if form["may_terminal_here"] == "false", do: "false", else: ""
@@ -192,9 +205,11 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   # A link with both domains manages this machine unless the owner says no, and one that loses
   # a domain does not until they tick it again.
   defp whole(%{"domains" => domains} = form, %{"domains" => before}) do
-    if length(domains) == length(before),
-      do: form,
-      else: Map.put(form, "whole_machine", to_string(length(domains) == 2))
+    cond do
+      length(domains) == length(before) -> form
+      length(domains) > length(before) and not Switches.on?(:new_links) -> form
+      true -> Map.put(form, "whole_machine", to_string(length(domains) == 2))
+    end
   end
 
   # A field the form hides sends nothing and keeps what it had.
@@ -266,6 +281,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
         keeps?: keeps?(assigns),
         terminals?: Terminals.on?() and assigns.form["may_call_here"] == "true",
         shares: @shares,
+        follows?: Switches.on?(:new_links),
         framed?: Paths.framed?(),
         this: Paths.this_machine(),
         # "Here" is the other machine for who looks at a frame.
@@ -525,7 +541,10 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
               label={"Allow terminals #{@at}"}
             />
             <p class="text-meta text-pretty text-graphite">
-              {@other} gets this with the right to start work {@at} or to manage {@this}, unless you untick it. The owner on {@other} can open and use terminals {@at}. A terminal reaches everything {@account} can, also personal files.
+              <span :if={@follows?}>
+                {@other} gets this with the right to start work {@at} or to manage {@this}, unless you untick it.
+              </span>
+              The owner on {@other} can open and use terminals {@at}. A terminal reaches everything {@account} can, also personal files.
             </p>
           </div>
 

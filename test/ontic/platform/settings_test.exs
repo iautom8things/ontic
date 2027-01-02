@@ -47,6 +47,21 @@ defmodule Ontic.Platform.SettingsTest do
   end
 
   @tag spec: "ontic.platform.versioned_settings"
+  test "the switches for linked machines are on until they are saved, and lie where an older release carries them" do
+    for {name, key} <- [new_links: "new_links_allowed", setup_pages: "setup_pages_here"] do
+      assert Ontic.Safety.Switches.on?(name)
+      assert %{source: "default", value: true} = Resolve.explain()[key]
+      refute Schema.valid?("workspace", key, "off")
+      refute Schema.valid?("project", key, false)
+
+      assert %{"private" => %{"limits" => %{^key => false}}} =
+               saved = Schema.encode(%{key => false})
+
+      assert Schema.decode(saved)[key] == false
+    end
+  end
+
+  @tag spec: "ontic.platform.versioned_settings"
   test "presets initialize once and restore appends history" do
     assert Resolve.export() == Schema.defaults()
     assert Resolve.export()["sandbox"]

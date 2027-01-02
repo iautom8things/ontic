@@ -345,6 +345,29 @@ defmodule OnticWeb.SetupPageLiveTest do
     assert has_element?(view, "#setup-page-none", "annex only connects to this machine")
   end
 
+  test "turned off in Safety, an open frame goes at once and that machine's own page is offered",
+       %{
+         conn: conn
+       } do
+    annex!()
+    {:ok, view, _html} = live(conn, @page)
+    :ok = Ontic.Safety.Switches.switch(:owner, :setup_pages, false)
+    refute has_element?(view, "iframe")
+    assert has_element?(view, "#setup-page-none", "You turned that off in Settings, Safety.")
+    assert has_element?(view, "#setup-page-none", "Open it on annex.")
+    refute has_element?(view, "#setup-page-none :is(button, a)")
+
+    Store.update("annex", &put_in(&1, [:snapshot, "address"], "https://annex.example"))
+    {:ok, late, _html} = live(conn, "/instances/annex/setup/instances?tab=mcp")
+    there = "#setup-page-there[href='https://annex.example/instances?tab=mcp'][target=_blank]"
+    assert has_element?(late, there, "Open in a new tab")
+    refute has_element?(late, "#setup-page-none", "Open it on annex.")
+
+    :ok = Ontic.Safety.Switches.switch(:owner, :setup_pages, true)
+    render_async(view)
+    assert has_element?(view, "iframe[src='/peer-ui/annex/settings']")
+  end
+
   test "a page that could not come is there once annex is back", %{conn: conn} do
     annex!()
     Store.update("annex", &%{&1 | status: :offline})

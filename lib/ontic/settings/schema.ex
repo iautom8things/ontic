@@ -36,6 +36,8 @@ defmodule Ontic.Settings.Schema do
     "terminals" => true,
     # Nil until the owner used the switch, and then the instance file says it.
     "temporary" => nil,
+    "new_links_allowed" => true,
+    "setup_pages_here" => true,
     "tailnet_opt_in" => false
   }
 
@@ -58,6 +60,8 @@ defmodule Ontic.Settings.Schema do
     "harnesses",
     "shortcuts",
     "terminals",
+    "new_links_allowed",
+    "setup_pages_here",
     "temporary" | Map.keys(@limits) -- ["helper_cap"]
   ]
 
@@ -112,6 +116,9 @@ defmodule Ontic.Settings.Schema do
   defp valid?("tailnet_opt_in", value), do: is_boolean(value)
   # The switch of `Ontic.Terminals`.
   defp valid?("terminals", value), do: is_boolean(value)
+  # The switches of `Ontic.Safety.Switches`.
+  defp valid?("new_links_allowed", value), do: is_boolean(value)
+  defp valid?("setup_pages_here", value), do: is_boolean(value)
   # The switch of `Ontic.Fleet.Copies`.
   defp valid?("temporary", value), do: is_boolean(value)
   defp valid?("default_domain_focus", value), do: value in ~w(all personal work)

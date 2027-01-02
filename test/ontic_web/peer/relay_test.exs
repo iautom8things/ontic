@@ -5,6 +5,7 @@ defmodule OnticWeb.Peer.RelayTest do
 
   alias Ontic.Fleet.{Dial, Links, Manager, Peer}
   alias Ontic.{FleetStub, HostFiles, Instances, SecondInstall}
+  alias Ontic.Safety.Switches
   alias OnticWeb.Peer.{LinkedSocket, PeerAuth, Relay}
 
   @moduletag :web_platform
@@ -49,9 +50,12 @@ defmodule OnticWeb.Peer.RelayTest do
 
     port =
       SecondInstall.serve!(fn conn ->
+        setup_page? = conn.request_path == "/setup"
+
         case dial() do
           {:ok, way} ->
-            WebSockAdapter.upgrade(conn, Relay, Map.put(way, :signed_in, [signed_in, nil]), [])
+            state = Map.merge(way, %{signed_in: [signed_in, nil], setup_page?: setup_page?})
+            WebSockAdapter.upgrade(conn, Relay, state, [])
 
           {:refused, status} ->
             Plug.Conn.send_resp(conn, status, "")
@@ -88,9 +92,9 @@ defmodule OnticWeb.Peer.RelayTest do
 
   ## A browser
 
-  defp connect(port) do
+  defp connect(port, path \\ "/") do
     {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", port, mode: :passive, protocols: [:http1])
-    {:ok, conn, ref} = Mint.WebSocket.upgrade(:ws, conn, "/", [])
+    {:ok, conn, ref} = Mint.WebSocket.upgrade(:ws, conn, path, [])
     answer(conn, ref, [])
   end
 
@@ -132,8 +136,8 @@ defmodule OnticWeb.Peer.RelayTest do
     %{browser | conn: conn, websocket: websocket}
   end
 
-  defp opened(port) do
-    browser = connect(port)
+  defp opened(port, path \\ "/") do
+    browser = connect(port, path)
     assert_receive {:opened, socket}, 5_000
     assert {{:text, "first"}, browser} = next(browser)
     {browser, socket}
@@ -226,6 +230,22 @@ defmodule OnticWeb.Peer.RelayTest do
     OnticWeb.Endpoint.broadcast(c.signed_in, "disconnect", %{})
     assert code(browser) == 1000
     assert_receive :ended, 5_000
+  end
+
+  @tag spec: "ontic.access.req.setup_page_way"
+  test "the socket of a setup page closes when they open only there, and no other one does", c do
+    {page, _socket} = opened(c.port, "/setup")
+    {terminal, _socket} = opened(c.port)
+    :ok = Switches.switch(:owner, :new_links, false)
+    assert {{:text, "still"}, page} = page |> say({:text, "still"}) |> next()
+
+    :ok = Switches.switch(:owner, :setup_pages, false)
+    assert code(page) == 1000
+    assert_receive :ended, 5_000
+    assert {{:text, "still"}, _browser} = terminal |> say({:text, "still"}) |> next()
+
+    # Turned off while the way there was opening.
+    assert code(connect(c.port, "/setup")) == 1000
   end
 
   test "the way is open while that machine is there, and offline after" do

@@ -5,6 +5,7 @@ defmodule OnticWeb.SafetyLiveTest do
   import Phoenix.LiveViewTest
 
   alias Ontic.{Agents, Instances, OwnServers, Projects, Terminals, Threads}
+  alias Ontic.Safety.Switches
   alias OnticWeb.FramedPage
 
   @moduletag :web_pages
@@ -65,8 +66,10 @@ defmodule OnticWeb.SafetyLiveTest do
     assert has_element?(view, "#safety-servers [data-value]", "Off")
     assert has_element?(view, "#safety-servers", "You allow it for all in Harnesses and MCP")
 
-    # Nothing is linked and nothing shared, so there is nothing to say of it.
-    refute has_element?(view, "#safety-links")
+    # Nothing is linked and nothing shared, so only what goes for the next link is there.
+    refute has_element?(view, "#safety-rights, #safety-shared")
+    assert has_element?(view, "#safety-new-links-switch[aria-checked=true]")
+    assert has_element?(view, "#safety-setup-pages-switch[aria-checked=true]")
     # Who runs free is there to read, and no preset can be picked yet.
     refute has_element?(view, "#safety-page :is([role=radio], input)")
     assert has_element?(view, "#safety-page [role=switch]#safety-terminals-switch")
@@ -152,6 +155,29 @@ defmodule OnticWeb.SafetyLiveTest do
     assert Terminals.on?()
   end
 
+  test "what linked machines start with and where their pages open change in place, on every open page",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/settings/safety")
+    {:ok, other, _html} = live(conn, ~p"/settings/safety")
+    assert has_element?(view, "#safety-summary", "Setup pages of linked machines")
+
+    view |> element("#safety-new-links-switch") |> render_click()
+    refute Switches.on?(:new_links)
+    assert Switches.on?(:setup_pages)
+    assert has_element?(view, "#safety-new-links", "The form starts with no right ticked.")
+    assert has_element?(other, "#safety-new-links-switch[aria-checked=false]")
+
+    view |> element("#safety-setup-pages-switch") |> render_click()
+    refute Switches.on?(:setup_pages)
+    assert has_element?(view, "#safety-setup-pages", "They open on that machine, never in here.")
+    refute has_element?(view, "#safety-summary", "Setup pages of linked machines")
+    assert has_element?(other, "#safety-setup-pages-switch[aria-checked=false]")
+
+    view |> element("#safety-setup-pages-switch") |> render_click()
+    assert Switches.on?(:setup_pages)
+    assert {:error, :owner_only} = Switches.switch({:system, :test}, :setup_pages, false)
+  end
+
   @tag spec: ["ontic.terminals.switch", "ontic.access.req.setup_page_there"]
   test "in a frame it is there to read, takes no tap and names no third machine" do
     FramedPage.link!()
@@ -168,6 +194,15 @@ defmodule OnticWeb.SafetyLiveTest do
     assert has_element?(view, "#safety-terminals", "On")
     render_hook(view, "switch-terminals", %{})
     assert Terminals.on?()
+
+    for {row, event, name} <- [
+          {"new-links", "switch-new-links", :new_links},
+          {"setup-pages", "switch-setup-pages", :setup_pages}
+        ] do
+      assert has_element?(view, "#safety-#{row}", "On")
+      render_hook(view, event, %{})
+      assert Switches.on?(name)
+    end
 
     refute render(view) =~ "attic"
     assert has_element?(view, "#safety-shared", "Garden is shared.")

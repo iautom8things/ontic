@@ -58,18 +58,8 @@ defmodule Ontic.Terminals do
   @spec switch(Ontic.Ledger.actor(), boolean()) :: :ok | {:error, term()}
   def switch(actor, on?) when is_boolean(on?) do
     if Settings.switches?(actor),
-      do: with({:ok, _} <- save(actor, on?, 2), do: Settings.Resolve.catch_up()),
+      do: Settings.put_now(actor, "terminals", on?),
       else: {:error, :owner_only}
-  end
-
-  # Another change of the settings can land between the read and the write.
-  defp save(actor, on?, tries) do
-    head = Settings.current(:workspace)
-
-    case Settings.put(actor, :workspace, "terminals", on?, (head && head.version) || 0) do
-      {:error, {:stale, _}} when tries > 1 -> save(actor, on?, tries - 1)
-      result -> result
-    end
   end
 
   @doc "Tells pages, streams and open sockets that the owner turned terminals on or off."

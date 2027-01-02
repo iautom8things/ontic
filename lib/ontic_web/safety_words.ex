@@ -37,13 +37,22 @@ defmodule OnticWeb.SafetyWords do
 
   defp now(state), do: "#{count(state)} #{@links_keep}"
 
-  defp meaning(:open, _state),
+  defp meaning(:open, state),
     do: [
-      "#{@some_ask} An agent can do what your account on this computer can do. #{@setup_pages}",
+      Enum.join(
+        [
+          "#{@some_ask} An agent can do what your account on this computer can do." | pages(state)
+        ],
+        " "
+      ),
       "Slack and Jira posts wait for you, except where you allowed them."
     ]
 
-  defp meaning(:standard, state), do: ["#{@asking} #{unasked(state)}", @setup_pages]
+  defp meaning(:standard, state), do: ["#{@asking} #{unasked(state)}" | pages(state)]
+
+  # What a switch makes untrue is left out.
+  defp pages(%{setup_pages?: true}), do: [@setup_pages]
+  defp pages(_state), do: []
 
   defp unasked(%{codex_sandbox?: true}), do: "#{@unasked} #{@codex}"
   defp unasked(_state), do: @unasked
@@ -291,6 +300,19 @@ defmodule OnticWeb.SafetyWords do
 
   def shared_with(%{links: links}, _state),
     do: Enum.map_join(links, " ", fn {name, shares} -> "#{name} sees #{gets(shares, "it")}." end)
+
+  @doc "What the form for a new link starts with."
+  @spec new_links(boolean()) :: String.t()
+  def new_links(true),
+    do:
+      "The form starts with every right ticked, except taking work by itself. You untick what you do not want."
+
+  def new_links(false), do: "The form starts with no right ticked. You tick what you want."
+
+  @doc "What setup pages of linked machines may do, or where they open."
+  @spec setup_pages(boolean()) :: String.t()
+  def setup_pages(true), do: "They run with your rights on this machine."
+  def setup_pages(false), do: "They open on that machine, never in here."
 
   # A few by name, and more by their number.
   defp some(things, word) do

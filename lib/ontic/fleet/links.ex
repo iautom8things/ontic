@@ -18,6 +18,7 @@ defmodule Ontic.Fleet.Links do
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.{Manager, Peer}
   alias Ontic.{HostFiles, Instances}
+  alias Ontic.Safety.Switches
 
   @name ~r/\A[a-z0-9]+(-[a-z0-9]+)*\z/
   @target ~r/\A[A-Za-z0-9_\[][^\s'"`$\\;&|<>()]*\z/
@@ -422,25 +423,11 @@ defmodule Ontic.Fleet.Links do
 
   @doc """
   The form for a new link, or for the one named `name`. `may_terminal_here` is empty until the
-  owner has said yes or no to it.
+  owner has said yes or no to it. While new links start with no right (`Ontic.Safety.Switches`),
+  the one for a new link has nothing ticked that the other machine may do or see here.
   """
   @spec form(String.t() | nil) :: map()
-  def form(nil),
-    do: %{
-      "name" => "",
-      "enabled" => "true",
-      "may_call_here" => "true",
-      "agents" => ~w(write ask start),
-      "spillover_here" => "false",
-      "whole_machine" => "true",
-      "may_terminal_here" => "",
-      "accepts_offload" => "false",
-      "shared_projects" => "messages",
-      "ssh_target" => "",
-      "remote_port" => "#{@port}",
-      "ssh_key_path" => "",
-      "domains" => ["work", "personal"]
-    }
+  def form(nil), do: if(Switches.on?(:new_links), do: new(), else: Map.merge(new(), no_right()))
 
   def form(name) do
     case Ontic.Fleet.Store.get(name) do
@@ -474,4 +461,30 @@ defmodule Ontic.Fleet.Links do
         }
     end
   end
+
+  defp new,
+    do: %{
+      "name" => "",
+      "enabled" => "true",
+      "may_call_here" => "true",
+      "agents" => ~w(write ask start),
+      "spillover_here" => "false",
+      "whole_machine" => "true",
+      "may_terminal_here" => "",
+      "accepts_offload" => "false",
+      "shared_projects" => "messages",
+      "ssh_target" => "",
+      "remote_port" => "#{@port}",
+      "ssh_key_path" => "",
+      "domains" => ["work", "personal"]
+    }
+
+  defp no_right,
+    do: %{
+      "may_call_here" => "false",
+      "agents" => [],
+      "whole_machine" => "false",
+      "may_terminal_here" => "false",
+      "domains" => []
+    }
 end

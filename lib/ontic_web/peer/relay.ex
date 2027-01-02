@@ -13,10 +13,13 @@ defmodule OnticWeb.Peer.Relay do
   in. Whether the link still allows it is asked there (`OnticWeb.Peer.LinkedSocket`).
 
   Its state is what `Ontic.Fleet.Dial.open/3` gave, with the topics that say that the sign-in ended
-  in `signed_in`.
+  in `signed_in`. With `setup_page?` it is the socket of a setup page, and closes at once when the
+  owner has those open in here no longer.
   """
   @behaviour WebSock
 
+  alias Ontic.Safety.Switches
+  alias OnticWeb.SetupPages
   alias Phoenix.Socket.Broadcast
 
   # "Service restart": the browser connects again.
@@ -25,7 +28,13 @@ defmodule OnticWeb.Peer.Relay do
   @impl WebSock
   def init(state) do
     for id <- state.signed_in, id != nil, do: OnticWeb.Endpoint.subscribe(id)
-    take(state, [{:data, state.ref, state.early}], [])
+
+    if state[:setup_page?], do: Switches.subscribe()
+
+    # The owner can have turned it off while the way there opened.
+    if state[:setup_page?] && not SetupPages.here?(),
+      do: {:stop, :normal, {1000, ""}, state},
+      else: take(state, [{:data, state.ref, state.early}], [])
   end
 
   @impl WebSock
@@ -40,6 +49,11 @@ defmodule OnticWeb.Peer.Relay do
 
   @impl WebSock
   def handle_info(%Broadcast{event: "disconnect"}, state), do: {:stop, :normal, {1000, ""}, state}
+
+  def handle_info({:safety_switched, :setup_pages, false}, state),
+    do: {:stop, :normal, {1000, ""}, state}
+
+  def handle_info({:safety_switched, _name, _on?}, state), do: {:ok, state}
 
   def handle_info(message, state) do
     case Mint.WebSocket.stream(state.conn, message) do
