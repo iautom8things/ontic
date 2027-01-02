@@ -133,7 +133,7 @@ defmodule OnticWeb.FactComponents do
     >
       {review_label(@fact, @changed_by)}
     </.lamp>
-    <.lamp :if={needs_review?(@fact)} kind="turn" variant={:text}>Premise changed</.lamp>
+    <.lamp :if={needs_review?(@fact)} kind="turn" variant={:text}>{review_why(@fact)}</.lamp>
     <.lamp :if={@fact.source_gone} kind="quiet" variant={:text}>Source gone</.lamp>
     <.lamp :if={:unreviewed in marks(@fact)} kind="quiet" variant={:text}>Unreviewed</.lamp>
     <.lamp
@@ -336,7 +336,7 @@ defmodule OnticWeb.FactComponents do
           </.lamp>
           <.lamp :if={@fact.status == :conflict} kind="turn" variant={:text}>Conflict</.lamp>
           <.lamp :if={needs_review?(@fact)} id="fact-premise-changed" kind="turn" variant={:text}>
-            Premise changed
+            {review_why(@fact)}
           </.lamp>
           <.lamp
             :if={@fact.status == :replaced and @fact.end_reason != :merged}
@@ -429,7 +429,26 @@ defmodule OnticWeb.FactComponents do
           {@panel.changed_by || "An agent"} changed this after you confirmed or corrected it. Override puts your value back, and History keeps the agent's value.
         </p>
         <section
-          :if={needs_review?(@fact)}
+          :if={@fact.ended_there && !@readonly && !@conflict_card}
+          id="fact-ended-there"
+          class="mt-3 grid grid-cols-1 justify-items-start gap-2 rounded-lg bg-well px-3 py-2.5"
+        >
+          <p class="min-w-0 text-body-sm text-ink-2 wrap-anywhere">
+            This ended on {@fact.ended_there}. You confirmed it here, so it goes on until you decide. Confirm keeps it.
+          </p>
+          <.button
+            id="fact-end-too"
+            intent={:secondary}
+            size="sm"
+            phx-click="end-too"
+            phx-target={@target}
+            phx-value-ref={@fact.ref}
+          >
+            End it here too
+          </.button>
+        </section>
+        <section
+          :if={needs_review?(@fact) and (!@fact.ended_there or @panel[:premises] not in [nil, []])}
           id="fact-premise-note"
           class="mt-3 rounded-lg bg-well px-3 py-2.5"
         >
@@ -532,7 +551,7 @@ defmodule OnticWeb.FactComponents do
               {name}
             </.link>
           </div>
-          <div :if={@panel.decision.reason} class="space-y-1">
+          <div :if={@panel.decision.reason && !@fact.ended_there} class="space-y-1">
             <h3 class="text-meta font-semibold text-graphite">Why</h3>
             <p>{@panel.decision.reason}</p>
           </div>
@@ -946,7 +965,14 @@ defmodule OnticWeb.FactComponents do
   def premise_change(%{retired_at: %DateTime{}}), do: "Corrected"
   def premise_change(_fact), do: "Replaced"
 
-  @doc "Whether a fact waits on their review because a fact it was derived from changed."
+  # A linked machine ended it, or a fact it was derived from changed.
+  defp review_why(%{ended_there: "" <> _}), do: "Ended elsewhere"
+  defp review_why(_fact), do: "Premise changed"
+
+  @doc """
+  Whether a fact waits on their review because a fact it was derived from changed, or because it
+  ended on a linked machine.
+  """
   @spec needs_review?(map()) :: boolean()
   def needs_review?(fact), do: Map.get(fact, :needs_review, false) == true
 

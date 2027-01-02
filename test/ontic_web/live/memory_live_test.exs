@@ -157,6 +157,46 @@ defmodule OnticWeb.MemoryLiveTest do
     refute has_element?(view, "#fact-row-#{old_claim.ref}", "Superseded by")
   end
 
+  @tag spec: ["ontic.web.shell.req.memory_place", "ontic.ontology.req.linked_facts_wait"]
+  test "a fact that ended on a linked machine waits under Needs review, and is kept or ended there",
+       %{conn: conn} do
+    project = create_project!(:work)
+    :ok = Ontic.Safety.Switches.switch(:owner, :linked_facts, false)
+
+    [kept, ended] =
+      for value <- ["kept here", "ended here"] do
+        {_node, fact} = assert_fact!(project, value: value, confirm?: true)
+        %{rows: [row]} = Ontology.Sync.export(project, [fact.id])
+        at = DateTime.to_iso8601(DateTime.utc_now())
+        end_there = %{"rev" => 2, "retired_at" => at, "end_reason" => "retracted"}
+        row = Map.update!(row, "life", &Map.merge(&1, end_there))
+        {:ok, %{changed: 1}} = Ontology.Sync.import(project, "annex", [row])
+        fact
+      end
+
+    {:ok, view, _html} = live(conn, "/memory?tab=facts&project=#{project.id}&review=needs_review")
+    render_async(view)
+
+    for fact <- [kept, ended],
+        do: assert(has_element?(view, "#fact-row-#{fact.ref}", "Ended elsewhere"))
+
+    view |> element("#fact-row-#{kept.ref}") |> render_click()
+    assert has_element?(view, "#fact-ended-there", "This ended on annex.")
+    refute has_element?(view, "#fact-premise-note")
+    view |> element("#fact-confirm") |> render_click()
+    render_async(view)
+    refute has_element?(view, "#fact-row-#{kept.ref}")
+    assert Ontology.Fact.standing?(Repo.reload!(kept))
+
+    view |> element("#fact-row-#{ended.ref}") |> render_click()
+    view |> element("#fact-end-too") |> render_click()
+    refute Ontology.Fact.standing?(Repo.reload!(ended))
+
+    # Undo brings it back.
+    view |> element("#memory-fact-toast-undo") |> render_click()
+    assert Ontology.Fact.standing?(Repo.reload!(ended))
+  end
+
   @tag spec: [
          "ontic.web.shell.req.memory_place",
          "ontic.web.project.req.fact_authoring_and_autonomy"

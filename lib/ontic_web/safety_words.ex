@@ -24,7 +24,8 @@ defmodule OnticWeb.SafetyWords do
     rights: "What each link allows",
     shared: "Projects shared over a link",
     new_links: "New links start with every right",
-    setup_pages: "Linked setup pages open in here"
+    setup_pages: "Linked setup pages open in here",
+    linked_facts: "Linked facts count as confirmed"
   }
 
   @asking "Agents ask before they change a file or run a command that does more than read."
@@ -163,9 +164,15 @@ defmodule OnticWeb.SafetyWords do
 
   defp differs(row, state) do
     on? =
-      %{ask_first: state.ask_first?, new_links: state.new_links?, setup_pages: state.setup_pages?}[
+      Map.fetch!(
+        %{
+          ask_first: state.ask_first?,
+          new_links: state.new_links?,
+          setup_pages: state.setup_pages?,
+          linked_facts: state.linked_facts?
+        },
         row
-      ]
+      )
 
     "\"#{title(row)}\" is #{word(on?)} here. #{preset(state.preset)} has it #{word(not on?)}."
   end
@@ -472,6 +479,14 @@ defmodule OnticWeb.SafetyWords do
   @spec setup_pages(boolean()) :: String.t()
   def setup_pages(true), do: "They run with your rights on this machine."
   def setup_pages(false), do: "They open on that machine, never in here."
+
+  @doc "What facts of linked machines may do here, or what they wait for."
+  @spec linked_facts(boolean()) :: String.t()
+  def linked_facts(true),
+    do: "What you confirmed there counts here too. That machine can also end facts here."
+
+  def linked_facts(false),
+    do: "They wait for your review, and they end no fact that you confirmed here."
 
   # A few by name, and more by their number.
   defp some(things, word) do

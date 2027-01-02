@@ -31,6 +31,11 @@ defmodule Ontic.Ontology.Sync do
   long `digests/2` and `ids/3` show the machine it came from its own mark, and neither
   side sends the fact again. After that it is tried once more.
 
+  While the owner has "Linked facts count as confirmed" off, what they confirmed on a linked
+  machine waits for their review here, and so does the end of a fact that they confirmed here
+  (`Ontic.Ontology.Sync.Said`). The mark still covers what the other machine said, so the two
+  agree and nothing is sent twice.
+
   A fact brings the approved kinds and link kinds it needs
   (`Ontic.Ontology.Sync.Vocabulary`).
 
@@ -42,9 +47,11 @@ defmodule Ontic.Ontology.Sync do
 
   import Ecto.Query, only: [from: 2]
 
+  require Logger
+
   alias Ontic.{Repo, Secrets}
   alias Ontic.Ontology.Fact
-  alias Ontic.Ontology.Sync.{Digests, Held, Intake, Merge, Rows}
+  alias Ontic.Ontology.Sync.{Digests, Held, Intake, Merge, Rows, Said}
   alias Ontic.Projects.Project
 
   # One scan reads this many facts, and names those it stops by where it found something.
@@ -225,4 +232,39 @@ defmodule Ontic.Ontology.Sync do
   @spec import(Project.t(), String.t(), [row()]) :: {:ok, outcome()} | {:error, String.t()}
   def import(%Project{} = project, machine, rows) when is_binary(machine) and is_list(rows),
     do: project |> Intake.run(machine, rows) |> tap(fn _done -> Digests.changed(project.id) end)
+
+  @doc """
+  Lets all count that linked machines said and that waited for the owner, once they turned
+  "Linked facts count as confirmed" on. What could not be written goes on waiting, and the log
+  says why.
+  """
+  @spec let_in(Ontic.Ledger.actor()) :: :ok
+  def let_in(actor) do
+    waiting =
+      Repo.all(
+        from s in Said,
+          join: f in Fact,
+          on: f.id == s.fact_id,
+          join: p in Project,
+          on: p.id == f.project_id,
+          select: {p, s.fact_id}
+      )
+
+    for {project, ids} <- Enum.group_by(waiting, &elem(&1, 0), &elem(&1, 1)),
+        ids <- Enum.chunk_every(ids, @scan) do
+      reason = "Let what linked machines said of #{project.name} count"
+
+      with {:error, why} <- let_in(actor, project, ids, reason),
+           do: Logger.warning("Facts of linked machines go on waiting: #{inspect(why)}")
+    end
+
+    :ok
+  end
+
+  @doc "The same for the facts `ids` of `project`, also while the switch is off."
+  @spec let_in(Ontic.Ledger.actor(), Project.t(), [String.t()], String.t()) ::
+          :ok | {:error, term()}
+  def let_in(actor, project, ids, reason),
+    do:
+      actor |> Intake.let_in(project, ids, reason) |> tap(fn _ -> Digests.changed(project.id) end)
 end

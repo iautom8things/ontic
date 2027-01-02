@@ -9,6 +9,7 @@ defmodule OnticWeb.MemoryFacts do
 
   alias Ontic.Ontology
   alias Ontic.Ontology.{Fact, Node, Resolver}
+  alias Ontic.Ontology.Sync.Said
   alias Ontic.Projects.Project
   alias Ontic.Repo
   alias OnticWeb.ProjectLive.Facts
@@ -60,15 +61,21 @@ defmodule OnticWeb.MemoryFacts do
     page = Enum.take(fetched, @page_size)
     standing = for fact <- page, Fact.standing?(fact), do: fact.id
 
-    {gone, review} =
+    {gone, review, ended} =
       Repo.read_many([
         fn -> Ontology.missing_origins_for(Enum.map(page, & &1.id), true) end,
-        fn -> Ontology.needs_review_for(standing) end
+        fn -> Ontology.needs_review_for(standing) end,
+        fn -> Said.ended(standing) end
       ])
 
     facts =
       for fact <- page do
-        %{fact | source_gone: fact.id in gone, needs_review: fact.id in review}
+        %{
+          fact
+          | source_gone: fact.id in gone,
+            needs_review: fact.id in review,
+            ended_there: ended[fact.id]
+        }
       end
 
     # A conversation, the agent that changed a fact and the decision that took its place can be
@@ -265,8 +272,16 @@ defmodule OnticWeb.MemoryFacts do
   defp filter_review(query, "confirmed"),
     do: where(query, [fact: f], f.review in [:confirmed, :corrected] and f.status != :conflict)
 
-  defp filter_review(query, "needs_review"),
-    do: where(query, [fact: f], f.review == :unreviewed or f.agent_changed == true)
+  # Also those that ended on a linked machine and that the owner confirmed here.
+  defp filter_review(query, "needs_review") do
+    ended = from s in Ecto.Query.subquery(Said.ends()), select: s.fact_id
+
+    where(
+      query,
+      [fact: f],
+      f.review == :unreviewed or f.agent_changed == true or f.id in subquery(ended)
+    )
+  end
 
   defp filter_review(query, "conflict"),
     do: where(query, [fact: f], f.status == :conflict)

@@ -88,6 +88,10 @@ defmodule OnticWeb.SafetyLive do
         on? = not state.setup_pages?
         switched(socket, "setup pages", Switches.switch(:owner, :setup_pages, on?))
 
+      "switch-linked-facts" ->
+        on? = not state.linked_facts?
+        switched(socket, "linked facts", Switches.switch(:owner, :linked_facts, on?))
+
       _other ->
         {:noreply, socket}
     end
@@ -347,6 +351,15 @@ defmodule OnticWeb.SafetyLive do
                 says={SafetyWords.setup_pages(@state.setup_pages?)}
                 on={@state.setup_pages?}
                 event="switch-setup-pages"
+                framed?={@framed?}
+              />
+              <.switch_row
+                id="safety-linked-facts"
+                title={SafetyWords.title(:linked_facts)}
+                tag={SafetyWords.tag(:linked_facts, @state)}
+                says={SafetyWords.linked_facts(@state.linked_facts?)}
+                on={@state.linked_facts?}
+                event="switch-linked-facts"
                 framed?={@framed?}
               />
             </div>

@@ -11,9 +11,22 @@ defmodule Ontic.Ontology.Sync.Intake do
 
   alias Ontic.{Instances, Ledger, Ontology, Pending, Repo}
   alias Ontic.Ontology.{Conflict, Derivation, Fact, FactSource, Kind, LinkKind, Node, Source}
-  alias Ontic.Ontology.Sync.{Landed, Merge, Receipt, Refused, Rows, Things, Vocabulary, Waiting}
+
+  alias Ontic.Ontology.Sync.{
+    Landed,
+    Merge,
+    Receipt,
+    Refused,
+    Rows,
+    Said,
+    Things,
+    Vocabulary,
+    Waiting
+  }
+
   alias Ontic.Projects.Project
   alias Ontic.Repo.Dialect
+  alias Ontic.Safety.Switches
 
   require Dialect
 
@@ -179,7 +192,9 @@ defmodule Ontic.Ontology.Sync.Intake do
       lock!(project, rows)
 
       result =
-        silent(fn -> resolve(rows, project, found) end) |> plan(project) |> put!(project, change)
+        silent(fn -> resolve(rows, project, found) end)
+        |> plan(project)
+        |> put!(project, change, machine, Switches.on?(:linked_facts))
 
       with {:ok, ids, wrote} <- result do
         for %{was: _} = row <- rows,
@@ -430,12 +445,7 @@ defmodule Ontic.Ontology.Sync.Intake do
   # joins in. One in another project does not, since its project may not be on the other
   # machine, and one statement stands only once: so the fact that comes stays out.
   defp plan(rows, project) do
-    rows
-    |> Enum.map(&{&1.subject_id, &1.predicate})
-    |> Enum.uniq()
-    |> Enum.sort()
-    |> Enum.each(fn {id, predicate} -> Ontology.lock_fact_slot!(id, predicate, notes: false) end)
-
+    lock_slots!(rows)
     was = Rows.states(Enum.map(rows, & &1.state.id))
     kept = slots(Map.keys(was))
     astray = astray(rows, kept, project)
@@ -465,6 +475,14 @@ defmodule Ontic.Ontology.Sync.Intake do
     more = for twin <- twins, do: here(twin, states[twin.id])
 
     {one_each(rows ++ more), Map.merge(was, states), MapSet.new(rows, & &1.state.id), refused}
+  end
+
+  defp lock_slots!(rows) do
+    rows
+    |> Enum.map(&{&1.subject_id, &1.predicate})
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.each(fn {id, predicate} -> Ontology.lock_fact_slot!(id, predicate, notes: false) end)
   end
 
   # The facts that stand here about what their thing was merged into, since an earlier release sent
@@ -654,21 +672,30 @@ defmodule Ontic.Ontology.Sync.Intake do
 
   ## Writing
 
-  defp put!({rows, was, came, refused}, project, change) do
-    {old, new} = Enum.split_with(rows, &is_map_key(was, &1.state.id))
-    {same, old} = Enum.split_with(old, &(Merge.mark(&1.state) == Merge.mark(was[&1.state.id])))
+  # Without `counts?` a part of what the other machine said waits (`Ontic.Ontology.Sync.Said`).
+  defp put!({rows, was, came, refused}, project, change, machine, counts?) do
+    {old, new} =
+      rows |> Merge.here(counts?) |> Enum.split_with(&is_map_key(was, &1.state.id))
+
+    {same, old} = Enum.split_with(old, &unchanged?(&1, was[&1.state.id]))
     same = Enum.count(same, &(&1.state.id in came))
     wrote = %{new: length(new), changed: length(old), same: same, refused: refused}
+
+    # Who wrote it must not read as somebody here.
+    new = if counts?, do: new, else: for(row <- new, do: %{row | by: row.by || machine})
 
     if old == [] and new == [] do
       {:error, {:nothing, wrote}}
     else
+      said = new ++ old
+      [new, old] = for rows <- [new, old], do: Enum.map(rows, &as_here/1)
       {stands, ends} = Enum.split_with(old, &Merge.standing?(&1.state))
       ids = Enum.map(new, & &1.state.id)
 
       # What ends goes first, so that one statement never stands twice.
       counted(fn -> Enum.each(ends, &update!/1) end)
       silent(fn -> insert!(new, project) end)
+      Said.note!(said, machine)
       counted(fn -> Enum.each(stands, &update!/1) end)
       silent(fn -> link!(new, was, project, change) end)
       counted(fn -> link!(old, was, project, change) end)
@@ -677,6 +704,39 @@ defmodule Ontic.Ontology.Sync.Intake do
       counted(fn -> settle!(new ++ old, change) end)
 
       {:ok, ids, wrote}
+    end
+  end
+
+  defp unchanged?(%{state: state, here: here}, was),
+    do: here == was.here and Merge.mark(state) == Merge.mark(was)
+
+  # From here on a row is what this machine holds of it.
+  defp as_here(%{state: state, here: here} = row), do: %{row | state: Map.merge(state, here)}
+
+  @doc """
+  Takes what linked machines said of the facts `ids` of `project` as it is, also what waited for
+  the owner (`Ontic.Ontology.Sync.Said`). It tells no other machine anything new.
+  """
+  @spec let_in(Ledger.actor(), Project.t(), [String.t()], String.t()) :: :ok | {:error, term()}
+  def let_in(actor, project, ids, reason) do
+    fields = [:id, :updated_at, :object_node_id | @slot]
+    read = fn -> Repo.all(from f in Fact, where: f.id in ^ids, select: map(f, ^fields)) end
+
+    Ledger.transact(actor, reason, fn change ->
+      facts = read.()
+      lock!(project, facts)
+      lock_slots!(facts)
+      was = Rows.states(ids)
+      rows = for fact <- read.(), do: here(fact, was[fact.id])
+
+      with {:ok, _new, wrote} <-
+             put!({rows, was, MapSet.new(), []}, project, change, nil, true),
+           do: {:ok, wrote}
+    end)
+    |> case do
+      {:ok, _done} -> :ok
+      {:error, {:nothing, _wrote}} -> :ok
+      error -> error
     end
   end
 

@@ -44,6 +44,8 @@ This replaces the point of linked_recall that says nothing is copied. The rest o
 
 Confirmed 2027-01-02: the owner ruled that all their machines trust each other. So this permission also lets the other machine add and end facts here, and the box in the link's sheet now says so.
 
+**The owner can make linked facts wait.** Since 2027-01-02 Settings, Safety has a switch, Linked facts count as confirmed. It is on until they turn it off, and then all stays as above. Off, what they confirmed on another machine reads unreviewed here, and no machine ends a fact that they confirmed here. Both wait for their review, without a card. This machine keeps what the other one said and compares with that. If it compared with what counts here, the two would never agree and would send the fact again in every run.
+
 **What must stay home stays.** A project travels only over a link with its domain, and only a domain that both machines have in their link. A run asks for those first, so the other machine never hears the name of a project it may not have. Facts without a project, facts about a node of another domain and facts the secret scan stops do not leave.
 
 **recall leaves out what is held here.** A linked machine names the fact behind each sentence. A sentence whose fact this machine holds in the project is not told a second time, also when it ended here or was merged into another. What the other machine learned a moment ago, or keeps home, still comes as its block.

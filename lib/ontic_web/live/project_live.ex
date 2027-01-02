@@ -957,7 +957,7 @@ defmodule OnticWeb.ProjectLive do
           fact:
             Map.take(
               fact,
-              ~w(ref review status agent_changed source_gone retired_at needs_review)a
+              ~w(ref review status agent_changed source_gone retired_at needs_review ended_there)a
             ),
           statement: Facts.decision_statement(fact, ctx.labels),
           glyph: Map.get(ctx.glyphs, Facts.item(fact, ctx.project).kind_key, :note),
@@ -1208,7 +1208,7 @@ defmodule OnticWeb.ProjectLive do
           fact:
             Map.take(
               fact,
-              ~w(ref review status agent_changed source_gone retired_at needs_review)a
+              ~w(ref review status agent_changed source_gone retired_at needs_review ended_there)a
             ),
           statement: Facts.decision_statement(fact, a.labels),
           glyph: Map.get(a.glyphs, Facts.item(fact, a.project).kind_key, :note),
@@ -1525,7 +1525,8 @@ defmodule OnticWeb.ProjectLive do
             :agent_changed,
             :source_gone,
             :retired_at,
-            :needs_review
+            :needs_review,
+            :ended_there
           ]),
         cursor: fact_cursor(fact),
         open: fact_ref == fact.ref,
@@ -2381,6 +2382,15 @@ defmodule OnticWeb.ProjectLive do
       value = Facts.value(Ontic.Repo.preload(fact, :object_node))
       text = "Confirmed " <> if(String.ends_with?(value, "."), do: value, else: value <> ".")
       {:noreply, socket |> toast(text, Facts.last_change(fact.id)) |> load_show(:keep_review)}
+    else
+      error -> {:noreply, refused(socket, error)}
+    end
+  end
+
+  def handle_event("end-too", %{"ref" => ref}, socket) do
+    with {:ok, fact} <- fact(ref),
+         :ok <- Ontology.end_too(:owner, fact.id) do
+      {:noreply, socket |> toast("Ended.", Facts.last_change(fact.id)) |> load_show(:keep_review)}
     else
       error -> {:noreply, refused(socket, error)}
     end

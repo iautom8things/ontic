@@ -57,6 +57,7 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
         statement: panel.fact |> told(only) |> statement(),
         source_gone: panel.fact.source_gone,
         needs_review: FactComponents.needs_review?(panel.fact),
+        ended_there: panel.fact.ended_there,
         changed_by: changed_by(panel.fact, only),
         now: now(panel.now, focus, only),
         sources: panel.sources |> shared(only) |> Enum.map(&source_json(&1, only))
@@ -298,7 +299,8 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
       fact: %{
         fact
         | source_gone: json["source_gone"] == true,
-          needs_review: json["needs_review"] == true
+          needs_review: json["needs_review"] == true,
+          ended_there: word(json["ended_there"])
       },
       statement: statement,
       glyph: Map.get(Facts.glyphs(), json["kind"], :note),

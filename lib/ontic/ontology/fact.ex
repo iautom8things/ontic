@@ -25,7 +25,8 @@ defmodule Ontic.Ontology.Fact do
 
   `derived_from` and `needs_review` are read-time: the premise refs a fact
   was derived from (`Ontic.Ontology.Derivation`), and whether one of them
-  stopped standing since the owner last confirmed it. Reads that load them say
+  stopped standing since the owner last confirmed it, or the linked machine that
+  `ended_there` names ended it (`Ontic.Ontology.Sync.Said`). Reads that load them say
   so; elsewhere they stay empty and false. `superseded_by` is read-time too:
   `Ontic.Ontology.Resolver` names the decisions that replaced this one.
   """
@@ -75,6 +76,7 @@ defmodule Ontic.Ontology.Fact do
     field :source_gone, :boolean, virtual: true, default: false
     field :derived_from, {:array, :string}, virtual: true, default: []
     field :needs_review, :boolean, virtual: true, default: false
+    field :ended_there, :string, virtual: true
     field :superseded_by, {:array, :string}, virtual: true, default: []
     has_many :fact_sources, FactSource
     timestamps()

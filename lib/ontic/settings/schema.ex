@@ -41,6 +41,7 @@ defmodule Ontic.Settings.Schema do
     "ask_first_starts_free" => true,
     "new_links_allowed" => true,
     "setup_pages_here" => true,
+    "linked_facts_confirmed" => true,
     "tailnet_opt_in" => false
   }
 
@@ -67,6 +68,7 @@ defmodule Ontic.Settings.Schema do
     "ask_first_starts_free",
     "new_links_allowed",
     "setup_pages_here",
+    "linked_facts_confirmed",
     "temporary" | Map.keys(@limits) -- ["helper_cap"]
   ]
 
@@ -127,6 +129,7 @@ defmodule Ontic.Settings.Schema do
   defp valid?("ask_first_starts_free", value), do: is_boolean(value)
   defp valid?("new_links_allowed", value), do: is_boolean(value)
   defp valid?("setup_pages_here", value), do: is_boolean(value)
+  defp valid?("linked_facts_confirmed", value), do: is_boolean(value)
   # The switch of `Ontic.Fleet.Copies`.
   defp valid?("temporary", value), do: is_boolean(value)
   defp valid?("default_domain_focus", value), do: value in ~w(all personal work)

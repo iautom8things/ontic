@@ -13,7 +13,7 @@ defmodule Ontic.Ontology.Sync.Rows do
 
   alias Ontic.{Instances, Repo}
   alias Ontic.Ontology.{Conflict, Derivation, Fact, FactSource, Node, Qualifiers, Ref, Source}
-  alias Ontic.Ontology.Sync.{Held, Landed, Merge, Vocabulary, Waiting}
+  alias Ontic.Ontology.Sync.{Held, Landed, Merge, Said, Vocabulary, Waiting}
   alias Ontic.Projects.Project
 
   # SQLite takes 32,766 bind parameters a statement.
@@ -132,7 +132,8 @@ defmodule Ontic.Ontology.Sync.Rows do
     beside = by |> beside(key) |> Enum.flat_map(fn {a, b} -> [{a, b}, {b, a}] end) |> grouped()
     waiting = grouped(waiting(by, key))
     twins = MapSet.new(corrected_twins(by, key))
-    here = Instances.name()
+    said = Map.new(said(by, key))
+    name = Instances.name()
 
     Map.new(facts, fn fact ->
       wait = Map.get(waiting, fact.id, [])
@@ -142,6 +143,24 @@ defmodule Ontic.Ontology.Sync.Rows do
         fact.replaced_by_id ||
           Enum.find_value(due.("replaced_by"), &(&1.life_rev == fact.life_rev && &1.target_id))
 
+      here = %{
+        life: %{
+          rev: fact.life_rev,
+          ended: fact.status == :replaced,
+          retired_at: time(fact.retired_at),
+          end_reason: fact.end_reason && to_string(fact.end_reason),
+          valid_from: time(fact.valid_from),
+          valid_to: time(fact.valid_to),
+          replaced_by: replaced_by,
+          qualifiers: fact.qualifiers || %{}
+        },
+        review: %{
+          rev: fact.review_rev,
+          state: to_string(fact.review),
+          agent_changed: fact.agent_changed
+        }
+      }
+
       {fact.id,
        %{
          id: fact.id,
@@ -149,22 +168,10 @@ defmodule Ontic.Ontology.Sync.Rows do
          corrected_from:
            fact.corrected_from_id || Enum.find_value(due.("corrected_from"), & &1.target_id),
          twin_corrected: fact.id in twins,
-         life: %{
-           rev: fact.life_rev,
-           ended: fact.status == :replaced,
-           retired_at: time(fact.retired_at),
-           end_reason: fact.end_reason && to_string(fact.end_reason),
-           valid_from: time(fact.valid_from),
-           valid_to: time(fact.valid_to),
-           replaced_by: replaced_by,
-           qualifiers: fact.qualifiers || %{}
-         },
-         review: %{
-           rev: fact.review_rev,
-           state: to_string(fact.review),
-           agent_changed: fact.agent_changed
-         },
-         sources: sources |> Map.get(fact.id, []) |> Map.new(&source(&1, here)),
+         here: here,
+         life: here.life,
+         review: here.review,
+         sources: sources |> Map.get(fact.id, []) |> Map.new(&source(&1, name)),
          premises:
            Map.new(Map.get(premises, fact.id, []) ++ due.("premise"), fn row ->
              {row.target_id,
@@ -175,7 +182,8 @@ defmodule Ontic.Ontology.Sync.Rows do
              Map.get(beside, fact.id, []) ++ Enum.map(due.("beside"), & &1.target_id),
              &{&1, true}
            )
-       }}
+       }
+       |> Said.over(said[fact.id])}
     end)
   end
 
@@ -266,6 +274,12 @@ defmodule Ontic.Ontology.Sync.Rows do
 
   defp waiting(by, key) do
     from(w in Waiting, as: :link, select: {w.fact_id, w})
+    |> of(by, key, :fact_id)
+    |> Repo.all()
+  end
+
+  defp said(by, key) do
+    from(s in Said, as: :link, select: {s.fact_id, s})
     |> of(by, key, :fact_id)
     |> Repo.all()
   end

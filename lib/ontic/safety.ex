@@ -71,6 +71,7 @@ defmodule Ontic.Safety do
           shared: [shared()],
           new_links?: boolean(),
           setup_pages?: boolean(),
+          linked_facts?: boolean(),
           only: String.t() | nil
         }
 
@@ -133,6 +134,7 @@ defmodule Ontic.Safety do
       shared: for(project <- shared, do: %{project: project, links: users(project, links)}),
       new_links?: Switches.on?(:new_links),
       setup_pages?: Switches.on?(:setup_pages),
+      linked_facts?: Switches.on?(:linked_facts),
       only: only
     }
   end

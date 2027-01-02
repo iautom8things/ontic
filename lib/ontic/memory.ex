@@ -12,6 +12,7 @@ defmodule Ontic.Memory do
   alias Ontic.{Agents, Ledger, Ontology, Repo}
   alias Ontic.Ontology.{Fact, FactSource, LinkKind, Resolver}
   alias Ontic.Projects.Project
+  alias Ontic.Safety.Switches
   alias Ontic.Search.Words
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
@@ -388,7 +389,7 @@ defmodule Ontic.Memory do
         kind: type(fact),
         sentence: sentence(fact, from, labels) <> superseded(replaced[fact.subject_id]),
         why: fact.qualifiers["note"],
-        who: who(fact, authors[fact.id] || fact.written_by),
+        who: who(fact, authors[fact.id]),
         at: at(fact),
         from: Enum.find_value(from, & &1.words),
         confirmed?: fact.review in [:confirmed, :corrected]
@@ -468,13 +469,25 @@ defmodule Ontic.Memory do
   defp at(fact), do: fact.valid_from || fact.inserted_at
 
   defp who(fact, author) do
-    name = author || "Ontic"
+    name = author || fact.written_by || "Ontic"
+    sure? = fact.review in [:confirmed, :corrected]
 
     cond do
-      name == owner() -> name
-      fact.review in [:confirmed, :corrected] -> "#{name}, confirmed by #{owner()}"
-      fact.agent_changed -> "#{name}, replacing what #{owner()} confirmed"
-      true -> name
+      # The owner wrote it on a linked machine, whose facts wait for their review here.
+      name == owner() and author == nil and not sure? and not Switches.on?(:linked_facts) ->
+        "#{name} on a linked machine, unconfirmed"
+
+      name == owner() ->
+        name
+
+      sure? ->
+        "#{name}, confirmed by #{owner()}"
+
+      fact.agent_changed ->
+        "#{name}, replacing what #{owner()} confirmed"
+
+      true ->
+        name
     end
   end
 

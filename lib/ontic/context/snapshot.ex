@@ -422,7 +422,9 @@ defmodule Ontic.Context.Snapshot do
     )
     |> Ontic.Ontology.with_needs_review()
     |> Repo.all()
-    |> Enum.map(fn row -> %{row | fact: %{row.fact | needs_review: row.needs_review}} end)
+    |> Enum.map(fn row ->
+      %{row | fact: %{row.fact | needs_review: row.needs_review, ended_there: row.ended_there}}
+    end)
     |> with_writers()
   end
 
@@ -444,9 +446,13 @@ defmodule Ontic.Context.Snapshot do
        else: " (#{row.author}, unconfirmed)"
   end
 
-  # The ledger says what kind of writer it was. A fact from a linked machine has only a name.
-  defp trusted_writer?(%{writer: nil, author: name}),
-    do: name in [nil, "Ontic", Ontic.Identity.display_name()]
+  # The ledger says what kind of writer it was. A fact from a linked machine has only a name, and
+  # the owner's word there waits for their review here while linked facts do not count.
+  defp trusted_writer?(%{writer: nil, author: name}) do
+    name == nil or
+      (name in ["Ontic", Ontic.Identity.display_name()] and
+         Ontic.Safety.Switches.on?(:linked_facts))
+  end
 
   defp trusted_writer?(%{writer: kind}), do: kind in [:owner, :system]
 

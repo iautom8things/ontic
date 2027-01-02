@@ -3,7 +3,7 @@ defmodule Ontic.Safety.Presets do
   Locked, Standard and Open: the switches of /settings/safety as a bundle
   (ontic.web.shell.req.safety_presets).
 
-  Each preset has a value for the five switches of the machine. Locked also takes back what the
+  Each preset has a value for the six switches of the machine. Locked also takes back what the
   owner allowed by name to a project, an agent, a link or their own MCP servers, and what they
   allowed for a session or a thread. Standard and Open leave all of that as it is, and no preset
   gives it.
@@ -30,7 +30,14 @@ defmodule Ontic.Safety.Presets do
   @names [:locked, :standard, :open]
 
   # Standard is what a fresh install has.
-  @standard %{free: false, ask_first: true, terminals: true, new_links: true, setup_pages: true}
+  @standard %{
+    free: false,
+    ask_first: true,
+    terminals: true,
+    new_links: true,
+    setup_pages: true,
+    linked_facts: true
+  }
 
   @values %{
     locked: Map.new(@standard, fn {switch, _on?} -> {switch, false} end),
@@ -43,12 +50,13 @@ defmodule Ontic.Safety.Presets do
     ask_first: :ask_first?,
     terminals: :terminals?,
     new_links: :new_links?,
-    setup_pages: :setup_pages?
+    setup_pages: :setup_pages?,
+    linked_facts: :linked_facts?
   ]
 
   # As they stand on the page.
   @rows ~w(free ask_first post routines domains programs servers terminals
-           rights shared new_links setup_pages)a
+           rights shared new_links setup_pages linked_facts)a
 
   @typedoc "A project or an agent, and the rows in which the owner allowed it something."
   @type allowed :: %{

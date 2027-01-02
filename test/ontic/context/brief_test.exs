@@ -106,6 +106,49 @@ defmodule Ontic.Context.BriefTest do
     assert block.() =~ "note Ship on Fridays. [[#{rule.ref}]]"
   end
 
+  @tag spec: ["ontic.runtime.session.req.context_block", "ontic.ontology.req.linked_facts_wait"]
+  test "the owner's word on a linked machine reads unconfirmed while linked facts wait", %{
+    seeded: s
+  } do
+    project = project!("Brief link #{System.unique_integer([:positive])}")
+    owner = Ontic.Identity.display_name()
+
+    {:ok, %{fact: fact}} =
+      Ontology.assert(:owner, %{
+        subject_id: project.node_id,
+        predicate: "note",
+        value: "Ship on Fridays.",
+        project_id: project.id
+      })
+
+    # The same words, as they come from a linked machine.
+    %{rows: [row]} = Ontology.Sync.export(project, [fact.id])
+    id = Ecto.UUID.generate(version: 7)
+    review = %{"rev" => 2, "state" => "confirmed", "agent_changed" => false}
+    row = %{row | "id" => id, "value" => "Ship on Mondays.", "by" => owner, "review" => review}
+    block = fn -> Context.block(s.pm, project, DateTime.add(DateTime.utc_now(), 60, :second)) end
+
+    recall = fn ->
+      Ontology.Fact
+      |> Ontic.Repo.get!(id)
+      |> Ontic.Repo.preload([:subject, :object_node])
+      |> List.wrap()
+      |> Ontic.Memory.lines(:owner)
+      |> hd()
+    end
+
+    :ok = Ontic.Safety.Switches.switch(:owner, :linked_facts, false)
+    {:ok, %{new: 1}} = Ontology.Sync.import(project, "annex", [row])
+    assert block.() =~ "Ship on Mondays. (#{owner}, unconfirmed) [["
+    assert block.() =~ "Ship on Fridays. [["
+    assert %{confirmed?: false, who: who} = recall.()
+    assert who == "#{owner} on a linked machine, unconfirmed"
+
+    :ok = Ontic.Safety.Switches.switch(:owner, :linked_facts, true)
+    assert block.() =~ "Ship on Mondays. [["
+    assert %{confirmed?: true, who: ^owner} = recall.()
+  end
+
   @tag spec: "ontic.runtime.session.req.context_block"
   test "an agent's name never makes its line read as Ontic's own", %{seeded: s} do
     u = System.unique_integer([:positive])

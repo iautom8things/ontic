@@ -23,6 +23,7 @@ defmodule OnticWeb.ProjectLive.Facts do
   alias Ontic.Ledger.Change
   alias Ontic.Ontology.Resolver
   alias Ontic.Ontology.{Conflict, Derivation, Fact, FactSource, Kind, LinkKind, Node, Source}
+  alias Ontic.Ontology.Sync.Said
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
@@ -397,16 +398,18 @@ defmodule OnticWeb.ProjectLive.Facts do
           is_nil(Map.get(r, :retired_at)) and Map.get(r, :status) != :replaced,
           do: r.id
 
-    {gone, review} =
+    {gone, review, ended} =
       Repo.read_many([
         fn -> Ontology.missing_origins_for(ids, project.domain == :personal) end,
-        fn -> Ontology.needs_review_for(standing_ids) end
+        fn -> Ontology.needs_review_for(standing_ids) end,
+        fn -> Said.ended(standing_ids) end
       ])
 
     Enum.map(rows, fn row ->
       row
       |> Map.put(:source_gone, MapSet.member?(gone, row.id))
       |> Map.put(:needs_review, MapSet.member?(review, row.id))
+      |> Map.put(:ended_there, ended[row.id])
     end)
   end
 

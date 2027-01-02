@@ -28,6 +28,7 @@ defmodule OnticWeb.SafetyWordsTest do
         terminals?: true,
         new_links?: true,
         setup_pages?: true,
+        linked_facts?: true,
         only: nil
       },
       more
@@ -59,7 +60,13 @@ defmodule OnticWeb.SafetyWordsTest do
               "Most tools run without asking you. Some MCP actions still ask. This goes for all 14 agents."}
   end
 
-  @off %{ask_first?: false, terminals?: false, new_links?: false, setup_pages?: false}
+  @off %{
+    ask_first?: false,
+    terminals?: false,
+    new_links?: false,
+    setup_pages?: false,
+    linked_facts?: false
+  }
 
   @tag spec: "ontic.web.shell.req.safety_presets"
   test "a machine that is as its preset has it" do
@@ -125,6 +132,12 @@ defmodule OnticWeb.SafetyWordsTest do
 
     assert SafetyWords.tag(:terminals, open) == "Differs from Open"
     assert SafetyWords.tag(:ask_first, open) == nil
+
+    facts = "\"Linked facts count as confirmed\" is"
+    waits = state(14, 14, [], %{preset: :open, linked_facts?: false})
+    assert SafetyWords.differences(waits) == [facts <> " off here. Open has it on."]
+    counts = state(0, 14, [], Map.merge(@off, %{preset: :locked, linked_facts?: true}))
+    assert SafetyWords.differences(counts) == [facts <> " on here. Locked has it off."]
 
     # What is allowed by name differs from Locked alone.
     given = %{
@@ -298,6 +311,16 @@ defmodule OnticWeb.SafetyWordsTest do
 
     assert SafetyWords.whose([annex, harbor]) == "What annex and harbor may do on #{here}."
     assert SafetyWords.whose([]) == nil
+  end
+
+  test "what facts of linked machines do here" do
+    assert SafetyWords.title(:linked_facts) == "Linked facts count as confirmed"
+
+    assert SafetyWords.linked_facts(true) ==
+             "What you confirmed there counts here too. That machine can also end facts here."
+
+    assert SafetyWords.linked_facts(false) ==
+             "They wait for your review, and they end no fact that you confirmed here."
   end
 
   test "what links get of shared projects" do

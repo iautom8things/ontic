@@ -8,6 +8,7 @@ defmodule Ontic.Ontology.Resolver do
   alias Ontic.{Ontology, Projects, Repo}
   alias Ontic.Compat.LegacyOwner
   alias Ontic.Ontology.{Derivation, Fact}
+  alias Ontic.Ontology.Sync.Said
 
   def rules(nil, _), do: []
 
@@ -166,6 +167,9 @@ defmodule Ontic.Ontology.Resolver do
   @doc "The names of the decisions that replaced one, in words, or nil for none."
   def superseded_words([]), do: nil
   def superseded_words(names), do: names |> Enum.sort() |> Enum.join(", ")
+
+  def reason(%{ended_there: machine}) when is_binary(machine),
+    do: "It ended on #{machine}. Keep it or end it here."
 
   def reason(%{needs_review: true}), do: "A premise changed. Revisit this plan."
   def reason(%{status: :conflict}), do: "Two claims disagree. Review both."
@@ -347,17 +351,19 @@ defmodule Ontic.Ontology.Resolver do
     ids = Enum.map(facts, & &1.id)
     standing_ids = for f <- facts, is_nil(f.retired_at) and f.status != :replaced, do: f.id
 
-    {gone, review} =
+    {gone, review, ended} =
       Repo.read_many([
         fn -> Ontology.missing_origins_for(ids, personal?) end,
-        fn -> Ontology.needs_review_for(standing_ids) end
+        fn -> Ontology.needs_review_for(standing_ids) end,
+        fn -> Said.ended(standing_ids) end
       ])
 
     Enum.map(facts, fn fact ->
       %{
         fact
         | source_gone: MapSet.member?(gone, fact.id),
-          needs_review: MapSet.member?(review, fact.id)
+          needs_review: MapSet.member?(review, fact.id),
+          ended_there: ended[fact.id]
       }
     end)
   end
