@@ -18,6 +18,7 @@ defmodule OnticWeb.ProjectLive.Form do
   import Ecto.Changeset
 
   alias Ontic.{Agents, Projects, Repos}
+  alias Ontic.Bw.Boards
   alias Ontic.Projects.{Lead, Project}
 
   @types %{
@@ -143,16 +144,26 @@ defmodule OnticWeb.ProjectLive.Form do
 
   @doc """
   Why the form may not save the Work domain with its working folder, or
-  nil: the folder holds a repo the catalog files as personal.
+  nil: the folder holds a repo the catalog files as personal and
+  `Ontic.Repos.Domain.takes?/4` keeps from work.
   """
   @spec workdir_refusal(Ecto.Changeset.t()) :: String.t() | nil
   def workdir_refusal(changeset) do
     with "work" <- get_field(changeset, :domain),
          path when is_binary(path) and path != "" <- get_field(changeset, :workdir),
-         %{domain: :personal, display_name: name} <- Repos.by_path(path) do
+         %{domain: :personal, display_name: name} <- Repos.by_path(path),
+         false <- begins_work?(path) do
       "This folder holds #{name}, a personal repo. Pick Personal, or another folder."
     else
       _ -> nil
+    end
+  end
+
+  # The catalog calls a repo without a remote personal, and a work project can begin in one.
+  defp begins_work?(path) do
+    case Repos.GitMeta.read(path, details: true) do
+      {:ok, meta} -> Repos.Domain.takes?(:work, meta.path, meta, Boards.entries())
+      _unread -> false
     end
   end
 

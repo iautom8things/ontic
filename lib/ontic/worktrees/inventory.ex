@@ -121,8 +121,8 @@ defmodule Ontic.Worktrees.Inventory do
   end
 
   defp workdir(%Project{workdir: "/" <> _ = workdir, domain: domain}) do
-    with {:ok, meta} <- GitMeta.read(workdir),
-         {^domain, _source} <- Domain.classify(meta.path, meta.remote_owner, boards()) do
+    with {:ok, meta} <- GitMeta.read(workdir, details: true),
+         true <- Domain.takes?(domain, meta.path, meta, boards()) do
       meta.path
     else
       _ -> nil

@@ -63,4 +63,30 @@ defmodule Ontic.Repos.DomainTest do
                %{path: work_under_home, domain: :work}
              ])
   end
+
+  @tag spec: "ontic.domains.req.repo_domain"
+  test "a repo without a remote among the work folders can be work or personal for its project",
+       ctx do
+    local = %{remote_owner: nil, no_remote?: true}
+    other = %{remote_owner: "octocat", no_remote?: false}
+    # A remote that names no owner is one all the same.
+    unnamed = %{remote_owner: nil, no_remote?: false}
+    birch = Path.join(ctx.work, "birch")
+    board = [%{path: birch, domain: :personal}]
+
+    assert Domain.for_project(birch, local, []) == {:work, :no_remote}
+    for domain <- [:work, :personal], do: assert(Domain.takes?(domain, birch, local, []))
+
+    for {path, meta, boards} <- [
+          {birch, other, []},
+          {birch, unnamed, []},
+          {birch, local, board},
+          {ctx.private, local, []},
+          {ctx.work <> "-elsewhere", local, []}
+        ] do
+      assert {:personal, _source} = Domain.for_project(path, meta, boards)
+      refute Domain.takes?(:work, path, meta, boards)
+      assert Domain.takes?(:personal, path, meta, boards)
+    end
+  end
 end

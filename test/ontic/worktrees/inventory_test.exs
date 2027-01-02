@@ -119,6 +119,38 @@ defmodule Ontic.Worktrees.InventoryTest do
       assert Inventory.repo(work) == nil
       assert Inventory.for_project(work) == {:error, :no_repo}
     end
+
+    @tag spec: "ontic.worktrees.domain_isolation"
+    test "a work project has its repo without a remote among the work folders, and no other's" do
+      repo = repo!()
+      work_folder!(repo)
+      %{project: work} = project!(repo, domain: :work)
+      %{project: personal} = project!(repo)
+
+      assert Inventory.repo(work) == repo
+      assert Inventory.repo(personal) == repo
+
+      assert {:ok, %{worktree_state: :pending, worktree_branch: "first"}} =
+               Ontic.Threads.create_in_worktree(work, {:new, "first"}, %{}, by: :owner)
+
+      config = Path.join(repo, ".git/config")
+      local = File.read!(config)
+
+      File.write!(
+        config,
+        local <> "[remote \"origin\"]\n\turl = git@github.com:octocat/app.git\n"
+      )
+
+      assert Inventory.repo(work) == nil
+
+      assert {:error, "This project has no git repo" <> _} =
+               Ontic.Threads.create_in_worktree(work, {:new, "second"}, %{}, by: :owner)
+
+      File.write!(config, local)
+      assert Inventory.repo(work) == repo
+      Ontic.TestEnv.put(Ontic.Bw, boards: [{repo, :personal}], impl: Ontic.Bw.Forbidden)
+      assert Inventory.repo(work) == nil
+    end
   end
 
   describe "branch names and existing branches" do
