@@ -75,6 +75,7 @@ defmodule Ontic.Workers do
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Repos.Catalog
   alias Ontic.Runtime.{Asks, Inbox, Launch, Reaper, Records}
+  alias Ontic.Safety.AskFirst
   alias Ontic.Sessions.{Session, Turn}
   alias Ontic.Threads.Thread
   alias Ontic.Tools.{Render, Tokens}
@@ -96,7 +97,8 @@ defmodule Ontic.Workers do
   @typedoc """
   Who starts, stops or messages a worker: the ledger actor, the calling
   agent and session (nil for the owner) and the project a ticket falls back to
-  when no project holds its board.
+  when no project holds its board. One on a linked machine has `ask?` when that machine said that
+  what it starts has to ask.
   """
   @type caller :: %{
           actor: Ledger.actor(),
@@ -867,6 +869,7 @@ defmodule Ontic.Workers do
       |> Map.merge(start_ids(worker, ticket))
       |> Map.merge(clean_track(worker, ticket))
       |> Map.merge(starter_fields(caller, brief_domain(ticket.project, ticket.domain)))
+      |> Map.merge(asks(caller))
       |> Map.merge(attrs)
 
     worker
@@ -884,6 +887,9 @@ defmodule Ontic.Workers do
   # A retry goes on in the repo that has its worktree.
   defp repo(%Worker{repo: "" <> repo, board: board}, %{again: true, board: board}), do: repo
   defp repo(_worker, ticket), do: ticket.repo
+
+  # Saved before the start, so the worker asks whatever its template says, also when it waits.
+  defp asks(caller), do: if(AskFirst.caller?(caller), do: %{permission: :ask}, else: %{})
 
   # Whether the session on the linked machine runs free, as that machine says.
   defp says(%{} = starter, %{run_free: true}), do: Map.put(starter, "run_free", true)
@@ -3072,9 +3078,10 @@ defmodule Ontic.Workers do
 
   @doc """
   The permission a session of `ticket_ref`'s worker starts with, or nil for the Worker
-  template's: the owner's pick on its switch, else Run free while the session that
-  started it runs free (ontic.workers.follows_run_free). Only the pick is saved, so
-  what a worker took over ends with its reason.
+  template's: what its row keeps, else Run free while the session that started it runs free
+  (ontic.workers.follows_run_free). The row keeps the owner's pick on its switch, and Ask for
+  one that has to ask as its starter does (ontic.workers.keeps_ask). Run free is never saved
+  for the starter's sake, so what a worker took over ends with its reason.
   """
   @spec permission(String.t()) :: :run_free | :ask | nil
   def permission(ticket_ref) do
@@ -3086,11 +3093,16 @@ defmodule Ontic.Workers do
   end
 
   defp passed_on(%Worker{started_by_session_id: id}) when is_binary(id) do
-    if Ontic.Helpers.permission(Repo.get!(Session, id)) == :run_free, do: :run_free
+    case Ontic.Helpers.permission(Repo.get!(Session, id)) do
+      :run_free -> :run_free
+      :ask -> if not AskFirst.starts_free?(), do: :ask
+    end
   end
 
   # Its mode there is not known later, so what its start said counts.
-  defp passed_on(%Worker{started_by_remote: %{"run_free" => true}}), do: :run_free
+  defp passed_on(%Worker{started_by_remote: %{"run_free" => true}}),
+    do: if(AskFirst.starts_free?(), do: :run_free)
+
   defp passed_on(_worker), do: nil
 
   @doc """

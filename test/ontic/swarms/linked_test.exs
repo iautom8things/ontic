@@ -1117,4 +1117,124 @@ defmodule Ontic.Swarms.LinkedTest do
     assert [%{text: "The swarm stands still: @api waits for " <> _}] = Swarms.posts(id)
     assert [:ok] = wake!()
   end
+
+  describe "a coordinator that asks first" do
+    @describetag spec: ["ontic.swarms.linked", "ontic.workers.keeps_ask"]
+
+    defp switch!(on?), do: :ok = Ontic.Safety.Switches.switch(:owner, :ask_first, on?)
+
+    defp knows_ask!(number \\ 27) do
+      snapshot = %{"workers" => [], "protocol_version" => number}
+      FleetStub.peer!("annex", %{status: :online, snapshot: snapshot})
+    end
+
+    defp asks!(caller) do
+      Session
+      |> Repo.get!(caller.session_id)
+      |> Ecto.Changeset.change(mode: :ask)
+      |> Repo.update!()
+
+      caller
+    end
+
+    defp said(act), do: for(row <- sent(act), do: Jason.decode!(row.body)["ask"])
+
+    test "gets a member only where the word is kept, by its snapshot or its stream", %{pm: pm} do
+      switch!(false)
+      member = %{handle: "api", ticket_ref: "bw-9k1", machine: "annex"}
+      start = fn -> Swarms.start(asks!(pm), %{goal: "Ship", members: [member]}) end
+      knows_ask!(26)
+      assert {:error, "@api: You ask first" <> _} = start.()
+
+      # It answers for swarms over its stream, and that says nothing of the word.
+      Store.update("annex", &%{&1 | snapshot: nil})
+      stream!(Line.kinds(), %{})
+      assert {:error, "@api: You ask first" <> _} = start.()
+      assert Repo.all(Swarm) == [] and sent() == []
+
+      knows_ask!()
+      # The newest stream says what that machine is now.
+      assert {:error, "@api: You ask first" <> _} = start.()
+    end
+
+    test "has its word kept by the worker there, whose machine lets agents start free ones", %{
+      pm: pm
+    } do
+      assert Ontic.Agents.current_version(Ontic.Agents.get("worker")).permission == :run_free
+      switch!(false)
+      knows_ask!()
+      id = pm |> asks!() |> asked!()
+      assert said("start") == [true]
+      [start] = sent("start")
+
+      # As annex sees it, with its own switch on.
+      clear!()
+      switch!(true)
+      assert {:ok, _} = hand!(start)
+      assert [:ok] = work!()
+      assert %Swarm{home: "annex"} = Swarms.get(id)
+      assert worker!("bw-9k1").permission == :ask
+      assert Repo.get!(Session, worker!("bw-9k1").session_id).mode == :ask
+    end
+
+    test "that leads from a linked machine has its word passed on, here and to a third one", %{
+      seeded: s
+    } do
+      {thread, lead} = in_thread!(s)
+      knows_ask!()
+      id = asked!(lead)
+      seat!(id)
+      goes!(thread, "annex", Ecto.UUID.generate(version: 7))
+      assert [:ok] = work!()
+      assert said("start") == [false]
+      coordinator = Repo.get_by!(Member, swarm_id: id, role: :coordinator)
+
+      add = fn member ->
+        from_annex!("add", id, %{
+          id: Ecto.UUID.generate(),
+          member: coordinator.id,
+          session: Ecto.UUID.generate(),
+          ask: true,
+          members: [member]
+        })
+      end
+
+      # The switch of this machine is on, and the word still counts.
+      assert Ontic.Safety.AskFirst.starts_free?()
+      {:ok, _} = add.(%{handle: "ui", ticket_ref: "bw-7q2", machine: "homebox"})
+      {:ok, _} = add.(%{handle: "db", task: "Look", machine: "annex"})
+      assert [:ok, :ok] = work!()
+      assert worker!("bw-7q2").permission == :ask
+      assert Enum.all?(work!(), &(&1 == :ok))
+      assert said("start") == [false, true]
+      follow_idle!(worker!("bw-7q2").session_id)
+
+      # A third machine that cannot keep it gets nobody.
+      knows_ask!(26)
+      {:ok, _} = add.(%{handle: "io", task: "Look", machine: "annex"})
+      assert [:ok] = work!()
+
+      assert %{text: "Nobody was added to the swarm. @io: You ask first" <> _} =
+               List.last(Swarms.posts(id))
+    end
+
+    test "says it with the members it adds to a board elsewhere", %{seeded: s} do
+      id = Ecto.UUID.generate(version: 7)
+      member = Ecto.UUID.generate(version: 7)
+      {thread, lead} = in_thread!(s)
+      roster = [%{id: member, handle: "coordinator", role: "coordinator"}]
+      came!(thread, [{id, "annex"}])
+      told = %{goal: "Ship", member: member, thread: thread.id, roster: roster}
+      assert {:ok, _} = from_annex!("lead", id, told)
+
+      switch!(false)
+      knows_ask!(26)
+      add = fn -> Swarms.add(asks!(lead), nil, [%{handle: "ui", ticket_ref: "bw-7q2"}]) end
+      assert {:error, "You ask first" <> _} = add.()
+      assert sent("add") == []
+      knows_ask!()
+      assert {:ok, _} = add.()
+      assert said("add") == [true]
+    end
+  end
 end

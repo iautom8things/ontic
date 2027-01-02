@@ -41,6 +41,7 @@ defmodule Ontic.Tools.Thread do
   alias Ontic.Context.LinkedBrief
   alias Ontic.Domains.Crossing
   alias Ontic.Fleet.AgentRpc
+  alias Ontic.Safety.AskFirst
   alias Ontic.ThreadGroups.Open
   alias Ontic.Threads.{Host, Lifecycle, Tidy}
   alias Ontic.Tools.{Context, Schema}
@@ -186,7 +187,7 @@ defmodule Ontic.Tools.Thread do
       ),
       tool(
         "thread.open",
-        "Open a new thread on a project's PM, on this machine or another of #{Ontic.Identity.display_name()}'s, and send it a brief, so it starts working at once. It runs free when your own thread here does, and otherwise starts as its PM does. Pick its harness, model and profile to run it on another harness than yours. The thread shows under yours in #{Ontic.Identity.display_name()}'s rail, so they see the threads you opened together. Name group only to put it in a group as well, or to make one of that name. You get back the thread's to, key and session id: write to it with messages.send and to, read it with conversations.read (with instance for another machine) and gather it with thread.group. A project is required; for a one-off check with no project, use helpers.ask.",
+        "Open a new thread on a project's PM, on this machine or another of #{Ontic.Identity.display_name()}'s, and send it a brief, so it starts working at once. It runs free when your own thread here does, and otherwise starts as its PM does. It asks first when yours does and #{Ontic.Identity.display_name()} set that what an asking agent starts asks too. Pick its harness, model and profile to run it on another harness than yours. The thread shows under yours in #{Ontic.Identity.display_name()}'s rail, so they see the threads you opened together. Name group only to put it in a group as well, or to make one of that name. You get back the thread's to, key and session id: write to it with messages.send and to, read it with conversations.read (with instance for another machine) and gather it with thread.group. A project is required; for a one-off check with no project, use helpers.ask.",
         %{
           "title" =>
             str("The thread's title, as #{Ontic.Identity.display_name()} reads it in their rail."),
@@ -1003,6 +1004,7 @@ defmodule Ontic.Tools.Thread do
 
   defp open_there(instance, args, ctx) do
     with {:ok, peer} <- AgentRpc.peer(instance),
+         :ok <- if(AskFirst.keeps?(ctx.session), do: AskFirst.there(peer.name), else: :ok),
          {:ok, key} <- first_key(args, ctx, peer) do
       if key == :personal and Messages.personal_sender?(ctx.session) and
            :work in peer.allowed_domains do
@@ -1041,6 +1043,7 @@ defmodule Ontic.Tools.Thread do
           do: {name, value}
 
     params = Context.with_account(params, ctx, peer)
+    params = if AskFirst.keeps?(ctx.session), do: Map.put(params, "ask", true), else: params
 
     result =
       with :ok <- crossing(ctx, key, args, peer.name) do

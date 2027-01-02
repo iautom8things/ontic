@@ -12,6 +12,7 @@ defmodule Ontic.Projects.Setup do
   alias Ontic.{Agents, Bw, Instances, Projects, Repo, Repos}
   alias Ontic.Bw.{Boards, Provision}
   alias Ontic.Projects.{BoardLinks, Clones, Lead, LeadPin, Project, Repository}
+  alias Ontic.Safety.AskFirst
   alias Ontic.Repos.{Browser, Catalog, Domain, GitMeta}
 
   @typedoc "The project as the asking machine has it, as JSON gives it."
@@ -312,15 +313,11 @@ defmodule Ontic.Projects.Setup do
   end
 
   # A new lead may do what the project's lead on the asking machine may. Only its
-  # first version takes this, so a later pick of the owner stays.
+  # first version takes this, so a later pick of the owner stays. Once they picked how agents run
+  # here, the other machine brings no Run free.
   defp permit(agent, permission, actor) when permission in ["run_free", "ask"] do
-    _unchanged_or_saved =
-      Agents.update(
-        actor,
-        agent,
-        %{permission: String.to_existing_atom(permission)},
-        1
-      )
+    if permission == "ask" or not AskFirst.picked?(),
+      do: Agents.update(actor, agent, %{permission: String.to_existing_atom(permission)}, 1)
   end
 
   defp permit(_agent, _unknown, _actor), do: :ok

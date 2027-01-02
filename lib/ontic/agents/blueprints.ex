@@ -8,6 +8,7 @@ defmodule Ontic.Agents.Blueprints do
   """
 
   alias Ontic.Autonomy
+  alias Ontic.Safety.AskFirst
 
   @type suggested_loop :: %{
           name: String.t(),
@@ -242,7 +243,8 @@ defmodule Ontic.Agents.Blueprints do
   @doc """
   Applies a blueprint's defaults to an `/agents/new` draft map while preserving
   owner-entered identity and host choices (`name`, `project_id`, `harness`,
-  `model`, `profile`, `default_instance`).
+  `model`, `profile`, `default_instance`). Its permission counts until the owner picked how new
+  agents run (`Ontic.Safety.AskFirst.default/1`).
   """
   @spec apply_to_draft(map(), String.t()) :: map()
   def apply_to_draft(draft, key) when is_map(draft) do
@@ -260,7 +262,7 @@ defmodule Ontic.Agents.Blueprints do
           skills: bp.skills,
           mcpd_mounts: bp.mcpd_mounts,
           builtin_tools: bp.builtin_tools,
-          permission: bp.permission,
+          permission: AskFirst.default(bp.permission),
           autonomy: Autonomy.normalize(bp.autonomy)
         })
     end

@@ -103,6 +103,14 @@ defmodule OnticWeb.SafetyWords do
     {true, grok("#{count(state)} #{ask}", state)}
   end
 
+  @doc "What an agent that asks can start, and turn on."
+  @spec ask_first(boolean()) :: String.t()
+  def ask_first(true),
+    do: "They can start a worker or a thread that runs free, and turn on Run free for an agent."
+
+  def ask_first(false),
+    do: "What they start asks too. They cannot turn on Run free or terminals."
+
   defp grok(words, %{asks_on_grok?: true}), do: "#{words} #{@grok}"
   defp grok(words, _state), do: words
 

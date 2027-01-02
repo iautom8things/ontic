@@ -35,6 +35,7 @@ defmodule Ontic.Agents do
   alias Ontic.OwnServers.Allowances
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Gate.Rows, as: GateRows
+  alias Ontic.Safety.AskFirst
 
   @type result :: %{agent: Agent.t(), version: Version.t(), item: Pending.Item.t() | nil}
 
@@ -213,7 +214,8 @@ defmodule Ontic.Agents do
   @doc """
   Restores version `k`: writes the next version with vK's definition, when
   the agent is still at `expected_version`. Versions vK to vN stay as they
-  are. Option `:agent_attrs` puts back the agent row's name and project too,
+  are. An agent's restore keeps the autonomy of today, and its permission too once the owner picked
+  how agents run or while an agent that asks may not start a free one. Option `:agent_attrs` puts back the agent row's name and project too,
   which versions do not hold.
   """
   @spec restore_version(
@@ -233,11 +235,17 @@ defmodule Ontic.Agents do
 
       old ->
         definition = %{Version.definition(old) | tools_off: tools_off(old)}
-        definition = if agent?(actor), do: Map.delete(definition, :autonomy), else: definition
+        definition = if agent?(actor), do: Map.drop(definition, kept()), else: definition
 
         attrs = Map.merge(definition, normalize(opts[:agent_attrs] || %{}))
         save(actor, agent, attrs, expected_version, opts, k)
     end
+  end
+
+  defp kept do
+    if AskFirst.picked?() or not AskFirst.starts_free?(),
+      do: [:autonomy, :permission],
+      else: [:autonomy]
   end
 
   defp save(actor, agent, attrs, expected_version, opts, restores) do

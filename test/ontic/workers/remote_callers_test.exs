@@ -507,6 +507,26 @@ defmodule Ontic.Workers.RemoteCallersTest do
     end
   end
 
+  @tag spec: "ontic.workers.keeps_ask"
+  test "the word ask counts always, on a ticket and a brief, and run_free only while it may", %{
+    t: t
+  } do
+    repo!(t, "api", :work)
+    assert Ontic.Agents.current_version(Ontic.Agents.get("worker")).permission == :run_free
+    brief = %{"prompt" => "Review it.", "repo" => "octocat/api"}
+
+    for work <- [brief, %{"ticket_ref" => "bw-9k1"}] do
+      %{"ticket" => ref} = work |> Map.put("ask", true) |> start()
+      assert {worker!(ref).permission, Ontic.Workers.permission(ref)} == {:ask, :ask}
+      assert Repo.get!(Session, worker!(ref).session_id).mode == :ask
+    end
+
+    %{"ticket" => ref} = brief |> Map.put("run_free", true) |> start()
+    assert Ontic.Workers.permission(ref) == :run_free
+    :ok = Ontic.Safety.Switches.switch(:owner, :ask_first, false)
+    assert Ontic.Workers.permission(ref) == nil
+  end
+
   @tag spec: "ontic.workers.admission"
   test "a start that names no machine gets a word, and a machine without personal hears why" do
     entry = %{"name" => "annex", "ssh_target" => "me@annex", "allowed_domains" => ["work"]}

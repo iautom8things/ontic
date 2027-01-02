@@ -2066,7 +2066,14 @@ defmodule OnticWeb.Peer.ReadController do
 
   defp line_opened(peer, params) do
     asks = asks(params["asks"])
-    :ok = Line.open(peer, asks, operator: params["operator"], id: machine_id(params["id"]))
+
+    :ok =
+      Line.open(peer, asks,
+        operator: params["operator"],
+        id: machine_id(params["id"]),
+        protocol: protocol(params["protocol"])
+      )
+
     Manager.line_opened(peer, asks)
     # One that this machine reads itself is back once that stream says so.
     unless Store.set_on?(peer), do: Ontic.Fleet.Restarting.back(peer)
@@ -2090,6 +2097,16 @@ defmodule OnticWeb.Peer.ReadController do
       :error -> nil
     end
   end
+
+  # An older release says no number.
+  defp protocol(said) when is_binary(said) do
+    case Integer.parse(said) do
+      {number, ""} when number > 0 -> number
+      _odd -> nil
+    end
+  end
+
+  defp protocol(_none), do: nil
 
   # The questions the reader answers. An older release names none.
   defp asks(kinds) when is_binary(kinds), do: String.split(kinds, ",", trim: true)

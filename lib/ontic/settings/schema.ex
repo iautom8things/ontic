@@ -36,6 +36,9 @@ defmodule Ontic.Settings.Schema do
     "terminals" => true,
     # Nil until the owner used the switch, and then the instance file says it.
     "temporary" => nil,
+    # Nil until the owner picked how agents run.
+    "safety_preset" => nil,
+    "ask_first_starts_free" => true,
     "new_links_allowed" => true,
     "setup_pages_here" => true,
     "tailnet_opt_in" => false
@@ -60,6 +63,8 @@ defmodule Ontic.Settings.Schema do
     "harnesses",
     "shortcuts",
     "terminals",
+    "safety_preset",
+    "ask_first_starts_free",
     "new_links_allowed",
     "setup_pages_here",
     "temporary" | Map.keys(@limits) -- ["helper_cap"]
@@ -116,7 +121,10 @@ defmodule Ontic.Settings.Schema do
   defp valid?("tailnet_opt_in", value), do: is_boolean(value)
   # The switch of `Ontic.Terminals`.
   defp valid?("terminals", value), do: is_boolean(value)
+  # How the owner set this machine up: a preset, or the switch of `Ontic.Safety.AskFirst` alone.
+  defp valid?("safety_preset", value), do: value in ~w(by_hand locked standard open)
   # The switches of `Ontic.Safety.Switches`.
+  defp valid?("ask_first_starts_free", value), do: is_boolean(value)
   defp valid?("new_links_allowed", value), do: is_boolean(value)
   defp valid?("setup_pages_here", value), do: is_boolean(value)
   # The switch of `Ontic.Fleet.Copies`.

@@ -67,15 +67,17 @@ defmodule Ontic.Settings do
   def switches?({:remote_agent, _peer, _agent, _session, _domain}), do: true
   def switches?(_other), do: false
 
-  def put(actor, scope, key, value, expected_version) do
-    key = Schema.canonical(key)
+  def put(actor, scope, key, value, expected_version),
+    do: put_all(actor, scope, %{Schema.canonical(key) => value}, expected_version)
+
+  defp put_all(actor, scope, changes, expected_version) do
     {name, _} = scope_key(scope)
 
-    with true <- Schema.valid?(name, key, value),
-         :ok <- screen(%{key => value}) do
+    with true <- Enum.all?(changes, fn {key, value} -> Schema.valid?(name, key, value) end),
+         :ok <- screen(changes) do
       edit(actor, scope, expected_version, fn previous ->
         values = if previous, do: previous.values, else: %{}
-        {:ok, Map.put(values, key, value)}
+        {:ok, Map.merge(values, changes)}
       end)
     else
       false -> {:error, :invalid_settings}
@@ -87,14 +89,18 @@ defmodule Ontic.Settings do
   Saves one workspace setting whatever its version is, for a switch, and makes it count at once.
   """
   @spec put_now(Ledger.actor(), String.t(), term()) :: :ok | {:error, term()}
-  def put_now(actor, key, value), do: put_now(actor, key, value, 2)
+  def put_now(actor, key, value), do: put_now(actor, %{key => value})
+
+  @doc "The same for several settings in one change."
+  @spec put_now(Ledger.actor(), %{String.t() => term()}) :: :ok | {:error, term()}
+  def put_now(actor, changes) when is_map(changes), do: try_now(actor, changes, 2)
 
   # Another change of the settings can land between the read and the write.
-  defp put_now(actor, key, value, tries) do
+  defp try_now(actor, changes, tries) do
     head = current(:workspace)
 
-    case put(actor, :workspace, key, value, (head && head.version) || 0) do
-      {:error, {:stale, _}} when tries > 1 -> put_now(actor, key, value, tries - 1)
+    case put_all(actor, :workspace, changes, (head && head.version) || 0) do
+      {:error, {:stale, _}} when tries > 1 -> try_now(actor, changes, tries - 1)
       {:error, why} -> {:error, why}
       _saved -> Resolve.catch_up()
     end

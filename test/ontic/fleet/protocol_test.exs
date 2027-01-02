@@ -1,7 +1,7 @@
 defmodule Ontic.Fleet.ProtocolTest do
   use ExUnit.Case, async: true
 
-  alias Ontic.Fleet.Protocol
+  alias Ontic.Fleet.{Line, Protocol}
 
   @moduletag :web_platform
   @moduletag spec: "ontic.access.req.peer_protocol_version"
@@ -50,6 +50,24 @@ defmodule Ontic.Fleet.ProtocolTest do
 
     refute Protocol.takes_acts?(Map.put(new, :line, true))
     refute Protocol.too_old?(Map.put(new, :line, true))
+  end
+
+  test "a machine that only connects here says its number with its stream" do
+    Ontic.FleetStub.use_stub!()
+    # Not heard from at all, and then by its snapshot.
+    assert Protocol.has?("annex", :ask_first) == nil
+    Ontic.FleetStub.peer!("annex", %{snapshot: %{"protocol_version" => 26}})
+    refute Protocol.has?("annex", :ask_first)
+    Ontic.FleetStub.peer!("annex", %{snapshot: %{"protocol_version" => 27}})
+    assert Protocol.has?("annex", :ask_first)
+
+    # What it answers over the stream proves nothing about it.
+    :ok = Line.open("attic", Line.kinds())
+    assert Line.answers?("attic", "swarm")
+    refute Protocol.has?("attic", :ask_first)
+    :ok = Line.close("attic")
+    :ok = Line.open("attic", [], protocol: 27)
+    assert Protocol.has?("attic", :ask_first)
   end
 
   test "a name that is no step raises, so a misspelled one cannot read as an older machine" do

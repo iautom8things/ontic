@@ -17,6 +17,7 @@ defmodule Ontic.Tools.Agents do
   alias Ontic.{Agents, Projects, Repo}
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Projects.Project
+  alias Ontic.Safety.AskFirst
   alias Ontic.Tools.{Context, Render}
   alias Ontic.Tools.Status.Elsewhere
 
@@ -85,7 +86,8 @@ defmodule Ontic.Tools.Agents do
     if Map.has_key?(args, "autonomy") do
       {:error, Render.error(:owner_only)}
     else
-      with {:ok, attrs} <- attrs(args, ctx, [:slug, :name, :kind]) do
+      with :ok <- may_free(args, ctx),
+           {:ok, attrs} <- attrs(args, ctx, [:slug, :name, :kind]) do
         case Agents.create(ctx.actor, attrs) do
           {:ok, %{agent: agent, version: version}} ->
             {:ok,
@@ -117,7 +119,8 @@ defmodule Ontic.Tools.Agents do
     if Map.has_key?(args, "autonomy") do
       {:error, Render.error(:owner_only)}
     else
-      with {:ok, key} <- required(args, "agent"),
+      with :ok <- may_free(args, ctx),
+           {:ok, key} <- required(args, "agent"),
            {:ok, agent} <- agent(key, ctx),
            {:ok, attrs} <- attrs(args, ctx, [:name]) do
         expected = integer(args, "expected_version") || agent.version
@@ -144,6 +147,17 @@ defmodule Ontic.Tools.Agents do
       switched_off: Agents.tools_off(version)
     }
   end
+
+  # copy: agent
+  defp may_free(%{"permission" => "run_free"}, ctx) do
+    if AskFirst.keeps?(ctx.session),
+      do:
+        {:error,
+         "You ask first, and an agent that asks cannot set Run free here, so nothing was saved. Leave permission as it is, or set it to ask. Only #{Ontic.Identity.display_name()} changes that, in Settings, Safety."},
+      else: :ok
+  end
+
+  defp may_free(_args, _ctx), do: :ok
 
   # The local reads asked for that the agent's login does not have.
   defp left_out(attrs, version) do

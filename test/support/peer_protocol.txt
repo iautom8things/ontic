@@ -2,7 +2,8 @@
 # with the number of the step in Ontic.Fleet.Protocol that it came with.
 #
 # A new route or field needs a new step there and a line here with its number. Lines are not
-# given another number later.
+# given another number later. A step that brought no route and no field, such as 27 with the word
+# ask in the body of a start, has no line.
 1 POST /peer/v1/agent/evals/runs
 1 GET /peer/v1/agent/evals/runs/:id
 1 POST /peer/v1/agent/evals/runs/:id/taken

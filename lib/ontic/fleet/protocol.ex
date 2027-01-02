@@ -11,7 +11,7 @@ defmodule Ontic.Fleet.Protocol do
   link may do and how a machine is set up are no steps. They stay capabilities of the snapshot.
   """
 
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.{Line, Store}
 
   # {number, name, what came with it}
   @steps [
@@ -44,7 +44,9 @@ defmodule Ontic.Fleet.Protocol do
     {24, :project_folder,
      "It sets a project up in a folder that is no shared repo, or without a PM."},
     {25, :terminal_list, "It lists all its terminals for a link that the owner allows them."},
-    {26, :address, "Its snapshot says at which address its own pages open in a browser."}
+    {26, :address, "Its snapshot says at which address its own pages open in a browser."},
+    {27, :ask_first,
+     "What an agent starts there over the link asks first when the start says so with ask."}
   ]
 
   @version @steps |> List.last() |> elem(0)
@@ -85,6 +87,20 @@ defmodule Ontic.Fleet.Protocol do
     case peer do
       %{snapshot: %{"protocol_version" => number}} when is_integer(number) -> number >= needed
       _older_or_unknown -> false
+    end
+  end
+
+  @doc """
+  Whether the linked machine `name` has the step `step`, for a start that must not go to one
+  without it. A machine that only connects here sends no snapshot, so its open stream says its
+  number. Nil while this machine has not heard from it.
+  """
+  @spec has?(String.t(), atom()) :: boolean() | nil
+  def has?(name, step) do
+    case {Line.protocol(name), Store.get(name)} do
+      {nil, %{snapshot: %{}} = peer} -> knows?(peer, step)
+      {nil, _not_heard} -> nil
+      {number, _peer} -> number >= Map.fetch!(@numbers, step)
     end
   end
 end

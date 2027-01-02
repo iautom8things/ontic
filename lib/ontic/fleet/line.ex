@@ -18,8 +18,8 @@ defmodule Ontic.Fleet.Line do
 
   The reader of a stream says which kinds it answers (`?asks=`). An older Ontic says none,
   so it is never asked and nobody waits for it. The reader also names its Operator
-  (`?operator=`) and the id of its machine (`?id=`), since this one may have no snapshot of a
-  machine that only connects here.
+  (`?operator=`), the id of its machine (`?id=`) and how new it is (`?protocol=`), since this one
+  may have no snapshot of a machine that only connects here.
 
   Agents' tools reach this module, so it names no part of the fleet that holds the operator
   key (ontic.tools.agent_key_only).
@@ -81,15 +81,21 @@ defmodule Ontic.Fleet.Line do
 
   @doc """
   Notes that this process writes the event stream of `peer`, which answers `kinds` and has
-  its Operator at `:operator` and the id of its machine in `:id`, or said neither.
+  its Operator at `:operator`, the id of its machine in `:id` and the number of its Ontic in
+  `:protocol`, or said none of them.
   """
-  @spec open(String.t(), [kind()], operator: String.t() | nil, id: Ecto.UUID.t() | nil) :: :ok
+  @spec open(String.t(), [kind()],
+          operator: String.t() | nil,
+          id: Ecto.UUID.t() | nil,
+          protocol: pos_integer() | nil
+        ) :: :ok
   def open(peer, kinds, who \\ []) do
     said = %{
       at: System.monotonic_time(),
       kinds: kinds,
       operator: who[:operator],
-      id: who[:id]
+      id: who[:id],
+      protocol: who[:protocol] || 0
     }
 
     {:ok, _} = Registry.register(@registry, stream_key(peer, self()), said)
@@ -118,6 +124,13 @@ defmodule Ontic.Fleet.Line do
   @doc "The id of its machine that `peer` named when it opened its stream, or nil."
   @spec id(String.t()) :: Ecto.UUID.t() | nil
   def id(peer), do: with({_stream, %{id: id}} <- newest(peer), do: id)
+
+  @doc """
+  The number of `Ontic.Fleet.Protocol` that `peer` named when it opened its stream, 0 for an older
+  Ontic that names none, or nil without a stream.
+  """
+  @spec protocol(String.t()) :: non_neg_integer() | nil
+  def protocol(peer), do: with({_stream, %{protocol: number}} <- newest(peer), do: number)
 
   @doc """
   Asks `peer` and waits at most `wait_ms`. Answers the status and body its agent route would

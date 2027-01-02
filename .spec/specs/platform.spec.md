@@ -1618,8 +1618,9 @@ decisions:
     A machine that this one cannot open a connection to shall still answer reads
     here, over the event stream it holds open (Ontic.Fleet.Line). Its peer process
     names the kinds it answers in GET /peer/v1/events?asks= and its Operator in
-    ?operator= (ontic.tools.operator_address) and the id of its machine in ?id=
-    (ontic.access.req.machine_names), and an agent's call to
+    ?operator= (ontic.tools.operator_address), the id of its machine in ?id=
+    (ontic.access.req.machine_names) and the number of its Ontic in ?protocol=
+    (ontic.access.req.peer_protocol_version), and an agent's call to
     /threads, /sessions/:id, /waiting, /worker-sessions, /sessions, /usage,
     /workers/read or /workers/status without a start_id
     (Ontic.Fleet.AgentRpc) then goes out as an ask event with
@@ -2213,8 +2214,8 @@ decisions:
     Store other explicit limits in private.limits so release 7074a0bac can still edit
     settings after rollback. That release ignores these limits and preserves them
     for the next upgrade. Changed keyboard shortcuts lie there too, and any map of them is
-    accepted, since the shell reads past a key it does not know. So do the two switches for linked
-    machines on /settings/safety. Carry unknown stored keys through edits but reject new unknown inputs.
+    accepted, since the shell reads past a key it does not know. So do the switches of
+    /settings/safety and how the owner set the machine up there (safety_preset, nil until then). Carry unknown stored keys through edits but reject new unknown inputs.
     A permanent approval commits the decision and any increase together.
     It preserves a higher limit and all unrelated settings.
     Settings shall validate typed workspace and project edits, serialize writes

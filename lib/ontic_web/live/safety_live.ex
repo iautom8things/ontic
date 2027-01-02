@@ -3,17 +3,17 @@ defmodule OnticWeb.SafetyLive do
   /settings/safety (ontic.web.shell.req.safety_page): every switch that decides what agents and
   linked machines may do on this machine, with what it means now (`Ontic.Safety`).
 
-  Terminals, and the two switches of `Ontic.Safety.Switches` for linked machines, change in place.
-  What the owner allowed by name opens a list, and each line leads to
-  the page where its switch is. In the frame of a linked machine the page is there to read, and it
-  names no other link (ontic.decision.peer_ui_embed).
+  How all agents run (`Ontic.Safety.AskFirst`), Terminals and the switches of
+  `Ontic.Safety.Switches` change in place. What the owner allowed by name opens a list, and each
+  line leads to the page where its switch is. In the frame of a linked machine the page is there to
+  read, and it names no other link (ontic.decision.peer_ui_embed).
   """
   use OnticWeb, :live_view
 
   import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, settings_section: 1]
 
   alias Ontic.{Instances, Safety, Terminals}
-  alias Ontic.Safety.Switches
+  alias Ontic.Safety.{AskFirst, Switches}
   alias OnticWeb.{InstancesComponents, Paths, SafetyWords}
 
   require Logger
@@ -61,6 +61,14 @@ defmodule OnticWeb.SafetyLive do
   @impl Phoenix.LiveView
   def handle_event(event, _params, %{assigns: %{framed?: false, state: state}} = socket) do
     case event do
+      "switch-free" ->
+        {free?, _words} = SafetyWords.free(state)
+        switched(socket, "how all agents run", AskFirst.switch(:owner, not free?))
+
+      "switch-ask-first" ->
+        on? = not state.ask_first?
+        switched(socket, "what asking agents start", Switches.switch(:owner, :ask_first, on?))
+
       "switch-terminals" ->
         switched(socket, "terminals", Terminals.switch(:owner, not state.terminals?))
 
@@ -82,7 +90,7 @@ defmodule OnticWeb.SafetyLive do
 
   defp switched(socket, what, {:error, reason}) do
     Logger.warning("Could not switch #{what}: #{inspect(reason)}")
-    {:noreply, put_flash(socket, :error, "Could not switch #{what}. Try again.")}
+    {:noreply, socket |> read() |> put_flash(:error, "Could not switch #{what}. Try again.")}
   end
 
   @impl Phoenix.LiveView
@@ -119,9 +127,22 @@ defmodule OnticWeb.SafetyLive do
           <.settings_section id="safety-agents" title="Agents">
             <:help>On always allows more.</:help>
             <div class="min-w-0 divide-y divide-line">
-              <.state_row id="safety-free" title="Agents run free" says={@free}>
-                {SafetyWords.on(@free?)}
-              </.state_row>
+              <.switch_row
+                id="safety-free"
+                title="Agents run free"
+                says={@free}
+                on={@free?}
+                event="switch-free"
+                framed?={@framed?}
+              />
+              <.switch_row
+                id="safety-ask-first"
+                title="Agents that ask can start free ones"
+                says={SafetyWords.ask_first(@state.ask_first?)}
+                on={@state.ask_first?}
+                event="switch-ask-first"
+                framed?={@framed?}
+              />
               <.list_row
                 :for={{grant, title} <- @grants}
                 id={"safety-#{grant}"}
