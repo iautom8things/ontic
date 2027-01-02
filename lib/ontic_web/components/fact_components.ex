@@ -599,6 +599,13 @@ defmodule OnticWeb.FactComponents do
                   Open <.icon name="hero-arrow-up-right-micro" class="size-3.5" />
                 </.link>
               </div>
+              <p
+                :if={s[:address] && !s.href}
+                id={"source-address-#{s.id}"}
+                class="mt-1 text-meta wrap-anywhere text-graphite"
+              >
+                {s.address}
+              </p>
               <blockquote
                 :if={s.excerpt}
                 class="mt-2 border-l-2 border-line-strong pl-2.5 text-body-sm text-ink-2"

@@ -35,9 +35,15 @@ defmodule Ontic.Parts.Html do
   @external_resource @keys_path
   @external_resource @bridge_path
 
+  # connect-src does not cover WebRTC, and Chromium and WebKit ignore the directive webrtc 'block', so
+  # the script takes it away before the widget runs. This is partial: an inline srcdoc frame inside
+  # the widget has a copy of its own. A capture has no UDP at all (`Ontic.Parts.Snap`).
+  @no_rtc "delete window.RTCPeerConnection; delete window.webkitRTCPeerConnection;\n"
+
   # One classic script, so the bridge's names stay out of the widget's
   # globals; picker.js and keys.js are ES modules app.js can import as they are.
   @script "(() => {\n" <>
+            @no_rtc <>
             String.replace(File.read!(@picker_path), ~r/^export /m, "") <>
             "\n" <>
             String.replace(File.read!(@keys_path), ~r/^export /m, "") <>

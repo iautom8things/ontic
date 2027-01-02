@@ -61,8 +61,7 @@ defmodule OnticWeb.UserAuthTest do
     assert %UserToken{context: "session"} = Repo.get_by(UserToken, token: UserToken.hash(token))
 
     for {password, line} <- [
-          {"wrong-password",
-           "Wrong password. Check your password manager or reset it from this machine."},
+          {"wrong-password", "Wrong password. Check your password manager."},
           {"", "Enter your password."}
         ] do
       conn = sign_in(password)

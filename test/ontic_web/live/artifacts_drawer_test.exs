@@ -325,6 +325,38 @@ defmodule OnticWeb.ArtifactsDrawerTest do
       view |> element("#artifacts-ctx-copy[data-copy-menu='#{url}']") |> render_click()
       refute has_element?(view, "#artifacts-ctx-menu")
     end
+
+    @tag spec: "ontic.artifacts.drawer"
+    test "an address that is no web address shows as text, with no link", ctx do
+      key = exoterm!(session!(ctx.pm, ctx.thread), 7, "ex-1", "Retry report")
+      "n-" <> id = key
+      node = Repo.get!(Ontic.Ontology.Node, id)
+      url = "file:///srv/demo.html"
+      props = Map.merge(node.props, %{"url" => url, "provider" => "web"})
+
+      {:ok, _} =
+        Ontic.Ledger.transact({:system, :test}, "Another address", fn _change ->
+          node |> Ecto.Changeset.change(props: props) |> Repo.update()
+        end)
+
+      {:ok, page, _html} = live(ctx.conn, "/agents/triage-pm?artifacts=1")
+      render_async(page)
+      assert has_element?(page, "#artifact-copy-#{key}[data-copy-menu='#{url}']")
+      refute has_element?(page, "#artifact-open-#{key}")
+
+      view = open!(ctx.conn, "/chat/#{ctx.thread.id}")
+
+      view
+      |> element("#artifacts-menus")
+      |> render_hook("ctx_open", %{row: "artifact-row-" <> key, x: 10, y: 20})
+
+      assert has_element?(view, "#artifacts-ctx-copy")
+      refute has_element?(view, "#artifacts-ctx-open")
+
+      pick!(view, key)
+      assert has_element?(view, "#artifact-elsewhere", "Its address is #{url}.")
+      refute has_element?(view, "#artifact-open")
+    end
   end
 
   defp frame_src(view) do

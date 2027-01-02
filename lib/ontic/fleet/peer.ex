@@ -66,7 +66,7 @@ defmodule Ontic.Fleet.Peer do
     SnapshotRest
   }
 
-  alias Ontic.Fleet.{Protocol, Restarting, SnapshotPolls, Store, Transport}
+  alias Ontic.Fleet.{Protocol, Restarting, SnapshotPolls, Store, Transport, WholeAnswer}
   alias Ontic.Projects.{Instance, LeadPin}
   alias Ontic.Repo
   alias OnticWeb.Peer.LineRoutes
@@ -1218,6 +1218,7 @@ defmodule Ontic.Fleet.Peer do
     |> Keyword.merge(state.transport.req_options(state.handle, kind))
     |> Req.new()
     |> Req.Request.put_private(:ontic_fleet, {self(), state.gen})
+    |> WholeAnswer.limit(state.name)
     |> Answer.to(state.name)
   end
 

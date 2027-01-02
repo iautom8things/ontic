@@ -284,7 +284,9 @@ defmodule OnticWeb.TerminalList do
     asked = Holds.asking_terminals()
 
     read()
-    |> Enum.filter(fn {_terminal, _project, slug, _who} -> reaches?(conn, slug) end)
+    |> Enum.filter(fn {terminal, _project, slug, _who} ->
+      Scope.terminal?(conn, terminal) and reaches?(conn, slug)
+    end)
     |> rows(asked)
     |> Enum.map(&Map.delete(&1, :instance))
   end

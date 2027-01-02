@@ -48,7 +48,7 @@ defmodule OnticWeb.LoginLiveTest do
     assert has_element?(
              lv,
              "#login-error",
-             "Wrong password. Check your password manager or reset it from this machine."
+             "Wrong password. Check your password manager."
            )
 
     assert Repo.aggregate(UserToken, :count) == 0

@@ -37,7 +37,8 @@ defmodule OnticWeb.MemoryLive do
     MemoryFacts,
     MemoryKinds,
     MemoryPeople,
-    MemoryThings
+    MemoryThings,
+    WebLink
   }
 
   alias OnticWeb.Components.{FactAuthorSheet, MergeSheet}
@@ -1211,9 +1212,11 @@ defmodule OnticWeb.MemoryLive do
                 at: day(Facts.source_at(s)),
                 excerpt: excerpt,
                 gone: gone,
+                address: s.url,
                 href:
                   Files.href(s) || OnticWeb.SessionComponents.turn_href(s) ||
-                    (project && OnticWeb.ArchiveLive.source_href(project, s)) || s.url
+                    (project && OnticWeb.ArchiveLive.source_href(project, s)) ||
+                    WebLink.url(s.url)
               }
             end,
           history: nil,

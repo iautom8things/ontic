@@ -54,7 +54,7 @@ defmodule OnticWeb.ArtifactsDrawer do
   alias Ontic.{Artifacts, Paths}
   alias Ontic.Projects.Project
   alias Ontic.Artifacts.Thumbs
-  alias OnticWeb.{ArtifactComponents, ArtifactTiles, DrawerToggle, LinkedArtifacts}
+  alias OnticWeb.{ArtifactComponents, ArtifactTiles, DrawerToggle, LinkedArtifacts, WebLink}
   alias OnticWeb.ThreadLive.{RemoteArtifacts, Thread}
   alias Phoenix.LiveView.AsyncResult
 
@@ -1351,7 +1351,7 @@ defmodule OnticWeb.ArtifactsDrawer do
           phx-click={copied(@place)}
         />
         <.icon_button
-          :if={@row[:url]}
+          :if={WebLink.url(@row[:url])}
           id={"artifact-open-" <> @row.key}
           icon="hero-arrow-top-right-on-square-mini"
           label="Open in the browser"

@@ -62,7 +62,7 @@ defmodule OnticWeb.ProjectLive do
   alias Ontic.Repos.Domain
 
   alias Ontic.Workers.{Commitment, Tickets}
-  alias OnticWeb.{FactComponents, Glyphs}
+  alias OnticWeb.{FactComponents, Glyphs, WebLink}
   alias OnticWeb.Components.FactAuthorSheet
 
   alias OnticWeb.ProjectLive.{
@@ -1611,9 +1611,11 @@ defmodule OnticWeb.ProjectLive do
                 at: day(Facts.source_at(s)),
                 excerpt: excerpt,
                 gone: gone,
+                address: s.url,
                 href:
                   Files.href(s) || OnticWeb.SessionComponents.turn_href(s) ||
-                    OnticWeb.ArchiveLive.source_href(socket.assigns.project, s) || s.url
+                    OnticWeb.ArchiveLive.source_href(socket.assigns.project, s) ||
+                    WebLink.url(s.url)
               }
             end,
           history: nil,

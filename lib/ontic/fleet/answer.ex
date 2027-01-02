@@ -58,9 +58,11 @@ defmodule Ontic.Fleet.Answer do
   def words(%Req.Response{status: status} = response) do
     {name, sent?} = from(response)
 
-    if Req.Response.get_header(response, "x-ontic-database") == ["gone"],
-      do: database(name),
-      else: words(status, name, sent?)
+    cond do
+      long = Req.Response.get_private(response, :ontic_too_long) -> long
+      Req.Response.get_header(response, "x-ontic-database") == ["gone"] -> database(name)
+      true -> words(status, name, sent?)
+    end
   end
 
   @doc "That the machine `name` runs without its database."

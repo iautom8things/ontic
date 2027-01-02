@@ -25,7 +25,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
-  alias OnticWeb.{PartComponents, ThreadComponents, WidgetController}
+  alias OnticWeb.{PartComponents, ThreadComponents, WebLink, WidgetController}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
@@ -441,14 +441,7 @@ defmodule OnticWeb.ThreadLive.RemoteArtifacts do
   defp versions(_none), do: %{}
 
   # A link of any other kind is never drawn as one.
-  defp web_link(%{url: url} = row) do
-    case URI.new(url) do
-      {:ok, %URI{scheme: scheme, host: "" <> _}} when scheme in ["http", "https"] -> row
-      _other -> Map.delete(row, :url)
-    end
-  end
-
-  defp web_link(row), do: row
+  defp web_link(row), do: if(WebLink.url(row[:url]), do: row, else: Map.delete(row, :url))
 
   @doc "What `row` shows, as `Ontic.Artifacts.preview/2` answers it for a row of this machine."
   @spec preview(of(), Artifacts.row()) :: {:ok, map()} | {:error, String.t()}
