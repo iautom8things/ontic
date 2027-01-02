@@ -27,10 +27,12 @@ defmodule OnticWeb.Peer.AgentMay do
 
   @impl Plug
   def call(%{assigns: %{peer_name: peer}} = conn, _opts) do
-    act = act(conn.method, Enum.drop(conn.path_info, 3))
+    # Decoded, as the router reads it.
+    path = conn.path_info |> Enum.drop(3) |> Enum.map(&URI.decode/1)
+    act = act(conn.method, path)
 
     cond do
-      not (may?(peer, act) or own?(conn, peer)) ->
+      not (may?(peer, act) or own?(path, conn.params, peer)) ->
         refuse(conn, :unprocessable_entity, Instances.refusal(peer, act) <> leads_for(conn, peer))
 
       act != :ask and Ontic.Runtime.Recovery.running?() ->
@@ -83,8 +85,8 @@ defmodule OnticWeb.Peer.AgentMay do
   # Who may start work here may also stop what others started, as before.
   defp may?(peer, act) when act in [:start, :stop], do: Instances.may_start_here?(peer)
 
-  defp own?(conn, peer) do
-    case {Enum.drop(conn.path_info, 3), conn.params} do
+  defp own?(path, params, peer) do
+    case {path, params} do
       {["workers", "status"], %{"start_id" => "" <> id}} ->
         Workers.own_start?(id, peer)
 

@@ -227,7 +227,7 @@ defmodule OnticWeb.Peer.ScopeTest do
     end
   end
 
-  test "a route without a rule answers a link with one domain nothing" do
+  test "a route without a rule answers no link" do
     conn =
       :get
       |> build_conn("/peer/v1/operator/later")
@@ -235,7 +235,15 @@ defmodule OnticWeb.Peer.ScopeTest do
 
     ask = fn domains -> conn |> Plug.Conn.assign(:peer_domains, domains) |> Scope.call([]) end
     assert %{halted: true, status: 403} = ask.([:work])
-    refute ask.([:work, :personal]).halted
+    assert %{halted: true, status: 403} = ask.([:work, :personal])
+  end
+
+  test "a path is checked as the router reads it" do
+    allow!(["work", "personal"], %{whole_machine: false})
+    answer = call(:post, "/peer/v1/operator/%75pdates", %{"ask" => "nothing"})
+
+    assert json_response(answer, 403)["error"] ==
+             "Approve updates on #{Ontic.Instances.name()}."
   end
 
   test "each route that names a thing refuses the other domain's, and says nothing of it", c do

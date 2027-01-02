@@ -506,6 +506,12 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
 
     peer.(%{may_ask_here: false, may_write_here: false})
     refute refusal(:get, "/threads", %{}) =~ "leads"
+
+    # The flag that counts is that of the route the router picks.
+    peer.(%{may_start_here: true, may_write_here: false})
+    plain = refusal(:post, "/messages/deliver", %{})
+    assert plain =~ "does not let annex"
+    assert refusal(:post, "/messages/%64eliver", %{}) == plain
   end
 
   test "a file for a personal project is refused, and nothing of it stays on disk", c do
