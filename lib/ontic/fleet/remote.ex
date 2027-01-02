@@ -39,7 +39,7 @@ defmodule Ontic.Fleet.Remote do
   alias Ontic.CommandRoutines.{Routine, Run}
   alias Ontic.Fleet.{Answer, Contents, FactSync, KeptAnswers, Line, Peer, Protocol, Shown}
   alias Ontic.Fleet.SnapshotRest
-  alias Ontic.Fleet.{Starters, Store}
+  alias Ontic.Fleet.{Starters, Store, Unpack, WholeAnswer}
   alias Ontic.Holds.{DraftRevision, Hold}
   alias Ontic.HostCatalog.Mcp
   alias Ontic.Jobs.{ThreadAway, UpdateHere}
@@ -4156,14 +4156,23 @@ defmodule Ontic.Fleet.Remote do
           {:ok, Path.t()} | {:error, term()}
   def get_shown(instance, slug, id, hash, token) do
     url = below_thread(slug, ["shown", id, "content"])
+    most = WholeAnswer.most()
 
     Contents.keep(
       hash,
       fn path ->
-        with {:ok, _type} <- in_pieces(instance, url, [token: token], path),
+        with {:ok, _type} <- in_pieces(instance, url, [token: token], path, max: most),
+             # What came, whatever size the other machine said.
+             {:ok, %File.Stat{size: size}} when size <= most <- File.stat(path),
              {:ok, packed} <- File.read(path),
-             :ok <- File.write(path, :zlib.gunzip(packed)),
-             do: {:ok, "html"}
+             {:ok, html} <- Unpack.gzip(packed, most),
+             :ok <- File.write(path, html) do
+          {:ok, "html"}
+        else
+          :damaged -> {:error, :not_found}
+          {:error, why} when why != :too_large -> {:error, why}
+          _too_large -> {:error, {:refused, WholeAnswer.words(instance)}}
+        end
       end,
       check: true
     )

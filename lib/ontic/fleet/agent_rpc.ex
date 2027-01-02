@@ -21,7 +21,7 @@ defmodule Ontic.Fleet.AgentRpc do
   the key alone.
   """
 
-  alias Ontic.Fleet.{Answer, Line, Served, SshWords}
+  alias Ontic.Fleet.{Answer, Line, Served, SshWords, WholeAnswer}
   alias Ontic.Messages.{Chief, ToOperator}
 
   @scopes %{work: :agent_work, personal: :agent_personal}
@@ -145,8 +145,10 @@ defmodule Ontic.Fleet.AgentRpc do
          do: {if(unsure?(response), do: :unsure, else: :error), why}
   end
 
-  # The peer may have done the work before it failed or the link dropped.
-  defp unsure?({:ok, %Req.Response{status: status}}), do: status >= 500 or status in 200..299
+  # The peer may have done the work before it failed, answered too much or the link dropped.
+  defp unsure?({:ok, %Req.Response{status: status} = response}),
+    do: status >= 500 or status in 200..299 or WholeAnswer.too_long?(response)
+
   defp unsure?(response), do: not connect_refused?(response)
 
   @doc """
@@ -479,6 +481,8 @@ defmodule Ontic.Fleet.AgentRpc do
       base_url: "http://127.0.0.1",
       retry: false,
       compressed: true,
+      # Only once it is unpacked (`decoded/1`).
+      decode_body: false,
       headers: [
         {"authorization", "Bearer " <> key},
         {"x-ontic-peer", Ontic.Instances.name()},
@@ -491,7 +495,21 @@ defmodule Ontic.Fleet.AgentRpc do
     |> Keyword.put(:receive_timeout, wait_ms)
     |> Keyword.merge(Ontic.Env.get(:req_options, []))
     |> Req.new()
+    |> WholeAnswer.limit(name)
+    |> Req.Request.append_response_steps(ontic_json: &decoded/1)
     |> Answer.to(name)
+  end
+
+  defp decoded({req, %{body: ""} = response}), do: {req, response}
+
+  defp decoded({req, %{body: body} = response}) do
+    with ["application/json" <> _ | _] <- Req.Response.get_header(response, "content-type"),
+         {:ok, json} <- Jason.decode(body) do
+      {req, %{response | body: json}}
+    else
+      {:error, unreadable} -> {req, unreadable}
+      _no_json -> {req, response}
+    end
   end
 
   defp send_request(req, :get, url, params), do: Req.get(req, url: url, params: params)

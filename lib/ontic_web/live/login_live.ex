@@ -17,14 +17,10 @@ defmodule OnticWeb.LoginLive do
   alias Ontic.Accounts
   alias OnticWeb.ShellComponents
 
-  @messages %{
-    empty_password: "Enter your password.",
-    wrong_password: "Wrong password. Check your password manager or reset it from this machine."
-  }
-
   @doc "The line the form shows for an empty or wrong password."
   @spec message(:empty_password | :wrong_password) :: String.t()
-  def message(reason), do: Map.fetch!(@messages, reason)
+  def message(:empty_password), do: "Enter your password."
+  def message(:wrong_password), do: "Wrong password. Check your password manager."
 
   @impl Phoenix.LiveView
   def mount(_params, session, socket) do

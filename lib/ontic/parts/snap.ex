@@ -283,6 +283,8 @@ defmodule Ontic.Parts.Snap do
       "--user-data-dir=" <> Path.join(dir, "profile"),
       "--proxy-server=127.0.0.1:9",
       "--proxy-bypass-list=<-loopback>",
+      # WebRTC does not ask the proxy for UDP, so it gets none.
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       "--virtual-time-budget=1500"
     ]
   end

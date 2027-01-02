@@ -156,7 +156,10 @@ defmodule OnticWeb.ModelsComposerTest do
     assert %{model: "claude-haiku-4-5-20251001", effort: nil} = Threads.get(thread.id)
     refute has_element?(view, "#composer-effort-picker")
 
-    # /chat/plain opens a new plain thread.
+    # /chat/plain opens a new plain thread, and its GET alone makes none.
+    threads = Ontic.Repo.aggregate(Threads.Thread, :count)
+    assert conn |> get("/chat/plain") |> html_response(200)
+    assert Ontic.Repo.aggregate(Threads.Thread, :count) == threads
     assert {:error, {_kind, %{to: "/chat/" <> id}}} = live(conn, "/chat/plain")
     assert %{project_id: nil} = Threads.get(id)
 

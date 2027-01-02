@@ -948,6 +948,13 @@ defmodule OnticWeb.Peer.Scope do
 
   def still?(conn, thread), do: one(conn) in [nil, thread_domain(thread)]
 
+  @doc """
+  Whether the link of `conn` may have `terminal`, for a thread that it sees. A terminal keeps the
+  domain it was opened in when its thread moves to another project.
+  """
+  @spec terminal?(Plug.Conn.t(), Ontic.Terminals.Terminal.t()) :: boolean()
+  def terminal?(conn, %{domain: domain}), do: one(conn) in [nil, domain]
+
   @doc "The domain of a session, a helper's from the one that asked for it."
   @spec session_domain(Session.t() | nil) :: domain() | nil
   def session_domain(nil), do: nil

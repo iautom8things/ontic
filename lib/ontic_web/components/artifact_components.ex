@@ -12,7 +12,7 @@ defmodule OnticWeb.ArtifactComponents do
   import OnticWeb.AskSheet, only: [ask_button: 1]
 
   alias Ontic.{Artifacts, Stamp}
-  alias OnticWeb.{AskArtifact, PartComponents}
+  alias OnticWeb.{AskArtifact, PartComponents, WebLink}
   alias Phoenix.LiveView.AsyncResult
 
   @doc """
@@ -137,7 +137,7 @@ defmodule OnticWeb.ArtifactComponents do
           {if @row[:turn_seq], do: "Go to turn", else: "Open thread"}
         </.button>
         <.button
-          :if={@row[:url]}
+          :if={WebLink.url(@row[:url])}
           id="artifact-open"
           size="sm"
           href={@row.url}
@@ -536,7 +536,7 @@ defmodule OnticWeb.ArtifactComponents do
         {@show_label}
       </:item>
       <:item
-        :if={@row[:url]}
+        :if={WebLink.url(@row[:url])}
         id="artifacts-ctx-open"
         icon="hero-arrow-top-right-on-square-mini"
         href={@row.url}
@@ -584,17 +584,25 @@ defmodule OnticWeb.ArtifactComponents do
   @doc "The page says what was copied. The sheet's own hook writes the text inside the click."
   def copied({what, _text}), do: JS.push("shell_copied", value: %{what: what})
 
-  defp elsewhere_words(%{provider: "claude_artifact"}),
+  defp elsewhere_words(%{url: "" <> url} = row) do
+    if WebLink.url(url),
+      do: site_words(row),
+      else: "Its address is #{url}. Ontic opens only http and https addresses."
+  end
+
+  defp elsewhere_words(row), do: site_words(row)
+
+  defp site_words(%{provider: "claude_artifact"}),
     do: "Claude shows its artifacts only on its own site. Open it in the browser to see it."
 
-  defp elsewhere_words(%{provider: "codex_site", url: _}),
+  defp site_words(%{provider: "codex_site", url: _}),
     do: "This site runs on its own address. Open it in the browser to see it."
 
-  defp elsewhere_words(%{provider: "codex_site"}),
+  defp site_words(%{provider: "codex_site"}),
     do: "This version is saved and has no address yet. It gets one once Codex deploys it."
 
-  defp elsewhere_words(%{url: _}), do: "Open it in the browser to see it."
-  defp elsewhere_words(_row), do: "There is no preview for this kind of file."
+  defp site_words(%{url: _}), do: "Open it in the browser to see it."
+  defp site_words(_row), do: "There is no preview for this kind of file."
 
   @doc "What `<.failure>` tells Diagnose about a read that failed."
   def failure(records, words) do

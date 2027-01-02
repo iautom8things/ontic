@@ -460,10 +460,14 @@ defmodule OnticWeb.ThreadLive do
      |> take_linked_snap()}
   end
 
-  # The plain chat agent has no chat of its own: its link opens a New thread.
+  # The plain chat agent has no chat of its own: its link opens a New thread. The GET of the page
+  # makes none, since a browser also sends that when it only loads ahead.
   def handle_params(%{"slug" => "plain"}, _uri, socket) do
-    case Threads.create_standalone(%{}, by: :owner) do
-      {:ok, thread} -> {:noreply, push_navigate(socket, to: ~p"/chat/#{thread.id}")}
+    with {:connected, true} <- {:connected, connected?(socket)},
+         {:ok, thread} <- Threads.create_standalone(%{}, by: :owner) do
+      {:noreply, push_navigate(socket, to: ~p"/chat/#{thread.id}")}
+    else
+      {:connected, false} -> {:noreply, open(socket, :home)}
       {:error, _} -> {:noreply, push_navigate(socket, to: ~p"/threads")}
     end
   end

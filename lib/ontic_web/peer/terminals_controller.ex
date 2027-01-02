@@ -52,14 +52,18 @@ defmodule OnticWeb.Peer.TerminalsController do
     with_thread(conn, params, fn thread ->
       json(conn, %{
         terminals:
-          thread |> Thread.conversation() |> Terminals.shown() |> Enum.map(&Linked.wire/1)
+          for(
+            terminal <- thread |> Thread.conversation() |> Terminals.shown(),
+            Scope.terminal?(conn, terminal),
+            do: Linked.wire(terminal)
+          )
       })
     end)
   end
 
   def create(conn, params) do
     with_thread(conn, params, fn thread ->
-      with {:ok, like} <- again(thread, params["again"]),
+      with {:ok, like} <- again(conn, thread, params["again"]),
            title = (like && like.title) || next_title(thread),
            {:ok, terminal} <- open(thread, like, title, :human, params) do
         if like, do: Terminals.forget(like)
@@ -74,7 +78,7 @@ defmodule OnticWeb.Peer.TerminalsController do
       when is_binary(text) and is_binary(lang) do
     with_thread(conn, params, fn thread ->
       with {:ok, command} <- Fence.command(text, lang),
-           {:ok, terminal} <- for_code(thread, command, params),
+           {:ok, terminal} <- for_code(conn, thread, command, params),
            {ran, run} when is_binary(run) <- sent(terminal, command, params["now"] == true) do
         json(conn, %{terminal: Linked.wire(terminal), run: run, ran: ran == :ran})
       else
@@ -92,8 +96,14 @@ defmodule OnticWeb.Peer.TerminalsController do
     end
   end
 
-  defp for_code(thread, command, params) do
-    case thread |> Thread.conversation() |> Terminals.list() |> Terminals.theirs(params["at"]) do
+  defp for_code(conn, thread, command, params) do
+    seen =
+      thread
+      |> Thread.conversation()
+      |> Terminals.list()
+      |> Enum.filter(&Scope.terminal?(conn, &1))
+
+    case Terminals.theirs(seen, params["at"]) do
       nil -> open(thread, nil, Fence.title(command), :run_in_terminal, params)
       terminal -> {:ok, terminal}
     end
@@ -183,7 +193,7 @@ defmodule OnticWeb.Peer.TerminalsController do
 
   defp with_terminal(conn, %{"id" => id} = params, answer) do
     with_thread(conn, params, fn thread ->
-      case one(thread, id) do
+      case one(conn, thread, id) do
         nil -> refuse(conn, :no_such_terminal)
         terminal -> answer.(terminal)
       end
@@ -191,13 +201,15 @@ defmodule OnticWeb.Peer.TerminalsController do
   end
 
   # The thread's alone, so an id of another thread finds nothing.
-  defp one(thread, id),
-    do: thread |> Thread.conversation() |> Terminals.one(id)
+  defp one(conn, thread, id) do
+    terminal = thread |> Thread.conversation() |> Terminals.one(id)
+    if terminal && Scope.terminal?(conn, terminal), do: terminal
+  end
 
-  defp again(_thread, nil), do: {:ok, nil}
+  defp again(_conn, _thread, nil), do: {:ok, nil}
 
-  defp again(thread, id) do
-    case one(thread, id) do
+  defp again(conn, thread, id) do
+    case one(conn, thread, id) do
       %Terminal{closed_at: %{}} = ended -> {:ok, ended}
       _open_or_gone -> {:error, :no_such_terminal}
     end

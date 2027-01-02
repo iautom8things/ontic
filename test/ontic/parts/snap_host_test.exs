@@ -116,6 +116,30 @@ defmodule Ontic.Parts.SnapHostTest do
     :gen_tcp.close(listen)
   end
 
+  @tag spec: "ontic.tools.part_snap"
+  test "a frame inside a widget gets no packet out over WebRTC either" do
+    {:ok, udp} = :gen_udp.open(0, [:binary, active: true, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(udp)
+
+    # A capture can end before the first packet, so it asks often and is drawn three times.
+    call = """
+    for (let i = 0; i < 20; i++) {
+      const c = new RTCPeerConnection({iceServers: [{urls: "stun:127.0.0.1:#{port}"}]})
+      c.createDataChannel("x")
+      c.createOffer().then(offer => c.setLocalDescription(offer))
+    }
+    """
+
+    widget = """
+    <div style="height:150px">Card</div>
+    <iframe srcdoc="#{Plug.HTML.html_escape("<script>#{call}</script>")}"></iframe>
+    """
+
+    for _ <- 1..3, do: Snap.capture(doc(widget), width: 390)
+    refute_receive {:udp, ^udp, _ip, _port, _packet}, 500
+    :gen_udp.close(udp)
+  end
+
   defp accept(listen, test) do
     case :gen_tcp.accept(listen) do
       {:ok, socket} ->

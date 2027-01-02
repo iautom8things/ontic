@@ -42,6 +42,24 @@ defmodule OnticWeb.MemoryLiveTest do
     assert %{actor: :remote, actor_name: "harbor-pm on annex"} = entry
   end
 
+  @tag spec: "ontic.web.project.req.fact_panel"
+  test "a source whose address is no web address shows it as text", %{conn: conn} do
+    project = create_project!(:work)
+
+    for url <- ["javascript:void(0)", "file:///srv/demo.html", "localhost:3000/demo"] do
+      {_node, kept} = assert_fact!(project, confirm?: true)
+      evidence = %{kind: :jira_issue, locator: %{"key" => unique("DEMO")}, url: url}
+      {:ok, %{fact: fact}} = Ontology.replace(:owner, kept.id, %{value: url}, evidence)
+
+      for path <- [~p"/memory?fact=#{fact.ref}", ~p"/projects/#{project.slug}?fact=#{fact.ref}"] do
+        {:ok, view, _html} = live(conn, path)
+        render_async(view)
+        assert has_element?(view, "#fact-sources [id^=source-address-]", url)
+        refute has_element?(view, "#fact-sources a")
+      end
+    end
+  end
+
   defp create_project!(domain) do
     slug = unique("mem-proj")
     {:ok, project} = Projects.create(:owner, %{name: "Proj #{slug}", slug: slug, domain: domain})

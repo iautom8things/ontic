@@ -28,6 +28,7 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
   alias OnticWeb.ProjectLive.Facts
   alias OnticWeb.SessionComponents
   alias OnticWeb.ThreadLive.Thread
+  alias OnticWeb.WebLink
 
   @fields ~w(ref status review agent_changed retired_at end_reason predicate qualifiers)a
 
@@ -133,7 +134,7 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
       excerpt: excerpt,
       gone: gone,
       turn: turn(source, only),
-      url: web(source.url)
+      url: WebLink.url(source.url)
     }
   end
 
@@ -337,17 +338,8 @@ defmodule OnticWeb.ThreadLive.RemoteFact do
          else: (:error -> nil)
   end
 
-  defp href(source, _instance), do: web(source["url"])
-
   # A file's address stays on its machine, and neither side takes one for a link.
-  defp web("" <> url) do
-    case URI.new(url) do
-      {:ok, %URI{scheme: scheme, host: "" <> _}} when scheme in ["http", "https"] -> url
-      _other -> nil
-    end
-  end
-
-  defp web(_none), do: nil
+  defp href(source, _instance), do: WebLink.url(source["url"])
 
   defp word("" <> _ = word) when word != "", do: word
   defp word(_none), do: nil

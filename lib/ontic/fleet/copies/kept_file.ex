@@ -11,6 +11,7 @@ defmodule Ontic.Fleet.Copies.KeptFile do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.Fleet.Copies.{Kept, Pieces}
+  alias Ontic.Fleet.Unpack
   alias Ontic.{Paths, Repo}
   alias Ontic.Repo.Dialect
 
@@ -198,12 +199,13 @@ defmodule Ontic.Fleet.Copies.KeptFile do
   @spec pack(binary()) :: binary()
   def pack(bytes), do: bytes |> :zstd.compress() |> IO.iodata_to_binary()
 
-  @doc "What `pack/1` packed, or nil when it is damaged."
+  @doc "The piece that `pack/1` packed, or nil when it is damaged or longer than a piece."
   @spec unpack(binary()) :: binary() | nil
   def unpack(packed) do
-    packed |> :zstd.decompress() |> IO.iodata_to_binary()
-  rescue
-    _damaged in ErlangError -> nil
+    case Unpack.zstd(packed, Pieces.bytes()) do
+      {:ok, piece} -> piece
+      _damaged_or_longer -> nil
+    end
   end
 
   defp path(machine, kind, key, n), do: Path.join(dir(machine, kind, key), "#{n}.zst")

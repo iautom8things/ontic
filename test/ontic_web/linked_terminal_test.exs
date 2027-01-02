@@ -284,6 +284,27 @@ defmodule OnticWeb.LinkedTerminalTest do
     assert Terminals.get(terminal.id)
   end
 
+  test "a terminal opened while its thread was personal stays away from a link for work alone",
+       c do
+    page = signed_in!()
+    %{id: id} = terminal = terminal!(c)
+    terminal.id |> Terminals.get() |> Ecto.Changeset.change(domain: :personal) |> Repo.update!()
+
+    # A link with both domains goes on with it.
+    assert {:ok, [%{id: ^id}]} = Linked.shown("annex", c.slug)
+    assert {:ok, [%{id: ^id}]} = OnticWeb.TerminalList.there("annex")
+
+    name = Instances.name()
+    work = SecondInstall.entry(name, "", ["work"])
+    :ok = SecondInstall.at(c.there, fn -> Links.save(name, work) end)
+    allow!(c.there, true)
+    assert {:ok, []} = Linked.shown("annex", c.slug)
+    assert {:ok, []} = OnticWeb.TerminalList.there("annex")
+    assert {:error, :no_such_terminal} = Linked.close("annex", c.slug, id)
+    assert closed(connect(page, c.slug, id)) == {4404, "no_such_terminal"}
+    assert %{closed_at: nil} = Terminals.get(id)
+  end
+
   test "a project that the owner only opened to the link gives no terminal", c do
     name = Instances.name()
     entry = %{SecondInstall.entry(name, "", ["personal"]) | shared_projects: "full"}

@@ -5,7 +5,7 @@ defmodule Ontic.Fleet.AnswerTest do
   @moduletag :projects
 
   alias Ontic.{FleetStub, ToolsHelpers}
-  alias Ontic.Fleet.{AgentRpc, Answer, Remote}
+  alias Ontic.Fleet.{AgentRpc, Answer, Remote, WholeAnswer}
 
   # The machine's own name for itself, which nobody here knows it by.
   @host "ip-203-0-113-9"
@@ -96,5 +96,48 @@ defmodule Ontic.Fleet.AnswerTest do
     # Only what it refuses. What it did, or somebody wrote there, stays as it came.
     said = %{"message" => "#{@host} took it."}
     assert {:ok, ^said} = answer.(:post, 200, said)
+  end
+
+  @tag spec: "ontic.platform.peer_answers"
+  test "an agent's call reads a packed answer, and one over the limit says so and not that it failed" do
+    annex!(500, %{})
+    FleetStub.write_key!("annex", "work-key", :agent_work)
+    peer = Ontic.Fleet.Store.get("annex")
+    from = %{agent: "triage-pm", session_id: Ecto.UUID.generate()}
+
+    answer = fn body ->
+      Req.Test.stub(Ontic.Req, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.put_resp_header("content-encoding", "gzip")
+        |> Plug.Conn.send_resp(200, :zlib.gzip(body))
+      end)
+
+      AgentRpc.ask(peer, :work, :post, "/workers/stop", %{}, from)
+    end
+
+    assert {:ok, %{"message" => "Stopped."}} = answer.(~s({"message":"Stopped."}))
+    assert {:unsure, words} = answer.(:binary.copy(" ", WholeAnswer.most() + 1))
+    assert words == "annex sent more than the 64 MiB that Ontic reads in one answer."
+  end
+
+  @tag spec: "ontic.platform.peer_answers"
+  test "a widget over the limit names the limit, whatever size that machine said" do
+    packed = :zlib.gzip(:binary.copy(" ", WholeAnswer.most() + 1))
+    hash = Base.encode16(:crypto.strong_rand_bytes(32), case: :lower)
+    words = "annex sent more than the 64 MiB that Ontic reads in one answer."
+
+    for size <- [byte_size(packed), WholeAnswer.most() + 1] do
+      stop_supervised({Ontic.Fleet.Peer, "annex"})
+
+      FleetStub.online!("annex", %{"instance" => @host}, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_header("x-ontic-size", to_string(size))
+        |> Plug.Conn.send_resp(200, packed)
+      end)
+
+      assert Remote.get_shown("annex", "triage-pm", "part-1", hash, "pass") ==
+               {:error, {:refused, words}}
+    end
   end
 end

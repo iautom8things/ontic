@@ -1442,7 +1442,9 @@ decisions:
     of its own answers a read with those words. The words
     of a refusal or an error name that machine as this one knows it, also when it
     wrote its host name, which its snapshot's instance tells. What an agent or
-    a person wrote stays as it is.
+    a person wrote stays as it is. An answer that is read as a whole has at most
+    64 MiB, as it arrives and unpacked (Ontic.Fleet.WholeAnswer). A longer one
+    reads as a refusal whose words name that limit.
   priority: must
   stability: evolving
 - id: ontic.platform.fleet_transport

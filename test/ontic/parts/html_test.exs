@@ -92,6 +92,7 @@ defmodule Ontic.Parts.HtmlTest do
 
     [head, body] = String.split(doc, "</head><body>", parts: 2)
     assert head =~ "ontic:hello"
+    assert head =~ "delete window.RTCPeerConnection;"
     assert head =~ "function picker("
     assert head =~ "function keyOf("
     refute head =~ "export function"
