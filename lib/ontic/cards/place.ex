@@ -188,8 +188,8 @@ defmodule Ontic.Cards.Place do
 
   defp domain(row, session, lookup, picked) do
     cond do
+      Scope.own_agents?(row, lookup) -> own(session)
       domain = Scope.row_domain(row, lookup) -> {:ok, domain, false}
-      own_agent?(row, lookup) and session != nil -> {:ok, login_domain(session), true}
       session == nil and from_nobody?(row) -> picked(picked)
       true -> unknown()
     end
@@ -202,12 +202,9 @@ defmodule Ontic.Cards.Place do
   defp login_domain(%Session{harness: harness, profile: profile}),
     do: Domains.domain_of({harness, profile})
 
-  defp own_agent?(%Row{data: data}, lookup) do
-    case data[:hold] || data[:item] do
-      %{project_id: nil, agent_id: "" <> _ = id} -> MapSet.member?(lookup.own, id)
-      _other -> false
-    end
-  end
+  # A card of Ontic's own agents outside any project.
+  defp own(nil), do: unknown()
+  defp own(session), do: {:ok, login_domain(session), true}
 
   defp from_nobody?(%Row{data: data}) do
     case data[:hold] || data[:item] do

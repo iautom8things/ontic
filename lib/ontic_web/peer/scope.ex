@@ -5,10 +5,11 @@ defmodule OnticWeb.Peer.Scope do
 
   A machine whose link names one domain gets the things of that domain alone. The domain of a
   thing is its project's, and only without a project its login's. Ontic's own agents and what
-  they do have none, and what has none is not shared. A machine with both domains passes, but for
-  what only one that manages this machine may do (`manages?/1`). One
-  whose link has no domain, since peers.json does not list it, gets `:open`, `:snapshot` and the
-  owner's one update, and nothing else (`without_domain?/2`).
+  they do have none, and what has none is not shared. Only what they ask the owner goes out, and
+  only from a machine that serves one domain alone (`row_domain/2`). A machine with both domains
+  passes, but for what only one that manages this machine may do (`manages?/1`). One whose link
+  has no domain, since peers.json does not list it, gets `:open`, `:snapshot` and the owner's one
+  update, and nothing else (`without_domain?/2`).
 
   `@rules` names what each route is about. A route without a rule is refused for every machine,
   so a new one shares nothing until somebody wrote down what it shares:
@@ -40,7 +41,7 @@ defmodule OnticWeb.Peer.Scope do
   alias Ontic.Attention.Row
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Holds.Hold
-  alias Ontic.Ontology.Fact
+  alias Ontic.Ontology.{Fact, Node}
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.PrWatcher.Watch
   alias Ontic.Repos.Catalog
@@ -780,27 +781,24 @@ defmodule OnticWeb.Peer.Scope do
   # What another machine reads as decided elsewhere, so its card goes.
   # In an opened thread the owner answers one call from there. To let a whole server run for
   # the rest of the thread they go to this machine (ontic.runtime.own_servers.linked).
-  defp check(:approval, %{"id" => id} = params, domain, _conn) do
-    row = Attention.row(Attention.state(fleet: false), id) || decided(id)
+  defp check(:approval, %{"id" => id} = params, domain, _conn),
+    do: id |> waiting_row() |> check_row(params, domain)
 
-    cond do
-      row == nil -> {410, "gone"}
-      row_domain(row) == domain -> :ok
-      opened_rows([row], Shared.with_link(domain)) == [] -> {410, "gone"}
-      whole_server?(row, params) -> {403, "Do that on #{Instances.name()}."}
-      true -> :opened
+  # An answer can tell what the whole conversation holds and what is in the project's files, so an
+  # opened thread is not enough, and the chats of Ontic's own agents stay here.
+  defp check(:card_asks, %{"id" => id} = params, domain, _conn) do
+    row = waiting_row(id)
+
+    case check_row(row, params, domain) do
+      :ok -> if own_agents?(row, row_lookup(row)), do: do_it_here(), else: :ok
+      :opened -> do_it_here()
+      refused -> refused
     end
   end
 
-  # An answer can tell what the whole conversation holds and what is in the project's files, so an
-  # opened thread is not enough.
-  defp check(:card_asks, params, domain, conn) do
-    with :opened <- check(:approval, params, domain, conn),
-         do: {403, "Do that on #{Instances.name()}."}
-  end
-
   # A project opened to the link shares its waiting drafts and their decisions, and no pen.
-  defp check(:draft_text, params, domain, conn), do: check(:card_asks, params, domain, conn)
+  defp check(:draft_text, params, domain, conn),
+    do: with(:opened <- check(:approval, params, domain, conn), do: do_it_here())
 
   # What the watch wakes. The controller asks about its repository.
   defp check(:watch, %{"target_kind" => kind, "target_ref" => ref}, domain, conn) do
@@ -878,6 +876,21 @@ defmodule OnticWeb.Peer.Scope do
       _elsewhere_or_none -> false
     end
   end
+
+  defp waiting_row(id), do: Attention.row(Attention.state(fleet: false), id) || decided(id)
+
+  defp check_row(nil, _params, _domain), do: {410, "gone"}
+
+  defp check_row(row, params, domain) do
+    cond do
+      row_domain(row) == domain -> :ok
+      opened_rows([row], Shared.with_link(domain)) == [] -> {410, "gone"}
+      whole_server?(row, params) -> do_it_here()
+      true -> :opened
+    end
+  end
+
+  defp do_it_here, do: {403, "Do that on #{Instances.name()}."}
 
   defp whole_server?(%Row{data: %{hold: %Hold{kind: :tool}}}, params),
     do: params["decision"] == "allow_session"
@@ -1684,10 +1697,10 @@ defmodule OnticWeb.Peer.Scope do
 
   ## What waits
 
-  defp row_domain(row) do
-    lookup = DomainFocus.lookup(sessions: DomainFocus.row_sessions([row]), boards: true)
-    row_domain(row, lookup)
-  end
+  defp row_domain(row), do: row_domain(row, row_lookup(row))
+
+  defp row_lookup(row),
+    do: DomainFocus.lookup(sessions: DomainFocus.row_sessions([row]), boards: true)
 
   @doc """
   Those of `rows` that ask the owner something in a project they opened to a link with one
@@ -1780,6 +1793,9 @@ defmodule OnticWeb.Peer.Scope do
   @doc """
   The domain of a waiting row under `lookup` (`DomainFocus.lookup/1`, with the rows' sessions and
   the boards): what its project and its session agree on. Nil when they do not, or when it has none.
+
+  What Ontic's own agents ask outside any project has none on a machine with both domains. On one
+  that serves a single domain it is of that one, unless it names anything of the other.
   """
   @spec row_domain(Row.t(), map()) :: domain() | nil
   def row_domain(%Row{data: %{schedule: %Schedule{} = schedule}}, _lookup),
@@ -1809,6 +1825,19 @@ defmodule OnticWeb.Peer.Scope do
     do: id |> Agents.get() |> agent_domain()
 
   def row_domain(%Row{} = row, lookup) do
+    if own_agents?(row, lookup), do: only_domain(row), else: agreed_domain(row, lookup)
+  end
+
+  @doc "Whether the waiting row is of one of Ontic's own agents, outside any project."
+  @spec own_agents?(Row.t(), map()) :: boolean()
+  def own_agents?(%Row{data: data}, lookup) do
+    case data[:hold] || data[:item] do
+      %{project_id: nil, agent_id: "" <> _ = id} -> MapSet.member?(lookup.own, id)
+      _other -> false
+    end
+  end
+
+  defp agreed_domain(row, lookup) do
     sessions =
       for "" <> _ = id <- DomainFocus.row_sessions([row]), do: session_domain(session(id))
 
@@ -1819,6 +1848,89 @@ defmodule OnticWeb.Peer.Scope do
         _both -> nil
       end
     end
+  end
+
+  # A message between two agents stays here, whatever it names.
+  defp only_domain(%Row{data: %{hold: %Hold{kind: :cross_domain}}}), do: nil
+
+  defp only_domain(%Row{data: data}) do
+    with [only] <- Instances.local_domains(),
+         false <- names?(data[:hold] || data[:item], other(only)) do
+      only
+    else
+      _both_or_named -> nil
+    end
+  end
+
+  # Whether the thing says the domain `other`, or an id in it is of something there. An item of a
+  # hold names what its hold does.
+  defp names?(thing, other) do
+    said = said(thing)
+    ids = for value <- said, {:ok, id} <- [Ontic.UUID.cast_text(value)], uniq: true, do: id
+
+    to_string(other) in said or asked_on(thing) in [other, :unknown] or
+      other in named_domains(ids) or
+      Enum.any?(held(thing), &(&1.kind == :cross_domain or names?(&1, other)))
+  end
+
+  # The domain of the login that asked: the session's, and only without one the agent's of today.
+  # A session that is gone can no longer tell.
+  defp asked_on(thing) do
+    asked =
+      case asked_in(thing) do
+        nil -> thing.agent_id |> Agents.get() |> Agents.current_version()
+        id -> session(id)
+      end
+
+    if asked, do: Domains.domain_of({asked.harness, asked.profile}), else: :unknown
+  end
+
+  defp asked_in(%Hold{session_id: id}), do: id
+  defp asked_in(%Pending.Item{refs: refs}), do: refs["session_id"]
+
+  defp held(%Pending.Item{refs: %{"hold_id" => "" <> _ = id}}),
+    do: Hold |> by_id([id]) |> Map.values()
+
+  defp held(_hold_or_other), do: []
+
+  defp said(%Hold{} = hold), do: words([hold.session_id, hold.cites, hold.payload])
+  defp said(%Pending.Item{refs: refs}), do: words(refs)
+
+  # Every text in a payload, without its keys.
+  defp words(%{} = map), do: map |> Map.values() |> words()
+  defp words(list) when is_list(list), do: Enum.flat_map(list, &words/1)
+  defp words("" <> _ = text), do: [text]
+  defp words(_number_or_none), do: []
+
+  defp named_domains(ids) do
+    sessions = Session |> by_id(ids) |> Map.values() |> with_parents()
+
+    facts =
+      from f in Fact,
+        join: n in Node,
+        on: n.id == f.subject_id or n.id == f.object_node_id,
+        left_join: p in Project,
+        on: p.id == f.project_id or p.id == n.project_id,
+        where: f.id in ^ids,
+        select: [n.domain, p.domain]
+
+    nodes =
+      from n in Node,
+        left_join: p in Project,
+        on: p.id == n.project_id,
+        where: n.id in ^ids,
+        select: [n.domain, p.domain]
+
+    Enum.concat([
+      Enum.map(sessions, & &1.domain),
+      Enum.map(sessions, &Domains.domain_of({&1.harness, &1.profile})),
+      sessions |> session_domains() |> Map.values(),
+      ids |> project_domains() |> Map.values(),
+      for({_id, thread} <- by_id(Threads.Thread, ids), do: Threads.domain(thread)),
+      for({_id, agent} <- by_id(Agents.Agent, ids), do: agent_domain(agent)),
+      facts |> Repo.all() |> Enum.concat(),
+      nodes |> Repo.all() |> Enum.concat()
+    ])
   end
 
   # The one domain of all that a thing names, or nil.

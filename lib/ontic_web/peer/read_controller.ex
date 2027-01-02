@@ -114,6 +114,7 @@ defmodule OnticWeb.Peer.ReadController do
   # Room for the counts under `truncated`, which grow while rows go.
   @count_room 100
   @ended_pr_window_seconds 7 * 86_400
+  @asks_here "This machine answers questions about this card on its own page alone."
   @safe_merge_states ~w(clean dirty blocked behind unstable has_hooks unknown draft)
 
   @typedoc "The rows that a snapshot does not hold, by list."
@@ -326,6 +327,7 @@ defmodule OnticWeb.Peer.ReadController do
         rows
         |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
         |> unanswered(rows)
+        |> own_unasked(rows, lookup, one)
         |> unnamed_askers(rows, one)
         |> named_readers(rows, one)
         |> Enum.filter(keep)
@@ -659,7 +661,7 @@ defmodule OnticWeb.Peer.ReadController do
       "shared" => true,
       "thread" => thread,
       # As `OnticWeb.Peer.Scope` answers for a card of a project that was only opened.
-      "asks_off" => "This machine answers questions about this card on its own page alone."
+      "asks_off" => @asks_here
     })
   end
 
@@ -1022,6 +1024,7 @@ defmodule OnticWeb.Peer.ReadController do
     rows
     |> Enum.map(&row_json(&1, one || DomainFocus.domain_of(&1, lookup)))
     |> unanswered(rows)
+    |> own_unasked(rows, lookup, one)
     |> unnamed_askers(rows, one)
     |> Enum.zip(rows)
     |> Enum.concat(for(row <- opened, do: {opened_row(row, other(one)), row}))
@@ -1107,6 +1110,18 @@ defmodule OnticWeb.Peer.ReadController do
         {words, nil} -> Map.put(item, "asks_off", words)
         {words, domain} -> Map.merge(item, %{"asks_off" => words, "asks_domain" => domain})
       end
+    end
+  end
+
+  # An answer would tell of the chats of Ontic's own agents, which a link with one domain never
+  # reads, so `Scope` refuses the question too.
+  defp own_unasked(items, _rows, _lookup, nil), do: items
+
+  defp own_unasked(items, rows, lookup, _one) do
+    for {item, row} <- Enum.zip(items, rows) do
+      if takes_questions?(row) and Scope.own_agents?(row, lookup),
+        do: item |> Map.delete("asks_domain") |> Map.put("asks_off", @asks_here),
+        else: item
     end
   end
 
