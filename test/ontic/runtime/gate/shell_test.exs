@@ -57,6 +57,14 @@ defmodule Ontic.Runtime.Gate.ShellTest do
         do: assert(words("p " <> text) == :unknown, text)
   end
 
+  @tag spec: "ontic.runtime.floor.plain_reads"
+  test "two parentheses that open a command are arithmetic and no groups" do
+    for text <- ["((1))", "ls && ((1)) # a", "if ((1)); then ls; fi", "(\\\n(1))"],
+        do: assert(Shell.parse(text) == :error, text)
+
+    assert {:ok, [_, _]} = Shell.parse("(ls; (pwd))")
+  end
+
   defp plain(text) do
     with [_p, _word | _] = words <- words("p " <> text),
          do: Enum.map_join(tl(words), &"[#{home(&1)}]"),

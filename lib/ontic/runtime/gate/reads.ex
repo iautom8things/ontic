@@ -5,7 +5,7 @@ defmodule Ontic.Runtime.Gate.Reads do
   output goes to a file, nothing in it runs another command, and no word names a file
   that can hold a secret. Nor does a search go through a folder that is known to hold one:
   one above the home or Ontic's keys, or one with such a file right in it. Whatever it cannot
-  read is no plain read.
+  read is no plain read, and neither is a command in a folder that nobody knows.
   """
 
   alias Ontic.Ops.Disk
@@ -31,8 +31,11 @@ defmodule Ontic.Runtime.Gate.Reads do
 
   @doc "Whether `call` runs nothing but plain reads, in the session of `context`."
   @spec plain?(Call.t(), map()) :: boolean()
-  def plain?(%Call{tool: "Bash", command: "" <> command, unreadable: nil} = call, context),
-    do: plain_text?(command, call.cwd, Map.get(context, :env, %{}))
+  def plain?(
+        %Call{tool: "Bash", command: "" <> command, unreadable: nil, cwd: "" <> cwd},
+        context
+      ),
+      do: plain_text?(command, cwd, Map.get(context, :env, %{}))
 
   def plain?(_call, _context), do: false
 
@@ -242,9 +245,13 @@ defmodule Ontic.Runtime.Gate.Reads do
 
   defp reads?("git", args, cwd, env), do: git?(args, cwd, env)
 
-  # These set a variable, or work out one that can hold a command.
-  defp reads?(name, args, _cwd, _env) when name in ~w(printf test [),
-    do: not Enum.any?(args, &String.starts_with?(&1, "-v"))
+  # A shell works out a number here as arithmetic, and that can run a command. So can the name
+  # behind -v. A pattern could make another format of the first word.
+  defp reads?("printf", args, _cwd, _env),
+    do: match?([_ | _], args) and hd(args) =~ ~r/\A(?!-)(?:[^%\\*?\[]|%%|%-?\d*[sb]|\\[nrt\\])*\z/
+
+  defp reads?(name, args, _cwd, _env) when name in ~w(test [),
+    do: not Enum.any?(args, &(&1 =~ ~r/\A-(?:v.*|t|eq|ne|lt|le|gt|ge)\z/s))
 
   # GNU sed takes an option behind its script and its files too.
   defp reads?("sed", ["-n", lines | files], _cwd, _env),

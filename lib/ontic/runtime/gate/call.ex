@@ -85,18 +85,23 @@ defmodule Ontic.Runtime.Gate.Call do
 
   @doc """
   The key a session allowance matches on: the tool and, for a shell call,
-  the normalized command.
+  the command's text. The words alone leave out the file it writes, the variables it
+  sets and a sudo. More spaces between words make no other command.
   """
   @spec session_key(t()) :: String.t()
-  def session_key(%__MODULE__{tool: tool, cmds: cmds} = call)
-      when tool in ["Bash", "Monitor"] and cmds != [],
-      do: hash([tool, call.words])
-
-  # The gate can't read a PowerShell command, so a yes to one covers only that exact text.
-  def session_key(%__MODULE__{tool: "PowerShell", command: command}),
-    do: hash(["PowerShell", command])
+  def session_key(%__MODULE__{tool: tool} = call) when tool in ~w(Bash Monitor PowerShell),
+    do: hash([tool, text(call)])
 
   def session_key(%__MODULE__{tool: tool}), do: hash([tool])
+
+  # In quotes, behind a backslash and in a heredoc a space counts.
+  defp text(%__MODULE__{unreadable: nil, command: "" <> command}) do
+    if command =~ ~r/['"\\\n]/,
+      do: command,
+      else: command |> String.replace(~r/[ \t]+/, " ") |> String.trim(" ")
+  end
+
+  defp text(%__MODULE__{command: command}), do: command
 
   defp hash(term),
     do:

@@ -48,6 +48,22 @@ defmodule Ontic.Runtime.Gate.DesktopTest do
   end
 
   @tag spec: "ontic.runtime.floor.desktop_pointer"
+  test "a raw program beside arithmetic is stopped once too", %{id: id} do
+    why = Desktop.pointer(@driver)
+
+    for command <- [
+          "((1)); screencapture -x a.png",
+          "bash -c '((1)) && cliclick c:1,2'",
+          "((1)) && osascript -e 'tell application \"System Events\" to keystroke \"a\"'"
+        ] do
+      assert {:deny, ^why} = check(id, command)
+      assert {:allow, nil} = check(id, command)
+    end
+
+    assert {:allow, nil} = check(id, "((1)); echo cliclick")
+  end
+
+  @tag spec: "ontic.runtime.floor.desktop_pointer"
   test "other commands run, and so does everything without the driver or with nobody to tell", %{
     id: id
   } do

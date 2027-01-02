@@ -448,6 +448,47 @@ defmodule Ontic.Runtime.Gate.ClassifyTest do
       assert key.("Get-Date") == key.("Get-Date")
       refute key.("Get-Date") == key.("Remove-Item -Recurse notes")
     end
+
+    @tag spec: "ontic.runtime.floor.ask_once_only"
+    test "Allow for this session on a shell command covers that command only" do
+      for tool <- ~w(Bash Monitor) do
+        key = fn command ->
+          %{tool: tool, input: %{"command" => command}, cwd: @w}
+          |> Normalize.call(worker())
+          |> Call.session_key()
+        end
+
+        for {allowed, other} <- [
+              {"echo 'open", "echo 'other"},
+              {"((1))", "((2))"},
+              {"cd lib", "cd deps"},
+              {"A=1", "A=2"},
+              {"echo hi > a.txt", "echo hi > b.txt"},
+              {"echo hi", "echo hi > a.txt"},
+              {"mix test", "MIX_ENV=prod mix test"},
+              {"A=1 mix test", "A=2 mix test"},
+              {"make install", "sudo make install"},
+              {"A='1  2' mix test", "A='1 2' mix test"},
+              {"make a\nmake b", "make a make b"}
+            ] do
+          assert key.(allowed) == key.(allowed), allowed
+          refute key.(allowed) == key.(other), other
+        end
+
+        assert key.("mix test") == key.(" mix   test ")
+      end
+    end
+
+    @tag spec: "ontic.runtime.floor.run_free_no_floor"
+    test "Run free runs a command that opens with arithmetic, and Ask me reads it as text" do
+      for {command, verdict} <- [
+            {"((1))", :allow},
+            {"((1)); rm -rf /srv/a", {:hold, :unreadable}}
+          ] do
+        assert bash(command, worker(mode: :ask)) == verdict, command
+        assert bash(command, worker(mode: :run_free)) == :allow, command
+      end
+    end
   end
 
   describe "a command with no rule of its own" do

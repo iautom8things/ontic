@@ -24,7 +24,8 @@ defmodule Ontic.Runtime.Gate.Shell do
 
   The answer is `{:ok, [command]}` in the order the commands appear, or
   `:error` for text a shell would not run as given: an unclosed quote,
-  substitution or heredoc.
+  substitution or heredoc. Two parentheses that open a command are an error too. A shell
+  works out what they hold as arithmetic, and that can run a command.
   """
 
   @type word :: %{
@@ -204,9 +205,18 @@ defmodule Ontic.Runtime.Gate.Shell do
   end
 
   # A parenthesis in a word, or after one, is a pattern of zsh, and that can run a command.
+  # Two that open a command are arithmetic, also with the line going on between them.
   defp lex(<<"(", rest::binary>>, st) do
-    st = if st.word != nil or in_command?(st.tokens), do: dynamic(st, ""), else: st
-    lex(rest, st |> end_word() |> push({:op, :group}))
+    cond do
+      st.word != nil or in_command?(st.tokens) ->
+        lex(rest, st |> dynamic("") |> end_word() |> push({:op, :group}))
+
+      rest =~ ~r/\A(?:\\\n)*\(/ ->
+        :error
+
+      true ->
+        lex(rest, push(st, {:op, :group}))
+    end
   end
 
   defp lex(text, st) do
@@ -333,9 +343,10 @@ defmodule Ontic.Runtime.Gate.Shell do
   end
 
   # zsh reads more behind a name: $HOME:h is the folder above, $HOME[1] a letter, and any letter
-  # goes on with the name.
+  # goes on with the name. A shell drops a backslash and a line break first, so what stands behind
+  # them goes on too.
   defp var(<<"$", rest::binary>>, st, quoted?) do
-    case Regex.run(~r/^([A-Za-z_][A-Za-z0-9_]*)([:\[\x80-\xff]?)/, rest) do
+    case Regex.run(~r/^([A-Za-z_][A-Za-z0-9_]*)([:\[\x80-\xff]|\\\n|)/, rest) do
       [name, name, ""] ->
         {String.replace_prefix(rest, name, ""), expand(st, name, "$" <> name, quoted?)}
 
@@ -343,7 +354,7 @@ defmodule Ontic.Runtime.Gate.Shell do
         {String.replace_prefix(rest, name, ""), dynamic(st, "$" <> name)}
 
       nil ->
-        if rest =~ ~r/\A(?:[\s|)"'\/\\.,;]|\z)/,
+        if rest =~ ~r/\A(?:[\s|)"'\/.,;]|\\(?!\n)|\z)/,
           do: {rest, add(st, "$")},
           else: {rest, dynamic(st, "$")}
     end

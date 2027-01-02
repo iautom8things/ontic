@@ -7,7 +7,7 @@ defmodule Ontic.Holds.AsksTest do
   @moduletag :holds
 
   alias Ontic.{FakeHarness, Holds, Pending, Repo, Runtime}
-  alias Ontic.Harness.Claude
+  alias Ontic.Harness.{Claude, Grok}
   alias Ontic.Holds.Hold
   alias Ontic.Runtime.{Asks, Gate, Launch, Recovery}
   alias Ontic.Runtime.Session.Core
@@ -178,6 +178,127 @@ defmodule Ontic.Holds.AsksTest do
 
     assert {:ask, _} =
              Gate.ask(call.("req-5", "mix test"), %{session_id: second, cwd: cwd(second)})
+  end
+
+  @tag spec: "ontic.runtime.floor.plain_reads"
+  @tag spec: "ontic.runtime.floor.ask_once_only"
+  test "a command is judged in the folder the shell stands in when it runs, and asks where nobody knows it",
+       %{seeded: s} do
+    id = start!(s.pm)
+    say!(id, "m-1", "!approval Bash")
+    await_event(id, {:approval_requested, %{request_id: "req-1"}})
+
+    # A git directory of its own can name commands in its settings.
+    odd = Path.join(cwd(id), "odd")
+    for sub <- ["objects", "refs"], do: File.mkdir_p!(Path.join(odd, sub))
+    File.write!(Path.join(odd, "HEAD"), "ref: refs/heads/main")
+
+    launch = %Launch{
+      session_id: id,
+      harness: :grok,
+      executable: "/shims/grok",
+      argv: [],
+      env: [],
+      cwd: cwd(id),
+      profile: "personal",
+      permission: :ask,
+      mcpd_mounts: []
+    }
+
+    {_lines, grok} = Grok.handshake(launch)
+
+    for {harness, state, hook, ask} <- [
+          {Claude, claude_state(id, cwd(id)), &claude_hook/3,
+           &can_use_tool(&1, "Bash", %{"command" => &2})},
+          {Grok, grok, &grok_hook/3, &grok_ask/2}
+        ] do
+      asked = fn call, command, folder, state ->
+        {_, _, state} =
+          if folder,
+            do: harness.handle_line(hook.(call, command, folder), state),
+            else: {[], [], state}
+
+        {events, _replies, state} = harness.handle_line(ask.(call, command), state)
+        {Enum.any?(events, &match?({:approval_requested, _}, &1)), state}
+      end
+
+      name = harness |> Module.split() |> List.last()
+      assert {false, state} = asked.(name <> "_1", "git status", cwd(id), state)
+      assert {true, state} = asked.(name <> "_2", "git status", odd, state)
+
+      assert Repo.one!(from h in Hold, order_by: [desc: h.n], limit: 1).payload["cwd"] ==
+               Gate.Normalize.resolve(odd, "/")
+
+      assert {true, _state} = asked.(name <> "_3", "git status", nil, state)
+    end
+  end
+
+  @tag spec: "ontic.runtime.floor.plain_reads"
+  test "a command in a terminal asks where a shell joins lines or works out arithmetic", %{
+    seeded: s
+  } do
+    id = start!(s.pm, permission: :ask)
+    terminal = &Gate.terminal(Gate.Rows.get(id), Ecto.UUID.generate(), &1, cwd(id))
+
+    assert terminal.("echo \"$HOME\"") == {:allow, nil}
+
+    for command <- [
+          "echo \"$\\\n(id)\"",
+          "ls \"$\\\n(id)\"",
+          "echo $\\\n['$(id)']",
+          "echo $HOME\\\n['$(id)']",
+          "((1))"
+        ],
+        do: assert({:hold, _text} = terminal.(command), command)
+  end
+
+  defp claude_hook(id, command, cwd) do
+    Jason.encode!(%{
+      "type" => "control_request",
+      "request_id" => "hook_" <> id,
+      "request" => %{
+        "subtype" => "hook_callback",
+        "callback_id" => "ontic_gate",
+        "input" => %{
+          "tool_name" => "Bash",
+          "tool_input" => %{"command" => command},
+          "tool_use_id" => "toolu_" <> id,
+          "cwd" => cwd
+        }
+      }
+    })
+  end
+
+  defp grok_hook(id, command, cwd) do
+    Jason.encode!(%{
+      "jsonrpc" => "2.0",
+      "id" => "hook_" <> id,
+      "method" => "_x.ai/hooks/run",
+      "params" => %{
+        "cwd" => cwd,
+        "toolName" => "run_terminal_command",
+        "toolUseId" => id,
+        "toolInput" => %{"command" => command},
+        "toolInputTruncated" => false
+      }
+    })
+  end
+
+  defp grok_ask(id, command) do
+    Jason.encode!(%{
+      "jsonrpc" => "2.0",
+      "id" => id,
+      "method" => "session/request_permission",
+      "params" => %{
+        "toolCall" => %{
+          "toolCallId" => id,
+          "title" => "run_terminal_command",
+          "kind" => "execute",
+          "rawInput" => %{"command" => command}
+        },
+        "options" => [%{"kind" => "allow_once", "optionId" => "allow-once"}]
+      }
+    })
   end
 
   @tag spec: "ontic.attention.own_words"

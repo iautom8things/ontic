@@ -80,7 +80,7 @@ defmodule Ontic.Harness.Grok do
   alias Ontic.Harness.ACP
   alias Ontic.Harness.ACP.Canary
   alias Ontic.Harness.Grok.Store
-  alias Ontic.Runtime.Gate.Normalize
+  alias Ontic.Runtime.Gate.{Normalize, Rows}
   alias Ontic.Runtime.{Launch, Profiles}
 
   @recording Path.expand("../../../test/fixtures/grok/initialize_reply.json", __DIR__)
@@ -382,6 +382,8 @@ defmodule Ontic.Harness.Grok do
         foreign: state.foreign,
         mode: state.mode
       }
+
+      Rows.put_cwd(state.session, call.tool_use_id, text(params["cwd"]))
 
       case answer(call, context, state) do
         :allow -> %{"decision" => "allow"}

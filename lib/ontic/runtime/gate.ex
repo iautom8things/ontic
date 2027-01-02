@@ -1224,7 +1224,7 @@ defmodule Ontic.Runtime.Gate do
   """
   @spec desktop_pointer(map(), map() | Call.t()) :: String.t() | nil
   def desktop_pointer(row, %Call{} = call) do
-    with program when is_binary(program) <- raw_desktop(call),
+    with program when is_binary(program) <- call |> grouped(row) |> raw_desktop(),
          driver when is_binary(driver) <- Desktop.driver(),
          true <- Rows.point_once?(row.session_id, program, call.tool_use_id) do
       Desktop.pointer(driver)
@@ -1240,6 +1240,20 @@ defmodule Ontic.Runtime.Gate do
   rescue
     _error -> nil
   end
+
+  # Arithmetic makes a command unreadable. With a space between its parentheses the commands
+  # beside it can be read, and only this pointer, which allows nothing, goes by that.
+  defp grouped(%Call{tool: tool, command: "" <> command} = call, row)
+       when tool in ~w(Bash Monitor) do
+    if call.unreadable || Enum.any?(call.cmds, &is_map_key(&1, :unreadable)) do
+      command = String.replace(command, ~r/\((?:\\\n)*(?=\()/, "( ")
+      Normalize.call(%{"tool" => tool, "command" => command, "cwd" => call.cwd}, row)
+    else
+      call
+    end
+  end
+
+  defp grouped(call, _row), do: call
 
   defp raw_desktop(%Call{server: nil, cmds: cmds, command: command}) do
     Enum.find_value(cmds, fn
@@ -1634,7 +1648,8 @@ defmodule Ontic.Runtime.Gate do
   `classify/2` allows the call, and exactly Allow once and Deny when it holds
   or denies it, and answers `{:ask, hold}`. A hold that cannot open (a
   secret screen cut short twice) answers `{:deny, reason}`: with no hold,
-  the owner would have nothing to answer.
+  the owner would have nothing to answer. `cwd` in the context is the folder the shell
+  stands in, and nil where nobody knows it. No shell command is a plain read then.
   """
   @spec ask(map(), map()) :: :allow | {:ask, Ontic.Holds.Hold.t() | nil} | {:deny, String.t()}
   def ask(call, context) do
@@ -1646,6 +1661,7 @@ defmodule Ontic.Runtime.Gate do
         {:ask, nil}
 
       row ->
+        row = standing(row, call, context)
         normalized = Normalize.call(raw(call, context), row)
         verdict = classify(normalized, row)
         key = Call.session_key(normalized)
@@ -1666,6 +1682,13 @@ defmodule Ontic.Runtime.Gate do
         end
     end
   end
+
+  # A cd in an earlier call moves the shell, so the folder the session started in does not
+  # stand for one that `context` does not name.
+  defp standing(row, %{tool: tool}, context) when tool in ~w(Bash Monitor PowerShell),
+    do: Map.put(row, :cwd, Normalize.resolve(context[:cwd], "/", row[:env] || %{}))
+
+  defp standing(row, _call, _context), do: row
 
   defp open_ask(row, call, request_id, key, verdict) do
     offers =

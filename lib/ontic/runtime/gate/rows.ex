@@ -199,6 +199,7 @@ defmodule Ontic.Runtime.Gate.Rows do
   defp clear(session_id) do
     :ets.delete(@table, {:row, session_id})
     :ets.match_delete(@table, {{:check, session_id, :_}, :_})
+    :ets.match_delete(@table, {{:cwd, session_id, :_}, :_})
     :ets.match_delete(@table, {{:allow, session_id, :_}, :_})
     :ets.delete(@table, {:commands, session_id})
     :ets.delete(@table, {:mcp_status, session_id})
@@ -357,6 +358,26 @@ defmodule Ontic.Runtime.Gate.Rows do
     :ets.insert(@table, {{:check, session_id, tool_use_id}, answer})
     :ok
   end
+
+  @doc """
+  Keeps the folder the shell stands in for a tool-use id, as the harness's own hook names it.
+  The permission request that follows does not name it.
+  """
+  @spec put_cwd(String.t() | nil, String.t() | nil, String.t() | nil) :: :ok
+  def put_cwd(session_id, tool_use_id, cwd)
+      when is_binary(session_id) and is_binary(tool_use_id) do
+    :ets.insert(@table, {{:cwd, session_id, tool_use_id}, cwd})
+    :ok
+  rescue
+    # With no table nothing is kept, and the call goes on to the gate.
+    ArgumentError -> :ok
+  end
+
+  def put_cwd(_session_id, _tool_use_id, _cwd), do: :ok
+
+  @doc "The folder `put_cwd/3` kept for a tool-use id, or nil."
+  @spec cwd(String.t() | nil, String.t() | nil) :: String.t() | nil
+  def cwd(session_id, tool_use_id), do: lookup({:cwd, session_id, tool_use_id})
 
   @doc "The gate's recorded answer for a tool-use id, or for one with its call's digest, or nil."
   @spec verdict(String.t(), String.t() | {String.t(), String.t()}) :: atom()
