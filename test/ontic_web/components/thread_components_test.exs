@@ -39,6 +39,8 @@ defmodule OnticWeb.ThreadComponentsTest do
 
     selector = "#composer-fast[data-no-optimistic][aria-pressed=false]"
     assert Enum.count(LazyHTML.query(doc, selector)) == 1
+    # An older Ontic there says nothing of Daybreak.
+    assert Enum.empty?(LazyHTML.query(doc, "#composer-daybreak"))
   end
 
   @tag spec: "ontic.web.threads.req.permission_toggle"

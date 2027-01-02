@@ -2274,14 +2274,21 @@ defmodule OnticWeb.ThreadComponents do
   attr :thread, :map, required: true
 
   def daybreak_switch(assigns) do
-    runs = current_runs(assigns.thread)
-    on? = runs.access_program != nil
-    offered? = on? or (match?(%{record: %{}}, assigns.thread) and daybreak?(runs))
-    assigns = assign(assigns, on?: on?, offered?: offered?)
+    assigns = assign(assigns, on?: daybreak(assigns.thread, current_runs(assigns.thread)))
 
     ~H"""
+    <.daybreak_toggle id={@id} on?={@on?} />
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :on?, :boolean, required: true, doc: "nil where the thread has no Daybreak"
+  attr :linked, :boolean, default: false
+
+  defp daybreak_toggle(assigns) do
+    ~H"""
     <.button
-      :if={@offered?}
+      :if={@on? != nil}
       id={@id}
       type="button"
       intent={:secondary}
@@ -2289,6 +2296,7 @@ defmodule OnticWeb.ThreadComponents do
       pressed={@on?}
       aria-label="Daybreak"
       title="Daybreak: Codex's access for security work"
+      data-no-optimistic={@linked}
       phx-click={JS.push("pick_daybreak", value: %{daybreak: if(@on?, do: "", else: "on")})}
       class="shrink-0"
     >
@@ -2297,7 +2305,13 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  defp daybreak?(runs), do: Models.daybreak(runs.harness, runs.profile, runs.model) != nil
+  # Whether Daybreak is on for the thread, and nil where its login has none for its model.
+  defp daybreak(_thread, %{access_program: "" <> _}), do: true
+
+  defp daybreak(%Thread{record: %{}}, runs),
+    do: if(Models.daybreak(runs.harness, runs.profile, runs.model), do: false)
+
+  defp daybreak(_thread, _runs), do: nil
 
   # Beside a model the login has Daybreak for.
   attr :entry, :map, required: true
@@ -2387,7 +2401,8 @@ defmodule OnticWeb.ThreadComponents do
           "value" => "#{runs.harness}:#{runs.profile}:#{entry.id}",
           "label" => entry.label,
           "current" => entry.id == runs.model,
-          "older" => older?
+          "older" => older?,
+          "daybreak" => entry[:daybreak] != nil
         }
       end
 
@@ -2418,6 +2433,7 @@ defmodule OnticWeb.ThreadComponents do
       "others" => profiles ++ others,
       "logins" => logins_json(runs, pairs, domains) ++ refused_json(refused),
       "tier" => runs.service_tier,
+      "daybreak" => daybreak(thread, runs),
       "tiers" => for(t <- thread_tiers(thread, runs), do: %{"id" => t.id, "name" => t.name}),
       "effort" => runs.effort && to_string(runs.effort),
       "efforts" => Models.efforts(runs.harness, runs.profile, runs.model),
@@ -2442,7 +2458,12 @@ defmodule OnticWeb.ThreadComponents do
         "own" => own?,
         "models" =>
           for {entries, older?} <- [{current, false}, {older, true}], entry <- entries do
-            %{"id" => entry.id, "label" => entry.label, "older" => older?}
+            %{
+              "id" => entry.id,
+              "label" => entry.label,
+              "older" => older?,
+              "daybreak" => entry[:daybreak] != nil
+            }
           end
       }
     end
@@ -2513,6 +2534,7 @@ defmodule OnticWeb.ThreadComponents do
       tier={@switch.tier}
       linked
     />
+    <.daybreak_toggle id="composer-daybreak" on?={@switch[:daybreak]} linked />
     """
   end
 

@@ -201,6 +201,7 @@ defmodule Ontic.Threads.Away do
       "model" => thread.model,
       "effort" => thread.effort && to_string(thread.effort),
       "service_tier" => thread.service_tier,
+      "access_program" => thread.access_program,
       "permission" => to_string(thread.permission),
       "domain" => to_string(Threads.domain(thread)),
       "leads" => leads(thread) != nil,
@@ -440,7 +441,7 @@ defmodule Ontic.Threads.Away do
     base = %{title: pack["title"], description: pack["description"], harness: harness(pack)}
 
     picks =
-      for key <- ~w(model effort service_tier permission)a,
+      for key <- ~w(model effort service_tier access_program permission)a,
           value = pack[to_string(key)],
           into: %{},
           do: {key, value}

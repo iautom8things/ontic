@@ -25,6 +25,7 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   import Phoenix.LiveViewTest, only: [has_element?: 2, has_element?: 3, live: 2, render_hook: 3]
 
   alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
+  alias Ontic.Harness.Models.Catalog
   alias Ontic.Ledger.Change
   alias Ontic.Threads.Move
   alias Ontic.Usage.Entries
@@ -2504,6 +2505,45 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
     # Only a tier the model offers.
     assert call("operator-key", :post, url <> "/switch", %{"tier" => "warp"}).status == 422
     assert call("operator-key", :post, url <> "/switch", %{"tier" => ""}).status == 200
+  end
+
+  @tag spec: ["ontic.web.threads.req.daybreak", "ontic.web.threads.req.remote_thread"]
+  test "a linked machine sees which models have Daybreak and turns it on for a thread here" do
+    grant!([:personal, :work])
+
+    Ontic.HostCatalog.put_for_test(%{profiles: %{codex: ["work"]}})
+
+    :ok =
+      Catalog.put_for_test(:codex, "work", [
+        %{id: "gpt-6.3-astra"},
+        %{id: "gpt-6-sol", daybreak: "daybreakBlue", older?: true}
+      ])
+
+    {:ok, thread} =
+      Ontic.Threads.create_standalone(
+        %{title: "Check the locks", harness: :codex, profile: "work", model: "gpt-6.3-astra"},
+        by: :owner
+      )
+
+    url = "/peer/v1/operator/threads/#{thread.id}"
+    switch = fn -> json_response(call("operator-key", :get, url), 200)["thread"]["switch"] end
+    pick = &call("operator-key", :post, url <> "/switch", &1).status
+
+    assert %{"daybreak" => nil, "models" => models, "logins" => logins} = switch.()
+    marked = &for(%{"daybreak" => true} = row <- &1, do: row["label"])
+    assert marked.(models) == ["GPT-6 Sol"]
+    assert marked.(Enum.find(logins, & &1["own"])["models"]) == ["GPT-6 Sol"]
+    assert pick.(%{"daybreak" => "on"}) == 422
+
+    assert pick.(%{"pick" => "codex:work:gpt-6-sol"}) == 200
+    assert %{"daybreak" => false} = switch.()
+    assert pick.(%{"daybreak" => "on"}) == 200
+    assert %{"daybreak" => true} = switch.()
+    assert Repo.reload!(thread).access_program == "daybreakBlue"
+
+    assert pick.(%{"pick" => "codex:work:gpt-6.3-astra"}) == 200
+    assert %{"daybreak" => nil} = switch.()
+    assert Repo.reload!(thread).access_program == nil
   end
 
   @tag spec: "ontic.web.threads.req.linked_panels"

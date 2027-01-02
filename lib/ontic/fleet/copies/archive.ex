@@ -30,14 +30,14 @@ defmodule Ontic.Fleet.Copies.Archive do
 
   # What a thread here takes from its record. Where it ran is not here, so that is left out.
   @thread ~w(title description title_source description_source harness profile model effort
-             permission service_tier substantive_turns described_turn started_by parent_thread_id
-             opener starter_name owner_last_wrote_at settled_at pinned_at archived_at inserted_at
+             permission service_tier access_program substantive_turns described_turn started_by
+             parent_thread_id opener starter_name owner_last_wrote_at settled_at pinned_at archived_at inserted_at
              updated_at)a
   @again ~w(title description title_source description_source settled_at pinned_at archived_at
             owner_last_wrote_at updated_at)a
 
-  @session ~w(kind harness title model effort service_tier profile cwd harness_session_id
-              parent_session_id root_session_id handoff_from_id started_at ended_at inserted_at
+  @session ~w(kind harness title model effort service_tier access_program profile cwd
+              harness_session_id parent_session_id root_session_id handoff_from_id started_at ended_at inserted_at
               updated_at)a
   @session_again ~w(harness_session_id pointer ended_at inserted_at updated_at)a
 
@@ -419,6 +419,7 @@ defmodule Ontic.Fleet.Copies.Archive do
       "model" => thread.model,
       "effort" => thread.effort && to_string(thread.effort),
       "service_tier" => thread.service_tier,
+      "access_program" => thread.access_program,
       "permission" => to_string(thread.permission),
       "domain" => to_string(Threads.domain(thread)),
       "session" =>
