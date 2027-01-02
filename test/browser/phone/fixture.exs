@@ -2049,7 +2049,8 @@ defmodule Ontic.PhoneProbes do
     drop_wave83()
     TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
     runs = %{idle_shell?: false, canonical?: true, echo?: true}
-    meadow = {"Meadow", :personal, "~/dev/meadow"}
+    # Its project stays, and seed_wave19 makes one that is called Meadow alone.
+    meadow = {"Meadow terminals", :personal, "~/dev/meadow"}
     northstar = {"Northstar API", :work, "~/dev/northstar-api"}
 
     for {{project, domain, folder}, thread, title, origin, facts} <- [
