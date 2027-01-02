@@ -185,6 +185,33 @@ defmodule OnticWeb.ThreadHelpersTest do
     assert has_element?(view, ~s([data-helper="ended"] a[href="/chat/#{hid}"]))
   end
 
+  @tag spec: "ontic.web.threads.req.helper_lines"
+  test "a helper's row stays under the work row while the parent's own turn runs",
+       %{conn: conn, s: s} do
+    pm = start!(s.pm)
+    await_event(pm, {:session_started, _})
+    {:ok, %{session_id: hid}} = ask(pm, %{"brief" => "!hang", "harness" => "claude"})
+
+    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
+    render_async(view, 5_000)
+    row = "#helper-waits #waiting-" <> hid
+    assert has_element?(view, row)
+
+    :ok = Runtime.send_message(pm, "m-busy", "!hang")
+    assert eventually(fn -> has_element?(view, "#work-row") end, 5_000)
+    assert has_element?(view, "#work-row ~ " <> row, "Waiting on Claude Opus")
+
+    # A page opened in the middle of the turn has it too.
+    {:ok, reloaded, _html} = live(conn, ~p"/chat/triage-pm")
+    render_async(reloaded, 5_000)
+    assert has_element?(reloaded, "#work-row ~ " <> row)
+
+    # It leaves with the helper, not with the turn.
+    :ok = Runtime.end_session(hid)
+    assert eventually(fn -> not has_element?(view, "#helper-waits") end, 5_000)
+    assert has_element?(view, "#work-row")
+  end
+
   @tag spec: ["ontic.helpers.helper_holds_in_parent", "ontic.helpers.parent_permission"]
   test "an ask-me helper's floor hold waits on the owner in its parent's thread and counts there",
        %{conn: conn, s: s} do

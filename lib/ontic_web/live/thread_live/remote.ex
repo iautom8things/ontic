@@ -8422,11 +8422,11 @@ defmodule OnticWeb.ThreadLive.Remote do
                 waits={@remote.terminal_waits}
               />
               <div
-                :if={@remote.waits != [] and @remote.loaded and not @remote.offline and !@running}
+                :if={(waits = waits(@remote)) != []}
                 id="helper-waits"
-                class="grid"
+                class="grid grid-cols-1"
               >
-                <.helper_wait :for={helper <- @remote.waits} helper={helper} linked />
+                <.helper_wait :for={helper <- waits} helper={helper} linked />
               </div>
               <div id="thread-end" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
             </div>
@@ -9182,6 +9182,14 @@ defmodule OnticWeb.ThreadLive.Remote do
     do: %{running?: state in [:starting, :ready], open?: here?}
 
   defp preview(_remote, _here?), do: nil
+
+  # The helpers with a row under the thread. A council's card has the rows of its own members.
+  defp waits(%{loaded: true, offline: false, waits: waits, councils: cards}) do
+    seats = for {_id, card} <- cards, member <- card.members, do: member.id
+    Enum.reject(waits, &(&1.id in seats))
+  end
+
+  defp waits(_remote), do: []
 
   # What its Activity lists that works now: its helpers, and its program's own work but a timer.
   defp active_count(%{offline: true}), do: 0
