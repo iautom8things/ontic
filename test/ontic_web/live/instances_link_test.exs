@@ -193,6 +193,11 @@ defmodule OnticWeb.InstancesLinkTest do
 
     view |> element("#peer-instance-#{name}") |> render_click()
     view |> element("#peer-sheet-link") |> render_click()
+
+    # The right to read also lets that machine change the memory here.
+    assert view |> element("#link-agents-ask") |> render() =~
+             "A fact or decision added or ended on #{name} is added or ended here too."
+
     view |> form("#link-form", link: %{agents: ["write", "ask"]}) |> render_change()
     view |> form("#link-form") |> render_submit()
 

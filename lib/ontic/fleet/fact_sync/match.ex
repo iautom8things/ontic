@@ -123,9 +123,9 @@ defmodule Ontic.Fleet.FactSync.Match do
 
   def words(:closed_here, machine),
     do:
-      "The link lets no facts through. Allow \"Read threads and memory\" for #{machine} on this machine."
+      "The link lets no facts through. Allow \"Read threads, read and change memory\" for #{machine} on this machine."
 
   def words(:closed_there, machine),
     do:
-      "The link lets no facts through. On #{machine}, look at the link to this machine: it has to be on, share this domain and allow \"Read threads and memory\"."
+      "The link lets no facts through. On #{machine}, look at the link to this machine: it has to be on, share this domain and allow \"Read threads, read and change memory\"."
 end

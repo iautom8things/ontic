@@ -157,3 +157,5 @@ The page looks as in the release of annex, and not as in the one here.
 The Mac app was not part of the trial. WebKit is its engine, but the app itself still has to show such a page.
 
 The script of annex runs with the address of this Ontic, so it could do here what the owner can. The owner's machines trust each other. This record adds no wall between them.
+
+Confirmed 2027-01-02: the owner ruled again that all their machines trust each other, so the frame stays as it is.
