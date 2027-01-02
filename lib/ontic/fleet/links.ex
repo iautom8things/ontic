@@ -28,6 +28,10 @@ defmodule Ontic.Fleet.Links do
   # What the agents of a linked machine may do here: the word of the form and the field of the entry.
   @acts [{"write", "may_write_here"}, {"ask", "may_ask_here"}, {"start", "may_start_here"}]
   @rights ["may_call_here" | Enum.map(@acts, &elem(&1, 1))]
+  # A no to each right of a link, written out, since a missing one can count as a yes.
+  @nothing (@rights ++ ~w(spillover_here whole_machine may_terminal_here))
+           |> Map.new(&{&1, false})
+           |> Map.put("terminals_off", true)
 
   @typedoc """
   What the page's form holds. `:key` is blank to keep the one there is. Without
@@ -135,6 +139,74 @@ defmodule Ontic.Fleet.Links do
         nil
     end
   end
+
+  @typedoc "What an entry says of the rights here and of those it had before it was switched off."
+  @type said :: %{String.t() => term()}
+
+  @doc "What each link says of rights here, by its name, for `take_back/2`."
+  @spec said() :: {:ok, %{String.t() => said()}} | {:error, String.t()}
+  def said do
+    with {:ok, entries} <- HostFiles.read_json(Instances.peers_path(), []) do
+      # Of two with one name the first counts, as in `Ontic.Instances.parse_peers/2`.
+      {:ok,
+       for(%{"name" => name} = entry <- Enum.reverse(entries), into: %{}, do: {name, said(entry)})}
+    end
+  end
+
+  defp said(entry), do: Map.take(entry, ["before_off" | Map.keys(@nothing)])
+
+  @doc "Whether a link with `said` has a no written for every right, and keeps none for later."
+  @spec nothing?(said()) :: boolean()
+  def nothing?(said), do: said == @nothing
+
+  @doc """
+  Writes a no for every right of the link `name`, also those it had before it was switched off, and
+  closes what it has open here. Its domains, what it gets of shared projects and the way from here
+  to there stay. An entry that does not say `said` any more stays as it is: `{:error, :changed}`.
+  """
+  @spec take_back(String.t(), said()) :: :ok | {:error, :changed | String.t()}
+  def take_back(name, said) do
+    take = fn entries ->
+      case Enum.find(entries, &named?(&1, name)) do
+        %{} = entry ->
+          if said(entry) == said,
+            do: {:ok, Enum.map(entries, &if(named?(&1, name), do: nothing(&1), else: &1))},
+            else: {:error, :changed}
+
+        nil ->
+          {:error, :changed}
+      end
+    end
+
+    with :ok <- HostFiles.update_json(Instances.peers_path(), [], take),
+         do: Manager.check_now(name)
+  end
+
+  defp nothing(entry), do: entry |> Map.merge(@nothing) |> Map.delete("before_off")
+
+  @doc """
+  The machines with a key here and no entry. Such a key still opens this machine
+  (`Ontic.Instances.may_call_here?/1`). None while the list cannot be read.
+  """
+  @spec strays() :: [String.t()]
+  def strays do
+    with {:ok, said} <- said(),
+         {:ok, files} <- "any" |> Peer.key_path() |> Path.dirname() |> File.ls() do
+      names =
+        for file <- files,
+            [_file, name] <- [Regex.run(~r/\A([a-z0-9-]+)(?:\.agent_\w+)?\.key\z/, file)],
+            not is_map_key(said, name),
+            do: name
+
+      names |> Enum.uniq() |> Enum.sort()
+    else
+      _unread_or_no_keys -> []
+    end
+  end
+
+  @doc "Puts away the keys of one of `strays/0`. One that is linked by now keeps them."
+  @spec put_away(String.t()) :: :ok | {:error, :changed | String.t()}
+  def put_away(name), do: if(name in strays(), do: remove(name), else: {:error, :changed})
 
   @doc """
   Whether the entry of `name` is there and on, as the file says now. A machine that only connects

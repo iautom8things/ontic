@@ -93,6 +93,11 @@ defmodule Ontic.OwnServers do
   @spec on?(map()) :: boolean()
   def on?(session), do: state(chain(session)).on?
 
+  @doc "Everything with a pick of its own that is on, also what is over."
+  @spec picked_on() :: [thing()]
+  def picked_on,
+    do: Repo.all(from p in Pick, where: p.enabled, order_by: p.inserted_at) |> Enum.map(&thing/1)
+
   defp picks(chain) do
     chain
     |> Enum.map(&key/1)
@@ -114,14 +119,19 @@ defmodule Ontic.OwnServers do
   live session it changes starts its program again after its turn, and its thread
   says so (`Ontic.Runtime.load_own_servers/2`). What was allowed in a thread that is off
   after it is gone (`Ontic.OwnServers.Allowances.drop_off/1`).
+
+  With `:was` it changes only a pick that still is that, and answers `{:error, :changed}` for
+  another.
   """
-  @spec set(Ledger.actor(), thing(), boolean() | nil) :: :ok | {:error, term()}
-  def set(actor, thing, pick) when is_boolean(pick) or is_nil(pick) do
+  @spec set(Ledger.actor(), thing(), boolean() | nil, was: boolean()) :: :ok | {:error, term()}
+  def set(actor, thing, pick, opts \\ []) when is_boolean(pick) or is_nil(pick) do
     if owner?(actor) do
       write = fn _change ->
         Allowances.lock!()
 
-        with {:ok, _pick} <- save(thing, pick), do: {:ok, Allowances.drop_off(thing)}
+        with :ok <- still(thing, opts),
+             {:ok, _pick} <- save(thing, pick),
+             do: {:ok, Allowances.drop_off(thing)}
       end
 
       with {:ok, {_change, holders}} <- Ledger.transact(actor, reason(thing, pick), write) do
@@ -144,6 +154,11 @@ defmodule Ontic.OwnServers do
     word = %{true => "on", false => "off", nil => "as the default"}[pick]
     "Set a program's own MCP servers #{word} #{what}"
   end
+
+  defp still(thing, was: was),
+    do: if(picks([thing])[thing] == was, do: :ok, else: {:error, :changed})
+
+  defp still(_thing, []), do: :ok
 
   defp save(thing, pick) do
     {kind, id} = key(thing)

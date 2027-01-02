@@ -122,6 +122,20 @@ defmodule Ontic.Domains.Crossing do
     :ok
   end
 
+  @doc "Whether the owner's yes to cross counts in any thread."
+  @spec any_agreed?() :: boolean()
+  def any_agreed?, do: Repo.exists?(from c in __MODULE__, where: not is_nil(c.agreed_at))
+
+  @doc """
+  Takes the owner's yes back in every thread. The cautions go too: with one left, what the owner
+  wrote before this would count as a new yes.
+  """
+  @spec take_back() :: :ok
+  def take_back do
+    _ = Repo.delete_all(__MODULE__)
+    :ok
+  end
+
   defp heard_owner?(session, since) do
     ids = [session.id | Ontic.Family.line(top(session))]
 

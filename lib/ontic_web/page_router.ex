@@ -6,11 +6,13 @@ defmodule OnticWeb.PageRouter do
   use OnticWeb, :router
 
   alias Ontic.Accounts
+  alias Ontic.Fleet.Manager
   alias OnticWeb.{PageEndpoint, Paths}
   alias OnticWeb.Peer.PageLink
   alias Phoenix.LiveView
 
-  # How often an open page asks whether the link still allows it.
+  # How often an open page asks whether the link still allows it. It also asks at once when the owner
+  # changes a link, and this finds a file changed by hand.
   @check_ms to_timeout(second: 15)
 
   pipeline :page do
@@ -85,6 +87,8 @@ defmodule OnticWeb.PageRouter do
 
   def on_mount(:page, _params, session, socket) do
     Paths.put_prefix(PageEndpoint.prefix())
+    # Listens first, so no change falls between the check and the first message.
+    if LiveView.connected?(socket), do: Manager.subscribe()
 
     if PageLink.still?(session),
       do: {:cont, shown(socket, session)},
@@ -104,16 +108,28 @@ defmodule OnticWeb.PageRouter do
 
   defp ask_later, do: Process.send_after(self(), {__MODULE__, :still?}, @check_ms)
 
-  # Both sockets of the page close. Its browser then loads the page again and reads the refusal.
   defp still({__MODULE__, :still?}, socket, session) do
-    if PageLink.still?(session),
-      do: ask_later(),
-      else: PageEndpoint.broadcast(session["live_socket_id"], "disconnect", %{})
+    if check(session) == :ok, do: ask_later()
+    {:halt, socket}
+  end
 
+  defp still(:links_changed, socket, session) do
+    _ = check(session)
     {:halt, socket}
   end
 
   defp still(_message, socket, _session), do: {:cont, socket}
+
+  # On a no both sockets of the page close. Its browser then loads the page again and reads the
+  # refusal.
+  defp check(session) do
+    if PageLink.still?(session) do
+      :ok
+    else
+      PageEndpoint.broadcast(session["live_socket_id"], "disconnect", %{})
+      :closed
+    end
+  end
 
   defmodule Pass do
     @moduledoc false

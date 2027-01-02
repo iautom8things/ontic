@@ -33,7 +33,7 @@ defmodule Ontic.Safety.Switches do
 
   @doc """
   Hears `{:safety_switched, name, on?}` when the owner used one. The name is `:run_free` for
-  `Ontic.Safety.AskFirst.switch/2`.
+  `Ontic.Safety.AskFirst.switch/2` and `:preset` once `Ontic.Safety.Presets.set/2` set one.
   """
   @spec subscribe() :: :ok | {:error, term()}
   def subscribe, do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic())
@@ -47,7 +47,7 @@ defmodule Ontic.Safety.Switches do
   end
 
   @doc "Tells them of one."
-  @spec tell(name() | :run_free, boolean()) :: :ok | {:error, term()}
+  @spec tell(name() | :run_free | :preset, boolean()) :: :ok | {:error, term()}
   def tell(name, on?),
     do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:safety_switched, name, on?})
 

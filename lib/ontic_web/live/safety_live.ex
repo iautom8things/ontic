@@ -7,26 +7,26 @@ defmodule OnticWeb.SafetyLive do
   `Ontic.Safety.Switches` change in place. What the owner allowed by name opens a list, and each
   line leads to the page where its switch is. In the frame of a linked machine the page is there to
   read, and it names no other link (ontic.decision.peer_ui_embed).
+
+  The card on top has the presets (`Ontic.Safety.Presets`). Picking one opens `OnticWeb.SafetySheet`
+  with what it changes, and nothing is set before the owner confirms it there.
   """
   use OnticWeb, :live_view
 
-  import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, settings_section: 1]
+  import OnticWeb.ShellComponents,
+    only: [badge: 1, page_head: 1, settings_page: 1, settings_section: 1]
 
   alias Ontic.{Instances, Safety, Terminals}
-  alias Ontic.Safety.{AskFirst, Switches}
-  alias OnticWeb.{InstancesComponents, Paths, SafetyWords}
+  alias Ontic.Safety.{AskFirst, Presets, Switches}
+  alias OnticWeb.{InstancesComponents, Paths, SafetySheet, SafetyWords}
 
   require Logger
 
   # Most of these switches tell no page that they moved.
   @again_ms to_timeout(second: 30)
 
-  @grants [
-    post: "Post to Slack and Jira without you",
-    routines: "Start routines without you",
-    domains: "Cross work and personal without you",
-    programs: "Start agent programs without you"
-  ]
+  @grants [:post, :routines, :domains, :programs]
+  @presets Map.new(Presets.names(), &{to_string(&1), &1})
 
   @impl Phoenix.LiveView
   def mount(_params, _session, socket) do
@@ -36,7 +36,7 @@ defmodule OnticWeb.SafetyLive do
       again()
     end
 
-    {:ok, socket |> assign(framed?: Paths.framed?()) |> read()}
+    {:ok, socket |> assign(framed?: Paths.framed?(), sheet: nil) |> read()}
   end
 
   defp again, do: Process.send_after(self(), :again, @again_ms)
@@ -59,8 +59,17 @@ defmodule OnticWeb.SafetyLive do
 
   # Only this machine's own page has the switches (ontic.terminals.switch).
   @impl Phoenix.LiveView
-  def handle_event(event, _params, %{assigns: %{framed?: false, state: state}} = socket) do
+  def handle_event(event, params, %{assigns: %{framed?: false, state: state}} = socket) do
     case event do
+      "pick-preset" ->
+        {:noreply, pick(socket, @presets[params["preset"]])}
+
+      "set-preset" ->
+        {:noreply, set_preset(socket)}
+
+      "close-preset" ->
+        {:noreply, assign(socket, :sheet, nil)}
+
       "switch-free" ->
         {free?, _words} = SafetyWords.free(state)
         switched(socket, "how all agents run", AskFirst.switch(:owner, not free?))
@@ -86,6 +95,26 @@ defmodule OnticWeb.SafetyLive do
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
 
+  # The picked one has something to set only where the machine differs from it.
+  defp pick(%{assigns: %{state: %{preset: preset} = state}} = socket, name) do
+    if name == nil or (name == preset and Presets.differs(state) == []),
+      do: socket,
+      else: assign(socket, :sheet, %{step: :ask, plan: Presets.plan(name)})
+  end
+
+  defp set_preset(%{assigns: %{sheet: %{plan: plan}}} = socket) do
+    sheet =
+      case Presets.set(:owner, plan) do
+        :ok -> nil
+        {step, plan} -> %{step: step, plan: plan}
+      end
+
+    socket |> assign(:sheet, sheet) |> read()
+  end
+
+  # A second tap, after the first one set it.
+  defp set_preset(socket), do: socket
+
   defp switched(socket, _what, :ok), do: {:noreply, read(socket)}
 
   defp switched(socket, what, {:error, reason}) do
@@ -96,7 +125,16 @@ defmodule OnticWeb.SafetyLive do
   @impl Phoenix.LiveView
   def render(assigns) do
     {free?, free} = SafetyWords.free(assigns.state)
-    assigns = assign(assigns, free?: free?, free: free, grants: @grants)
+
+    assigns =
+      assign(assigns,
+        free?: free?,
+        free: free,
+        grants: @grants,
+        differences: SafetyWords.differences(assigns.state),
+        # The one the sheet is about shows as picked until the sheet closes.
+        picked: if(assigns.sheet, do: assigns.sheet.plan.preset, else: assigns.state.preset)
+      )
 
     ~H"""
     <Layouts.app
@@ -111,7 +149,7 @@ defmodule OnticWeb.SafetyLive do
         <.page_head crumbs={@crumbs} show_current_crumb={false} />
         <div class="grid min-w-0 grid-cols-1 gap-5">
           <.settings_section id="safety-now" title={SafetyWords.heading(@state)}>
-            <:help>
+            <:help :if={@state.preset == nil}>
               You have not picked a preset for {Instances.name()}. The rows show what is in effect.
             </:help>
             <div id="safety-summary" class="grid max-w-(--o-measure) min-w-0 grid-cols-1 gap-2">
@@ -122,6 +160,47 @@ defmodule OnticWeb.SafetyLive do
                 {line}
               </p>
             </div>
+            <div
+              :if={@differences != []}
+              id="safety-differs"
+              class="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md bg-well px-3 py-2.5"
+            >
+              <ul class="grid min-w-0 flex-1 basis-56 grid-cols-1 gap-1">
+                <li :for={line <- @differences} class="min-w-0 text-meta text-ink wrap-anywhere">
+                  {line}
+                </li>
+              </ul>
+              <.button
+                :if={!@framed?}
+                id="safety-set-back"
+                type="button"
+                intent={:secondary}
+                size="sm"
+                phx-click="pick-preset"
+                phx-value-preset={@state.preset}
+              >
+                Set back to {SafetyWords.preset(@state.preset)}
+              </.button>
+            </div>
+            <div :if={!@framed?} class="grid min-w-0 grid-cols-1 gap-1.5">
+              <.radio_list id="safety-presets" legend="Presets">
+                <.radio_card
+                  :for={name <- Presets.names()}
+                  id={"safety-preset-#{name}"}
+                  name="preset"
+                  value={to_string(name)}
+                  label={SafetyWords.preset(name)}
+                  description={SafetyWords.about(name, @state)}
+                  checked={name == @picked}
+                  phx-click="pick-preset"
+                  phx-value-preset={name}
+                  in_list
+                />
+              </.radio_list>
+              <p class="text-meta text-graphite">
+                A preset sets the switches below. You see what changes before it does.
+              </p>
+            </div>
           </.settings_section>
 
           <.settings_section id="safety-agents" title="Agents">
@@ -129,7 +208,8 @@ defmodule OnticWeb.SafetyLive do
             <div class="min-w-0 divide-y divide-line">
               <.switch_row
                 id="safety-free"
-                title="Agents run free"
+                title={SafetyWords.title(:free)}
+                tag={SafetyWords.tag(:free, @state)}
                 says={@free}
                 on={@free?}
                 event="switch-free"
@@ -137,16 +217,18 @@ defmodule OnticWeb.SafetyLive do
               />
               <.switch_row
                 id="safety-ask-first"
-                title="Agents that ask can start free ones"
+                title={SafetyWords.title(:ask_first)}
+                tag={SafetyWords.tag(:ask_first, @state)}
                 says={SafetyWords.ask_first(@state.ask_first?)}
                 on={@state.ask_first?}
                 event="switch-ask-first"
                 framed?={@framed?}
               />
               <.list_row
-                :for={{grant, title} <- @grants}
+                :for={grant <- @grants}
                 id={"safety-#{grant}"}
-                title={title}
+                title={SafetyWords.title(grant)}
+                tag={SafetyWords.tag(grant, @state)}
                 says={SafetyWords.grant(grant, @state.grants[grant])}
                 value={SafetyWords.amount(@state.grants[grant])}
               >
@@ -163,7 +245,8 @@ defmodule OnticWeb.SafetyLive do
               </.list_row>
               <.list_row
                 id="safety-servers"
-                title="Use your own MCP servers"
+                title={SafetyWords.title(:servers)}
+                tag={SafetyWords.tag(:servers, @state)}
                 says={SafetyWords.servers(@state.servers)}
                 value={SafetyWords.amount(@state.servers)}
               >
@@ -182,7 +265,8 @@ defmodule OnticWeb.SafetyLive do
               </.list_row>
               <.switch_row
                 id="safety-terminals"
-                title="Terminals"
+                title={SafetyWords.title(:terminals)}
+                tag={SafetyWords.tag(:terminals, @state)}
                 label="Terminals on this machine"
                 says={SafetyWords.terminals(@state.terminals?)}
                 on={@state.terminals?}
@@ -207,7 +291,8 @@ defmodule OnticWeb.SafetyLive do
               <.list_row
                 :if={@state.links != []}
                 id="safety-rights"
-                title="What each link allows"
+                title={SafetyWords.title(:rights)}
+                tag={SafetyWords.tag(:rights, @state)}
                 says={SafetyWords.links(@state.links)}
                 value={
                   if Enum.any?(@state.links, &(&1.rights != [])),
@@ -227,7 +312,8 @@ defmodule OnticWeb.SafetyLive do
               <.list_row
                 :if={@state.links != [] or @state.shared != [] or @state.links_error}
                 id="safety-shared"
-                title="Projects shared over a link"
+                title={SafetyWords.title(:shared)}
+                tag={SafetyWords.tag(:shared, @state)}
                 says={SafetyWords.shared(@state)}
                 value={
                   if @state.shared == [],
@@ -247,7 +333,8 @@ defmodule OnticWeb.SafetyLive do
               </.list_row>
               <.switch_row
                 id="safety-new-links"
-                title="New links start with every right"
+                title={SafetyWords.title(:new_links)}
+                tag={SafetyWords.tag(:new_links, @state)}
                 says={SafetyWords.new_links(@state.new_links?)}
                 on={@state.new_links?}
                 event="switch-new-links"
@@ -255,7 +342,8 @@ defmodule OnticWeb.SafetyLive do
               />
               <.switch_row
                 id="safety-setup-pages"
-                title="Linked setup pages open in here"
+                title={SafetyWords.title(:setup_pages)}
+                tag={SafetyWords.tag(:setup_pages, @state)}
                 says={SafetyWords.setup_pages(@state.setup_pages?)}
                 on={@state.setup_pages?}
                 event="switch-setup-pages"
@@ -265,19 +353,21 @@ defmodule OnticWeb.SafetyLive do
           </.settings_section>
         </div>
       </.settings_page>
+      <SafetySheet.preset_sheet :if={@sheet} plan={@sheet.plan} step={@sheet.step} />
     </Layouts.app>
     """
   end
 
   attr :id, :string, required: true
   attr :title, :string, required: true
+  attr :tag, :string, default: nil
   attr :says, :string, required: true
   slot :inner_block, required: true, doc: "the switch, or whether it is on"
 
   defp state_row(assigns) do
     ~H"""
     <div id={@id} class="flex min-w-0 items-center gap-4 py-3">
-      <.words title={@title} says={@says} />
+      <.words title={@title} tag={@tag} says={@says} />
       <div class="shrink-0 text-meta text-ink">{render_slot(@inner_block)}</div>
     </div>
     """
@@ -287,6 +377,7 @@ defmodule OnticWeb.SafetyLive do
   attr :id, :string, required: true
   attr :title, :string, required: true
   attr :label, :string, default: nil, doc: "what the switch is called, when not the title"
+  attr :tag, :string, default: nil
   attr :says, :string, required: true
   attr :on, :boolean, required: true
   attr :event, :string, required: true
@@ -294,7 +385,7 @@ defmodule OnticWeb.SafetyLive do
 
   defp switch_row(assigns) do
     ~H"""
-    <.state_row id={@id} title={@title} says={@says}>
+    <.state_row id={@id} title={@title} tag={@tag} says={@says}>
       <%= if @framed? do %>
         {SafetyWords.on(@on)}
       <% else %>
@@ -307,6 +398,7 @@ defmodule OnticWeb.SafetyLive do
   # A row that opens what it counts. Each line leads to the page of its switch.
   attr :id, :string, required: true
   attr :title, :string, required: true
+  attr :tag, :string, default: nil
   attr :says, :string, required: true
   attr :value, :string, required: true
 
@@ -324,7 +416,7 @@ defmodule OnticWeb.SafetyLive do
     ~H"""
     <details id={@id} phx-mounted={JS.ignore_attributes("open")} class="group/row min-w-0">
       <summary class="desk:-mx-2 desk:px-2 flex min-h-(--o-hit) min-w-0 cursor-pointer list-none items-center gap-4 rounded-md py-3 hover:bg-hover [&::-webkit-details-marker]:hidden">
-        <.words title={@title} says={@says} />
+        <.words title={@title} tag={@tag} says={@says} />
         <span class="flex shrink-0 items-center gap-1 text-meta text-ink">
           <span data-value>{@value}</span>
           <.icon
@@ -359,12 +451,16 @@ defmodule OnticWeb.SafetyLive do
   end
 
   attr :title, :string, required: true
+  attr :tag, :string, default: nil, doc: "says that it is not as the picked preset has it"
   attr :says, :string, required: true
 
   defp words(assigns) do
     ~H"""
     <div class="grid min-w-0 flex-1 grid-cols-1 gap-0.5">
-      <h3 class="min-w-0 text-body-sm font-semibold text-ink">{@title}</h3>
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+        <h3 class="min-w-0 text-body-sm font-semibold text-ink">{@title}</h3>
+        <.badge :if={@tag} tone={:quiet}>{@tag}</.badge>
+      </div>
       <p class="min-w-0 text-meta text-pretty text-graphite wrap-anywhere">{@says}</p>
     </div>
     """

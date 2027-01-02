@@ -1,8 +1,8 @@
 defmodule Ontic.Safety do
   @moduledoc """
   What agents and linked machines may do on this machine, read from every switch that decides it
-  (ontic.web.shell.req.safety_page). It only reads. Each switch is set where it stands, and how all
-  agents run by `Ontic.Safety.AskFirst`.
+  (ontic.web.shell.req.safety_page). It only reads. Each switch is set where it stands, how all
+  agents run by `Ontic.Safety.AskFirst`, and all of them as a bundle by `Ontic.Safety.Presets`.
 
   `OnticWeb.SafetyWords` puts it in words for `OnticWeb.SafetyLive`.
   """
@@ -12,7 +12,7 @@ defmodule Ontic.Safety do
   alias Ontic.{Threads, Workers}
   alias Ontic.OwnServers.Pick
   alias Ontic.Runtime.Profiles
-  alias Ontic.Safety.{AskFirst, Switches}
+  alias Ontic.Safety.{AskFirst, Presets, Switches}
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
@@ -47,12 +47,17 @@ defmodule Ontic.Safety do
           links: [{String.t(), Instances.shares()}]
         }
 
+  @typedoc "A thread by its id, a worker by its ticket and a helper by its session."
+  @type work :: {:thread | :worker | :helper, String.t()}
+
   @type t :: %{
+          preset: Presets.name() | nil,
           free: %{
             agents: non_neg_integer(),
             total: non_neg_integer(),
             others: [{:thread | :worker | :helper, pos_integer()}]
           },
+          who: %{free: [String.t()], ask: [String.t()], free_work: [work()], ask_work: [work()]},
           asks_on_grok?: boolean(),
           codex_sandbox?: boolean(),
           new_agents: :ask | :run_free,
@@ -61,6 +66,7 @@ defmodule Ontic.Safety do
           servers: [thing()],
           terminals?: boolean(),
           links: [link()],
+          links_allow?: boolean(),
           links_error: String.t() | nil,
           shared: [shared()],
           new_links?: boolean(),
@@ -70,7 +76,8 @@ defmodule Ontic.Safety do
 
   @doc """
   How this machine is set up now. With `only`, the one link it names is all it says of linked
-  machines, for a page in that machine's frame (ontic.decision.peer_ui_embed).
+  machines, for a page in that machine's frame (ontic.decision.peer_ui_embed), beside whether any
+  link allows something.
   """
   @spec read(String.t() | nil) :: t()
   def read(only \\ nil) do
@@ -83,20 +90,35 @@ defmodule Ontic.Safety do
     {free, asking} = Enum.split_with(agents, &agent_free?(&1, versions[&1.id]))
     template = Enum.find_value(agents, &(&1.slug == "worker" and versions[&1.id].permission))
 
-    others = [
-      thread: Enum.count(threads, &(&1.permission == :run_free)),
-      worker: Enum.count(workers, &worker_free?(&1, template)),
-      helper: Enum.count(helpers, &(Helpers.permission(&1) == :run_free))
-    ]
+    work =
+      for(t <- threads, do: {{:thread, t.id}, t.permission == :run_free}) ++
+        for(
+          {w, _} = worker <- workers,
+          do: {{:worker, w.ticket_ref}, worker_free?(worker, template)}
+        ) ++ for h <- helpers, do: {{:helper, h.id}, Helpers.permission(h) == :run_free}
+
+    free_work = for {one, true} <- work, do: one
+
+    others =
+      for kind <- [:thread, :worker, :helper],
+          do: {kind, Enum.count(free_work, &(elem(&1, 0) == kind))}
 
     shared = Enum.filter(Projects.list(as: :owner, include_archived: true), &shared?/1)
-    {links, links_error} = links(only, shared)
+    {all_links, links_error} = links(shared)
+    links = Enum.filter(all_links, fn {link, _shares} -> only in [nil, link.name] end)
 
     %{
+      preset: Presets.picked(),
       free: %{
         agents: length(free),
         total: length(agents),
         others: Enum.filter(others, fn {_kind, n} -> n > 0 end)
+      },
+      who: %{
+        free: Enum.map(free, & &1.id),
+        ask: Enum.map(asking, & &1.id),
+        free_work: free_work,
+        ask_work: for({one, false} <- work, do: one)
       },
       asks_on_grok?: Enum.any?(asking, &(versions[&1.id].harness == :grok)),
       codex_sandbox?: Profiles.native_policy?(:codex),
@@ -106,6 +128,7 @@ defmodule Ontic.Safety do
       servers: servers(agents, threads, workers, helpers),
       terminals?: Terminals.on?(),
       links: Enum.map(links, &elem(&1, 0)),
+      links_allow?: Enum.any?(all_links, fn {link, _shares} -> link.rights != [] end),
       links_error: links_error,
       shared: for(project <- shared, do: %{project: project, links: users(project, links)}),
       new_links?: Switches.on?(:new_links),
@@ -113,6 +136,10 @@ defmodule Ontic.Safety do
       only: only
     }
   end
+
+  @doc "The autonomy keys behind each row of what the owner allows by name."
+  @spec grant_keys() :: keyword([String.t()])
+  def grant_keys, do: @grants
 
   @doc "The preset that a machine with none picked is nearest to. It only names one."
   @spec closest(t()) :: :open | :standard
@@ -232,15 +259,10 @@ defmodule Ontic.Safety do
   defp shared?(project), do: Autonomy.linked_messages?(project)
 
   # Each link with what it gets of a shared project.
-  defp links(only, shared) do
+  defp links(shared) do
     case Instances.read_peers() do
       {:ok, %{peers: peers}} ->
-        links =
-          for peer <- peers,
-              only in [nil, peer.name],
-              do: {link(peer, shared), peer.shared_projects}
-
-        {links, nil}
+        {for(peer <- peers, do: {link(peer, shared), peer.shared_projects}), nil}
 
       {:error, why} ->
         {[], why}
