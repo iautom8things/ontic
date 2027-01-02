@@ -54,16 +54,16 @@ defmodule Ontic.Runtime.Gate.Options do
 
   @git ~w(abbrev abbrev-commit abbrev-ref absolute-git-dir after ahead-behind all all-match always
           ancestry-path author author-date-order batch batch-check before binary boundary branch
-          branches cached cc check cherry cherry-mark cherry-pick children color color-words
+          branches cached candidates cc check cherry cherry-mark cherry-pick children color color-words
           combined-all-paths committer compact-summary contains count date date-order decorate
-          deleted diff-algorithm diff-filter dirstat dirty email eol error-unmatch exact-match
+          deleted diff-algorithm diff-filter dirstat dirty email eol error-unmatch exact-match exclude
           exclude-standard exit-code extended-regexp find-copies find-copies-harder find-renames
           first-parent fixed-strings follow fork-point format full-history full-index full-name
           full-tree function-context git-common-dir git-dir graph grep group hash heads histogram
           ignore-all-space ignore-blank-lines ignore-case ignore-cr-at-eol ignore-space-at-eol
           ignore-space-change ignored ignore-submodules incremental independent inter-hunk-context
           invert-grep is-ancestor is-bare-repository is-inside-git-dir is-inside-work-tree
-          left-only left-right line-porcelain long max-count max-parents merge-base merges minimal
+          left-only left-right line-porcelain long match max-count max-parents merge-base merges minimal
           min-parents modified name-only name-status no-abbrev no-abbrev-commit no-color
           no-decorate no-ext-diff no-merges no-patch no-prefix no-renames no-textconv no-walk not
           null numbered numstat object-only objects octopus oneline others parents patch
@@ -93,12 +93,11 @@ defmodule Ontic.Runtime.Gate.Options do
   def read?("git grep", args), do: parse("git grep", args) != :error
 
   def read?(name, args) do
-    args
-    |> Enum.take_while(&(&1 != "--" or name == "find"))
-    |> Enum.all?(&(not String.starts_with?(&1, "-") or known?(name, &1)))
+    Enum.all?(args, &(not String.starts_with?(&1, "-") or known?(name, &1)))
   end
 
-  defp known?(_name, "-"), do: true
+  # Behind a -- too: it can be the value of an option, and then the next word is an option.
+  defp known?(_name, dashes) when dashes in ["-", "--"], do: true
   defp known?("git", "--" <> _ = arg), do: long(arg) in @git
 
   # A number, a limit or a text right behind its letter: -5, -U3, -M90%, -L1,20:a.ex, -Scall.
@@ -112,7 +111,7 @@ defmodule Ontic.Runtime.Gate.Options do
   defp known?("jq", "--" <> _ = arg), do: long(arg) in @jq and not String.contains?(arg, "=")
   defp known?("jq", arg), do: arg =~ ~r/\A-[rcnsSejaCMR]+\z/
   defp known?("tree", "--" <> _ = arg), do: long(arg) in @tree
-  defp known?("tree", arg), do: arg =~ ~r/\A-[adflxpsughDFiqNQrtcUvSACnXJLPI]+\z/
+  defp known?("tree", arg), do: arg =~ ~r/\A-[adflxpsughDFiqNQrtcUvSACnXJLPI]+\d*\z/
 
   defp long("--" <> arg), do: arg |> String.split("=", parts: 2) |> hd()
 

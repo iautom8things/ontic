@@ -6,18 +6,33 @@ defmodule Ontic.Runtime.Gate.Shell do
   `;`, `&`, newlines and parentheses, and each command into words. Quotes
   and backslash escapes are removed, `$VAR` and `${VAR}` expand from the
   env given, and `$(...)` and backtick substitutions are kept as text for the
-  caller to read as commands of their own. A word that holds a substitution
-  or a variable the env lacks is dynamic: its value is unknown until the
-  shell runs. So is one with an unquoted brace, which can become several words,
-  and one with a $'...' or $"..." quote. A heredoc's body, or a here-string, becomes its command's
-  stdin text.
+  caller to read as commands of their own. A word is static only when
+  each unquoted character in it is one the shell leaves alone. Any other makes
+  it dynamic: its value is unknown until the shell runs. So are a substitution,
+  a variable the env lacks and a form that nobody thought of.
+
+  Some forms are common and read exactly:
+
+    * ~ alone or before a slash stands for the home, and inside a word it is
+      itself (HEAD~2).
+    * ^ and # inside a word are themselves (HEAD^, #12).
+    * a/{b,c}.ex is two words when only letters, digits, and . _ - / stand between
+      the commas. @{u} and v1^{commit} are themselves.
+    * *, ? and [ stay in the text, and `glob?` says so. What they find is not known.
+
+  A heredoc's body, or a here-string, becomes its command's stdin text.
 
   The answer is `{:ok, [command]}` in the order the commands appear, or
   `:error` for text a shell would not run as given: an unclosed quote,
   substitution or heredoc.
   """
 
-  @type word :: %{text: String.t(), dynamic?: boolean(), subs: [String.t()]}
+  @type word :: %{
+          text: String.t(),
+          dynamic?: boolean(),
+          glob?: boolean(),
+          subs: [String.t()]
+        }
   @type command :: %{words: [word()], piped?: boolean(), stdin: String.t() | nil}
 
   @ops [
@@ -33,6 +48,9 @@ defmodule Ontic.Runtime.Gate.Shell do
   ]
 
   @keywords ~w(if then else elif fi do done while until ! { } time)
+
+  # One word becomes at most this many by its braces.
+  @most_words 64
 
   @doc "Parses `text` with `env` for variable expansion."
   @spec parse(String.t(), %{String.t() => String.t()}) :: {:ok, [command()]} | :error
@@ -56,7 +74,7 @@ defmodule Ontic.Runtime.Gate.Shell do
 
   defp lex(<<"\\\n", rest::binary>>, st), do: lex(rest, st)
   defp lex(<<"\\", c::utf8, rest::binary>>, st), do: lex(rest, add(st, <<c::utf8>>))
-  defp lex(<<"\\">>, st), do: lex(<<>>, st)
+  defp lex(<<"\\">>, st), do: lex(<<>>, dynamic(st, "\\"))
 
   defp lex(<<"\n", rest::binary>>, st) do
     st = st |> end_word() |> push({:op, :newline})
@@ -67,7 +85,7 @@ defmodule Ontic.Runtime.Gate.Shell do
     end
   end
 
-  defp lex(<<c, rest::binary>>, st) when c in [?\s, ?\t, ?\r], do: lex(rest, end_word(st))
+  defp lex(<<c, rest::binary>>, st) when c in [?\s, ?\t], do: lex(rest, end_word(st))
 
   defp lex(<<"#", rest::binary>>, %{word: nil} = st) do
     case :binary.split(rest, "\n") do
@@ -93,10 +111,26 @@ defmodule Ontic.Runtime.Gate.Shell do
   # A shell leaves {} alone, and a { on its own opens a group.
   defp lex(<<"{}", rest::binary>>, st), do: lex(rest, add(st, "{}"))
 
-  defp lex(<<"{", rest::binary>>, st) do
-    if st.word == nil and rest =~ ~r/\A(?:\s|\z)/,
-      do: lex(rest, add(st, "{")),
-      else: lex(rest, dynamic(st, "{"))
+  defp lex(<<"{", rest::binary>> = text, st) do
+    cond do
+      st.word == nil and alone?(rest) ->
+        lex(rest, add(st, "{"))
+
+      match = Regex.run(~r/\A\{([\w.\/-]*(?:,[\w.\/-]*)+)\}/, text) ->
+        [whole, inner] = match
+        lex(String.replace_prefix(text, whole, ""), branch(st, String.split(inner, ",")))
+
+      true ->
+        lex(rest, dynamic(st, "{"))
+    end
+  end
+
+  # Names of git: @{u}, main@{1} and v1^{commit}.
+  defp lex(<<c, "{", _::binary>> = text, st) when c == ?@ or (c == ?^ and st.word != nil) do
+    case Regex.run(~r/\A.\{[\w:\/-]*\}/, text) do
+      [whole] -> lex(String.replace_prefix(text, whole, ""), add(st, whole))
+      nil -> lex(binary_part(text, 1, byte_size(text) - 1), add(st, <<c>>))
+    end
   end
 
   # Escapes in $'...' can spell any character, and \' does not end it.
@@ -136,7 +170,7 @@ defmodule Ontic.Runtime.Gate.Shell do
   end
 
   defp lex(<<"$", _::binary>> = text, st) do
-    {rest, st} = var(text, st)
+    {rest, st} = var(text, st, false)
     lex(rest, st)
   end
 
@@ -169,6 +203,12 @@ defmodule Ontic.Runtime.Gate.Shell do
     lex(rest, st |> drop_fd() |> push({:redir, :file}))
   end
 
+  # A parenthesis in a word, or after one, is a pattern of zsh, and that can run a command.
+  defp lex(<<"(", rest::binary>>, st) do
+    st = if st.word != nil or in_command?(st.tokens), do: dynamic(st, ""), else: st
+    lex(rest, st |> end_word() |> push({:op, :group}))
+  end
+
   defp lex(text, st) do
     case Enum.find(@ops, fn {op, _} -> String.starts_with?(text, op) end) do
       {op, kind} ->
@@ -176,10 +216,44 @@ defmodule Ontic.Runtime.Gate.Shell do
         lex(rest, st |> end_word() |> push({:op, kind}))
 
       nil ->
-        <<c::utf8, rest::binary>> = text
-        lex(rest, add(st, <<c::utf8>>))
+        unquoted(text, st)
     end
   end
+
+  defp unquoted(<<c::utf8, rest::binary>>, st) do
+    char = <<c::utf8>>
+
+    cond do
+      char =~ ~r/\A[\p{L}\p{M}\p{N}_\-.\/,:@%+!\]]\z/u -> lex(rest, add(st, char))
+      c in ~c"*?[" -> lex(rest, glob(st, char))
+      c == ?~ and st.word == nil and left_alone?(c, rest, nil) -> lex(rest, home(st))
+      left_alone?(c, rest, st.word) -> lex(rest, add(st, char))
+      true -> lex(rest, dynamic(st, char))
+    end
+  end
+
+  defp unquoted(_no_text, _st), do: :error
+
+  # = alone is for a test. At the start of a word, zsh puts a program's path in its place.
+  defp left_alone?(?=, rest, nil), do: alone?(rest) or rest =~ ~r/\A=(?:\s|\z)/
+  defp left_alone?(?=, _rest, _word), do: true
+  defp left_alone?(?}, rest, nil), do: alone?(rest)
+  defp left_alone?(c, _rest, word) when c in ~c"^#", do: word != nil
+
+  # ~name, ~+ and ~- are folders. So is a ~ after = or : in some words.
+  defp left_alone?(?~, rest, nil), do: alone?(rest) or String.starts_with?(rest, "/")
+  defp left_alone?(?~, _rest, word), do: IO.iodata_to_binary(word.text) =~ ~r/[^=:]\z/s
+
+  defp left_alone?(_c, _rest, _word), do: false
+
+  defp alone?(rest), do: rest =~ ~r/\A(?:[\s;&|)]|\z)/
+
+  # Whether a word of the command that is being read stands before.
+  defp in_command?([{:word, %{text: text, dynamic?: false}} | before]) when text in @keywords,
+    do: in_command?(before)
+
+  defp in_command?([{:word, _word} | _before]), do: true
+  defp in_command?(_before), do: false
 
   # Inside double quotes a backslash escapes only $, a backtick, ", \ and a
   # newline; substitutions and variables still expand.
@@ -212,7 +286,7 @@ defmodule Ontic.Runtime.Gate.Shell do
   end
 
   defp double(<<"$", _::binary>> = text, st) do
-    {rest, st} = var(text, st)
+    {rest, st} = var(text, st, true)
     double(rest, st)
   end
 
@@ -251,29 +325,38 @@ defmodule Ontic.Runtime.Gate.Shell do
   defp backtick(<<c::utf8, rest::binary>>, acc), do: backtick(rest, [<<c::utf8>> | acc])
   defp backtick(_text, _acc), do: :error
 
-  defp var(<<"${", rest::binary>>, st) do
+  defp var(<<"${", rest::binary>>, st, quoted?) do
     case :binary.split(rest, "}") do
-      [name, rest] -> {rest, expand(st, name, "${" <> name <> "}")}
+      [name, rest] -> {rest, expand(st, name, "${" <> name <> "}", quoted?)}
       [_unclosed] -> {rest, dynamic(st, "${")}
     end
   end
 
-  defp var(<<"$", rest::binary>>, st) do
-    case Regex.run(~r/^[A-Za-z_][A-Za-z0-9_]*/, rest) do
-      [name] -> {String.replace_prefix(rest, name, ""), expand(st, name, "$" <> name)}
-      nil -> special(rest, st)
+  # zsh reads more behind a name: $HOME:h is the folder above, $HOME[1] a letter, and any letter
+  # goes on with the name.
+  defp var(<<"$", rest::binary>>, st, quoted?) do
+    case Regex.run(~r/^([A-Za-z_][A-Za-z0-9_]*)([:\[\x80-\xff]?)/, rest) do
+      [name, name, ""] ->
+        {String.replace_prefix(rest, name, ""), expand(st, name, "$" <> name, quoted?)}
+
+      [_more, name, _sign] ->
+        {String.replace_prefix(rest, name, ""), dynamic(st, "$" <> name)}
+
+      nil ->
+        if rest =~ ~r/\A(?:[\s|)"'\/\\.,;]|\z)/,
+          do: {rest, add(st, "$")},
+          else: {rest, dynamic(st, "$")}
     end
   end
 
-  defp special(<<c, rest::binary>>, st) when c in ~c"?@*#$!-0123456789",
-    do: {rest, dynamic(st, "$" <> <<c>>)}
-
-  defp special(rest, st), do: {rest, add(st, "$")}
-
-  defp expand(st, name, raw) do
+  # Outside quotes a value is split into words, and its patterns count.
+  defp expand(st, name, raw, quoted?) do
     case Map.fetch(st.env, name) do
-      {:ok, value} -> add(st, value)
-      :error -> dynamic(st, raw)
+      {:ok, value} ->
+        if quoted? or value =~ ~r/\A[\w.\/@%+:,-]*\z/, do: add(st, value), else: dynamic(st, raw)
+
+      :error ->
+        dynamic(st, raw)
     end
   end
 
@@ -319,12 +402,39 @@ defmodule Ontic.Runtime.Gate.Shell do
 
   ## The token list
 
-  defp add(%{word: nil} = st, text), do: %{st | word: %{text: [text], dynamic?: false, subs: []}}
+  # `before` holds what stands before `text` in each word that the braces so far make.
+  defp add(%{word: nil} = st, text) do
+    %{
+      st
+      | word: %{before: [""], text: [text], dynamic?: false, glob?: false, home?: false, subs: []}
+    }
+  end
+
   defp add(%{word: w} = st, text), do: %{st | word: %{w | text: [w.text | text]}}
 
   defp dynamic(st, raw \\ "$") do
     st = add(st, raw)
     %{st | word: %{st.word | dynamic?: true}}
+  end
+
+  defp glob(st, raw) do
+    st = add(st, raw)
+    %{st | word: %{st.word | glob?: true}}
+  end
+
+  defp home(st) do
+    st = add(st, "~")
+    %{st | word: %{st.word | home?: true}}
+  end
+
+  defp branch(st, choices) do
+    st = add(st, "")
+    text = IO.iodata_to_binary(st.word.text)
+    before = for start <- st.word.before, choice <- choices, do: start <> text <> choice
+
+    if length(before) <= @most_words,
+      do: %{st | word: %{st.word | before: before, text: [""]}},
+      else: dynamic(st, "{")
   end
 
   defp sub(st, inner) do
@@ -333,7 +443,7 @@ defmodule Ontic.Runtime.Gate.Shell do
   end
 
   # The 2 of "2>" names a file descriptor, not a word.
-  defp drop_fd(%{word: %{text: text, dynamic?: false, subs: []}} = st) do
+  defp drop_fd(%{word: %{before: [""], text: text, dynamic?: false, subs: []}} = st) do
     if IO.iodata_to_binary(text) =~ ~r/^\d+$/, do: %{st | word: nil}, else: end_word(st)
   end
 
@@ -341,8 +451,20 @@ defmodule Ontic.Runtime.Gate.Shell do
 
   defp end_word(%{word: nil} = st), do: st
 
-  defp end_word(%{word: w} = st),
-    do: push(%{st | word: nil}, {:word, %{w | text: IO.iodata_to_binary(w.text)}})
+  # A shell drops an empty word that braces make, and then the words are others than here.
+  defp end_word(%{word: w} = st) do
+    text = IO.iodata_to_binary(w.text)
+    texts = Enum.map(w.before, &named(&1 <> text, w.home?))
+    dynamic? = w.dynamic? or (w.before != [""] and "" in texts)
+    word = %{dynamic?: dynamic?, glob?: w.glob?, subs: w.subs}
+
+    Enum.reduce(texts, %{st | word: nil}, &push(&2, {:word, Map.put(word, :text, &1)}))
+  end
+
+  # A quoted ~ is a folder of that name and not the home.
+  defp named("~", false), do: "./~"
+  defp named(<<"~", ?/, _::binary>> = text, false), do: "./" <> text
+  defp named(text, _home?), do: text
 
   defp push(st, token), do: %{st | tokens: [token | st.tokens]}
 

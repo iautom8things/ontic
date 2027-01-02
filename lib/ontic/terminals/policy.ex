@@ -93,9 +93,12 @@ defmodule Ontic.Terminals.Policy do
 
   @doc """
   Whether `command` is one a shell runs as the gate reads it. A control character can be a key of
-  the line editor, and `!` or a leading `^` bring in text of an earlier command.
+  the line editor, and `!` or a leading `^` bring in text of an earlier command. A `#` at the start
+  of a word begins a comment for the gate, and not in a zsh that somebody types in.
   """
   @spec literal?(String.t()) :: boolean()
   def literal?(command),
-    do: not (command =~ ~r/[\x00-\x09\x0b-\x1f\x7f]|\A\s*\^|\n\s*\^|!(?![\s=(]|\z)/)
+    do:
+      not (command =~
+             ~r/[\x00-\x09\x0b-\x1f\x7f]|\A\s*\^|\n\s*\^|!(?![\s=(]|\z)|(?:\A|[\s;&|(){}`])#/)
 end

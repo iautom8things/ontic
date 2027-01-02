@@ -20,6 +20,11 @@ defmodule Ontic.Runtime.Gate.Reads do
           merge-base cat-file show-ref)
   @greps ~w(grep egrep fgrep zgrep)
   @shells ~w(sh bash zsh)
+  # A file's name can be an option that a pattern finds. For these none runs or writes anything.
+  @patterns_first ~w(ls cat head tail wc nl tac cut tr grep egrep fgrep stat du df echo basename
+                     dirname realpath readlink cmp comm diff)
+  # These show what a pattern finds and not what is in it.
+  @names_only ~w(ls echo stat du df basename dirname realpath readlink test [ which type find)
   # A gate has to answer fast, so a folder that does not answer asks.
   @timeout 1_000
   @most_folders 8
@@ -33,7 +38,11 @@ defmodule Ontic.Runtime.Gate.Reads do
 
   defp plain_text?(command, cwd, env) do
     # Output that goes nowhere, or to the other output, writes no file.
-    text = Regex.replace(~r{(?<![\w>])[12&]?>\s*(?:/dev/null|&[12])(?![\w/.])}, command, " ")
+    text =
+      Regex.replace(~r{(?<![\w>\\])[12&]?>\s*(?:/dev/null|&[12])(?=[\s;|&)]|\z)}, command, " ")
+
+    # A cd changes these, and the session's are those from before it.
+    env = Map.drop(env, ~w(PWD OLDPWD _))
 
     # The target of a redirect is no word of the command, so nothing here could check it.
     with false <- String.contains?(text, [">", "<"]),
@@ -51,8 +60,10 @@ defmodule Ontic.Runtime.Gate.Reads do
   defp plain_all?([%{words: [_ | _] = words} = cmd | rest], cwds, env, surely?) do
     if Enum.all?(words, &(not &1.dynamic?)) and length(cwds) <= @most_folders do
       [name | args] = Enum.map(words, & &1.text)
+      globs = for %{glob?: true, text: text} <- tl(words), do: text
 
-      Enum.all?(cwds, &plain_in?(name, args, &1, env, cmd.piped?)) and
+      patterns?(name, args, globs) and
+        Enum.all?(cwds, &plain_in?(name, args, globs, &1, env, cmd.piped?)) and
         plain_all?(rest, next(name, args, cwds, env, surely?), env, surely?)
     else
       false
@@ -61,11 +72,28 @@ defmodule Ontic.Runtime.Gate.Reads do
 
   defp plain_all?(_no_words, _cwds, _env, _surely?), do: false
 
-  defp plain_in?(name, args, cwd, env, piped?) do
+  defp plain_in?(name, args, globs, cwd, env, piped?) do
     reads?(name, args, cwd, env) and not Enum.any?(files(name, args), &secret?(&1, cwd, env)) and
-      not Enum.any?(searched(name, args, piped?), fn {path, hidden?} ->
-        holds_secret?(path, cwd, env, hidden?)
-      end)
+      not searches_secret?(searched(name, args, piped?), name, globs, cwd, env)
+  end
+
+  # Where a pattern leads is not known, so no cd and no git -C goes by one.
+  defp patterns?(_name, _args, []), do: true
+  defp patterns?("cd", _args, _globs), do: false
+
+  defp patterns?(name, args, globs) do
+    name in @patterns_first or
+      (not (name == "git" and "-C" in args) and not Enum.any?(globs, &(&1 =~ ~r/\A[-*?\[]/)))
+  end
+
+  defp searches_secret?(searched, name, globs, cwd, env) do
+    hidden? = Enum.any?(searched, fn {_path, hidden?, _ends} -> hidden? end)
+
+    Enum.any?(searched, fn {path, hidden?, ends} ->
+      holds_secret?(path, cwd, env, hidden?, ends)
+    end) or
+      (name not in @names_only and
+         Enum.any?(globs, &pattern_finds_secret?(&1, searched != [], hidden?, cwd, env)))
   end
 
   defp next("cd", args, cwds, env, surely?) do
@@ -98,7 +126,8 @@ defmodule Ontic.Runtime.Gate.Reads do
 
   defp files(_name, args), do: args
 
-  # The folders that a command reads the files of, each with whether hidden ones count.
+  # The folders that a command reads the files of, each with whether hidden ones count and with
+  # the ends of the names it reads, nil for all.
   defp searched("rg", args, piped?) do
     {:ok, %{flags: flags, values: values} = parsed} = Options.parse("rg", args)
     listed? = Enum.any?(flags, &(&1 in ~w(files type-list)))
@@ -109,34 +138,49 @@ defmodule Ontic.Runtime.Gate.Reads do
 
     case paths(parsed, listed?) do
       [] when piped? -> []
-      [] -> [{".", hidden?}]
-      paths -> Enum.map(paths, &{&1, hidden?})
+      [] -> [{".", hidden?, nil}]
+      paths -> Enum.map(paths, &{&1, hidden?, nil})
     end
   end
 
   defp searched(name, args, _piped?) when name in @greps do
     with true <- Enum.any?(args, &(&1 =~ ~r/\A-[a-zA-Z0-9]*[rRd]|\A--[rd]/)),
          {:ok, parsed} <- Options.parse("grep", args) do
+      ends = included(parsed)
+
       case paths(parsed, false) do
-        [] -> [{".", true}]
-        paths -> Enum.map(paths, &{&1, true})
+        [] -> [{".", true, ends}]
+        paths -> Enum.map(paths, &{&1, true, ends})
       end
     else
       false -> []
-      :error -> Enum.map(["." | args], &{&1, true})
+      :error -> Enum.map(["." | args], &{&1, true, nil})
     end
   end
 
-  defp searched("diff", args, _piped?), do: Enum.map(args, &{&1, true})
+  defp searched("diff", args, _piped?), do: Enum.map(args, &{&1, true, nil})
 
   # git diff reads any two folders, also outside its own.
   defp searched("git", args, _piped?) do
     if "diff" in args,
-      do: for(arg <- args, arg =~ ~r{\A(?:/|~|\.\.(?:/|\z))|/\.\.(?:/|\z)}, do: {arg, true}),
+      do: for(arg <- args, arg =~ ~r{\A(?:/|~|\.\.(?:/|\z))|/\.\.(?:/|\z)}, do: {arg, true, nil}),
       else: []
   end
 
   defp searched(_name, _args, _piped?), do: []
+
+  # With --include='*.ex' grep reads no .env, when each of them names an extension.
+  defp included(%{values: values}) do
+    ends = for {"include", glob} <- values, do: extension(glob)
+    if ends != [] and nil not in ends, do: ends
+  end
+
+  defp extension(glob) do
+    case Regex.run(~r/\A[^\/]*(\.\w+)\z/, glob) do
+      [_whole, extension] -> String.downcase(extension)
+      nil -> nil
+    end
+  end
 
   # The first word is the pattern, where no option gives one.
   defp paths(%{values: values, words: words}, no_pattern?) do
@@ -149,10 +193,10 @@ defmodule Ontic.Runtime.Gate.Reads do
   defp shows_hidden?("!" <> _), do: false
   defp shows_hidden?(glob), do: not (glob =~ ~r/\.(?:\w+|\{[\w,]+\})\z/)
 
-  defp holds_secret?(path, cwd, env, hidden?) do
+  defp holds_secret?(path, cwd, env, hidden?, ends) do
     case Normalize.resolve(path, on_disk(cwd), env) do
       nil -> true
-      dir -> above_secrets?(dir, env) or lists_secret?(dir, hidden?)
+      dir -> above_secrets?(dir, env) or lists_secret?(dir, hidden?, ends)
     end
   end
 
@@ -168,17 +212,25 @@ defmodule Ontic.Runtime.Gate.Reads do
       end)
   end
 
-  defp lists_secret?(dir, hidden?) do
+  defp lists_secret?(dir, hidden?, ends) do
     case Disk.ls(on_disk(dir), timeout: @timeout) do
       {:ok, names} ->
         Enum.any?(names, fn name ->
           (hidden? or not String.starts_with?(name, ".")) and
-            Thread.secret_name?(Path.join(dir, name))
+            Thread.secret_name?(Path.join(dir, name)) and read?(Path.join(dir, name), ends)
         end)
 
       {:error, reason} ->
         reason not in [:enoent, :enotdir, :eacces]
     end
+  end
+
+  # A folder is gone through, whatever its name ends in.
+  defp read?(_path, nil), do: true
+
+  defp read?(path, ends) do
+    String.ends_with?(String.downcase(path), ends) or
+      not match?({:ok, %{type: :regular}}, Disk.lstat(on_disk(path), timeout: @timeout))
   end
 
   defp cd([], cwd, env), do: cd(["~"], cwd, env)
@@ -194,7 +246,10 @@ defmodule Ontic.Runtime.Gate.Reads do
   defp reads?(name, args, _cwd, _env) when name in ~w(printf test [),
     do: not Enum.any?(args, &String.starts_with?(&1, "-v"))
 
-  defp reads?("sed", ["-n", lines | _files], _cwd, _env), do: lines =~ ~r/\A[\d,$]+p\z/
+  # GNU sed takes an option behind its script and its files too.
+  defp reads?("sed", ["-n", lines | files], _cwd, _env),
+    do: lines =~ ~r/\A[\d,$]+p\z/ and not Enum.any?(files, &String.starts_with?(&1, "-"))
+
   defp reads?("sort", args, _cwd, _env), do: Enum.all?(args, &(&1 =~ ~r/\A(?!-.*o|--)/))
 
   # A jq program can print the environment or read another file, and one in a file is not read here.
@@ -205,8 +260,12 @@ defmodule Ontic.Runtime.Gate.Reads do
 
   defp reads?(name, args, _cwd, _env) when name in ~w(rg find tree), do: Options.read?(name, args)
 
-  defp reads?("file", args, _cwd, _env),
-    do: not Enum.any?(args, &(&1 =~ ~r/\A(-[a-zA-Z]*C|--compile)/))
+  defp reads?("file", args, _cwd, _env) do
+    Enum.all?(args, fn arg ->
+      not String.starts_with?(arg, "-") or
+        arg =~ ~r/\A-(?:[bhiIkLNnprs0]+|-brief|-mime|-mime-type|-mime-encoding|-)\z/
+    end)
+  end
 
   defp reads?(name, [flags, script], cwd, env) when name in @shells and flags in ["-c", "-lc"],
     do: plain_text?(script, cwd, env)
@@ -272,7 +331,7 @@ defmodule Ontic.Runtime.Gate.Reads do
     path = word |> String.split(":") |> List.last()
 
     path =~ ~r{(\A|/)\.[^/]*[*?\[\{]} or path =~ ~r{(\A|/)[*?\[][^/]*(env|key|pem|secret)}i or
-      Thread.secret_name?(path) or pattern_finds_secret?(word, cwd, env) or
+      Thread.secret_name?(path) or
       case Normalize.resolve(word, on_disk(cwd), env) do
         nil -> true
         real -> Thread.secret?(real)
@@ -280,13 +339,24 @@ defmodule Ontic.Runtime.Gate.Reads do
   end
 
   # .config/*/hosts.yml names no secret, and the folder before the pattern has one.
-  defp pattern_finds_secret?(word, cwd, env) do
-    with [before, _] <- String.split(word, ~r/[*?\[]/, parts: 2),
-         [_, dir] <- Regex.run(~r{\A(.*/)[^/]*\z}s, before),
-         "" <> _ = dir <- Normalize.resolve(dir, on_disk(cwd), env) do
-      Normalize.inside?(dir, "/proc") or lists_secret?(dir, false)
-    else
-      _no_folder -> false
+  defp pattern_finds_secret?("-" <> _, _searches?, _hidden?, _cwd, _env), do: false
+
+  defp pattern_finds_secret?(word, searches?, hidden?, cwd, env) do
+    [before, rest] = String.split(word, ~r/[*?\[]/, parts: 2)
+    dir = Regex.replace(~r{[^/]*\z}, before, "", global: false)
+    further? = String.contains?(rest, "/")
+    ending = if not further?, do: extension(rest)
+
+    case Normalize.resolve(if(dir == "", do: ".", else: dir), on_disk(cwd), env) do
+      nil ->
+        true
+
+      dir ->
+        # Whether a folder that it finds holds a secret is not known.
+        (searches? and hidden? and ending == nil) or
+          Normalize.inside?(dir, "/proc") or
+          ((further? or searches?) and above_secrets?(dir, env)) or
+          lists_secret?(dir, false, ending && [ending])
     end
   end
 end
