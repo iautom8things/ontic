@@ -153,11 +153,26 @@ defmodule Ontic.Runtime.Profiles do
     if Keyword.get(config(), :check_installed, true),
       do:
         if(native?(),
-          do: Enum.any?(list(harness), &same_login?(harness, &1, profile)),
+          do: listed?(list(harness), harness, profile),
           else: installed_on_host?(harness, profile)
         ),
       else: true
   end
+
+  @doc "Whether `profile` is one of the logins `names`, also as another name of the default one."
+  @spec listed?([String.t()], atom(), String.t()) :: boolean()
+  def listed?(names, harness, profile) do
+    Enum.any?(names, &same_login?(harness, &1, profile)) or
+      ("default" in names and default_account?(harness, profile))
+  end
+
+  @doc """
+  Whether the named `profile` launches on the CLI's default account, because both are one
+  folder on a host without a registry root (`Native.same_account?/2`). It reads the disk.
+  """
+  @spec default_account?(atom() | String.t(), String.t()) :: boolean()
+  def default_account?(harness, profile),
+    do: profile != "default" and native?() and Native.same_account?(harness, profile)
 
   defp installed_on_host?(:antigravity, _profile) do
     case Ontic.Runtime.Executables.resolve(:antigravity) do

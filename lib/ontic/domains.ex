@@ -166,7 +166,18 @@ defmodule Ontic.Domains do
 
   @doc "Whether the owner left `profile` on (`refusal/1`)."
   @spec enabled?(profile()) :: boolean()
-  def enabled?(profile), do: not mapping(profile).disabled
+  def enabled?(profile), do: turned_off(profile) == nil
+
+  # A name that launches on the default account is off with that one too.
+  defp turned_off({harness, name} = profile) do
+    default = {harness, "default"}
+
+    cond do
+      mapping(profile).disabled -> profile
+      Profiles.default_account?(harness, name) and mapping(default).disabled -> default
+      true -> nil
+    end
+  end
 
   @doc "Why nothing runs on `profile`: the owner turned it or its program off. Nil when they did not."
   @spec refusal(profile()) :: String.t() | nil
@@ -175,8 +186,8 @@ defmodule Ontic.Domains do
       reason = Instances.Harnesses.refusal(harness) ->
         reason
 
-      not enabled?(profile) ->
-        "#{label_profile(profile)} is disabled. Enable it in Settings → Profiles and models."
+      off = turned_off(profile) ->
+        "#{label_profile(off)} is disabled. Enable it in Settings → Profiles and models."
 
       true ->
         nil

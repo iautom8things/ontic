@@ -1,6 +1,8 @@
 defmodule Ontic.Runtime.Profiles.Native do
   @moduledoc "The default account of each native CLI. Only catalog scans run probes."
+  alias Ontic.Ops.Disk
   alias Ontic.Runtime.{ChildEnv, Executables, HookPlan}
+  alias Ontic.Runtime.Profiles.Registry
   alias Ontic.Secrets.Builtin
 
   @versions %{
@@ -11,6 +13,12 @@ defmodule Ontic.Runtime.Profiles.Native do
   }
 
   @harnesses Map.keys(@versions)
+
+  # These keep their login in the home folder. Claude does not on macOS, where it
+  # looks for another login once CLAUDE_CONFIG_DIR is set, so one folder proves nothing.
+  @folder_logins [:codex, :grok]
+  @segment ~r/\A[A-Za-z0-9][A-Za-z0-9_-]*\z/
+
   defp config, do: Ontic.Env.get(__MODULE__, [])
   def home(harness \\ :codex)
   def home(:codex), do: config()[:home] || Path.join(Ontic.Paths.home(), ".codex")
@@ -23,7 +31,61 @@ defmodule Ontic.Runtime.Profiles.Native do
   end
 
   def fetch(:antigravity, "personal"), do: fetch(:antigravity, "default")
-  def fetch(harness, name), do: {:error, {:unknown_profile, harness, name}}
+
+  def fetch(harness, name) do
+    if same_account?(harness, name),
+      do: fetch(harness, "default"),
+      else: {:error, {:unknown_profile, harness, name}}
+  end
+
+  @doc """
+  Whether the profile `name` is the default account: both homes are one existing folder.
+  The profile registry names the home of `name`. Without an entry it is the folder beside
+  the default home, such as `.codex-team`, and only when the default home is a link to it.
+  """
+  @spec same_account?(atom(), String.t()) :: boolean()
+  def same_account?(harness, name) when harness in @folder_logins and is_binary(name) do
+    home = home(harness)
+
+    with true <- Regex.match?(@segment, name),
+         {:ok, named} <- named_home(harness, name, home),
+         {:ok, folder} <- folder(home),
+         {:ok, ^folder} <- folder(named) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  def same_account?(_harness, _name), do: false
+
+  # Extra variables of an entry can name another account, and a native launch drops them.
+  defp named_home(harness, name, home) do
+    case Registry.fetch(harness, name) do
+      {:ok, %{home: named, env: []}} ->
+        {:ok, named}
+
+      {:error, {:no_registry, ^harness}} ->
+        linked_sibling(harness, name, home)
+
+      {:error, {:unknown_profile, ^harness, ^name}} ->
+        linked_sibling(harness, name, home)
+
+      _ ->
+        :error
+    end
+  end
+
+  defp linked_sibling(harness, name, home) do
+    with {:ok, _target} <- Disk.read_link(home),
+         do: {:ok, Path.join(Path.dirname(home), ".#{harness}-#{name}")}
+  end
+
+  defp folder(path) do
+    with {:ok, real} <- Disk.realpath(path),
+         {:ok, %{type: :directory}} <- Disk.stat(real),
+         do: {:ok, real}
+  end
 
   def report(harness) do
     case Ontic.HostCatalog.snapshot().readiness do

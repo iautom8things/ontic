@@ -14,6 +14,7 @@ defmodule Ontic.Runtime.NativeMatrixTest do
     Ontic.TestEnv.put(Ontic.Secrets, impl: Ontic.Secrets.Builtin)
     dir = Ontic.TestTmp.dir!("native-matrix")
     Ontic.TestEnv.put(Antigravity, home: Path.join(dir, ".gemini"))
+    Ontic.TestEnv.put(Profiles.Native, home: Path.join(dir, ".codex"))
     %{dir: dir}
   end
 

@@ -11,6 +11,7 @@ defmodule Ontic.Runtime.NativeTest do
 
   @tag spec: "ontic.runtime.session.req.launch_executable"
   test "no implicit account and no harness the catalog has not found ready" do
+    Ontic.TestEnv.put(Profiles.Native, home: Path.join(Ontic.TestTmp.dir!("native"), ".codex"))
     assert {:error, {:unknown_profile, :codex, "team"}} = Profiles.fetch(:codex, "team")
 
     for harness <- [:codex, :claude, :grok, :antigravity] do
