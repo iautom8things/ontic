@@ -31,6 +31,7 @@ defmodule Ontic.Repos.Browser do
 
   @none "That folder is not there, or Ontic cannot open it."
   @closed "Ontic does not open that folder. Pick one in your home folder or beside your repos."
+  @crowded "Too many files here. Type the path."
   @late "The disk did not answer in time. Try again."
 
   @type domain :: :work | :personal
@@ -52,7 +53,8 @@ defmodule Ontic.Repos.Browser do
           crumbs: [crumb()],
           places: [crumb()],
           entries: [entry()],
-          cut?: boolean()
+          cut?: boolean(),
+          note: String.t() | nil
         }
 
   @doc """
@@ -75,7 +77,8 @@ defmodule Ontic.Repos.Browser do
          crumbs: crumbs(path),
          places: for(place <- shown_places(view), do: crumb(place)),
          entries: entries,
-         cut?: cut?
+         cut?: cut?,
+         note: if(cut? and entries == [] and left(view) <= 0, do: @crowded)
        }}
     end
   end
@@ -96,7 +99,7 @@ defmodule Ontic.Repos.Browser do
          {:ok, _folder, around} <- open(parent, view),
          path = Path.join(parent, name),
          :ok <- allowed(path),
-         :ok <- makes(path, if(git?, do: {:repo, nil}, else: around), view),
+         :ok <- makes(path, if(git?, do: new_repo(path), else: around), view),
          :ok <- make(path, name) do
       note = set_up(path, name, git?, opts[:bw] == true)
       if git?, do: Catalog.refresh()
@@ -255,8 +258,8 @@ defmodule Ontic.Repos.Browser do
     end
   end
 
-  # `around` is the repository that a folder without one of its own lies in: none, its remote's owner,
-  # or unknown for one that Ontic cannot read.
+  # `around` is the repository that a folder without one of its own lies in, :none, or :unknown for
+  # one that Ontic cannot read.
   defp entry(path, around, view) do
     {own, meta} = checkout(path, view)
     around = own || around
@@ -282,7 +285,7 @@ defmodule Ontic.Repos.Browser do
 
     with {:ok, _file} <- Disk.lstat(Path.join(path, ".git"), timeout: timeout),
          {:ok, meta} <- GitMeta.read(path, details: true, timeout: timeout) do
-      {{:repo, meta.remote_owner}, meta}
+      {%{path: path, owner: meta.remote_owner, no_remote?: meta.no_remote?}, meta}
     else
       {:error, :enoent} -> {nil, %{}}
       _ignored_or_unread -> {:unknown, %{}}
@@ -317,17 +320,25 @@ defmodule Ontic.Repos.Browser do
 
   # The rules call what they do not know personal. Here it has no domain, so the owner is asked.
   defp domain(_path, :unknown, _boards), do: nil
+  defp domain(path, :none, boards), do: path |> Domain.classify(nil, boards) |> placed(true)
 
-  defp domain(path, around, boards) do
-    owner = if around != :none, do: elem(around, 1)
+  defp domain(path, %{owner: owner, no_remote?: no_remote?} = repo, boards) do
+    own = Domain.classify(path, owner, boards)
 
-    case {Domain.classify(path, owner, boards), around} do
-      {{_personal, :default_personal}, _around} -> nil
-      # No repository, so no owner who could make a folder among the work ones personal.
-      {{_personal, :owner_not_work}, :none} -> :work
-      {{domain, _source}, _around} -> domain
+    # A board gives its whole repo a domain, and the rules know it by the repo's folder alone.
+    case {own, Domain.classify(repo.path, owner, boards)} do
+      {{domain, :bw_board}, _repo} -> domain
+      {_own, {domain, :bw_board}} -> domain
+      {_own, _repo} -> placed(own, no_remote?)
     end
   end
+
+  defp placed({_personal, :default_personal}, _no_remote?), do: nil
+  # Nobody's remote makes it personal, so a new project can begin among the work folders.
+  defp placed({_personal, :owner_not_work}, true), do: :work
+  defp placed({domain, _source}, _no_remote?), do: domain
+
+  defp new_repo(path), do: %{path: path, owner: nil, no_remote?: true}
 
   defp serves?(%{domains: :all}, _domain), do: true
   defp serves?(%{domains: domains}, domain), do: domain in domains

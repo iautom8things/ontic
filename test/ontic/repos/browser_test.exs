@@ -112,6 +112,32 @@ defmodule Ontic.Repos.BrowserTest do
     assert entry(Path.join(c.work, "hobby"), "src").domain == :personal
   end
 
+  test "a repo without a remote among the work folders is work, unless a rule or a board says else",
+       c do
+    assert {:ok, %{git?: true, domain: :work}, nil} =
+             Browser.create_folder(c.work, "begun", git: true)
+
+    begun = Path.join(c.work, "begun")
+    folder!(begun, "src")
+    assert entry(c.work, "begun").domain == :work
+    assert entry(begun, "src").domain == :work
+
+    # A remote that names no owner is a remote all the same.
+    elsewhere = repo!(c.work, "elsewhere", "someone/else")
+
+    File.write!(
+      Path.join(elsewhere, ".git/config"),
+      "[remote \"origin\"]\n  url = /mnt/else.git\n"
+    )
+
+    assert entry(c.work, "elsewhere").domain == :personal
+    assert {:ok, %{domain: :personal}, nil} = Browser.create_folder(c.own, "mine", git: true)
+
+    Ontic.ToolsHelpers.put_env(Ontic.Bw, boards: [{begun, :personal}], impl: Ontic.Bw.Forbidden)
+    assert entry(c.work, "begun").domain == :personal
+    assert entry(begun, "src").domain == :personal
+  end
+
   test "an open project marks its folder and every checkout of its repo", c do
     n = System.unique_integer([:positive])
     plain = folder!(c.own, "plain")

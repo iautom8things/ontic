@@ -66,6 +66,8 @@ defmodule OnticWeb.Peer.FolderControllerTest do
     hobby = Path.join(c.work, "hobby")
     File.mkdir_p!(Path.join(hobby, ".git"))
     File.write!(Path.join(hobby, ".git/HEAD"), "ref: refs/heads/main\n")
+    remote = "[remote \"origin\"]\n  url = git@github.com:someone/hobby.git\n"
+    File.write!(Path.join(hobby, ".git/config"), remote)
     File.mkdir_p!(Path.join(hobby, "src"))
     File.mkdir_p!(Path.join(c.root, ".spec"))
     annex!([:work])
@@ -88,6 +90,11 @@ defmodule OnticWeb.Peer.FolderControllerTest do
     assert {:error, "The link does not allow" <> _} = LinkedFolders.create("annex", c.root, "new")
     refute File.exists?(Path.join(c.root, "new"))
     assert {:ok, %{domain: :work}, nil} = LinkedFolders.create("annex", c.work, "new")
+
+    assert {:ok, %{domain: :work, git?: true}, nil} =
+             LinkedFolders.create("annex", c.work, "begun", git: true)
+
+    assert names(c.work) == ~w(begun new quay)
   end
 
   test "an older Ontic and one that only connects here are named in one sentence", c do

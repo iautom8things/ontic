@@ -14,7 +14,8 @@ defmodule Ontic.Repos.GitMeta do
 
   @doc """
   Returns metadata, :ignored for an excluded checkout, or a disk error. With `details: true` it has
-  the `branch` and the `remote` as host, owner and name too, each nil when there is none.
+  the `branch` and the `remote` as host, owner and name too, each nil when there is none, and
+  `no_remote?` says that its config names no remote at all.
   """
   def read(path, opts \\ []) do
     path = Path.expand(path)
@@ -57,7 +58,11 @@ defmodule Ontic.Repos.GitMeta do
         _detached_or_unread -> nil
       end
 
-    %{branch: branch, remote: peer_origin(remote(sections))}
+    %{
+      branch: branch,
+      remote: peer_origin(remote(sections)),
+      no_remote?: not Enum.any?(sections, &match?({{"remote", _name}, _settings}, &1))
+    }
   end
 
   @doc "Finds the nearest checkout and its origin without following links or opening refs."

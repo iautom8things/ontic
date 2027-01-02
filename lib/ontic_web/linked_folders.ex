@@ -30,7 +30,8 @@ defmodule OnticWeb.LinkedFolders do
           "crumbs" => listing.crumbs,
           "places" => listing.places,
           "entries" => Enum.map(listing.entries, &json/1),
-          "cut" => listing.cut?
+          "cut" => listing.cut?,
+          "note" => listing.note
         }
 
       {:error, why} ->
@@ -80,7 +81,8 @@ defmodule OnticWeb.LinkedFolders do
          crumbs: crumbs(json["crumbs"]),
          places: crumbs(json["places"]),
          entries: for(json <- entries, entry = entry(json), do: entry),
-         cut?: json["cut"] == true
+         cut?: json["cut"] == true,
+         note: if(is_binary(json["note"]), do: json["note"])
        }}
     else
       {:error, {:older, why}} -> {:error, why}
