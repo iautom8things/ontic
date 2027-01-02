@@ -276,7 +276,8 @@ defmodule OnticWeb.LinkedProjectSourcesTest do
     assert ours.id in opens.([:work])
     refute vault.id in opens.([:work])
     assert vault.id in opens.(both)
-    refute env.id in opens.(both)
+    assert stored.id in opens.(both)
+    for source <- [env, stored_env], do: refute(source.id in opens.(both))
   end
 
   test "the archive reads there as it does on that machine, page by page", c do

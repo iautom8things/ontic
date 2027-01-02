@@ -392,4 +392,39 @@ defmodule OnticWeb.LinkedProjectEditTest do
     assert {kept.parent_id, kept.lead_agent_id, kept.workdir, kept.domain, kept.slug} ==
              {other.project.id, other.pm.id, project.workdir, :personal, slug}
   end
+
+  test "a link for one domain cannot set the working folder to the vault or around it", c do
+    root = Ontic.TestTmp.dir!("linked-edit-vault")
+    vault = Path.join(root, "notes/vault")
+    beside = Path.join(root, "notes/vault-tools")
+    for dir <- [Path.join(vault, "daily"), beside], do: File.mkdir_p!(dir)
+    link = Path.join(root, "link")
+    File.ln_s!(vault, link)
+    env = Ontic.Env.get(Ontic.Paths, [])
+    Ontic.TestEnv.put(Ontic.Paths, Keyword.put(env, :vault, vault))
+
+    save = fn folder, domains ->
+      was = Repo.reload!(c.project).workdir
+      changes = %{"workdir" => %{"was" => was, "now" => folder}}
+      LinkedProjectEdit.run(c.project.slug, %{"changes" => changes}, domains)
+    end
+
+    for folder <- [
+          vault,
+          Path.join(vault, "daily"),
+          Path.join(vault, "not-made-yet"),
+          Path.join(root, "notes"),
+          "/",
+          link,
+          Path.join(link, "not-made-yet"),
+          Path.join(beside, "../vault"),
+          Path.join(root, "notes/VAULT")
+        ] do
+      assert {:error, "This folder cannot be used" <> _} = save.(folder, [:personal])
+      assert Repo.reload!(c.project).workdir == c.project.workdir
+    end
+
+    assert {:ok, %{"project" => %{"workdir" => ^beside}}} = save.(beside, [:personal])
+    assert {:ok, %{"project" => %{"workdir" => ^vault}}} = save.(vault, [:work, :personal])
+  end
 end
