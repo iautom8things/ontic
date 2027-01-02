@@ -7,7 +7,7 @@ defmodule Ontic.Harness.Grok.Store do
   its client, wrapped as `{timestamp, method, params}`. This module reads the
   file and starts nothing, so no second Grok ever loads a session a live
   one holds (04a T21, 04e M7). Under the Grok home it reads only that
-  file and the pictures a finished `image_gen` or `image_edit` call
+  file, the counters in `signals.json` beside it (`signals/1`) and the pictures a finished `image_gen` or `image_edit` call
   saved, which `read/1` and `window/3` keep in the thread's attachments
   through `thread.show_image`'s path rule, and never `auth.json`.
 
@@ -56,6 +56,19 @@ defmodule Ontic.Harness.Grok.Store do
   def path(home, cwd, id),
     do:
       Path.join([home, "sessions", URI.encode(cwd, &URI.char_unreserved?/1), id, "updates.jsonl"])
+
+  @doc "The counters Grok keeps beside the store file `path`, or nil."
+  @spec signals(Path.t() | nil) :: map() | nil
+  def signals(nil), do: nil
+
+  def signals(path) do
+    with {:ok, body} <- path |> Path.dirname() |> Path.join("signals.json") |> File.read(),
+         {:ok, %{} = signals} <- Jason.decode(body) do
+      signals
+    else
+      _none -> nil
+    end
+  end
 
   @doc """
   The store file a pointer names: its `store` when that file is there, else

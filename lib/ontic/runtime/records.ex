@@ -4,7 +4,8 @@ defmodule Ontic.Runtime.Records do
   the `sessions` row from launch, a write per status change, `ended_at`
   and the end reason at the end, a `turns` row per turn with its seq, who
   started it (another machine's agent by machine and name), its times, stop reason, usage and
-  what each tool did in counts, and the session's usage as the sum of its turns'. `turn_tools` keeps the names of the tools in
+  what each tool did in counts, and the session's usage as the sum of its turns'. How full the
+  context is and its newest compactions are on the session's row (`Ontic.Sessions.Fill`). `turn_tools` keeps the names of the tools in
   flight for the handoff.
 
   Records hold ids, times, status, usage and the pointer to the harness
@@ -23,7 +24,7 @@ defmodule Ontic.Runtime.Records do
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.{Asks, Launch, SessionTmp}
   alias Ontic.Runtime.Recovery.Background
-  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Sessions.{Fill, Session, Turn}
   alias Ontic.Tools.Tokens
   alias Ontic.Usage.Entries
 
@@ -126,7 +127,7 @@ defmodule Ontic.Runtime.Records do
     if count == 1 do
       :ok = Ontic.Agents.stir(session)
       :ok = Ontic.Fleet.Copies.changed()
-      sum_usage!(session.id)
+      sum_usage!(session.id, turn[:fill])
     else
       :ok
     end
@@ -186,6 +187,29 @@ defmodule Ontic.Runtime.Records do
 
   def apply!(session, {:last_seq, last_seq}), do: update!(session.id, last_seq: last_seq)
   def apply!(session, {:mode, mode}), do: update!(session.id, mode: mode)
+  def apply!(session, {:fill, fill}), do: update!(session.id, fill: fill)
+
+  # Its transcript names the compaction, so the next read of that one finds it.
+  def apply!(session, {:compacted, %{fill: fill, row: nil}}),
+    do: update!(session.id, fill: fill, compactions_backfilled_at: nil)
+
+  def apply!(session, {:compacted, %{fill: fill, row: row}}) do
+    {:ok, :ok} =
+      Repo.transaction(fn ->
+        {rows, total} =
+          Repo.one!(
+            from s in Session,
+              where: s.id == ^session.id,
+              select: {s.compactions, s.compactions_total},
+              lock: "FOR UPDATE"
+          )
+
+        {rows, total} = Fill.add(rows, total, row)
+        update!(session.id, fill: fill, compactions: rows, compactions_total: total)
+      end)
+
+    :ok
+  end
 
   def apply!(session, {:foreign_servers, foreign}),
     do: update!(session.id, foreign_servers: foreign)
@@ -402,7 +426,8 @@ defmodule Ontic.Runtime.Records do
   # The session's usage is its turns' usage added key by key, numbers
   # only, summed in the one statement that writes it, so a turn's end
   # never loads the session's turns.
-  defp sum_usage!(id) do
+  # How full the context is goes with it, in the same write.
+  defp sum_usage!(id, fill \\ nil) do
     {1, _} =
       Repo.update_all(
         from(s in Session,
@@ -414,7 +439,7 @@ defmodule Ontic.Runtime.Records do
             ]
           ]
         ),
-        []
+        set: if(fill, do: [fill: fill], else: [])
       )
 
     :ok

@@ -16,12 +16,11 @@ defmodule OnticWeb.ThreadLive.Info do
   alias Ontic.Logins
   alias Ontic.PrWatcher
   alias Ontic.Repo
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Fill, Session}
   alias Ontic.Threads.{Lineage, Place}
   alias Ontic.Usage.Spend
   alias Ontic.Worktrees
   alias Ontic.Worktrees.Diff
-  alias OnticWeb.Components.ThreadTrustComponents
   alias OnticWeb.{DiffDrawer, DomainFocus, PrWatchView, ThreadGuard}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.{Remote, RemoteDiff, Thread}
@@ -44,7 +43,7 @@ defmodule OnticWeb.ThreadLive.Info do
           folder: String.t() | nil,
           branch: String.t() | nil,
           began: DateTime.t() | nil,
-          context: %{used: pos_integer(), window: pos_integer()} | nil,
+          context: Fill.stored() | nil,
           usage: Spend.t() | nil
         }
   @type t :: %{
@@ -163,13 +162,10 @@ defmodule OnticWeb.ThreadLive.Info do
       folder: cwd && Place.name(cwd),
       branch: root && Worktrees.branch(root),
       began: began,
-      context: session && ThreadTrustComponents.context_usage(session) |> used(),
+      context: session && Fill.json(session),
       usage: Spend.conversation(key, began, opts)
     }
   end
-
-  defp used(%{used: used, window: window}), do: %{used: used, window: window}
-  defp used(nil), do: nil
 
   @doc "When `thread` began."
   @spec began(map(), Session.t() | nil) :: DateTime.t() | nil
@@ -273,18 +269,12 @@ defmodule OnticWeb.ThreadLive.Info do
       folder: text(json["folder"]),
       branch: text(json["branch"]),
       began: time(json["began"]),
-      context: context(json["context"]),
+      context: Fill.decode(json["context"]),
       usage: usage(json["usage"])
     }
   end
 
   defp about(_none), do: nil
-
-  defp context(%{"used" => used, "window" => window})
-       when is_integer(used) and is_integer(window) and used > 0 and window > 0,
-       do: %{used: used, window: window}
-
-  defp context(_none), do: nil
 
   defp usage(%{"usd" => usd, "unpriced" => unpriced} = json)
        when is_number(usd) and usd > 0 and is_integer(unpriced) and unpriced >= 0 do

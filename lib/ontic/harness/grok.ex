@@ -306,19 +306,34 @@ defmodule Ontic.Harness.Grok do
   # Grok puts a turn's tokens and the models that answered in the result's
   # _meta.usage.
   defp response("session/prompt", %{"result" => %{} = result} = msg, line, state) do
-    case get_in(result, ["_meta", "usage"]) do
-      %{} = usage when not is_map_key(result, "usage") ->
-        msg
-        |> put_in(["result", "usage"], usage(usage))
-        |> Jason.encode!()
-        |> ACP.handle_line(state)
+    {events, lines, next} =
+      case get_in(result, ["_meta", "usage"]) do
+        %{} = usage when not is_map_key(result, "usage") ->
+          msg
+          |> put_in(["result", "usage"], usage(usage))
+          |> Jason.encode!()
+          |> ACP.handle_line(state)
 
-      _ ->
-        ACP.handle_line(line, state)
-    end
+        _ ->
+          ACP.handle_line(line, state)
+      end
+
+    {fill(state) ++ events, lines, next}
   end
 
   defp response(_method, _msg, line, state), do: ACP.handle_line(line, state)
+
+  # Grok says nowhere on the wire how full its context is, only in its store.
+  defp fill(state) do
+    case Store.signals(store(state.acp_id, state)) do
+      %{"contextTokensUsed" => used, "contextWindowTokens" => window}
+      when is_integer(used) and used > 0 and is_integer(window) and window > 0 ->
+        [{:fill, %{used: used, window: window}}]
+
+      _none ->
+        []
+    end
+  end
 
   defp system_prompt?(result),
     do: get_in(result, ["agentCapabilities", "systemPrompt"]) not in [nil, false]

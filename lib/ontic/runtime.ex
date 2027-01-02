@@ -2155,6 +2155,13 @@ defmodule Ontic.Runtime do
     end
   end
 
+  # A session that resumes another goes on in its conversation, so the context is as full as it
+  # was. One that only names a parent, as a helper does, or starts with a handoff has its own.
+  defp context_kept(%{resume_id: id, previous: %Session{} = previous}) when is_binary(id),
+    do: Map.take(previous, [:fill, :compactions, :compactions_total, :compactions_backfilled_at])
+
+  defp context_kept(_plan), do: %{}
+
   # A renamed agent's new conversation names the old one also when nothing of it could be
   # read, since the chat shows its older messages through that link.
   defp handoff_from(%{handoff: nil, resume_id: nil, previous: %Session{} = previous}),
@@ -2452,7 +2459,9 @@ defmodule Ontic.Runtime do
                  external_source? =
                    plan.resume_id != nil and match?(%Session{source: "external"}, plan.previous)
 
-                 Records.create!(%{
+                 plan
+                 |> context_kept()
+                 |> Map.merge(%{
                    id: id,
                    agent_id: agent.id,
                    agent_version_id: version.id,
@@ -2498,6 +2507,7 @@ defmodule Ontic.Runtime do
                    council_position: seat && seat.position,
                    council_outcome: seat && :running
                  })
+                 |> Records.create!()
              end
              |> Ontic.Workers.Commitment.admit!(opts)
            end) do
@@ -2810,6 +2820,7 @@ defmodule Ontic.Runtime do
            id: session.id,
            kind: session.kind,
            last_seq: session.last_seq,
+           fill: session.fill,
            last_turn: last_turn,
            context: context,
            queue: queue,

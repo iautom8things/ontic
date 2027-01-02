@@ -51,7 +51,7 @@ defmodule OnticWeb.ThreadInfoTest do
       ToolsHelpers.session!(Thread.load(c.thread.id).agent, %{
         thread_id: c.thread.id,
         domain: :work,
-        usage: %{"context_tokens" => 50_000, "context_window" => 200_000}
+        fill: %{"used" => 50_000, "window" => 200_000}
       })
 
     for {slug, domain, tickets} <- [
@@ -107,7 +107,8 @@ defmodule OnticWeb.ThreadInfoTest do
     wait_for(view, "#workbench-pulls button:first-of-type", "Checks failing")
     wait_for(view, "#workbench-changes button", "+74")
     assert has_element?(view, "#workbench-changes button", "−9")
-    wait_for(view, "#workbench-about", "25 percent of 200k in use")
+    assert has_element?(view, "#workbench-context-toggle", "50k / 200k")
+    refute has_element?(view, "#workbench-about", "Context")
 
     view |> element("#workbench-pulls button", "#41") |> render_click()
     assert render(view) =~ "Slots follow the tide"

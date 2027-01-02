@@ -37,9 +37,11 @@ defmodule Ontic.Fleet.Copies.Archive do
             owner_last_wrote_at updated_at)a
 
   @session ~w(kind harness title model effort service_tier access_program profile cwd
-              harness_session_id parent_session_id root_session_id handoff_from_id started_at ended_at inserted_at
+              harness_session_id parent_session_id root_session_id handoff_from_id fill compactions
+              compactions_total compactions_backfilled_at started_at ended_at inserted_at
               updated_at)a
-  @session_again ~w(harness_session_id pointer ended_at inserted_at updated_at)a
+  @session_again ~w(harness_session_id pointer fill compactions compactions_total
+                    compactions_backfilled_at ended_at inserted_at updated_at)a
 
   @doc "Makes the threads of `machine` here when it is retired. A second time changes what changed."
   @spec put(String.t()) :: :ok

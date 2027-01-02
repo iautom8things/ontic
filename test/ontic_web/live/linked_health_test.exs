@@ -20,8 +20,8 @@ defmodule OnticWeb.LinkedHealthTest do
   setup do
     FleetStub.use_stub!(thread_backoff: [20])
     s = ToolsHelpers.seed!()
-    usage = %{"context_tokens" => 150_000, "context_window" => 200_000}
-    session = ToolsHelpers.session!(s.pm, %{status: :idle, usage: usage})
+    fill = %{"used" => 150_000, "window" => 200_000}
+    session = ToolsHelpers.session!(s.pm, %{status: :idle, fill: fill})
 
     :ok =
       Rows.put_mcp_status(session.id, %{
@@ -108,6 +108,32 @@ defmodule OnticWeb.LinkedHealthTest do
     render(view)
     refute has_element?(view, "#context-headroom-toggle")
     refute has_element?(view, "#thread-health")
+  end
+
+  @tag spec: "ontic.web.threads.req.context_fill"
+  test "the workbench shows how full its context is, also of an older Ontic", c do
+    row = %{"trigger" => "auto", "pre_tokens" => 178_204}
+    session = %{c.session | compactions: [row]}
+    json = Thread.load("triage-pm") |> RemoteHealth.json(session, nil) |> Jason.encode!()
+    annex!(%{"health" => Jason.decode!(json)})
+    {view, emit} = open!(c.conn)
+    render_hook(view, "open_workbench", %{"id" => nil})
+    view |> element("#workbench-context-toggle", "150k / 200k") |> render_click()
+    assert has_element?(view, "#workbench-context-parts", "178,204")
+
+    emit.("health", %{"health" => %{"context" => %{"used" => 9_000, "window" => 200_000}}})
+    render(view)
+    assert has_element?(view, "#workbench-context-toggle", "9k / 200k")
+    assert has_element?(view, "#workbench-context-meter[aria-valuenow='5']")
+    assert has_element?(view, "#workbench-context-parts", "Not reported")
+
+    emit.("health", %{"health" => %{"context" => %{}}})
+    render(view)
+    assert has_element?(view, "#workbench-context", "After the first reply")
+
+    emit.("health", %{"health" => %{"context" => nil}})
+    render(view)
+    refute has_element?(view, "#workbench-context")
   end
 
   test "the menu lists the commands of the session there", c do

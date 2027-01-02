@@ -247,6 +247,7 @@ defmodule Ontic.PhoneProbes do
       "seed-tide-desk" => fn -> Agents.get("tide-desk") || seed_wave69() end,
       "seed-long-usage" => fn -> Agents.get("grain-store") || seed_wave80() end,
       "seed-logins-shown" => &seed_wave84/0,
+      "seed-context-fill" => &seed_wave85/0,
       "tide-desk-works" => &work_wave69/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
@@ -2531,6 +2532,74 @@ defmodule Ontic.PhoneProbes do
     ]
   end
 
+  # Helpers whose context is calm, full by the total alone, near its end, in the largest window,
+  # without a window and not begun.
+  defp seed_wave85 do
+    crew = Agents.get("triage-pm")
+    now = DateTime.utc_now()
+    yesterday = now |> DateTime.add(-1, :day) |> DateTime.to_date() |> DateTime.new!(~T[11:36:00])
+    at = &DateTime.to_iso8601/1
+
+    fills = [
+      {:claude,
+       %{
+         "used" => 108_400,
+         "window" => 200_000,
+         "input" => 9_210,
+         "cached" => 96_400,
+         "output" => 2_790,
+         "auto_compact_at" => 180_000,
+         "at" => at.(now)
+       }, 18_400_000},
+      {:grok, %{"used" => 215_040, "window" => 256_000, "at" => at.(now)}, 31_200_000},
+      {:codex,
+       %{
+         "used" => 242_900,
+         "window" => 258_400,
+         "input" => 6_120,
+         "cached" => 233_400,
+         "output" => 3_380,
+         "at" => at.(now)
+       }, 24_900_000},
+      {:claude,
+       %{
+         "used" => 1_003_900,
+         "window" => 1_000_000,
+         "input" => 9_210,
+         "cached" => 992_000,
+         "output" => 2_690,
+         "auto_compact_at" => 967_000,
+         "at" => at.(yesterday)
+       }, 1_200_000_000},
+      {:claude,
+       %{
+         "used" => 142_300,
+         "input" => 8_100,
+         "cached" => 131_900,
+         "output" => 2_300,
+         "at" => at.(now)
+       }, 9_700_000},
+      {:claude, nil, 0}
+    ]
+
+    for {{harness, fill, input}, n} <- Enum.with_index(fills) do
+      ToolsHelpers.session!(crew, %{
+        id: "01a2c000-0000-7000-8000-00000000085#{n}",
+        kind: :helper,
+        harness: harness,
+        model: "claude-opus-5-5",
+        profile: "work",
+        domain: :work,
+        cwd: "/made-up/greenhouse",
+        title: "Read the spring seed list #{n}",
+        fill: fill,
+        compactions:
+          if(harness == :grok, do: [%{"id" => "g", "trigger" => "auto", "pre_tokens" => 231_020}]),
+        usage: if(input > 0, do: %{"input" => input, "output" => 2_400_000}, else: %{})
+      })
+    end
+  end
+
   # A helper and a worker with long names, whose pages have no switches that name the login.
   defp seed_wave84 do
     crew = Agents.get("triage-pm")
@@ -2542,7 +2611,7 @@ defmodule Ontic.PhoneProbes do
       profile: "work",
       domain: :work,
       cwd: "/made-up/harbor-scheduler-with-a-long-folder-name",
-      usage: %{"context_tokens" => 76_000, "context_window" => 200_000}
+      fill: %{"used" => 76_000, "window" => 200_000}
     }
 
     parent = ToolsHelpers.session!(crew, runs)
@@ -2880,7 +2949,7 @@ defmodule Ontic.PhoneProbes do
         domain: :work,
         thread_id: thread.id,
         cwd: folder,
-        usage: %{"context_tokens" => 76_000, "context_window" => 200_000}
+        fill: %{"used" => 76_000, "window" => 200_000}
       })
 
     tickets = [
@@ -5263,6 +5332,11 @@ defmodule Ontic.PhoneProbes do
         json = ThreadLive.Info.to_json("thread:" <> slug, thread, session, :work)
         Req.Test.json(conn, json)
 
+      %{path_info: ["peer", "v1", "operator", "threads", slug, "context"]} = conn
+      when byte_size(slug) == 36 ->
+        thread = ThreadLive.Thread.load(slug)
+        Req.Test.json(conn, ThreadLive.RemoteTabs.json(thread, "context", :work))
+
       %{path_info: ["peer", "v1", "operator", "threads", slug, "diff"]} = conn
       when byte_size(slug) == 36 ->
         params = Plug.Conn.fetch_query_params(conn).query_params
@@ -5284,6 +5358,12 @@ defmodule Ontic.PhoneProbes do
           "status" => "idle",
           "entries" => if(slug == local, do: replies(), else: linked_log(1, 8))
         }
+
+        # How full its context is, for a session that says so.
+        page =
+          if session && session.fill,
+            do: Map.put(page, "health", ThreadLive.RemoteHealth.json(thread, session, :work)),
+            else: page
 
         json = Jason.encode!(page)
         send(owner, {:remote_thread, ref, {:data, "event: page\ndata: #{json}\n\n"}})

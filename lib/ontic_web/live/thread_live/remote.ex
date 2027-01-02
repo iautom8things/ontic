@@ -117,7 +117,7 @@ defmodule OnticWeb.ThreadLive.Remote do
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Runtime.Inbox
   alias Ontic.Search.Words
-  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Sessions.{Fill, Session, Turn}
   alias Ontic.Threads.{Asked, Place, Provenance}
   alias Ontic.Turns.Evidence
 
@@ -7784,6 +7784,8 @@ defmodule OnticWeb.ThreadLive.Remote do
           thread={nil}
           thread_key={{@remote.instance, @remote.slug}}
           term_there={@remote.terminals}
+          fill={fill(@remote)}
+          harness={@remote.thread.runs[:harness]}
           ledger={Panel.ledger(%{remote: @remote})}
           info={
             %{
@@ -8935,6 +8937,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           <.session_usage
             :if={@session}
             words={@session.words}
+            fill={fill(@remote)}
             usage={@session.usage}
             continued?={@session.continued? && !@remote.offline}
             whole={@remote.whole_usage}
@@ -9560,6 +9563,8 @@ defmodule OnticWeb.ThreadLive.Remote do
       servers?={@remote.health != nil and live?(@remote)}
       refreshing={@remote.mcp_refreshing}
       linked={@remote.instance}
+      fill={fill(@remote)}
+      usage={@remote.health && @remote.health.session && @remote.health.session.usage}
       now={@now}
     />
     """
@@ -9579,8 +9584,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp pill(_remote, _older), do: nil
 
   # What the composer's meter reads of a session.
-  defp context(%{health: %{usage: %{} = usage}, offline: false}), do: %{usage: usage}
+  defp context(%{health: %{fill: %{} = fill}, offline: false}), do: %{fill: fill}
   defp context(_remote), do: nil
+
+  # How full the context of its session is, or nil from an Ontic that does not say it.
+  defp fill(%{health: %{fill: %{} = fill}}), do: Fill.read(%{fill: fill})
+  defp fill(_remote), do: nil
 
   # The owner's own name for that machine, from the peers file here.
   defp ssh_name(instance),

@@ -137,7 +137,7 @@ decisions:
   statement: "A `collabAgentToolCall` that spawns a subagent names its `model` and `reasoningEffort`, keyed by `receiverThreadIds` to the child thread: live, a subagent already started takes them in one `work_updated` and one not started yet carries them on its `work_started`; stored, the spawn call's `subagent_meta` keeps them."
 - id: ontic.harness.codex.req.compaction
   priority: must
-  statement: "A `contextCompaction` item gives `compacted` with its id, live and stored. Codex keeps no summary, so nothing opens from it."
+  statement: "A `contextCompaction` item gives `compacted` with its id, live and stored, and live with the tokens before and after it. Codex tells those first, in a token usage whose last request is all zero and whose total is what is left. Codex keeps no summary, so nothing opens from it."
 - id: ontic.harness.codex.req.image_generation
   priority: must
   statement: "A finished `imageGeneration` item is a call named image_generation whose image shows inline once: its `savedPath`, else its inline base64 `result` (`Codex.generated_image/1`), live and from the rollout's `ImageGeneration` item. Grok's finished `image_gen` and `image_edit` calls show the image files their output names the same way (`Ontic.Harness.Grok.saved_images/1`), so a direct call on either harness needs no second tool call to show its picture."

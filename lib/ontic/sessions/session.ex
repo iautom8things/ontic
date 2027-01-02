@@ -57,6 +57,14 @@ defmodule Ontic.Sessions.Session do
 
     field :reset_at, :utc_datetime_usec
     field :usage, :map, default: %{}
+    # How full the context window was at the last reply (`Ontic.Sessions.Fill`), nil before one.
+    field :fill, :map
+    # The newest 50 compactions of the conversation, newest first: `id`, `at`, `trigger`,
+    # `pre_tokens`, `post_tokens` and `session_id`, never the summary. nil and [] both say that
+    # no row is kept. Whether the transcript was read for older ones says the time below.
+    field :compactions, {:array, :map}
+    field :compactions_total, :integer
+    field :compactions_backfilled_at, :utc_datetime_usec
     # A trial's answers for Ontic's tools (`Ontic.Evals.StandIns`), written for the
     # scenario. No real tool runs for a session that holds a map here.
     field :stand_ins, :map

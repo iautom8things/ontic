@@ -23,8 +23,11 @@ defmodule OnticWeb.ThreadComponents do
   alias Ontic.Harness.Models
   alias Ontic.Holds.About
   alias Ontic.Runtime.{Launch, Profiles}
+  alias Ontic.Sessions.Fill
   alias Ontic.Stamp
   alias Ontic.Threads.Asked
+
+  alias OnticWeb.Components.ContextFill
 
   alias OnticWeb.{
     CardLinks,
@@ -3227,6 +3230,7 @@ defmodule OnticWeb.ThreadComponents do
           <.session_usage
             :if={@session}
             words={usage_line(@session)}
+            fill={Fill.read(@session)}
             usage={@session.usage}
             continued?={continued?(@session)}
             whole={@whole_usage}
@@ -3390,15 +3394,27 @@ defmodule OnticWeb.ThreadComponents do
   def worktree_name(%{record: %{worktree: "" <> dir}}), do: Path.basename(dir)
   def worktree_name(_thread), do: nil
 
-  @doc "The usage of a session in Session info, with its parts and, on a tap, the whole thread's."
+  @doc """
+  How full the context of a session is in Session info, and its usage with its parts and, on a
+  tap, the whole thread's.
+  """
   attr :words, :string, required: true
+
+  attr :fill, :map,
+    default: nil,
+    doc: "`Ontic.Sessions.Fill.read/1`, or nil where it is not known"
+
   attr :usage, :map, required: true
   attr :continued?, :boolean, required: true
   attr :whole, :map, required: true
 
   def session_usage(assigns) do
     ~H"""
-    <dt class="text-graphite">Usage</dt>
+    <dt :if={@fill} class="text-graphite">Context</dt>
+    <dd :if={@fill} id="session-info-context" class="min-w-0 text-ink tabular-nums">
+      {ContextFill.line(@fill)}
+    </dd>
+    <dt class="text-graphite">Session total</dt>
     <dd
       id="session-info-usage"
       class="grid min-w-0 justify-items-start gap-1 text-ink"

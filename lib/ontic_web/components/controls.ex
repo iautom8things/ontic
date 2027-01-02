@@ -1597,8 +1597,8 @@ defmodule OnticWeb.Components.Controls do
 
   attr :size, :atom,
     default: :sm,
-    values: [:sm, :md],
-    doc: ":md draws the taller track a lead row takes"
+    values: [:line, :sm, :md],
+    doc: ":md draws the taller track a lead row takes, :line the thin one inside a row of text"
 
   attr :class, :any, default: nil
 
@@ -1616,8 +1616,8 @@ defmodule OnticWeb.Components.Controls do
       aria-valuenow={round(@value)}
       data-tone={@tone}
       class={[
-        "relative block w-full rounded-full bg-well group-aria-expanded:bg-graphite",
-        meter_height(@size),
+        "relative block w-full rounded-full group-aria-expanded:bg-graphite",
+        meter_track(@size),
         @class
       ]}
     >
@@ -1635,7 +1635,7 @@ defmodule OnticWeb.Components.Controls do
         :if={@mark}
         data-mark
         aria-hidden="true"
-        class="absolute -inset-y-1 w-0.5 -translate-x-1/2 rounded-full bg-ink-2 ring-2 ring-raised group-aria-expanded:bg-canvas group-aria-expanded:ring-ink"
+        class={["absolute -translate-x-1/2", meter_mark(@size)]}
         style={"left: #{@mark}%"}
       />
     </span>
@@ -1821,8 +1821,15 @@ defmodule OnticWeb.Components.Controls do
   defp percent(n) when is_number(n), do: (n / 1) |> max(0.0) |> min(100.0) |> Float.round(1)
   defp percent(_other), do: 0.0
 
-  defp meter_height(:sm), do: "h-1.5"
-  defp meter_height(:md), do: "h-2"
+  defp meter_track(:line), do: "h-0.75 bg-line-strong"
+  defp meter_track(:sm), do: "h-1.5 bg-well"
+  defp meter_track(:md), do: "h-2 bg-well"
+
+  defp meter_mark(:line), do: "-inset-y-0.75 w-px bg-ink-2"
+
+  defp meter_mark(_size),
+    do:
+      "-inset-y-1 w-0.5 rounded-full bg-ink-2 ring-2 ring-raised group-aria-expanded:bg-canvas group-aria-expanded:ring-ink"
 
   defp meter_fill(:quiet), do: "bg-graphite"
   defp meter_fill(:ink), do: "bg-ink"

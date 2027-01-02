@@ -504,7 +504,12 @@ defmodule Ontic.Harness.Codex.Schema do
       {:notification, "item/started", [~w(threadId) | items]},
       {:notification, "item/completed", [~w(threadId) | items]},
       {:notification, "thread/tokenUsage/updated",
-       [~w(threadId), ~w(tokenUsage total totalTokens) | tokens]},
+       [
+         ~w(threadId),
+         ~w(tokenUsage total totalTokens),
+         ~w(tokenUsage last totalTokens),
+         ~w(tokenUsage modelContextWindow) | tokens
+       ]},
       {:notification, "turn/started", [~w(threadId), ~w(turn id)]},
       {:notification, "turn/completed",
        [

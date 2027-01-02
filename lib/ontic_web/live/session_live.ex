@@ -68,7 +68,8 @@ defmodule OnticWeb.SessionLive do
   alias Ontic.Harness.History.{Claude, Codex, OffsetIndex}
   alias Ontic.Runtime.Inbox
   alias Ontic.Runtime.Gate.Rows
-  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Sessions.{Fill, Session, Turn}
+  alias OnticWeb.Components.ContextFill
   alias OnticWeb.{Entities, Markdown, TicketComponents}
   alias OnticWeb.SessionLive.Linked
   alias OnticWeb.ThreadLive.{Entries, Thread}
@@ -2307,7 +2308,9 @@ defmodule OnticWeb.SessionLive do
       session["effort"] && {"Effort", Harness.Models.effort_label(session["effort"]), false},
       session["profile"] && {"Login", remote_login(session), false},
       session["started_by"] && {"Started by", session["started_by"], false},
-      is_map(session["usage"]) && {"Usage", remote_usage(session), false}
+      # An older Ontic sends no fill.
+      is_map(session["context"]) && {"Context", remote_context(session), false},
+      is_map(session["usage"]) && {"Session total", remote_usage(session), false}
     ]
     |> Enum.reject(&(&1 in [nil, false]))
   end
@@ -2322,6 +2325,9 @@ defmodule OnticWeb.SessionLive do
        do: "#{profile}, #{domain}"
 
   defp remote_login(%{"profile" => profile}), do: profile
+
+  defp remote_context(%{"context" => json}),
+    do: %{fill: Fill.decode(json)} |> Fill.read() |> ContextFill.line()
 
   defp remote_usage(%{"usage" => usage, "status" => status}) do
     said = if usage == %{} and status == "ended", do: "No usage reported", else: usage(usage)

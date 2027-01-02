@@ -291,6 +291,9 @@ defmodule Ontic.Harness.Claude do
       error: nil,
       cost: 0.0,
       model: nil,
+      # The model and the input tokens of the main conversation's request under way.
+      asked: nil,
+      window: nil,
       version: nil,
       next: 1,
       asks: %{},
@@ -348,8 +351,10 @@ defmodule Ontic.Harness.Claude do
     info =
       present(%{
         message_id: msg["uuid"] || "compact-#{state.next}-#{System.unique_integer([:positive])}",
+        made_up_id?: if(msg["uuid"] == nil, do: true),
         trigger: compact_trigger(meta["trigger"]),
-        pre_tokens: count(meta["pre_tokens"] || meta["preTokens"])
+        pre_tokens: count(meta["pre_tokens"] || meta["preTokens"]),
+        post_tokens: count(meta["post_tokens"] || meta["postTokens"])
       })
 
     {[{:compacted, info}], [], state}
@@ -612,8 +617,25 @@ defmodule Ontic.Harness.Claude do
       end
 
     {line, state} = request(%{"subtype" => "mcp_status"}, :mcp_status, state)
-    {commands ++ models, [line], %{state | initialized?: true}}
+
+    {context, state} = ask_context(state)
+    {commands ++ models, [line, context], %{state | initialized?: true}}
   end
+
+  # When Claude compacts on its own. Nothing else of the reply is read: it estimates what is
+  # used, and its window is the one that the owner's settings allow.
+  defp control_response(
+         :context_usage,
+         %{"response" => %{"autoCompactThreshold" => at} = said},
+         state
+       )
+       when is_integer(at) and at > 0 do
+    at = if said["isAutoCompactEnabled"] != false, do: at
+    {[{:fill, %{auto_compact_at: at}}], [], state}
+  end
+
+  # An older Claude does not know the question.
+  defp control_response(:context_usage, _response, state), do: {[], [], state}
 
   # A full report replaces what Ontic knew: a server it no longer lists is
   # gone. Only the handshake's report can end the session; a refresh's
@@ -1016,17 +1038,21 @@ defmodule Ontic.Harness.Claude do
 
   ## Partial messages
 
-  defp stream_event(%{"type" => "message_start", "message" => %{"id" => id}}, _api, state),
-    do: {[{:next_step, %{open: false}}], [], open(state, id)}
+  defp stream_event(
+         %{"type" => "message_start", "message" => %{"id" => id} = message},
+         _api,
+         state
+       ) do
+    asked = %{model: message["model"], usage: message["usage"] || %{}}
+    {[{:next_step, %{open: false}}], [], open(%{state | asked: asked}, id)}
+  end
 
   # A reply that ends for a tool is followed by another step. In Code Mode this
   # is the only sign of one: the stream hides the script that runs the tools.
-  defp stream_event(
-         %{"type" => "message_delta", "delta" => %{"stop_reason" => "tool_use"}},
-         _api,
-         state
-       ),
-       do: {[{:next_step, %{open: true}}], [], state}
+  defp stream_event(%{"type" => "message_delta", "delta" => delta} = event, _api, state) do
+    step = if delta["stop_reason"] == "tool_use", do: [{:next_step, %{open: true}}], else: []
+    {fill(event["usage"], state) ++ step, [], state}
+  end
 
   defp stream_event(%{"type" => "content_block_start"} = event, api, state) do
     case event["content_block"] do
@@ -1077,6 +1103,41 @@ defmodule Ontic.Harness.Claude do
     do: finish_messages(state, [api])
 
   defp stream_event(_event, _api, state), do: {[], [], state}
+
+  # How full the context is after a reply. Its end names the output, and its start the input where
+  # the end leaves that out. What was written to the cache is input that was not cached.
+  defp fill(%{"output_tokens" => output} = ended, state) when is_integer(output) do
+    usage = Map.merge((state.asked && state.asked.usage) || %{}, present(ended))
+
+    if is_integer(usage["input_tokens"]) do
+      input = usage["input_tokens"] + (usage["cache_creation_input_tokens"] || 0)
+      cached = usage["cache_read_input_tokens"] || 0
+
+      [{:fill, %{used: input + cached + output, input: input, cached: cached, output: output}}]
+    else
+      []
+    end
+  end
+
+  defp fill(_none, _state), do: []
+
+  # Only a result names the window, for each model that ran, a subagent's too.
+  defp window(%{"modelUsage" => %{} = models}, %{asked: %{model: model}} = state) do
+    used =
+      models[state.model] || models[model] ||
+        Enum.find_value(models, fn {_name, used} -> used["canonicalModel"] == model && used end)
+
+    case used do
+      %{"contextWindow" => window} when is_integer(window) and window > 0 ->
+        {if(window != state.window, do: [{:fill, %{window: window}}], else: []),
+         %{state | window: window}}
+
+      _none ->
+        {[], state}
+    end
+  end
+
+  defp window(_msg, state), do: {[], state}
 
   ## Whole assistant messages
 
@@ -1551,6 +1612,7 @@ defmodule Ontic.Harness.Claude do
   defp result(msg, state) do
     {done, [], state} = finish_messages(state, state.open)
     {usage, state} = usage(msg, state)
+    {window, state} = window(msg, state)
 
     {ending, state} =
       cond do
@@ -1595,7 +1657,7 @@ defmodule Ontic.Harness.Claude do
     # A subagent's request outlives the parent's turn.
     pending = Map.filter(state.pending, fn {_id, call} -> call.work_id != nil end)
 
-    {done ++ [usage | ending], [],
+    {done ++ window ++ [usage | ending], [],
      %{
        state
        | error: nil,
@@ -1946,6 +2008,14 @@ defmodule Ontic.Harness.Claude do
     line = line(%{"type" => "control_request", "request_id" => id, "request" => body})
     asks = if purpose, do: Map.put(state.asks, id, purpose), else: state.asks
     {line, %{state | next: state.next + 1, asks: asks}}
+  end
+
+  # It is asked once, so it has an id of its own and takes none of the numbered ones.
+  defp ask_context(state) do
+    id = "ontic-context"
+    body = %{"subtype" => "get_context_usage", "detail" => "summary"}
+    line = line(%{"type" => "control_request", "request_id" => id, "request" => body})
+    {line, %{state | asks: Map.put(state.asks, id, :context_usage)}}
   end
 
   defp line(map), do: [Jason.encode!(map), "\n"]
