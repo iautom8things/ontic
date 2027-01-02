@@ -8,6 +8,8 @@ defmodule OnticWeb.Peer.ClosedProjectTest do
   # They ask some thousand questions. Each part asks some of them, so none keeps its rows from
   # the other tests for long.
   @parts 1..6
+  # A part takes up to 40 s alone on a busy machine, and ran past the usual 60 s on a CI runner.
+  @moduletag timeout: 180_000
   @moduletag spec: "ontic.access.req.one_domain_link"
 
   import Ontic.ToolsHelpers, only: [put_env: 2, session!: 2]
