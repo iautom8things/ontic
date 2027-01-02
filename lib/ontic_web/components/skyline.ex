@@ -1,8 +1,9 @@
 defmodule OnticWeb.Skyline do
   @moduledoc """
-  Who does a lot of work, as a small picture on the second line of a thread row
-  (ontic.web.shell.req.skyline): eight bars of three hours each for what was finished below the
-  row in the last 24 hours, now at the right. The heights say when, the color how much.
+  Who does a lot of work, as a small picture at the end of a thread row while the pointer or the
+  keyboard is on it (ontic.web.shell.req.skyline): eight bars of three hours each for what was
+  finished below the row in the last 24 hours, now at the right. The heights say when, the color
+  how much.
 
   In the sidebar and on /threads all rows share one scale, the busiest three hours among them.
   `hold/3` keeps it for ten minutes, so one row's work never moves the bars of the others. A row
@@ -45,21 +46,16 @@ defmodule OnticWeb.Skyline do
   def put_peak(row, %{peak: peak}), do: Map.put(row, :peak, peak)
   def put_peak(row, nil), do: row
 
-  @doc "Whether a row has something to draw. Its link says so as `data-sky`, which lays it out."
+  @doc "Whether a row has something to draw. Its link says so as `data-sky`, and Pin makes room for it."
   @spec any?(map()) :: boolean()
   def any?(row), do: match?(%{done: %{day: day}} when day > 0, row)
 
   attr :row, :map, required: true
-  attr :class, :string, default: "text-meta", doc: "the size of the line's words"
-  slot :inner_block, required: true, doc: "the row's second line"
 
-  @doc "A row's second line, with the picture at its right end when there is one."
-  def beside(assigns) do
+  @doc "A row's picture when there is one, a direct child of its link (`.o-skyline` in app.css)."
+  def picture(assigns) do
     ~H"""
-    <span class={["o-sky-line", @class]}>
-      <span class="flex min-w-0 flex-1 flex-col">{render_slot(@inner_block)}</span>
-      <.skyline :if={any?(@row)} row={@row} />
-    </span>
+    <.skyline :if={any?(@row)} row={@row} />
     """
   end
 

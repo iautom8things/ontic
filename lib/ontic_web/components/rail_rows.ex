@@ -651,7 +651,12 @@ defmodule OnticWeb.RailRows do
         phx-click={@push}
       />
     </div>
-    <div :if={@count > 0} class="o-row-active" data-active={@count}>
+    <div
+      :if={@count > 0}
+      class="o-row-active"
+      data-active={@count}
+      data-digits={@count |> Integer.digits() |> length()}
+    >
       <.button
         :if={@branch?}
         id={"tree-count-" <> @dom}
@@ -920,7 +925,13 @@ defmodule OnticWeb.RailRows do
         title={ShellComponents.row_title(@row)}
         class={[indent(@level), "max-desk:min-h-(--o-hit)"]}
       >
-        <.agent_mark mark={@row.mark} size={24} presence={ring(@row)} />
+        <span class="relative inline-grid shrink-0" data-mark-slot>
+          <.agent_mark mark={@row.mark} size={24} presence={ring(@row)} />
+          <ShellComponents.unread_dot
+            :if={@row[:unread?] == true and @open != @row.slug}
+            id={@dom <> "-unread"}
+          />
+        </span>
         <span class="flex min-w-0 flex-1 flex-col gap-0.5" data-row-main>
           <span class="flex min-w-0" data-name>
             <ShellComponents.name_of
@@ -931,15 +942,16 @@ defmodule OnticWeb.RailRows do
           </span>
           <ShellComponents.act_room row={@row} />
           <ShellComponents.machine_line :if={@machine} row={@row} instance={@machine} />
-          <OnticWeb.Skyline.beside :if={!@machine} row={@row} class="text-caption">
+          <span :if={!@machine} class="o-row-line flex-col text-caption">
             <ShellComponents.row_meta
               row={@row}
               bare={@row.presence == :working}
               quiet?={@row.presence in [:idle, :off]}
               class="text-caption leading-caption"
             />
-          </OnticWeb.Skyline.beside>
+          </span>
         </span>
+        <OnticWeb.Skyline.picture row={@row} />
         <.badge :if={(@row[:count] || 0) > 0} id={@dom <> "-count"}>
           {@row.count}
         </.badge>

@@ -103,6 +103,21 @@ defmodule OnticWeb.SkylineTest do
     end
   end
 
+  test "the picture stands in the row itself and gives it no second line" do
+    html =
+      (&ShellComponents.thread_row/1)
+      |> render_component(
+        row: row(%{day: 1, parts: [0, 0, 0, 0, 0, 0, 0, 1]}),
+        id: "row",
+        link: [navigate: "/chat/ledger"],
+        size: 32
+      )
+      |> LazyHTML.from_fragment()
+
+    assert Enum.count(LazyHTML.query(html, "#row[data-one-line] > [data-skyline]")) == 1
+    assert Enum.count(LazyHTML.query(html, "#row[data-one-line] > [data-meta]")) == 1
+  end
+
   test "the scale holds for ten minutes, then follows the rows" do
     done = &[%{day: &1, parts: [0, 0, 0, 0, 0, 0, 0, &1]}, nil, %{day: 9, parts: nil}]
 

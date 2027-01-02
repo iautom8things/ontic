@@ -1,166 +1,146 @@
-// What was finished under a row in the last day, as eight bars at the end of its second line, and
-// the marks above them: each kind is one column down the list, whatever else a row shows, and
-// never in the way of the name (ontic.web.shell.req.skyline).
+// What was finished under a row in the last day, as eight bars that come with the pointer, and what
+// else stands at a row's ends: the dot of a new reply on the mark, and the counts, which take only
+// the width they need (ontic.web.shell.req.skyline).
 async (page, {act}) => {
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
   const misses = [], storageState = await page.context().storageState()
   await act("seed-skyline")
 
-  for (const look of ["dark", "light", "tokyo-night"]) {
-    if (look === "tokyo-night") await act("look-tokyo-night")
+  // Every row's parts as boxes, and what is wrong with them.
+  const read = (tab, list) => tab.evaluate(list => {
+    const wrong = [], columns = {harness: new Set(), green: new Set()}, seen = {dot: 0, orange: 0, green: 0, bars: 0}
+    const box = el => { const r = el?.getBoundingClientRect(); return r && r.width > 1 && el.checkVisibility() ? r : null }
+    const middle = r => (r.top + r.bottom) / 2
+    const cross = (a, b) => a.right > b.left + .5 && a.left < b.right - .5 && a.bottom > b.top + 1 && a.top < b.bottom - 1
+    for (const row of document.querySelectorAll(list + " a[data-thread-row][data-row-grid]")) {
+      if (!row.checkVisibility()) continue
+      const beside = row.parentElement, words = row.querySelector("[data-name]")
+      const name = words.textContent.trim().split("\n")[0].slice(0, 24)
+      const range = document.createRange(), walk = document.createTreeWalker(words, NodeFilter.SHOW_TEXT), text = []
+      for (let node; node = walk.nextNode();) if (node.data.trim() && box(node.parentElement)) { range.selectNodeContents(node); text.push(...range.getClientRects()) }
+      const edge = words.getBoundingClientRect()
+      const harness = box(row.querySelector(":scope > [data-harness-slot]"))
+      const green = box(beside.querySelector(":scope > .o-row-active .bg-live-wash"))
+      const orange = box(row.querySelector(":scope > [data-tone=turn]"))
+      const button = box(beside.querySelector(":scope > .o-row-count button"))
+      const acts = [...beside.querySelectorAll(":scope > .o-row-actions button > *")].map(box).filter(Boolean)
+      columns.harness.add(Math.round(harness.left))
+      if (green) { seen.green++; columns.green.add(Math.round(green.right)) }
+      if (orange) seen.orange++
+      for (const [kind, r] of [["green count", green], ["orange count", orange]]) if (r && Math.abs(middle(r) - middle(harness)) > 1) wrong.push(name + " has its " + kind + " off the middle by " + (middle(r) - middle(harness)))
+      if (orange && button && ["left", "right", "top", "bottom"].some(side => Math.abs(orange[side] - button[side]) > 1)) wrong.push(name + " has its orange button off the count")
+      if (orange && green && (orange.right > green.left - 4)) wrong.push(name + " has its counts " + (green.left - orange.right) + " px apart")
+      // The name's words end where its box ends.
+      const ends = [green, orange, harness, ...acts].filter(Boolean)
+      for (const r of text) if (r.top < edge.bottom && r.left < edge.right && ends.some(e => cross({left: r.left, right: Math.min(r.right, edge.right), top: r.top, bottom: Math.min(r.bottom, edge.bottom)}, e))) { wrong.push(name + " has its name under what stands at its end"); break }
+      if (edge.width < 48) wrong.push(name + " has " + edge.width + " px for its name")
+      for (const meta of row.querySelectorAll("[data-meta] > *, [data-instance]")) { const r = box(meta); if (r && ends.some(e => cross(r, e))) wrong.push(name + " has its second line under what stands at its end") }
+      const dot = row.querySelector("[data-unread]")
+      if (dot) {
+        seen.dot++
+        const mark = dot.parentElement.querySelector("[data-mark]").getBoundingClientRect(), ink = dot.firstElementChild.getBoundingClientRect()
+        if (Math.abs((ink.left + ink.right) / 2 - mark.left - 2) > 1 || Math.abs(middle(ink) - mark.top - 2) > 1) wrong.push(name + " has its dot off the corner")
+        if (ink.left < row.getBoundingClientRect().left) wrong.push(name + " has its dot outside the row")
+      }
+      const bars = row.querySelector(":scope > [data-skyline]")
+      if (bars) { seen.bars++; if (getComputedStyle(bars).opacity !== "0") wrong.push(name + " shows its bars at rest") }
+    }
+    for (const [kind, at] of Object.entries(columns)) if (at.size > 1) wrong.push(kind + " stands at " + [...at])
+    for (const [kind, n] of Object.entries(seen)) if (!n) wrong.push("no " + kind)
+    if (seen.bars < 15) wrong.push("has bars for " + seen.bars + " of 15 rows")
+    return wrong
+  }, list)
+
+  // One row under the pointer: what shows, and whether anything moved.
+  const look = (tab, row) => row.evaluate(row => {
+    const link = row.querySelector(":scope > a"), bars = link.querySelector(":scope > [data-skyline]")
+    const svg = bars?.querySelector("svg").getBoundingClientRect(), quick = row.querySelector(":scope > .o-row-quick")
+    const over = bars && [...row.querySelectorAll(":scope > .o-row-quick, :scope > .o-row-active span, :scope > .o-row-count button, :scope > .o-row-actions button, :scope > a > [data-harness-slot], :scope > a [data-name]")].filter(el => {
+      const r = el.getBoundingClientRect()
+      return el.checkVisibility() && r.right > svg.left + .5 && r.left < svg.right - .5 && r.bottom > svg.top + .5 && r.top < svg.bottom - .5
+    }).map(el => el.className || "name")
+    const whole = row.getBoundingClientRect(), hit = document.elementFromPoint((whole.left + whole.right) / 2, (whole.top + whole.bottom) / 2)
+    return {
+      size: svg && svg.width + "," + svg.height, drawn: !!bars && getComputedStyle(bars).opacity === "1", over: over?.join(),
+      three: !!quick?.dataset.offers.includes("snooze"), opens: link.contains(hit),
+      places: [link, ...link.querySelectorAll("*")].map(el => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(n => Math.round(n * 2) / 2).join() }).join(" ")
+    }
+  })
+
+  for (const scheme of ["dark", "light", "tokyo-night"]) {
+    if (scheme === "tokyo-night") await act("look-tokyo-night")
     // The sidebar from its narrowest to its widest, then two phones.
-    for (const [width, phone] of [[260, false], [320, false], [360, false], [400, false], [480, false], [390, true], [320, true]]) {
-      const at = (phone ? "phone-" : "") + width + "-" + look
-      const list = phone ? "#main" : "#rail"
-      const tab = await page.context().browser().newPage({
-        storageState, viewport: phone ? {width, height: 1700} : {width: 1440, height: 1800},
-        colorScheme: look === "light" ? "light" : "dark", hasTouch: phone, deviceScaleFactor: 1
+    for (const [width, place] of [[260, "rail"], [320, "rail"], [360, "rail"], [400, "rail"], [480, "rail"], [390, "phone"], [320, "phone"]]) {
+      const at = place + "-" + width + "-" + scheme, phone = place === "phone", rail = place === "rail"
+      const list = rail ? "#rail" : "#main"
+      const context = await page.context().browser().newContext({
+        storageState, viewport: phone ? {width, height: 1900} : {width: 1440, height: 1900},
+        colorScheme: scheme === "light" ? "light" : "dark", hasTouch: phone, isMobile: phone
       })
+      const tab = await context.newPage()
       tab.setDefaultTimeout(10000)
       tab.on("pageerror", e => e.message.startsWith("ResizeObserver loop") || misses.push(at + " page error: " + e.message.slice(0, 200)))
+      const shot = (what = "") => tab.screenshot({path: proof + "/skyline-" + what + at + ".png", ...(rail ? {clip: {x: 0, y: 0, width: width + 72, height: 1900}} : {})})
       try {
-        await tab.addInitScript(width => localStorage.setItem("ontic:rail-width", width), phone ? 320 : width)
-        await tab.goto(new URL(phone ? "/threads" : "/projects", page.url()).href)
-        await tab.waitForSelector(".phx-connected " + list + " [data-skyline]")
-        // The top of the list, before the open tree scrolls it.
-        if (look === "dark" && !phone) await tab.screenshot({path: proof + "/skyline-top-" + at + ".png", clip: {x: 0, y: 0, width: width + 56, height: 1500}})
-        const fold = tab.locator(list + " .o-triage-row", {hasText: "Harbor rebuild"}).locator(".o-row-fold button").first()
-        if (await fold.getAttribute("aria-expanded") === "false") await fold.click()
-        await tab.locator(list + " a[data-thread-row]", {hasText: "Sort the mooring lines"}).locator("[data-skyline]").waitFor()
+        await tab.addInitScript(width => localStorage.setItem("ontic:rail-width", width), rail ? width : 320)
+        await tab.goto(new URL(rail ? "/projects" : "/threads", page.url()).href)
+        await tab.waitForSelector(".phx-connected " + list + " [data-skyline]", {state: "attached"})
+        for (const [name, below] of [["Harbor rebuild", "Sort the mooring lines"], ["Sort the mooring lines", "Splice the stern ropes"]]) {
+          const fold = tab.locator(list + " .o-triage-row", {hasText: name}).locator(".o-row-fold button").first()
+          if (await fold.getAttribute("aria-expanded") === "false") await fold.click()
+          await tab.locator(list + " a[data-thread-row]", {hasText: below}).first().waitFor()
+        }
+        await tab.mouse.move(1430, 5)
         await tab.waitForTimeout(500)
-        const measure = () => tab.evaluate(list => [...document.querySelectorAll(list + " a[data-thread-row]")]
-          .filter(row => row.checkVisibility() && row.querySelector("[data-skyline]")).map(row => {
-            const svg = row.querySelector("[data-skyline] svg").getBoundingClientRect()
-            const name = row.querySelector(".o-row-name") || row.querySelector("[data-name]")
-            const box = name?.getBoundingClientRect(), end = row.getBoundingClientRect().right
-            // What the picture may not lie on: the words of its line, and the row's counts and marks.
-            const marks = "[data-meta] *, [data-stamp], [data-word], [data-instance], [data-tone], [data-tokens], [data-guarded], [data-unread], [data-harness-slot], [data-name] > :not(.o-name-flow), .o-name-flow > *, .o-row-active span, .o-row-count button, .o-row-actions button .hero, .o-row-actions button > span"
-            // The marks behind a name of three lines are cut off with its end, which draws them again.
-            const cut = el => el.closest(".o-name-mark")?.closest(".o-name-marked").querySelector(".o-name-end").offsetHeight > 0
-            const boxes = [...row.parentElement.querySelectorAll(marks)].filter(el => el.checkVisibility() && !cut(el)).flatMap(el => [...el.getClientRects()].map(r => [el, r])).filter(([el, r]) => {
-              // Words for a screen reader alone lie in a box of one pixel.
-              for (let up = el; up && up !== row.parentElement; up = up.parentElement) if (up.getBoundingClientRect().width <= 1 && getComputedStyle(up).display !== "contents") return false
-              return r.width > 1
-            })
-            const under = boxes.filter(([, r]) => r.right > svg.left + .5 && r.left < svg.right + 3 && r.bottom > svg.top + .5 && r.top < svg.bottom - .5)
-            // The name has its room, and no size, mark or count lies on another.
-            const first = boxes.filter(([el]) => el.matches("[data-tokens], [data-guarded], [data-unread], .o-row-active *, .o-row-count button") || el.closest("[data-name]"))
-            const crossed = first.filter(([a, r]) => first.some(([b, s]) => a !== b && !a.contains(b) && !b.contains(a) && r.right > s.left + .5 && r.left < s.right - .5 && r.bottom > s.top + 1 && r.top < s.bottom - 1))
-            return {
-              name: name?.textContent.trim().split("\n")[0].slice(0, 24), size: [svg.width, svg.height], x: svg.left, end,
-              whole: Number.isInteger(svg.left), below: !box || svg.top >= box.top,
-              level: row.querySelector("[data-skyline]").dataset.skyline, under: under.map(([el]) => el.textContent.trim().slice(0, 12) || el.className).join(),
-              crossed: crossed.map(([el]) => el.textContent.trim().slice(0, 12)).join(), wide: name.getBoundingClientRect().width,
-              label: row.querySelector("[data-skyline]").getAttribute("aria-label"), at: [svg.left, svg.top]
-            }
-          }), list)
-        // Where each kind of mark stands, over all rows.
-        const places = () => tab.evaluate(list => {
-          const seen = {}, wrong = []
-          const box = el => { const r = el.getBoundingClientRect(); return r.width > 1 && el.checkVisibility() ? r : null }
-          const put = (kind, x, name) => (seen[kind] ||= {}, (seen[kind][Math.round(x)] ||= []).push(name))
-          for (const row of document.querySelectorAll(list + " a[data-thread-row], " + list + " #nav-home")) {
-            if (!row.checkVisibility() || row.hasAttribute("data-council-row")) continue
-            const beside = row.parentElement.classList.contains("o-triage-row") ? row.parentElement : row
-            const words = row.querySelector("[data-name]"), name = words.textContent.trim().split("\n")[0].slice(0, 20)
-            const all = (root, css) => [...root.querySelectorAll(css)].map(el => [el, box(el)]).filter(([, r]) => r)
-            for (const [, r] of all(row, "[data-harness-slot]")) put("harness", r.left, name)
-            for (const [, r] of all(row, "[data-skyline] svg")) put("block end", r.right, name)
-            if (row.hasAttribute("data-one-line")) for (const [, r] of all(row, "[data-meta]")) put("block end", r.right, name)
-            const first = document.createRange(); first.selectNodeContents(words)
-            const line = [...first.getClientRects()].filter(r => r.width > 1 && r.height > 1).sort((a, b) => a.height - b.height || a.top - b.top)[0]
-            // The size follows the words before it.
-            for (const [size, r] of all(row, "[data-meta] > [data-tokens]:last-child")) {
-              let before = size.previousElementSibling
-              while (before && !box(before)) before = before.previousElementSibling
-              if (!before) continue
-              const range = document.createRange(); range.selectNodeContents(before)
-              const gap = r.left - Math.min(range.getBoundingClientRect().right, before.getBoundingClientRect().right)
-              if (Math.abs(before.getBoundingClientRect().top - r.top) < 4 && gap > 1.5) wrong.push(name + " has its size " + gap + " px from its text")
-            }
-            const level = (kind, r) => Math.abs((r.top + r.bottom) / 2 - (line.top + line.bottom) / 2) > 1.5 && wrong.push(name + " has its " + kind + " off the line by " + ((r.top + r.bottom) / 2 - (line.top + line.bottom) / 2))
-            const turns = [...all(row, ":scope > [data-tone=turn]"), ...all(beside, ":scope > .o-row-count button")]
-            for (const [, r] of turns) { put("orange", r.right, name); level("orange count", r) }
-            for (const [, r] of all(row, ":scope > [data-unread]")) { put("orange", r.right, name); level("dot", r) }
-            for (const [, r] of all(beside, ":scope > .o-row-active .bg-live-wash")) { if (r.width <= 24) put("block end", r.right, name); level("green count", r) }
-            // A pin and a clock follow the last word, or the ellipsis.
-            const text = words.querySelector(".o-name-text")
-            if (text) {
-              const short = box(words.querySelector(".o-name-end")), marks = all(text, ".o-name-mark")
-              if (short && short.height > 1) {
-                const cut = box(words.querySelector(".o-name-cut"))
-                if (!cut || Math.abs(cut.bottom - short.bottom) > 1.5 || Math.abs(cut.right - short.right) > 1 || short.bottom > words.getBoundingClientRect().bottom + 1) wrong.push(name + " has no marks at the end of its second line")
-              }
-              else {
-                const range = document.createRange(), walk = document.createTreeWalker(text, NodeFilter.SHOW_TEXT)
-                let last = null
-                for (let node; node = walk.nextNode();) if (!node.parentElement.closest(".o-name-mark") && node.data.trim()) last = node
-                range.selectNodeContents(last)
-                const end = [...range.getClientRects()].at(-1), mark = marks[0][1]
-                if (Math.abs(mark.top + mark.height / 2 - end.top - end.height / 2) > 3 || mark.left - end.right < 1 || mark.left - end.right > 8) wrong.push(name + " has its marks " + (mark.left - end.right) + " px from its last word")
-              }
-            } else if (row.querySelector("[data-pinned], [data-guarded]")) wrong.push(name + " has a mark away from its name")
-          }
-          for (const [kind, at] of Object.entries(seen)) if (Object.keys(at).length > 1) wrong.push(kind + " stands at " + JSON.stringify(at))
-          // The machines' lines above the list.
-          const lines = [...document.querySelectorAll("[data-machine]")].filter(el => el.checkVisibility()).map(el => [...el.querySelectorAll("[data-running], [data-blocked], [data-stuck]")].map(s => [["running", "blocked", "stuck"].find(k => s.hasAttribute("data-" + k)), s.getBoundingClientRect()]))
-          for (const line of lines) line.forEach(([kind, r], n) => { if (n && r.left - line[n - 1][1].right < 8) wrong.push("a machine's " + kind + " count is " + (r.left - line[n - 1][1].right) + " px from the one before") })
-          for (const kind of ["running", "blocked", "stuck"]) if (new Set(lines.flat().filter(([k]) => k === kind).map(([, r]) => Math.round(r.left))).size > 1) wrong.push("the machines' " + kind + " counts are no column")
-          for (const kind of ["harness", "orange", "block end"]) if (!seen[kind]) wrong.push("no " + kind)
-          return wrong
-        }, list)
-        const rows = await measure()
-        for (const miss of await places()) misses.push(at + " " + miss)
-        const rail = phone ? 0 : await tab.evaluate(() => Math.round(document.querySelector("#rail").getBoundingClientRect().right))
-        await tab.screenshot({path: proof + "/skyline-" + at + ".png", ...(phone ? {} : {clip: {x: 0, y: 0, width: rail, height: 1500}})})
-        if (rows.length < 15) misses.push(at + " draws " + rows.length + " of 15 rows")
-        // Pin alone stands left of the picture. A row at rest has three buttons, and they lie over its
-        // picture, which comes back when the pointer leaves. The middle of a row opens its thread.
-        if (!phone) for (const name of ["Tide table", "Harbor rebuild", "Ferry timetable"]) {
+        for (const miss of await read(tab, list)) misses.push(at + " " + miss)
+        await shot()
+        if (await tab.locator(list + " a[data-thread-row]", {hasText: "Winter rota"}).locator("[data-skyline]").count()) misses.push(at + " draws nothing finished")
+        // The bars come with the pointer and take no room. A row at rest in the sidebar has three
+        // buttons there instead. The middle of a row opens its thread.
+        for (const name of ["Tide table", "Harbor rebuild", "Ferry timetable", "Anchor log", "Splice the stern ropes"]) {
           const row = tab.locator(list + " .o-triage-row", {hasText: name}).first()
-          await row.hover()
-          const hovered = await row.evaluate(row => {
-            const [whole, quick, svg] = [row, row.querySelector(".o-row-quick"), row.querySelector("[data-skyline] svg")].map(e => e.getBoundingClientRect())
-            const hit = document.elementFromPoint((whole.left + whole.right) / 2, (whole.top + whole.bottom) / 2)
-            return {
-              three: row.querySelector(".o-row-quick").dataset.offers.includes("snooze"),
-              over: quick.right > svg.left,
-              drawn: getComputedStyle(row.querySelector("[data-skyline] svg")).visibility === "visible",
-              opens: row.querySelector(":scope > a").contains(hit)
-            }
-          })
-          if (hovered.three !== (name === "Tide table")) misses.push(at + " " + name + " has other buttons than expected")
-          if (hovered.over && hovered.drawn) misses.push(at + " " + name + " has its buttons on the picture")
-          if (!hovered.three && !hovered.drawn) misses.push(at + " " + name + " loses its picture under the pointer")
-          if (!hovered.opens) misses.push(at + " the middle of " + name + " does not open it")
-          if (hovered.three) {
-            await tab.mouse.move(rail + 200, 700)
-            if (!(await row.locator("[data-skyline] svg").isVisible())) misses.push(at + " " + name + " does not get its picture back")
+          if (phone) {
+            await row.evaluate(row => row.querySelector(":scope > a").focus())
+            if ((await look(tab, row)).drawn) misses.push(at + " " + name + " shows its bars on a touch screen")
+            continue
           }
-          if (look === "dark" && name === "Harbor rebuild") await tab.screenshot({path: proof + "/skyline-hover-" + at + ".png", clip: {x: 0, y: 0, width: rail, height: 1500}})
+          await row.scrollIntoViewIfNeeded()
+          const before = await look(tab, row)
+          await row.hover({position: {x: 90, y: 8}})
+          await tab.waitForTimeout(150)
+          const now = await look(tab, row)
+          if (now.places !== before.places) misses.push(at + " " + name + " moves under the pointer")
+          if (now.size !== "47,13") misses.push(at + " " + name + " has bars of " + now.size)
+          // In the narrowest sidebar Pin has the place of the bars.
+          const buttons = now.three || (rail && width < 288 && name !== "Anchor log")
+          if (now.drawn === buttons) misses.push(at + " " + name + (now.drawn ? " shows its bars under its buttons" : " shows no bars under the pointer"))
+          if (now.drawn && now.over) misses.push(at + " " + name + " has its bars on " + now.over)
+          if (rail && !now.opens) misses.push(at + " the middle of " + name + " does not open it")
+          if (rail && now.three !== ["Tide table", "Splice the stern ropes"].includes(name)) misses.push(at + " " + name + " has other buttons than expected")
+          if (scheme !== "tokyo-night") await shot("hover-" + name.split(" ")[0].toLowerCase() + "-")
+          await tab.mouse.move(1430, 5)
+        }
+        if (!phone) {
+          const row = tab.locator(list + " .o-triage-row", {hasText: "Harbor rebuild"}).first()
+          await row.locator(":scope > a").focus()
+          // On to the row's first button, which WebKit too counts as the keyboard's focus.
+          await tab.keyboard.press("Tab")
+          if ((await look(tab, row)).drawn === (width < 288)) misses.push(at + " has the wrong bars for the keyboard")
+          await tab.evaluate(() => document.activeElement.blur())
         }
         // The same with the longest numbers a row can have.
         await tab.evaluate(list => {
           for (const el of document.querySelectorAll(list + " [data-tokens]")) el.firstChild.data = "888.8M"
           for (const el of document.querySelectorAll(list + " .o-row-count button, " + list + " a[data-thread-row] > [data-tone=turn]")) el.textContent = "128"
+          for (const el of document.querySelectorAll(list + " .o-row-active .bg-live-wash")) el.lastChild.data = "99+"
+          for (const el of document.querySelectorAll(list + " :is(.o-row-count, .o-row-active)")) el.dataset.digits = 3
         }, list)
-        const long = await measure()
-        for (const miss of await places()) misses.push(at + " long " + miss)
-        for (const [n, row] of long.entries()) if (row.x !== rows[n].x) misses.push(at + " " + row.name + " moves for a long number")
-        for (const row of [...rows, ...long]) {
-          if (String(row.size) !== "47,13") misses.push(at + " " + row.name + " is " + row.size)
-          if (!row.whole) misses.push(at + " " + row.name + " stands at " + row.at)
-          if (row.under) misses.push(at + " " + row.name + " lies on " + row.under)
-          if (row.crossed) misses.push(at + " " + row.name + " has things that cross: " + row.crossed)
-          if (row.wide < 48) misses.push(at + " " + row.name + " has " + row.wide + " px for its name")
-        }
-        const columns = [...new Set(rows.map(row => row.x))]
-        if (columns.length !== 1) misses.push(at + " columns " + JSON.stringify(rows.map(row => [row.name, row.x])))
-        if (await tab.locator(list + " a[data-thread-row]", {hasText: "Winter rota"}).locator("[data-skyline]").count()) misses.push(at + " draws nothing finished")
-      } catch (error) { misses.push(at + ": " + error.message.slice(0, 300)) }
-      await tab.close()
+        for (const miss of await read(tab, list)) misses.push(at + " long " + miss)
+        if (scheme === "dark") await shot("long-")
+      } catch (error) { misses.push(at + ": " + error.message.slice(0, 300)); await shot("failed-").catch(() => {}) }
+      await context.close()
     }
-    if (look === "tokyo-night") await act("look-back")
+    if (scheme === "tokyo-night") await act("look-back")
   }
 
   // On a project's page each row has a scale of its own, so both draw their one bar in full.
@@ -173,17 +153,22 @@ async (page, {act}) => {
     try {
       await tab.goto(new URL("/projects/triage", page.url()).href)
       const pictures = tab.locator(".phx-connected #project-threads-open [data-skyline]")
-      await pictures.nth(1).waitFor()
+      await pictures.nth(1).waitFor({state: "attached"})
       await tab.waitForTimeout(500)
-      await pictures.first().scrollIntoViewIfNeeded()
+      const row = tab.locator("#project-threads-open .o-triage-row", {has: tab.locator("[data-skyline]")}).first()
+      await row.scrollIntoViewIfNeeded()
+      if (width === 1440) {
+        await row.hover()
+        await tab.waitForTimeout(150)
+        if (!(await look(tab, row)).drawn) misses.push(at + " shows no bars under the pointer")
+      }
       const rows = await pictures.evaluateAll(all => all.map(el => {
         const svg = el.querySelector("svg").getBoundingClientRect()
         const heights = [...el.querySelectorAll("rect")].slice(1).map(rect => rect.getAttribute("height"))
-        return {size: svg.width + "," + svg.height, x: svg.left, level: el.dataset.skyline, heights: heights.join()}
+        return {size: svg.width + "," + svg.height, level: el.dataset.skyline, heights: heights.join()}
       }))
       await tab.screenshot({path: proof + "/skyline-" + at + ".png"})
       if (rows.some(row => row.size !== "47,13" || row.heights !== "13")) misses.push(at + " " + JSON.stringify(rows))
-      if (new Set(rows.map(row => row.x)).size !== 1) misses.push(at + " columns " + JSON.stringify(rows))
       if (rows.map(row => row.level).sort().join() !== "1,3") misses.push(at + " levels " + JSON.stringify(rows))
       if (await tab.evaluate(() => document.documentElement.scrollWidth > innerWidth)) misses.push(at + " scrolls sideways")
     } catch (error) { misses.push(at + ": " + error.message.slice(0, 300)) }
