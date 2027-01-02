@@ -1752,18 +1752,16 @@ defmodule Ontic.Runtime do
   defp project(agent, _kind, _opts), do: agent.project_id && Repo.get!(Project, agent.project_id)
 
   # The definition the session runs. A row still live in the record starts
-  # again in place on the version it ran. Anything else runs the agent's
+  # again in place on the version it ran, and so does a helper, with the
+  # rights of today (`rights_now/3`). Anything else runs the agent's
   # current version, an ended row the reader resumes included, so a
   # permission, tool or mount taken away since stays away. The resumed
   # harness session keeps its row's harness, and its row's model when the
   # current version runs on another harness.
   defp version(agent, nil), do: Agents.current_version(agent)
 
-  defp version(_agent, %Session{kind: :helper} = row),
-    do: Repo.get!(Version, row.agent_version_id)
-
-  defp version(_agent, %Session{status: status} = row) when status != :ended,
-    do: Repo.get!(Version, row.agent_version_id)
+  defp version(_agent, %Session{kind: :helper} = row), do: ran(row)
+  defp version(_agent, %Session{status: status} = row) when status != :ended, do: ran(row)
 
   defp version(agent, %Session{harness: harness, model: model}) do
     case Agents.current_version(agent) do
@@ -1771,6 +1769,28 @@ defmodule Ontic.Runtime do
       current -> %{current | model: model}
     end
   end
+
+  defp ran(row) do
+    current =
+      Repo.one(
+        from v in Version,
+          join: a in Agent,
+          on: a.id == v.agent_id and a.version == v.n,
+          where: a.id == ^row.agent_id
+      )
+
+    Version |> Repo.get!(row.agent_version_id) |> rights_now(row.kind, current)
+  end
+
+  # The owner's change to an agent's autonomy, and Ask me on its own chat, count at once
+  # for a session that runs. One with no process finds them here. Its tools and mounts stay
+  # those of its version, as they do while it runs.
+  defp rights_now(version, _kind, nil), do: %{version | autonomy: Ontic.Autonomy.defaults()}
+
+  defp rights_now(version, :chat, %Version{permission: :ask} = current),
+    do: %{version | autonomy: current.autonomy, permission: :ask}
+
+  defp rights_now(version, _kind, current), do: %{version | autonomy: current.autonomy}
 
   # What Domains.reads/1 asks of a session that has no row yet.
   defp session_fields(agent, kind, version, opts) do
@@ -2705,7 +2725,8 @@ defmodule Ontic.Runtime do
 
   defp narrowed(launch, _session, _plan), do: launch
 
-  # A row still live in the record starts again in place, with a new bearer.
+  # A row still live in the record starts again in place, with a new bearer. A chat that
+  # was made to ask while it had no process says so on its row, which its helpers follow.
   defp reopen!(row, %{permission: permission, profile: profile}) do
     Tokens.revoke(row.id)
 
@@ -2718,9 +2739,10 @@ defmodule Ontic.Runtime do
     ]
 
     changes =
-      if Ontic.Runtime.Profiles.native_policy?(row.harness),
-        do: [mode: permission || :ask] ++ changes,
-        else: changes
+      if Ontic.Runtime.Profiles.native_policy?(row.harness) or
+           (row.kind == :chat and permission == :ask),
+         do: [mode: permission || :ask] ++ changes,
+         else: changes
 
     Repo.update_all(from(s in Session, where: s.id == ^row.id), set: changes)
 
