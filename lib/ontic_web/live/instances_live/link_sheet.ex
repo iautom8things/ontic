@@ -435,16 +435,18 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
           <.radio_list id="link-agents" legend={"What agents on #{@other} may do #{@at}"}>
             <.radio_card
               :for={
-                {value, label} <- [
-                  {"write", "Write to agents"},
-                  {"ask", "Read threads and memory"},
-                  {"start", "Start workers and threads"}
+                {value, label, description} <- [
+                  {"write", "Write to agents", nil},
+                  {"ask", "Read threads, read and change memory",
+                   "Shared projects have the same memory on both machines. A fact or decision added or ended on #{@other} is added or ended #{@at} too."},
+                  {"start", "Start workers and threads", nil}
                 ]
               }
               id={"link-agents-" <> value}
               name="link[agents][]"
               value={value}
               label={label}
+              description={description}
               checked={value in @form["agents"]}
               multiple
               in_list
