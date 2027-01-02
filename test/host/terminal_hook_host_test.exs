@@ -164,7 +164,10 @@ defmodule Ontic.Host.TerminalHookHostTest do
         do: {:ok, _} = Tmux.Server.run(["set-environment", "-g", "-r", name])
 
     Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
-    {:ok, terminal} = Terminals.create(thread, :work, %{origin: :human, cwd: home})
+
+    {:ok, terminal} =
+      Terminals.create("thread:" <> thread.id, :work, %{origin: :human, cwd: home})
+
     out = Path.join(home, "out-#{on?}")
     File.rm(out)
     # So that every hook has run once before.

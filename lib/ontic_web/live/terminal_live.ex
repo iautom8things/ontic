@@ -14,9 +14,10 @@ defmodule OnticWeb.TerminalLive do
   def mount(%{"slug" => slug, "id" => id}, _session, socket) do
     thread = Terminals.on?() && Thread.load(slug)
 
-    with %{record: %{id: thread_id}} <- thread,
+    with %Thread{} <- thread,
          {:ok, id} <- Ecto.UUID.cast(id),
-         %{thread_id: ^thread_id} = terminal <- Terminals.get(id) do
+         %{} = terminal <- Terminals.get(id),
+         true <- Terminals.key(terminal) == Thread.conversation(thread) do
       if connected?(socket) do
         Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
         Phoenix.PubSub.subscribe(Ontic.PubSub, Attention.topic())
@@ -80,8 +81,8 @@ defmodule OnticWeb.TerminalLive do
 
   # It ended, or they shared it in the workbench.
   @impl Phoenix.LiveView
-  def handle_info({:terminals_changed, id}, %{assigns: %{terminal: %{thread_id: id}}} = socket),
-    do: {:noreply, read(socket)}
+  def handle_info({:terminals_changed, key}, %{assigns: %{terminal: %{} = terminal}} = socket),
+    do: {:noreply, if(Terminals.key(terminal) == key, do: read(socket), else: socket)}
 
   # The owner turned terminals off for this machine.
   def handle_info({:terminals_switched, false}, socket),

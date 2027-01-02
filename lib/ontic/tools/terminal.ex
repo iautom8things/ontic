@@ -1,6 +1,7 @@
 defmodule Ontic.Tools.Terminal do
   @moduledoc """
-  An agent's tools for the terminals of its thread (ontic.terminals.tools).
+  An agent's tools for the terminals of its conversation: a thread, its own chat or a worker
+  (ontic.terminals.tools).
 
   They are a family of `Ontic.Tools` only while `Ontic.Terminals.on?/0`. Before that no agent is
   given one and none can call one. They ride with `thread.show_file`, for a chat or a worker that
@@ -15,12 +16,12 @@ defmodule Ontic.Tools.Terminal do
 
   import Ontic.Tools.Schema
 
-  alias Ontic.{Repo, Runtime, Secrets, Terminals}
+  alias Ontic.{Runtime, Secrets, Terminals}
   alias Ontic.Jobs.ProposalEnded
   alias Ontic.Runtime.Gate
   alias Ontic.Runtime.Gate.{Normalize, Rows}
   alias Ontic.Terminals.{Hub, Policy, Terminal}
-  alias Ontic.Threads.Thread
+  alias Ontic.Threads.Starter
   alias Ontic.Tools.Context
 
   @max_command 8_000
@@ -50,12 +51,12 @@ defmodule Ontic.Tools.Terminal do
     [
       tool(
         "terminal.list",
-        "The terminals of this thread that you may see, and what you may do in each. A read: it changes nothing.",
+        "The terminals beside this chat that you may see, and what you may do in each. A read: it changes nothing.",
         %{}
       ),
       tool(
         "terminal.open",
-        "Open a terminal of your own in this thread, for what goes on running or needs a real terminal, such as a server. For one command use your shell tool. The owner sees it and can take its keyboard. A thread has at most #{Terminals.most()}.",
+        "Open a terminal beside this chat: when the owner asks for a terminal, or for what goes on running, such as a server. They see it at once and can type there. Never open a window of a terminal app instead. For one command use your shell tool. At most #{Terminals.most()}.",
         %{
           "title" => str("What it is for, in a few words."),
           "cwd" =>
@@ -103,38 +104,48 @@ defmodule Ontic.Tools.Terminal do
 
   @impl Ontic.Tools
   def call(name, args, %Context{} = ctx) do
-    case Rows.get(ctx.session.id) do
-      nil ->
-        {:error, "This session has ended."}
-
-      _row when is_nil(ctx.session.thread_id) ->
-        {:error, "Terminals belong to a thread, and this session has none."}
-
-      row ->
-        run(name, args, ctx, row)
+    with {:row, %{} = row} <- {:row, Rows.get(ctx.session.id)},
+         "" <> _ = key <- Starter.key(ctx.session.id) do
+      name |> run(args, ctx, {row, key}) |> instead(name)
+    else
+      {:row, nil} -> {:error, "This session has ended."}
+      nil -> instead({:error, "This session has no chat that a terminal can stand beside."}, name)
     end
   end
 
-  defp run("terminal.list", _args, ctx, _row) do
-    terminals = ctx.session.thread_id |> Terminals.list() |> Enum.filter(&visible?(&1, ctx))
+  # An agent that hears only a no finds a way of its own, such as a window on the owner's desk.
+  defp instead({:error, why}, "terminal.open") when is_binary(why),
+    do:
+      {:error,
+       why <>
+         " No terminal was opened. If the owner asked for one, tell them why, and open no window of a terminal app in its place."}
+
+  defp instead(answer, _name), do: answer
+
+  defp run("terminal.list", _args, ctx, {_row, key}) do
+    terminals = key |> Terminals.list() |> Enum.filter(&visible?(&1, ctx))
     {:ok, %{terminals: Enum.map(terminals, &describe/1)}}
   end
 
-  defp run("terminal.open", args, ctx, row) do
+  defp run("terminal.open", args, ctx, {row, key}) do
     with {:ok, title} <- required(args, "title"),
          {:ok, cwd} <- folder(optional(args, "cwd"), ctx.session.cwd, row),
-         thread = Repo.get!(Thread, ctx.session.thread_id),
-         attrs = %{origin: :agent, cwd: cwd, title: String.slice(title, 0, 80)},
-         {:ok, terminal} <- Terminals.create(thread, elem(ctx.scope, 1), attrs) do
+         attrs = %{
+           origin: :agent,
+           cwd: cwd,
+           project_id: ctx.session.project_id,
+           title: String.slice(title, 0, 80)
+         },
+         {:ok, terminal} <- Terminals.create(key, elem(ctx.scope, 1), attrs) do
       {:ok, %{terminal: describe(terminal)}}
     else
       error -> said(error)
     end
   end
 
-  defp run("terminal.run", args, ctx, row) do
+  defp run("terminal.run", args, ctx, {row, key}) do
     with {:ok, command} <- command(args),
-         {:ok, terminal} <- find(args, ctx),
+         {:ok, terminal} <- find(args, ctx, key),
          {:ok, facts} <- Terminals.facts(terminal) do
       case Policy.decide(:run, terminal, facts, Gate.run_free?(row)) do
         {:deny, why} -> {:error, why}
@@ -146,8 +157,8 @@ defmodule Ontic.Tools.Terminal do
     end
   end
 
-  defp run("terminal.read", args, ctx, row) do
-    with {:ok, terminal} <- find(args, ctx),
+  defp run("terminal.read", args, ctx, {row, key}) do
+    with {:ok, terminal} <- find(args, ctx, key),
          {:ok, text} <- read(terminal, args, row) do
       answer = %{terminal: terminal.id, untrusted_terminal_output: text}
       {:ok, Map.merge(answer, proposed(Hub.proposed(terminal.id, ctx.agent.id), ctx))}
@@ -156,9 +167,9 @@ defmodule Ontic.Tools.Terminal do
     end
   end
 
-  defp run("terminal.send", args, ctx, row) do
+  defp run("terminal.send", args, ctx, {row, key}) do
     with {:ok, keys} <- keys(args["keys"]),
-         {:ok, terminal} <- find(args, ctx),
+         {:ok, terminal} <- find(args, ctx, key),
          :ok <- Hub.agent(terminal.id, {:send, keys}, Gate.run_free?(row)) do
       {:ok, %{terminal: terminal.id, sent: args["keys"]}}
     else
@@ -166,8 +177,8 @@ defmodule Ontic.Tools.Terminal do
     end
   end
 
-  defp run("terminal.close", args, ctx, _row) do
-    with {:ok, terminal} <- find(args, ctx),
+  defp run("terminal.close", args, ctx, {_row, key}) do
+    with {:ok, terminal} <- find(args, ctx, key),
          %{origin: :agent} <- terminal,
          :ok <- Terminals.close(terminal) do
       {:ok, %{terminal: terminal.id, closed: true}}
@@ -180,11 +191,11 @@ defmodule Ontic.Tools.Terminal do
   ## Which terminal
 
   # A private one is for the agent as if it were not there.
-  defp find(args, ctx) do
+  defp find(args, ctx, key) do
     with {:ok, id} <- required(args, "terminal"),
          {:ok, id} <- Ecto.UUID.cast(id),
          %Terminal{} = terminal <- Terminals.get(id),
-         true <- terminal.thread_id == ctx.session.thread_id and visible?(terminal, ctx) do
+         true <- Terminals.key(terminal) == key and visible?(terminal, ctx) do
       {:ok, terminal}
     else
       {:error, _required} = error -> error
@@ -436,7 +447,7 @@ defmodule Ontic.Tools.Terminal do
   defp said({:error, :full}),
     do:
       {:error,
-       "This thread has #{Terminals.most()} terminals, which is the most. Close one you opened."}
+       "This chat has #{Terminals.most()} terminals, which is the most. Close one you opened."}
 
   defp said({:error, :unavailable}),
     do: {:error, "No program for terminals answers on this machine."}

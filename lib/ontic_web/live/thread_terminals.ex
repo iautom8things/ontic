@@ -1,6 +1,7 @@
 defmodule OnticWeb.ThreadTerminals do
   @moduledoc """
-  The terminals of a thread in its workbench (ontic.terminals.page): which there are, which one
+  The terminals of a thread, of an agent's own chat or of a worker in its workbench
+  (ontic.terminals.page): which there are, which one
   is open and how it stands. `OnticWeb.ThreadPanel` keeps the state and hands its events on, and
   `OnticWeb.TerminalComponents` draws it.
 
@@ -15,7 +16,7 @@ defmodule OnticWeb.ThreadTerminals do
   import Phoenix.LiveView,
     only: [attach_hook: 4, connected?: 1, push_event: 3, send_update: 2, start_async: 3]
 
-  alias Ontic.{Instances, Terminals, Threads}
+  alias Ontic.{Instances, Terminals}
   alias Ontic.Terminals.{Command, Fence, Hub, Setup}
   alias OnticWeb.{LinkedTerminals, TerminalComponents, TerminalSocket, ThreadPanel}
   alias OnticWeb.ThreadLive.Thread
@@ -55,12 +56,7 @@ defmodule OnticWeb.ThreadTerminals do
     end
   end
 
-  defp told({:terminals_changed, id}, socket) do
-    with %{thread: %{record: %{id: ^id}, slug: slug}} <- socket.assigns,
-         do: send_update(ThreadPanel, id: "workbench-" <> slug, terminals_changed: true)
-
-    {:halt, socket}
-  end
+  defp told({:terminals_changed, key}, socket), do: tell(socket, key, terminals_changed: true)
 
   # The owner turned terminals on or off on /instances.
   defp told({:terminals_switched, on?}, socket) do
@@ -76,36 +72,42 @@ defmodule OnticWeb.ThreadTerminals do
   end
 
   # How a command of Ontic's ended (`Ontic.Terminals.Hub`).
-  defp told({:terminal_ran, id, ran}, socket) do
-    with %{thread: %{record: %{id: ^id}, slug: slug}} <- socket.assigns,
-         do: send_update(ThreadPanel, id: "workbench-" <> slug, terminal_ran: ran)
+  defp told({:terminal_ran, key, ran}, socket), do: tell(socket, key, terminal_ran: ran)
+
+  defp told({:terminals_wait, key, waits}, socket),
+    do: {:halt, assign(socket, terminal_waits: {key, waits})}
+
+  defp told(_message, socket), do: {:cont, socket}
+
+  defp tell(socket, key, news) do
+    thread = socket.assigns[:thread]
+
+    if Thread.conversation(thread) == key,
+      do: send_update(ThreadPanel, [id: "workbench-" <> thread.slug] ++ news)
 
     {:halt, socket}
   end
 
-  defp told({:terminals_wait, id, waits}, socket),
-    do: {:halt, assign(socket, terminal_waits: {id, waits})}
-
-  defp told(_message, socket), do: {:cont, socket}
-
   @doc "Of `waits`, what the page last heard, the commands that wait in the thread it shows now."
-  def waits({id, waits}, %{record: %{id: id}}), do: waits
-  def waits(_waits, _thread), do: []
+  def waits({key, waits}, thread), do: if(Thread.conversation(thread) == key, do: waits, else: [])
+  def waits(nil, _thread), do: []
 
   @doc "Reads the terminals of the thread the panel shows. `anew?` when it is another thread."
   def read(socket, anew?) do
     socket = if anew?, do: assign(socket, none()), else: socket
 
     case Terminals.on?() && socket.assigns do
-      %{thread: %{record: %{id: id}}} -> read_all(socket, id)
       %{thread: nil, thread_key: {_machine, _slug}} -> LinkedTerminals.read(socket)
-      _off_or_no_record -> socket
+      %{thread: thread} -> read_all(socket, Thread.conversation(thread))
+      false -> socket
     end
   end
 
   # One whose program just ended stays with its last screen until they close it or come back.
-  defp read_all(%{assigns: %{terminals: before}} = socket, thread_id) do
-    now = Terminals.shown(thread_id)
+  defp read_all(socket, nil), do: socket
+
+  defp read_all(%{assigns: %{terminals: before}} = socket, key) do
+    now = Terminals.shown(key)
     ids = Enum.map(now, & &1.id)
 
     ended =
@@ -119,15 +121,15 @@ defmodule OnticWeb.ThreadTerminals do
     socket
     |> assign(terminals: all)
     |> update(:term, fn at -> if Enum.any?(all, &(&1.id == at)), do: at end)
-    |> read_facts(all, thread_id)
+    |> read_facts(all, key)
   end
 
-  defp read_facts(socket, terminals, thread_id) do
+  defp read_facts(socket, terminals, key) do
     open = Enum.filter(terminals, &is_nil(&1.closed_at))
 
     if connected?(socket) do
       start_async(socket, :terminal_facts, fn ->
-        {thread_id, for(t <- open, do: {t, around(t)})}
+        {key, for(t <- open, do: {t, around(t)})}
       end)
     else
       socket
@@ -144,8 +146,8 @@ defmodule OnticWeb.ThreadTerminals do
     end
   end
 
-  def facts({:ok, {thread_id, read}}, socket) do
-    send(self(), {:terminals_wait, thread_id, Hub.waits(read)})
+  def facts({:ok, {key, read}}, socket) do
+    send(self(), {:terminals_wait, key, Hub.waits(read)})
 
     Enum.reduce(read, socket, fn {%{id: id}, %{idle: idle?}}, socket ->
       say(socket, id, %{idle?: idle?})
@@ -443,17 +445,16 @@ defmodule OnticWeb.ThreadTerminals do
 
   defp create(%{assigns: %{thread: thread}} = socket, wanted \\ []) do
     terminals = socket.assigns.terminals || []
-    cwd = wanted[:cwd] || Thread.cwd(thread, socket.assigns.info[:session])
 
-    with "/" <> _ <- cwd || :no_folder,
-         domain when domain != nil <- Threads.domain(thread.record),
+    with {:ok, domain, place} <- Thread.terminal_place(thread, socket.assigns.info[:session]),
          attrs = %{
            origin: wanted[:origin] || :human,
-           cwd: cwd,
+           cwd: wanted[:cwd] || place.cwd,
+           project_id: place.project_id,
            size: socket.assigns[:term_room],
            title: wanted[:title] || Terminals.next_title(terminals)
          },
-         {:ok, terminal} <- Terminals.create(thread.record, domain, attrs) do
+         {:ok, terminal} <- Terminals.create(Thread.conversation(thread), domain, attrs) do
       socket |> read(false) |> open(terminal.id)
     else
       {:error, :unavailable} -> assign(socket, term_failed: unusable(socket.assigns.term_failed))
@@ -480,8 +481,8 @@ defmodule OnticWeb.ThreadTerminals do
       failure: nil
     }
 
-  defp refusal(:no_folder),
-    do: %{words: "The folder of this thread is not ready yet.", failure: nil}
+  defp refusal({:error, :no_folder}),
+    do: %{words: "The folder of this thread is not there.", failure: nil}
 
   defp refusal(why),
     do: broke("The terminal could not be opened. Try again.", "Open a terminal", why)

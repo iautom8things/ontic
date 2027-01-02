@@ -225,6 +225,17 @@ defmodule OnticWeb.LinkedTerminalTest do
     assert {:error, :full} = Linked.create("annex", c.slug)
   end
 
+  test "an agent's own chat there has terminals too, apart from those of its threads", c do
+    agent = Ontic.Agents.get("triage-pm")
+    assert {:ok, %{id: id}} = Linked.create("annex", agent.slug)
+    assert {:ok, [%{id: ^id}]} = Linked.shown("annex", agent.slug)
+    assert Terminals.key(Terminals.get(id)) == "chat:" <> agent.id
+    # The ones of a thread are not among them.
+    assert {:ok, []} = Linked.shown("annex", c.slug)
+    page = signed_in!()
+    page |> connect(agent.slug, id) |> until(%{"type" => "seed_end"})
+  end
+
   test "nothing is there for a link that the owner has not allowed it", c do
     page = signed_in!()
     terminal = terminal!(c)

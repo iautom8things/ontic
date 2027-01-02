@@ -1,3 +1,5 @@
+Code.require_file("../../ontic/workers/helpers.exs", __DIR__)
+
 defmodule OnticWeb.ThreadTerminalsTest do
   use OnticWeb.ConnCase, async: true
 
@@ -21,12 +23,12 @@ defmodule OnticWeb.ThreadTerminalsTest do
 
   defp open!(c, attrs \\ %{}) do
     attrs = Map.merge(%{origin: :human, cwd: "/work/app", title: "shell"}, attrs)
-    {:ok, terminal} = Terminals.create(c.thread, Threads.domain(c.thread), attrs)
+    {:ok, terminal} = Terminals.create("thread:" <> c.thread.id, Threads.domain(c.thread), attrs)
     terminal
   end
 
-  defp page!(c) do
-    {:ok, view, _html} = live(c.conn, "/chat/#{c.thread.id}")
+  defp page!(c, slug \\ nil) do
+    {:ok, view, _html} = live(c.conn, "/chat/#{slug || c.thread.id}")
     render_hook(view, "workbench_room", %{"room" => "one"})
     render_async(view)
     view
@@ -57,10 +59,42 @@ defmodule OnticWeb.ThreadTerminalsTest do
     view |> element("#terminals-first") |> render_click()
     assert has_element?(view, "#workbench-terminal-list [aria-current=true]", "shell")
     for _ <- 1..3, do: view |> element("#terminals-new") |> render_click()
-    titles = c.thread.id |> Terminals.list() |> Enum.map(& &1.title)
+    titles = Terminals.list("thread:" <> c.thread.id) |> Enum.map(& &1.title)
     assert titles == ["shell", "shell 2", "shell 3", "shell 4"]
     assert has_element?(view, "#terminals-new[disabled]")
-    assert {:error, :full} = Terminals.create(c.thread, :work, %{origin: :human, cwd: "/"})
+
+    assert {:error, :full} =
+             Terminals.create("thread:" <> c.thread.id, :work, %{origin: :human, cwd: "/"})
+  end
+
+  @tag spec: "ontic.terminals.page_list"
+  test "an agent's own chat and a worker have terminals too, in their own folders", c do
+    agent = Ontic.Agents.get("triage-pm")
+    there = Ontic.TestTmp.dir!("worker-terminal")
+    ref = "bw-term#{System.unique_integer([:positive])}"
+    Ontic.WorkersHelpers.worker_session!(ref, %{project_id: c.project.id, cwd: there})
+
+    for {slug, key} <- [{agent.slug, "chat:" <> agent.id}, {ref, "worker:" <> ref}] do
+      view = page!(c, slug)
+      view |> element("#terminals-first") |> render_click()
+      assert has_element?(view, "#workbench-terminal-list [aria-current=true]", "shell")
+      assert [%{cwd: "/" <> _ = cwd, project_id: project} = terminal] = Terminals.list(key)
+      assert project == c.project.id
+      if slug == ref, do: assert(cwd == there)
+
+      # Its window, and a page that hears of one that an agent opened.
+      {:ok, window, _html} = live(c.conn, "/chat/#{slug}/terminal/#{terminal.id}")
+      assert has_element?(window, "#terminal-screens")
+      attrs = %{origin: :agent, cwd: "/tmp", title: "tide server"}
+      {:ok, _} = Terminals.create(key, terminal.domain, attrs)
+      assert soon(view, "#workbench-terminal-list", "tide server")
+    end
+
+    # Its worktree went, and no shell starts in another folder.
+    File.rm_rf!(there)
+    view = page!(c, ref)
+    view |> element("#terminals-new") |> render_click()
+    assert has_element?(view, "#workbench-body", "The folder of this thread is not there.")
   end
 
   @tag spec: "ontic.terminals.setup"
@@ -75,19 +109,19 @@ defmodule OnticWeb.ThreadTerminalsTest do
     refute has_element?(view, "#terminals-setup [role=status]")
     view |> element("#terminals-setup-again") |> render_click()
     assert has_element?(view, "#terminals-setup [role=status]", "Nothing changed yet")
-    assert Terminals.list(c.thread.id) == []
+    assert Terminals.list("thread:" <> c.thread.id) == []
 
     Ontic.TestEnv.put(Ontic.Terminals, on?: true, backends: [{"fake", Fake}])
     view |> element("#terminals-setup-again") |> render_click()
     refute has_element?(view, "#terminals-setup")
-    assert [%{title: "shell"}] = Terminals.list(c.thread.id)
+    assert [%{title: "shell"}] = Terminals.list("thread:" <> c.thread.id)
   end
 
   @tag spec: "ontic.terminals.page_list"
   test "a new terminal starts at the size that the panel measured", c do
     view = page!(c)
     room = &(view |> element(".o-terminals") |> render_hook("terminal_room", &1))
-    size = fn -> c.thread.id |> Terminals.list() |> List.last() |> Terminals.facts() end
+    size = fn -> Terminals.list("thread:" <> c.thread.id) |> List.last() |> Terminals.facts() end
 
     view |> element("#terminals-first") |> render_click()
     assert {:ok, %{size: {80, 24}}} = size.()
@@ -134,7 +168,7 @@ defmodule OnticWeb.ThreadTerminalsTest do
     view |> element("#terminals-setup-install") |> render_click()
     render_async(view, 5_000)
     refute has_element?(view, "#terminals-setup")
-    assert [%{title: "shell"}] = Terminals.list(c.thread.id)
+    assert [%{title: "shell"}] = Terminals.list("thread:" <> c.thread.id)
   end
 
   @tag spec: "ontic.terminals.setup"
@@ -245,12 +279,12 @@ defmodule OnticWeb.ThreadTerminalsTest do
        c do
     view = page!(c)
     code(view, "IO.puts(1)", "elixir")
-    assert Terminals.list(c.thread.id) == []
+    assert Terminals.list("thread:" <> c.thread.id) == []
 
     code(view, "mix test\n")
 
     assert [%{title: "mix test", origin: :run_in_terminal} = terminal] =
-             Terminals.list(c.thread.id)
+             Terminals.list("thread:" <> c.thread.id)
 
     assert has_element?(view, "#workbench-terminals[data-open='#{terminal.id}']")
     {:ok, _hub} = Ontic.Terminals.Hub.join(terminal.id)
@@ -258,7 +292,7 @@ defmodule OnticWeb.ThreadTerminalsTest do
 
     code(view, "$ git diff\n+ one", "console")
     assert_receive {:terminal, {:staged, %{command: "git diff"}}}
-    assert [_one] = Terminals.list(c.thread.id)
+    assert [_one] = Terminals.list("thread:" <> c.thread.id)
     assert Fake.inputs(terminal.backend_ref) == []
   end
 
@@ -279,7 +313,7 @@ defmodule OnticWeb.ThreadTerminalsTest do
     assert_receive {:terminal, {:staged, %{id: run}}}
     Terminals.Hub.answer(hub, run, :dismiss)
     ran = %{terminal: terminal.id, run: run, code: 2, ms: 61_000}
-    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:terminal_ran, c.thread.id, ran})
+    Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:terminal_ran, "thread:" <> c.thread.id, ran})
     assert_push_event(view, "terminal_ran", %{words: "Exit 2 · 1:01", failed: true})
   end
 

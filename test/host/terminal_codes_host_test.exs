@@ -42,7 +42,7 @@ defmodule Ontic.Host.TerminalCodesHostTest do
       {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Codes"}, by: :owner)
 
       {:ok, %{id: id} = terminal} =
-        Terminals.create(thread, :work, %{origin: :human, cwd: "/tmp"})
+        Terminals.create("thread:" <> thread.id, :work, %{origin: :human, cwd: "/tmp"})
 
       Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
 

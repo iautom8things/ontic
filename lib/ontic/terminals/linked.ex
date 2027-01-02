@@ -13,7 +13,7 @@ defmodule Ontic.Terminals.Linked do
       have the thread
     * `:no_such_terminal` - the terminal is gone
     * `:full` and `:unavailable` - as `Ontic.Terminals.create/3` says there
-    * `:no_folder` - the folder of the thread is not ready
+    * `:no_folder` - the folder of the thread is not ready, or gone
     * `:no_app` - as `Ontic.Terminals.open_native/1` says there
     * `{:refused, words}` - anything else, in words for a person
   """
@@ -134,12 +134,12 @@ defmodule Ontic.Terminals.Linked do
   def wire(%Terminal{} = terminal), do: Map.take(terminal, @fields)
 
   @doc """
-  What the stream of a thread here tells a page elsewhere of its terminals: the ids of those the list
+  What the stream of the conversation `key` here tells a page elsewhere of its terminals: the ids of those the list
   has, and the commands that wait for the owner (`Ontic.Terminals.Hub.waits/1`).
   """
-  @spec news(Ecto.UUID.t()) :: %{open: [Ecto.UUID.t()], waits: [map()]}
-  def news(thread_id) do
-    shown = Terminals.shown(thread_id)
+  @spec news(Terminals.key()) :: %{open: [Ecto.UUID.t()], waits: [map()]}
+  def news(key) do
+    shown = Terminals.shown(key)
     read = for %{closed_at: nil} = one <- shown, do: {one, Hub.around(one.id)}
     %{open: Enum.map(shown, & &1.id), waits: Hub.waits(read)}
   end

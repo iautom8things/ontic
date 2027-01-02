@@ -1,6 +1,7 @@
 defmodule Ontic.Terminals do
   @moduledoc """
-  The terminals of a thread (ontic.terminals). A backend keeps the program and its screen
+  The terminals of a conversation (ontic.terminals): a thread, an agent's own chat or a worker, by
+  the key that `Ontic.Threads.Starter.key/1` has for it. A backend keeps the program and its screen
   (`Ontic.Terminals.Backend`), a row says whose it is (`Ontic.Terminals.Terminal`), and a Hub
   brings it to everybody who watches (`Ontic.Terminals.Hub`).
 
@@ -11,22 +12,27 @@ defmodule Ontic.Terminals do
   Every machine has terminals until the owner turns them off on /instances. Then no page shows one
   and no agent has a tool for them. `on?` beside the backends wins over that, for tests.
   """
+  require Logger
+
   import Ecto.Query
 
   alias Ontic.{Repo, Settings}
   alias Ontic.Terminals.Terminal
-  alias Ontic.Threads.Thread
 
   @size {80, 24}
   @most 4
 
+  @typedoc "`thread:<id>`, `chat:<agent id>` or `worker:<ticket ref>`."
+  @type key :: String.t()
+
   @typedoc """
-  What a new terminal needs beside its thread: who opened it, and the folder it starts in.
+  What a new terminal needs beside its conversation: who opened it, and the folder it starts in.
   `:launch` is the owner's shell unless it names a program.
   """
   @type attrs :: %{
           required(:origin) => :human | :run_in_terminal | :agent,
           required(:cwd) => String.t(),
+          optional(:project_id) => Ecto.UUID.t() | nil,
           optional(:title) => String.t(),
           optional(:size) => Ontic.Terminals.Backend.size() | nil,
           optional(:launch) => :shell | {:command, [String.t(), ...]}
@@ -77,35 +83,39 @@ defmodule Ontic.Terminals do
   def app(%Terminal{backend: "rex"}), do: "Rex"
   def app(%Terminal{}), do: nil
 
-  @doc "How many open terminals a thread has at most."
+  @doc "How many open terminals a conversation has at most."
   def most, do: @most
 
-  @doc "Where `{:terminals_changed, thread_id}` is told when a terminal opens, ends or is shared."
+  @doc "Where `{:terminals_changed, key}` is told when a terminal opens, ends or is shared."
   def topic, do: Ontic.Env.test_topic("terminals")
 
-  @doc "The open terminals of a thread, the oldest first."
-  @spec list(Ecto.UUID.t()) :: [Terminal.t()]
-  def list(thread_id),
-    do: thread_id |> of_thread() |> where([t], is_nil(t.closed_at)) |> Repo.all()
+  @doc "The key of the conversation that a terminal is of."
+  @spec key(Terminal.t()) :: key()
+  def key(%{thread_id: "" <> _ = id}), do: "thread:" <> id
+  def key(%{agent_id: "" <> _ = id}), do: "chat:" <> id
+  def key(%{ticket_ref: "" <> _ = ref}), do: "worker:" <> ref
+
+  defp whose("thread:" <> id), do: [thread_id: id]
+  defp whose("chat:" <> id), do: [agent_id: id]
+  defp whose("worker:" <> ref), do: [ticket_ref: ref]
+
+  @doc "The open terminals of a conversation, the oldest first."
+  @spec list(key()) :: [Terminal.t()]
+  def list(key), do: key |> of() |> where([t], is_nil(t.closed_at)) |> Repo.all()
 
   @doc """
-  What the thread's list shows: the open terminals, and those whose program ended with a failure
+  What the list of a conversation shows: the open terminals, and those whose program ended with a failure
   until `forget/1`.
   """
-  @spec shown(Ecto.UUID.t()) :: [Terminal.t()]
-  def shown(thread_id) do
-    thread_id
-    |> of_thread()
+  @spec shown(key()) :: [Terminal.t()]
+  def shown(key) do
+    key
+    |> of()
     |> where([t], is_nil(t.closed_at) or t.last_exit_code != 0)
     |> Repo.all()
   end
 
-  defp of_thread(thread_id),
-    do:
-      from(t in Terminal,
-        where: t.thread_id == ^thread_id,
-        order_by: [asc: t.inserted_at]
-      )
+  defp of(key), do: from(t in Terminal, where: ^whose(key), order_by: [asc: t.inserted_at])
 
   @doc """
   Which of `terminals` gets the code of a message: the one the owner is `at`, else the last that is
@@ -129,14 +139,14 @@ defmodule Ontic.Terminals do
   def share(%Terminal{id: id} = terminal, access) when access in [:private, :read] do
     Repo.update_all(from(t in Terminal, where: t.id == ^id), set: [access: access])
     Ontic.Terminals.Hub.look_again(id)
-    changed(terminal.thread_id)
+    changed(key(terminal))
   end
 
   @doc "Takes an ended terminal out of the list."
   @spec forget(Terminal.t()) :: :ok
-  def forget(%Terminal{id: id, thread_id: thread_id}) do
+  def forget(%Terminal{id: id} = terminal) do
     Repo.delete_all(from t in Terminal, where: t.id == ^id and not is_nil(t.closed_at))
-    changed(thread_id)
+    changed(key(terminal))
   end
 
   @doc "What the backend knows of a terminal now."
@@ -145,22 +155,22 @@ defmodule Ontic.Terminals do
     with {:ok, backend} <- backend(terminal), do: backend.facts(terminal.backend_ref)
   end
 
-  @doc "Says that a terminal of the thread came, ended or was shared, or what waits beside one."
-  @spec changed(Ecto.UUID.t()) :: :ok | {:error, term()}
-  def changed(thread_id),
-    do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:terminals_changed, thread_id})
+  @doc "Says that a terminal of the conversation came, ended or was shared, or what waits beside one."
+  @spec changed(key()) :: :ok | {:error, term()}
+  def changed(key),
+    do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:terminals_changed, key})
 
   @doc "The open terminal `id`, or nil."
   @spec get(Ecto.UUID.t()) :: Terminal.t() | nil
   def get(id), do: Repo.one(from t in Terminal, where: t.id == ^id and is_nil(t.closed_at))
 
   @doc """
-  Opens a terminal in `thread`, whose domain is `domain`, on the first backend that can be used
-  here. `:unavailable` says that there is none, and `:full` that the thread has as many as it can.
+  Opens a terminal in the conversation `key`, whose domain is `domain`, on the first backend that can be used
+  here. `:unavailable` says that there is none, and `:full` that the conversation has as many as it can.
   """
-  @spec create(Thread.t(), :work | :personal, attrs()) ::
+  @spec create(key(), :work | :personal, attrs()) ::
           {:ok, Terminal.t()} | {:error, :unavailable | :full | term()}
-  def create(%Thread{} = thread, domain, attrs) do
+  def create(key, domain, attrs) do
     id = Ecto.UUID.generate(version: 7)
 
     spec = %{
@@ -172,13 +182,12 @@ defmodule Ontic.Terminals do
       size: attrs[:size] || @size
     }
 
-    with :ok <- room(thread),
+    with :ok <- room(key),
          {:ok, name, backend} <- usable(),
          {:ok, ref} <- backend.create(spec) do
       row = %{
         id: id,
-        thread_id: thread.id,
-        project_id: thread.project_id,
+        project_id: attrs[:project_id],
         domain: domain,
         backend: name,
         backend_ref: ref,
@@ -188,9 +197,9 @@ defmodule Ontic.Terminals do
       }
 
       # A program without a row would run on with nobody who knows of it.
-      case row |> Terminal.new() |> Repo.insert() do
+      case key |> whose() |> Enum.into(row) |> Terminal.new() |> Repo.insert() do
         {:ok, terminal} ->
-          changed(thread.id)
+          changed(key)
           {:ok, terminal}
 
         error ->
@@ -208,7 +217,7 @@ defmodule Ontic.Terminals do
   def size(cols, rows) when cols in 20..1_000 and rows in 4..1_000, do: {cols, rows}
   def size(_cols, _rows), do: nil
 
-  defp room(thread), do: if(length(list(thread.id)) < @most, do: :ok, else: {:error, :full})
+  defp room(key), do: if(length(list(key)) < @most, do: :ok, else: {:error, :full})
 
   @doc "Ends the program of a terminal and closes its row."
   @spec close(Terminal.t()) :: :ok | {:error, term()}
@@ -222,8 +231,21 @@ defmodule Ontic.Terminals do
         set: [last_exit_code: nil]
       )
 
-      changed(terminal.thread_id)
+      changed(key(terminal))
     end
+  end
+
+  @doc """
+  Ends the open terminals of a conversation that is over: its worker was stopped or lost its
+  worktree, or its agent was archived. One that cannot be ended now stays in the list.
+  """
+  @spec end_all(key()) :: :ok
+  def end_all(key) do
+    for terminal <- list(key), {:error, why} <- [close(terminal)] do
+      Logger.warning("A terminal of #{key} did not end: #{inspect(why)}")
+    end
+
+    :ok
   end
 
   @doc "Whether the backend of a terminal can show it in an app of its own (`open_native/1`)."
@@ -248,11 +270,11 @@ defmodule Ontic.Terminals do
   @doc "Notes that the program of the terminal `id` ended with `code`. The first note counts."
   @spec closed(Ecto.UUID.t(), integer() | nil) :: :ok
   def closed(id, code) do
-    open = from t in Terminal, where: t.id == ^id and is_nil(t.closed_at), select: t.thread_id
+    open = from t in Terminal, where: t.id == ^id and is_nil(t.closed_at), select: t
     set = [closed_at: DateTime.utc_now(), last_exit_code: code]
-    {_count, threads} = Repo.update_all(open, set: set)
-    Enum.each(threads, &changed/1)
-    if threads != [], do: Ontic.Holds.end_terminal(id), else: :ok
+    {_count, ended} = Repo.update_all(open, set: set)
+    Enum.each(ended, &changed(key(&1)))
+    if ended != [], do: Ontic.Holds.end_terminal(id), else: :ok
   end
 
   @doc """
@@ -261,11 +283,9 @@ defmodule Ontic.Terminals do
   """
   @spec taint(Ecto.UUID.t()) :: :ok
   def taint(id) do
-    clean =
-      from t in Terminal, where: t.id == ^id and not t.tainted_after_auth, select: t.thread_id
-
-    {_count, threads} = Repo.update_all(clean, set: [tainted_after_auth: true])
-    Enum.each(threads, &changed/1)
+    clean = from t in Terminal, where: t.id == ^id and not t.tainted_after_auth, select: t
+    {_count, marked} = Repo.update_all(clean, set: [tainted_after_auth: true])
+    Enum.each(marked, &changed(key(&1)))
   end
 
   @doc "The module of the backend that a terminal runs on."

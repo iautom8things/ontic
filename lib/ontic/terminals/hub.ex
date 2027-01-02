@@ -30,7 +30,7 @@ defmodule Ontic.Terminals.Hub do
   ## Commands of Ontic
 
   A command that the owner runs from a page (`run/2`, `answer/3`) or an agent runs is followed to its
-  end. `{:terminal_ran, thread_id, %{terminal: id, run: run, code: code, ms: ms}}` then goes to
+  end. `{:terminal_ran, key, %{terminal: id, run: run, code: code, ms: ms}}` then goes to
   `Ontic.Terminals.topic/0`. The code comes from the marks of the shell alone
   (`Ontic.Terminals.ShellMarks`). It is nil when there are none, or when it could belong to
   something the owner typed. The end is then the second look in a row at an idle prompt.
@@ -245,7 +245,7 @@ defmodule Ontic.Terminals.Hub do
       {:ok,
        %{
          id: terminal.id,
-         thread_id: terminal.thread_id,
+         key: Terminals.key(terminal),
          ref: terminal.backend_ref,
          backend: backend,
          conn: conn,
@@ -553,7 +553,7 @@ defmodule Ontic.Terminals.Hub do
 
   defp stage_now(state, staged) do
     tell_all(state, {:staged, staged})
-    Terminals.changed(state.thread_id)
+    Terminals.changed(state.key)
     %{state | staged: staged}
   end
 
@@ -650,7 +650,7 @@ defmodule Ontic.Terminals.Hub do
     Phoenix.PubSub.broadcast(
       Ontic.PubSub,
       Terminals.topic(),
-      {:terminal_ran, state.thread_id, told}
+      {:terminal_ran, state.key, told}
     )
 
     if run.tell, do: send(run.tell, {run.tell, {:ran, code}})
@@ -834,7 +834,7 @@ defmodule Ontic.Terminals.Hub do
 
   defp stop(state, why) do
     state = flush(state)
-    if state.staged, do: Terminals.changed(state.thread_id)
+    if state.staged, do: Terminals.changed(state.key)
     tell_all(state, {:closed, why})
     {:stop, :normal, state}
   end

@@ -19,7 +19,9 @@ defmodule OnticWeb.TerminalSocketTest do
     agent = Repo.one!(from a in Ontic.Agents.Agent, where: a.slug == "triage-pm")
     row = %Thread{agent_id: agent.id, harness: :claude, profile: "work", permission: :ask}
     thread = Repo.insert!(row)
-    {:ok, terminal} = Terminals.create(thread, :work, %{origin: :human, cwd: "/work/app"})
+
+    {:ok, terminal} =
+      Terminals.create("thread:" <> thread.id, :work, %{origin: :human, cwd: "/work/app"})
 
     # Signing out writes down what may not come back.
     paths = Keyword.put(Ontic.Env.get(Ontic.Paths), :state, Ontic.TestTmp.dir!("terminal-socket"))

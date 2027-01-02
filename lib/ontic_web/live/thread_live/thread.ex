@@ -351,6 +351,35 @@ defmodule OnticWeb.ThreadLive.Thread do
   def thread_id(%__MODULE__{key: {:thread, id}}), do: id
   def thread_id(_thread), do: nil
 
+  @doc "The key that its terminals go by (`Ontic.Terminals`), or nil for a helper, which has none."
+  @spec conversation(t() | nil) :: Ontic.Terminals.key() | nil
+  def conversation(%__MODULE__{key: {:thread, id}}), do: "thread:" <> id
+  def conversation(%__MODULE__{key: {:chat, id}}), do: "chat:" <> id
+  def conversation(%__MODULE__{key: {:worker, ref}}), do: "worker:" <> ref
+  def conversation(_helper), do: nil
+
+  @doc """
+  The domain, folder and project of a new terminal of the thread, whose live or newest session is
+  `session`. The worktree of a worker can be gone, and no shell starts anywhere else then.
+  """
+  @spec terminal_place(t(), Session.t() | nil) ::
+          {:ok, :work | :personal, %{cwd: Path.t(), project_id: Ecto.UUID.t() | nil}}
+          | {:error, :no_folder | :not_allowed}
+  def terminal_place(%__MODULE__{} = thread, session) do
+    with "/" <> _ = cwd <- cwd(thread, session) || {:error, :no_folder},
+         true <- (thread.kind != :worker or File.dir?(cwd)) || {:error, :no_folder},
+         domain when domain != nil <- lives_in(thread) do
+      {:ok, domain, %{cwd: cwd, project_id: thread.project && thread.project.id}}
+    else
+      nil -> {:error, :not_allowed}
+      no -> no
+    end
+  end
+
+  defp lives_in(%__MODULE__{record: %{} = record}), do: Ontic.Threads.domain(record)
+  defp lives_in(%__MODULE__{project: %{domain: domain}}), do: domain
+  defp lives_in(%__MODULE__{runs: runs}), do: runs[:domain] || :work
+
   @doc ~s(The plain name of the harness the thread runs on, for a brief or a flash: Claude.)
   @spec harness(t()) :: String.t()
   def harness(%__MODULE__{runs: %{harness: harness}}), do: Marks.harness_text(harness)

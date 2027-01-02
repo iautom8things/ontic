@@ -602,13 +602,16 @@ defmodule Ontic.Worktrees do
         else: from(w in Ontic.Workers.Worker, where: not is_nil(w.worktree_removed_at))
 
     query = from w in query, where: w.worktree == ^path
+    refs = Ontic.Repo.all(from w in query, select: w.ticket_ref)
 
-    if Ontic.Repo.exists?(query) do
+    if refs != [] do
       {:ok, _} =
         Ontic.Ledger.transact(actor, "#{verb} the worktree #{Path.basename(path)}", fn _change ->
           set = [worktree_removed_at: removed_at, updated_at: DateTime.utc_now()]
           {:ok, Ontic.Repo.update_all(query, set: set)}
         end)
+
+      if removed_at, do: Enum.each(refs, &Ontic.Terminals.end_all("worker:" <> &1))
     end
 
     :ok

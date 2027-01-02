@@ -52,7 +52,11 @@ defmodule Ontic.Tools.TerminalTest do
 
   defp owned!(c, access) do
     {:ok, terminal} =
-      Terminals.create(c.thread, :work, %{origin: :human, cwd: "/tmp", title: "shell"})
+      Terminals.create("thread:" <> c.thread.id, :work, %{
+        origin: :human,
+        cwd: "/tmp",
+        title: "shell"
+      })
 
     on_exit(fn -> stop_hub(terminal.id) end)
     terminal |> Ecto.Changeset.change(access: access) |> Repo.update!()
@@ -309,7 +313,10 @@ defmodule Ontic.Tools.TerminalTest do
     assert {:ok, %{finished: true, exit_code: 2}} = Task.await(ran)
 
     Fake.put_facts(terminal.backend_ref, idle_shell?: true)
-    {:ok, other} = Terminals.create(c.thread, :work, %{origin: :agent, cwd: "/tmp"})
+
+    {:ok, other} =
+      Terminals.create("thread:" <> c.thread.id, :work, %{origin: :agent, cwd: "/tmp"})
+
     on_exit(fn -> stop_hub(other.id) end)
     assert {:ok, %{finished: true} = answer} = call("run", other, args, c.ctx)
     refute is_map_key(answer, :exit_code)
@@ -354,10 +361,41 @@ defmodule Ontic.Tools.TerminalTest do
   end
 
   @tag spec: "ontic.terminals.tools"
+  test "an agent's own chat has terminals, which outlive the session that opened them", c do
+    own = fn ->
+      id = start!(c.seeded.pm, permission: :run_free)
+      Context.for_session(Repo.get!(Session, id))
+    end
+
+    first = own.()
+    terminal = open!(first)
+    assert Terminals.key(terminal) == "chat:" <> c.seeded.pm.id
+    assert {:error, "There is no such terminal."} = call("read", terminal, c.ctx)
+    :ok = Runtime.close(first.session.id)
+    await_status(first.session.id, :ended)
+
+    assert {:ok, %{terminals: [%{id: id, you_may: "type"}]}} =
+             Tool.call("terminal.list", %{}, own.())
+
+    assert id == terminal.id
+  end
+
+  @tag spec: "ontic.terminals.tools"
+  test "a session beside no chat is told why, and to open no window instead", c do
+    Repo.update!(Ecto.Changeset.change(c.ctx.session, kind: :side_chat))
+    assert {:error, why} = Tool.call("terminal.open", %{"title" => "shell"}, c.ctx)
+    assert why =~ "no chat that a terminal can stand beside"
+    assert why =~ "open no window of a terminal app"
+  end
+
+  @tag spec: "ontic.terminals.tools"
   test "another thread's terminals are not there, and neither are personal ones for work", c do
     other = thread!(c.seeded)
-    {:ok, theirs} = Terminals.create(other, :work, %{origin: :agent, cwd: "/tmp"})
-    {:ok, personal} = Terminals.create(c.thread, :personal, %{origin: :agent, cwd: "/tmp"})
+    {:ok, theirs} = Terminals.create("thread:" <> other.id, :work, %{origin: :agent, cwd: "/tmp"})
+
+    {:ok, personal} =
+      Terminals.create("thread:" <> c.thread.id, :personal, %{origin: :agent, cwd: "/tmp"})
+
     work = %{c.ctx | scope: {:agent, :work}}
 
     for terminal <- [theirs, personal],
@@ -513,7 +551,8 @@ defmodule Ontic.Tools.TerminalTest do
     assert {:error, "The folder" <> _} = open.("/tmp/none-#{System.unique_integer([:positive])}")
     assert {:ok, %{terminal: first}} = open.(nil)
     for _ <- 1..3, do: assert({:ok, _} = open.("/tmp"))
-    assert {:error, "This thread has 4 terminals" <> _} = open.("/tmp")
+    assert {:error, "This chat has 4 terminals" <> why} = open.("/tmp")
+    assert why =~ "tell them why, and open no window of a terminal app"
     assert {:ok, %{closed: true}} = call("close", first, c.ctx)
     assert {:ok, _} = open.("/tmp")
   end

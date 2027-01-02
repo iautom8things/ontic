@@ -23,7 +23,7 @@ defmodule Ontic.Host.TerminalToolsHostTest do
     ctx = Context.for_session(Repo.get!(Session, id))
 
     {:ok, backend_terminal} =
-      Ontic.Terminals.create(thread, :work, %{
+      Ontic.Terminals.create("thread:" <> thread.id, :work, %{
         origin: :agent,
         cwd: "/tmp",
         launch: {:command, ["/bin/bash", "--norc", "--noprofile"]}
@@ -88,7 +88,10 @@ defmodule Ontic.Host.TerminalToolsHostTest do
     Ontic.TestEnv.put(Ontic.Terminals, backends: [{"tmux", Tmux}])
     {:ok, thread} = Ontic.Threads.create(s.triage, %{title: "Terminals"}, by: :owner)
     ctx = Context.for_session(Repo.get!(Session, start!(s.pm, thread_id: thread.id)))
-    {:ok, terminal} = Ontic.Terminals.create(thread, :work, %{origin: :human, cwd: "/tmp"})
+
+    {:ok, terminal} =
+      Ontic.Terminals.create("thread:" <> thread.id, :work, %{origin: :human, cwd: "/tmp"})
+
     Ontic.Terminals.share(terminal, :read)
     args = %{"terminal" => terminal.id, "command" => "sleep 1; (exit 3)"}
 
