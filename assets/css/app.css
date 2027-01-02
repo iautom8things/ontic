@@ -3761,15 +3761,16 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
    link. They always show, in room the link of such a row always keeps, so the
    pointer and the keyboard change a row's color and never its size or text.
    Holding Cmd shows the jump hints instead. */
-/* Every thread row ends in the same places, whatever it shows, so each kind of mark is one
-   column down the list (ontic.web.shell.req.skyline). At the far right the harness. Left of it a
-   block as wide as the bars of OnticWeb.Skyline, which stand in it on the second line. On the
-   first line the block has two places: --row-turn for the orange count or the unread dot, and
-   --row-live for the green count. An empty place stays empty, but the name may use it.
+/* A thread row ends in its harness, the same column down the list. Left of it stand the orange
+   count and the green one, each only as wide as its number and level with the middle of the row, so
+   the name has the rest (ontic.web.shell.req.skyline). The bars of OnticWeb.Skyline take no room:
+   they come over the end of the second line under the pointer.
 
    --row-end is the room a link keeps free at the end, --row-gap the space between its parts,
-   --row-acts what it keeps for actions left of the block, and --row-top where the first line
-   starts. The buttons beside a link lie right over their places in it. */
+   --row-acts what it keeps for actions left of the counts, and --row-top where the first line
+   starts. --row-counts is the width of both counts with their gaps. The buttons beside a link lie
+   right over their places in it. --row-ground and --row-wash are what a row stands on, for what
+   covers a part of it. */
 .o-triage-row {
   position: relative;
   --row-end: var(--o-sp-2_5);
@@ -3778,12 +3779,31 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
   --row-top: var(--o-sp-1_5);
   --row-turn: 1.25rem;
   --row-live: 1.5rem;
-  --row-block: 2.9375rem;
-  --row-block-end: calc(var(--row-end) + var(--o-sp-4) + var(--row-gap));
+  --row-turn-room: 0px;
+  --row-live-room: 0px;
+  --row-counts: calc(var(--row-turn-room) + var(--row-live-room));
+  --row-harness: calc(var(--row-end) + var(--o-sp-4) + var(--row-gap));
+  --row-bars: 2.9375rem;
+  --row-ground: var(--o-canvas);
+  --row-wash: transparent;
 
-  &:has(> a[data-compact]) { --row-top: var(--o-sp-1); }
+  #rail & { --row-ground: var(--o-shelf); }
+  &:has(> .o-row-count) { --row-turn-room: calc(var(--row-turn) + var(--row-gap)); }
+  &:has(> .o-row-active) { --row-live-room: calc(var(--row-live) + var(--row-gap)); }
+  &:has(> .o-row-count[data-digits="2"]) { --row-turn: 1.625rem; }
+  &:has(> .o-row-count[data-digits="3"]) { --row-turn: 2.0625rem; }
+  &:has(> .o-row-active[data-digits="2"]) { --row-live: 1.625rem; }
+  &:has(> .o-row-active[data-digits="3"]) { --row-live: 2.125rem; }
+
+  &:has(> a:is([data-compact], [data-project-row])) { --row-top: var(--o-sp-1); }
   &:has(> a[data-one-line]) { --row-top: var(--o-sp-2); }
   @media (width < 47.5625rem) { --row-top: var(--o-sp-2); }
+
+  @media (hover: hover) {
+    &:is(:has(> a[data-thread-row]:hover), :has(> :is(.o-row-quick, .o-row-actions)):hover, :has(> input.o-row-pick:hover)):has(> a:not([aria-current="page"])) {
+      --row-wash: var(--o-hover);
+    }
+  }
 }
 
 @container (width < theme(--container-sm)) {
@@ -3815,28 +3835,21 @@ html.look-changing *, html.look-changing *::before, html.look-changing *::after 
 .o-row-name { max-block-size: 2lh; }
 
 a[data-thread-row][data-row-grid] {
-  /* The mark, the name, a stuck row's actions, a draft, the time of a one-line row, the block's
-     two places and the harness. A column that a row leaves empty takes no room. */
-  --turn: auto;
-  --live: auto;
+  /* The mark, the name, a stuck row's actions, a draft, the time of a one-line row, the orange
+     count, the green one and the harness. A column that a row leaves empty takes no room. */
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) repeat(3, auto) var(--turn) var(--live) auto;
+  grid-template-columns: auto minmax(0, 1fr) repeat(6, auto);
   grid-template-rows: auto auto minmax(0, 1fr);
   align-items: start;
   column-gap: 0;
   row-gap: var(--o-sp-0_5);
   padding-block: var(--row-top) var(--o-sp-1);
 
-  &:has(> [data-tone=turn], > [data-unread], .o-row-room) {
-    --turn: minmax(calc(var(--row-gap) + var(--row-turn)), auto);
-    --live: calc(var(--row-block) - var(--row-turn));
-  }
-  /* The buttons of a stuck row bring their own space. */
-  &:has(.o-row-room):not(:has(> [data-tone=turn], > [data-unread])) { --turn: var(--row-turn); }
-
   & > * { grid-row: 1; margin-inline-start: var(--row-gap); }
   & > :first-child { grid-area: 1 / 1 / -1 / 2; align-self: center; margin-inline-start: 0; }
-  & > [data-harness-slot] { grid-area: 1 / -2 / -1 / -1; align-self: center; }
+  & > [data-tone=turn] { grid-area: 1 / 6 / -1 / 7; align-self: center; }
+  & > [data-delegated] { grid-area: 1 / 7 / -1 / 8; align-self: center; inline-size: var(--row-live); block-size: var(--o-sp-5); }
+  & > [data-harness-slot] { grid-area: 1 / 8 / -1 / 9; align-self: center; }
 
   & > [data-row-main] { display: contents; }
   & [data-name] {
@@ -3846,24 +3859,20 @@ a[data-thread-row][data-row-grid] {
     /* A name beside all that breaks before it loses a letter. */
     overflow-wrap: anywhere;
   }
-  & .o-sky-line { grid-area: 2 / 2 / 3 / -2; margin-inline-start: var(--row-gap); }
+  & .o-row-line { grid-area: 2 / 2 / 3 / 6; margin-inline-start: var(--row-gap); }
   & .o-row-room { grid-area: 1 / 3; }
   & > [data-draft] { grid-column: 4; line-height: var(--o-sp-5); }
   & > [data-meta] { grid-column: 5; line-height: var(--o-sp-5); }
 
-  /* The two places. A longer orange count grows toward the name. */
-  & > :is([data-tone=turn], [data-unread]) { grid-column: 6; justify-self: end; }
-  & > [data-unread] { inline-size: var(--row-turn); block-size: var(--o-sp-5); justify-content: center; }
-  & > [data-delegated] { grid-column: 7; justify-self: end; inline-size: var(--row-live); block-size: var(--o-sp-5); }
-  &:has(> [data-tone=turn], > [data-unread], .o-row-room) > [data-delegated] { margin-inline-start: 0; }
+  & > .o-skyline { grid-area: 2 / 2 / 3 / 6; }
+  &[data-one-line] > .o-skyline { grid-area: 1 / 2 / -1 / 6; }
 }
 
-/* The row of a helper or a council is one line, with its count in the same place. It has no menu
+/* The row of a helper or a council is one line. It has no menu
    on the phone, but keeps the room, so its harness stays in the column. */
 @media (width < 47.5625rem) {
   a:is([data-helper-row], [data-council-row]) { padding-inline-end: calc(var(--o-hit) + var(--o-sp-1)); }
 }
-a[data-thread-row]:not([data-row-grid]) > [data-tone=turn] { margin-inline-end: calc(var(--row-block) - var(--row-turn)); }
 
 /* A name with a pin or a clock right after its last word (ShellComponents.name_of/1). It takes two
    lines at most. More of it hides, and .o-name-end stands in for it: the same words, which the
@@ -3915,19 +3924,29 @@ a[data-thread-row]:not([data-row-grid]) > [data-tone=turn] { margin-inline-end: 
   vertical-align: top;
 }
 
-.o-sky-line {
-  display: flex;
-  gap: var(--o-sp-2);
-  min-inline-size: 0;
+/* A row's second line. */
+.o-row-line { display: flex; min-inline-size: 0; }
+
+/* A new reply, on the top left corner of the mark, with a gap of the row's own ground around it. */
+.o-row-unread {
+  position: absolute;
+  inset: calc(var(--o-sp-2_5) / -2) auto auto calc(var(--o-sp-2_5) / -2);
+  padding: 2px;
+  border-radius: var(--o-radius-full);
+  background: linear-gradient(var(--row-wash), var(--row-wash)), var(--row-ground);
 }
 
+/* The bars lie on the end of the second line and take no room, so nothing moves when they come.
+   At rest only a screen reader has them. */
 .o-skyline {
-  position: relative;
-  flex: none;
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
   display: flex;
-  align-items: flex-end;
-  block-size: 1lh;
-  padding-block-end: var(--o-sp-1);
+  align-items: center;
+  padding-inline-start: var(--o-sp-2);
+  background: linear-gradient(var(--row-wash), var(--row-wash)), var(--row-ground);
+  opacity: 0;
   color: var(--color-skyline-1);
 
   &[data-skyline="2"] { color: var(--color-skyline-2); }
@@ -3935,14 +3954,18 @@ a[data-thread-row]:not([data-row-grid]) > [data-tone=turn] { margin-inline-end: 
   &[data-skyline="4"] { color: var(--color-skyline-4); }
 }
 
+/* Snooze and Archive lie where the bars would, so there the buttons win. */
+@media (hover: hover) {
+  .o-triage-row:is(:hover, :has(:focus-visible)):not(:has(> .o-row-quick[data-offers~="snooze"])) > a > .o-skyline { opacity: 1; }
+}
+
 /* The orange count as a button (QuickAct.row_count/1), right over the one the
    link draws. */
 .o-row-count {
   position: absolute;
-  inset-block: var(--row-top) auto;
-  inset-inline-end: calc(var(--row-block-end) + var(--row-block) - var(--row-turn));
+  inset-block: var(--row-top) var(--o-sp-1);
+  inset-inline-end: calc(var(--row-harness) + var(--row-live-room));
   inline-size: var(--row-turn);
-  block-size: var(--o-sp-5);
   display: flex;
   align-items: center;
   justify-content: end;
@@ -3981,10 +4004,9 @@ a[data-thread-row]:not([data-row-grid]) > [data-tone=turn] { margin-inline-end: 
 }
 
 .o-row-active {
-  inset-block: var(--row-top) auto;
-  inset-inline-end: var(--row-block-end);
+  inset-block: var(--row-top) var(--o-sp-1);
+  inset-inline-end: var(--row-harness);
   inline-size: var(--row-live);
-  block-size: var(--o-sp-5);
   justify-content: center;
 }
 
@@ -4005,23 +4027,20 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 .o-reads-only:not([data-choices]) button:disabled { display: none; }
 
 @media (width >= 47.5625rem) {
-  .o-triage-row:has(> .o-row-actions) { --row-acts: var(--o-sp-6); }
-  .o-triage-row:has(> .o-row-actions[data-count="2"]) { --row-acts: calc(var(--o-sp-8) + var(--o-sp-5)); }
+  .o-triage-row:has(> .o-row-actions) { --row-acts: var(--o-sp-8); }
+  .o-triage-row:has(> .o-row-actions[data-count="2"]) { --row-acts: calc(var(--o-sp-8) + var(--spacing) * 7); }
   .o-triage-row:has(> .o-row-actions):hover > a:not([aria-current="page"]) { background-color: var(--o-hover); }
 
-  /* On the first line, left of the block. */
+  /* On the first line, left of the counts. */
   .o-row-actions {
     inset-block: var(--row-top) auto;
-    inset-inline-end: calc(var(--row-block-end) + var(--row-block) + var(--o-sp-1));
+    inset-inline-end: calc(var(--row-harness) + var(--row-counts));
     block-size: var(--o-sp-5);
   }
 
   /* The room for them in a row that is not stuck, which has an .o-row-room. */
-  .o-triage-row > a [data-name] { padding-inline-end: var(--row-acts); }
-  .o-triage-row:has(> .o-row-actions:not([data-stuck])) > a[data-thread-row][data-row-grid][data-row-grid] {
-    --turn: calc(var(--row-gap) + var(--row-turn));
-    --live: calc(var(--row-block) - var(--row-turn));
-  }
+  .o-triage-row > a:not([data-one-line]) [data-name] { padding-inline-end: var(--row-acts); }
+  .o-triage-row > a[data-one-line] > [data-meta] { margin-inline-end: var(--row-acts); }
 }
 
 /* Pin, Snooze and Archive over the end of a sidebar row (RailTriage.quick/1), while
@@ -4032,10 +4051,13 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 @media (hover: hover) and (width >= 47.5625rem) {
   .o-row-quick {
     --quick-end: calc(var(--row-end) + var(--o-sp-4) + var(--o-sp-1));
-    /* One alone stands left of a block that shows anything. Where a row at rest offers more, no count
-       stands in the block, and the row's middle has to open the thread: they lie over it. */
-    .o-triage-row:has(> a[data-sky], > a > :is([data-delegated], [data-tone=turn], [data-unread])) > &:not([data-offers~="snooze"]) {
-      --quick-end: calc(var(--row-block-end) + var(--row-block) + var(--o-sp-1));
+    /* Pin alone stands left of the counts and the bars. Where a row at rest offers more, it has no
+       count, and the row's middle has to open the thread: they stand right before the harness. */
+    .o-triage-row:has(> .o-row-count, > .o-row-active) > &:not([data-offers~="snooze"]) {
+      --quick-end: calc(var(--row-harness) + var(--row-counts));
+    }
+    .o-triage-row:has(> a[data-sky]) > &:not([data-offers~="snooze"]) {
+      --quick-end: calc(var(--row-harness) + var(--row-counts) + var(--row-bars) + var(--o-sp-2));
     }
     position: absolute;
     inset-block: 0;
@@ -4051,10 +4073,14 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 
   .o-row-quick:not(:has(*)) { display: none; }
 
+  /* The narrowest sidebar has no room for Pin and the bars beside each other. */
+  @container (width < theme(--container-2xs)) {
+    .o-triage-row:has(> .o-row-quick) { --row-bars: calc(var(--o-sp-2) * -1); }
+    .o-triage-row:has(> .o-row-quick[data-offers]):is(:hover, :has(:focus-visible)) > a > .o-skyline { opacity: 0; }
+  }
+
   html:not([data-cmd-held="true"]) .o-triage-row:is(:hover, :has(:focus-visible), :has([aria-expanded="true"][data-row-menu])):has(> .o-row-quick) {
     & > .o-row-quick { opacity: 1; }
-    &:has(> .o-row-quick[data-offers~="snooze"]) > a [data-unread],
-    &:has(> .o-row-quick[data-offers~="snooze"]) > a [data-skyline] { visibility: hidden; }
   }
   .o-triage-row:has(> .o-row-quick):hover > a:not([aria-current="page"]) { background-color: var(--o-hover); }
 }
@@ -4113,6 +4139,8 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     background: var(--o-raised);
   }
 }
+
+.o-triage-row:has(> input.o-row-pick) .o-row-unread { visibility: visible; }
 
 .o-triage-row:has(> input.o-row-pick:checked) > a > [data-mark],
 .o-triage-row:has(> input.o-row-pick:checked) > a > [data-mark-slot] {
@@ -4188,14 +4216,14 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
 .o-triage-row:has(> .o-row-actions[data-stuck][data-count="1"]) { --row-acts-n: 1; }
 @media (width >= 47.5625rem) { .o-triage-row:has(> .o-row-actions[data-stuck]) { --row-acts: 0px; } }
 
-/* The buttons and the block fill only the first line, so on the desk the name of a stuck row goes on
-   under them: it flows around an empty float as wide as both. On the phone a finger's 44 px of a
+/* The buttons fill only the first line, so on the desk the name of a stuck row goes on under them: it
+   flows around an empty float as wide as they are. On the phone a finger's 44 px of a
    button reach into the second line. */
 .o-name-flow { display: contents; }
 @media (width >= 47.5625rem) {
   .o-triage-row:has(> .o-row-actions[data-stuck]) > a[data-row-grid] {
     & .o-row-name {
-      grid-column: 2 / -2;
+      grid-column: 2 / 6;
       display: -webkit-box;
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 2;
@@ -4204,7 +4232,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
     & .o-name-flow::before {
       content: "";
       float: inline-end;
-      inline-size: calc(var(--spacing) * 7 * var(--row-acts-n, 2) + var(--row-gap) + var(--row-block));
+      inline-size: calc(var(--spacing) * 7 * var(--row-acts-n, 2) + var(--row-gap));
       block-size: 1lh;
     }
     & .o-name-flow > span, & .o-name-marked > span, & .o-name-text { display: inline; }
@@ -4214,8 +4242,8 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   }
 }
 
-/* On the phone its last button stands where other rows have their menu, so the harness and the
-   block keep their columns, and the one before it left of the block. */
+/* On the phone its last button stands where other rows have their menu, so the harness keeps its
+   column, and the one before it left of the counts. */
 @media (width < 47.5625rem) {
   .o-triage-row:has(> .o-row-actions[data-stuck]) { --row-end: calc(var(--o-hit) + var(--o-sp-1)); }
   .o-row-room { inline-size: calc(var(--o-hit) - var(--o-sp-2)); }
@@ -4224,7 +4252,7 @@ html[data-cmd-held="true"] .o-row-actions { visibility: hidden; }
   .o-row-actions[data-stuck] > button:nth-last-child(2) {
     position: absolute;
     inset-block-start: calc(var(--row-top) + var(--o-sp-5) / 2 - var(--o-hit) / 2);
-    inset-inline-end: calc(var(--row-block-end) + var(--row-block) - var(--o-sp-2));
+    inset-inline-end: calc(var(--row-harness) + var(--row-counts) - var(--o-sp-2));
   }
 }
 

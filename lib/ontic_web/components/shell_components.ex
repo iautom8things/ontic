@@ -264,7 +264,7 @@ defmodule OnticWeb.ShellComponents do
   you or Stuck, when the thread was last active (`Ontic.Stamp.stamp/2`,
   `[data-stamp]`) and the project it belongs to (`[data-project]`). Idle
   and Off are for screen readers only, since the time says as much. What was
-  finished below the row stands at its right end (`OnticWeb.Skyline`).
+  finished below the row stands at its right end under the pointer (`OnticWeb.Skyline`).
 
   In the desk rail a quiet row (`compact_row?/2`: Idle or Off, with no
   count) is drawn closer, `[data-compact]`: a 20 px mark
@@ -316,7 +316,7 @@ defmodule OnticWeb.ShellComponents do
         heard?: assigns.offline and waited?(row),
         beside?: row[:from] != nil or row[:by] != nil,
         under?:
-          row[:finished_at] != nil or row[:by] != nil or Skyline.any?(row) or
+          row[:finished_at] != nil or row[:by] != nil or
             OnticWeb.RailTree.active_count(row) > 0
       )
 
@@ -364,12 +364,13 @@ defmodule OnticWeb.ShellComponents do
              keeps its width. --%>
         <.machine_line :if={@instance} row={@row} instance={@instance} />
         <%!-- The time stands under the name, so the name has the row. --%>
-        <Skyline.beside :if={!@instance and @under?} row={@row} class="text-caption">
-          <span class="flex min-w-0 flex-wrap items-baseline gap-x-3 overflow-x-clip">
-            <.row_meta row={@row} quiet?={true} brief class="text-caption leading-caption" />
-            <.started_by :if={@row[:by]} by={@row.by} class="text-caption leading-caption" />
-          </span>
-        </Skyline.beside>
+        <span
+          :if={!@instance and @under?}
+          class="o-row-line flex-wrap items-baseline gap-x-3 overflow-x-clip text-caption"
+        >
+          <.row_meta row={@row} quiet?={true} brief class="text-caption leading-caption" />
+          <.started_by :if={@row[:by]} by={@row.by} class="text-caption leading-caption" />
+        </span>
       </span>
       <.row_meta
         :if={!@instance and !@under?}
@@ -379,6 +380,7 @@ defmodule OnticWeb.ShellComponents do
         alone
         class="text-caption leading-caption"
       />
+      <Skyline.picture row={@row} />
       <.active_slot row={@row} />
       <.harness_slot harness={@row[:harness]} runs={harness_tip(@row)} />
     </.nav_row>
@@ -403,14 +405,16 @@ defmodule OnticWeb.ShellComponents do
         data-mark-slot
       >
         <.icon :if={@row[:icon]} name={@row.icon} class="size-6 text-icon" />
-        <.agent_mark
-          :if={!@row[:icon]}
-          mark={@row.mark}
-          size={@size}
-          presence={@ring}
-          harness={@row[:harness]}
-          badge={false}
-        />
+        <span :if={!@row[:icon]} class="relative inline-grid">
+          <.agent_mark
+            mark={@row.mark}
+            size={@size}
+            presence={@ring}
+            harness={@row[:harness]}
+            badge={false}
+          />
+          <.unread_dot :if={@unread?} id={@id <> "-unread"} />
+        </span>
       </span>
       <span class="flex min-w-0 flex-1 flex-col gap-0.5" data-row-main>
         <%!-- Two lines high: a ref after a title that needs both wraps out
@@ -434,7 +438,7 @@ defmodule OnticWeb.ShellComponents do
           </span>
         </span>
         <.act_room row={@row} />
-        <Skyline.beside row={@row}>
+        <span class="o-row-line flex-col text-meta">
           <%!-- Where it runs, a worker's ref, then what it does now. What does not
              fit takes the next line, so no name of a machine and no time is cut. --%>
           <span
@@ -500,9 +504,9 @@ defmodule OnticWeb.ShellComponents do
             beside={if needs_you?(@row), do: :wrap}
             class={["text-meta", is_nil(@row.sub) && "min-h-(--o-lh-meta)"]}
           />
-        </Skyline.beside>
+        </span>
       </span>
-      <.unread_dot :if={@unread?} id={@id <> "-unread"} />
+      <Skyline.picture row={@row} />
       <.badge :if={@count > 0} id={@id <> "-count"}>{@count}</.badge>
       <.active_slot row={@row} />
       <.harness_slot harness={@row[:harness]} runs={harness_tip(@row)} />
@@ -638,7 +642,7 @@ defmodule OnticWeb.ShellComponents do
   @doc "The line under a quiet row of another machine: its tag, then `row_meta/1`."
   def machine_line(assigns) do
     ~H"""
-    <Skyline.beside row={@row}>
+    <span class="o-row-line flex-col text-meta">
       <span
         class={[
           "flex min-w-0 flex-wrap items-center gap-y-0.5",
@@ -658,7 +662,7 @@ defmodule OnticWeb.ShellComponents do
         />
         <.started_by :if={@row[:by]} by={@row.by} class="text-caption leading-caption" />
       </span>
-    </Skyline.beside>
+    </span>
     """
   end
 
@@ -906,12 +910,15 @@ defmodule OnticWeb.ShellComponents do
 
   attr :id, :string, required: true
 
-  # A chat thread's reply the owner has not read: a small ink dot after the
-  # name, which the name's weight backs, and words for screen readers.
-  defp unread_dot(assigns) do
+  @doc """
+  A chat thread's reply the owner has not read: a small ink dot on the top left corner of the
+  agent's mark, which the name's weight backs, and words for screen readers. It stands beside
+  the mark in a `relative` box as large as the mark.
+  """
+  def unread_dot(assigns) do
     ~H"""
-    <span id={@id} class="flex shrink-0 items-center" data-unread>
-      <span class="size-2 rounded-full bg-ink" aria-hidden="true"></span>
+    <span id={@id} class="o-row-unread" data-unread>
+      <span class="block size-2.5 rounded-full bg-ink" aria-hidden="true"></span>
       <span class="sr-only">New reply</span>
     </span>
     """

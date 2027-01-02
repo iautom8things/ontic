@@ -289,7 +289,7 @@ defmodule OnticWeb.ShellComponentsTest do
     assert text.("#replied [data-word]") == "Replied"
     refute "sr-only" in classes(html, "#replied [data-word]")
     assert text.("#replied [data-stamp]") == Ontic.Stamp.stamp(ended)
-    assert has?(html, "#replied-unread")
+    assert has?(html, "#replied > [data-mark-slot] [data-mark] + #replied-unread[data-unread]")
 
     # Its last turn gave no answer.
     assert text.("#silent [data-word]") == "No answer"

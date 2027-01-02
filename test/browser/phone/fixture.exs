@@ -1926,7 +1926,7 @@ defmodule Ontic.PhoneProbes do
       {"Rope orders", [3, 0, 1, 0, 0, 2, 5, 9],
        %{usage: %{"input" => 24_600_000}, watched: true, below: 12}},
       {"Anchor log", [0, 2, 0, 1, 0, 0, 4, 6], %{status: :ended, below: 1}},
-      {"Harbor rebuild", [2, 5, 9, 4, 0, 6, 12, 8], %{status: :running, below: 3}},
+      {"Harbor rebuild", [2, 5, 9, 4, 0, 6, 12, 8], %{status: :running, below: 3, unread: true}},
       {"Dredging plan", [0, 0, 1, 2, 0, 3, 4, 5], %{ask: 57, below: 2}},
       {"Quay lights", [0, 0, 0, 0, 2, 5, 7, 6], %{watched: true}},
       {"Berth names", [0, 1, 0, 0, 0, 0, 0, 0], %{pinned: true}},
@@ -1934,7 +1934,15 @@ defmodule Ontic.PhoneProbes do
        [0, 0, 4, 2, 1, 0, 0, 3], %{}},
       {"Ferry timetable", [0, 0, 0, 1, 6, 2, 0, 1], %{ask: 56}},
       {"Sort the mooring lines", [0, 1, 0, 0, 2, 0, 1, 3],
-       %{under: "Harbor rebuild", status: :running, usage: %{"input" => 98_700_000}, below: 1}},
+       %{
+         under: "Harbor rebuild",
+         status: :running,
+         usage: %{"input" => 98_700_000},
+         below: 1,
+         unread: true
+       }},
+      {"Splice the stern ropes and put the spare ones back in the shed by the slipway",
+       [0, 0, 0, 0, 0, 1, 0, 2], %{under: "Sort the mooring lines", unread: true}},
       {"Winter rota", [0, 0, 0, 0, 0, 0, 0, 0], %{}},
       # Its size follows the project's name.
       {"Mooring fees", [0, 1, 0, 2, 0, 0, 3, 4],
@@ -1970,6 +1978,7 @@ defmodule Ontic.PhoneProbes do
           thread_id: thread.id,
           status: if(more[:ask], do: :waiting, else: more[:status] || :idle),
           usage: more[:usage] || %{},
+          unread_mark_at: if(more[:unread], do: now),
           end_reason: if(more[:status] == :ended, do: :crashed),
           ended_at: if(more[:status] == :ended, do: now)
         })

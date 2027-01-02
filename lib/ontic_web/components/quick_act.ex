@@ -86,7 +86,11 @@ defmodule OnticWeb.QuickAct do
 
   def row_count(assigns) do
     ~H"""
-    <div :if={(@row[:count] || 0) > 0 and @row[:offline] != true} class="o-row-count">
+    <div
+      :if={(@row[:count] || 0) > 0 and @row[:offline] != true}
+      class="o-row-count"
+      data-digits={@row.count |> Integer.digits() |> length()}
+    >
       <.count_button id={"act-" <> @dom} rows={[@row]} count={@row.count} name={@row.label} />
     </div>
     """
