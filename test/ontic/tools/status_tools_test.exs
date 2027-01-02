@@ -8,8 +8,9 @@ defmodule Ontic.Tools.StatusToolsTest do
 
   import Ontic.ToolsHelpers
 
-  alias Ontic.{Ledger, Ontology, Pending, Projects, Repo, Tools}
+  alias Ontic.{Agents, Ledger, Ontology, Pending, Projects, Repo, Tools}
   alias Ontic.Ontology.Node
+  alias Ontic.Tools.Context
 
   setup :clean_secrets
 
@@ -168,6 +169,56 @@ defmodule Ontic.Tools.StatusToolsTest do
     assert id == in_thread.id
     assert {:ok, %{live: [], total_live: 0, total_ended: 3}} = call.(%{"status" => "ended"})
     assert call.(%{"agent" => "nobody"}) == {:error, "Unknown agent nobody."}
+  end
+
+  @tag spec: "ontic.tools.reads_scoped"
+  @tag spec: "ontic.domains.req.scoped_reads"
+  test "a work session neither lists nor reaches a personal agent with no project", ctx do
+    [personal, work] =
+      for profile <- ["personal", "work"] do
+        slug = "loose-#{profile}-#{System.unique_integer([:positive])}"
+
+        {:ok, %{agent: agent}} =
+          Agents.create(:owner, %{
+            slug: slug,
+            name: slug,
+            kind: :chat,
+            harness: :claude,
+            model: "opus",
+            profile: profile,
+            permission: :ask,
+            tools: []
+          })
+
+        agent
+      end
+
+    pm = ctx(session!(ctx.pm))
+    chief = ctx(session!(ctx.chief))
+    assert Context.work?(pm)
+
+    listed = fn caller ->
+      {:ok, %{agents: agents}} = Tools.call(caller, "status.agents", %{})
+      for agent <- agents, do: agent.slug
+    end
+
+    refute personal.slug in listed.(pm)
+    assert [] == [work.slug, ctx.pm.slug, "chief-of-staff", "operator"] -- listed.(pm)
+    assert [] == [work.slug, personal.slug] -- listed.(chief)
+
+    for {tool, args} <- [
+          {"agents.get", %{}},
+          {"agents.update", %{"name" => "Taken"}},
+          {"agents.restore_version", %{"version" => 1}}
+        ] do
+      assert Tools.Agents.call(tool, Map.put(args, "agent", personal.slug), pm) ==
+               {:error, "Unknown agent #{personal.slug}."}
+    end
+
+    for slug <- [work.slug, "chief-of-staff", "operator"],
+        do: assert({:ok, _} = Tools.Agents.call("agents.get", %{"agent" => slug}, pm))
+
+    assert {:ok, _} = Tools.Agents.call("agents.get", %{"agent" => personal.slug}, chief)
   end
 
   @tag spec: "ontic.tools.reads_scoped"

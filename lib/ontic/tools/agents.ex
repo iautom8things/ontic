@@ -14,9 +14,8 @@ defmodule Ontic.Tools.Agents do
 
   import Ontic.Tools.Schema
 
-  alias Ontic.{Agents, Projects, Repo}
+  alias Ontic.{Agents, Projects}
   alias Ontic.Agents.{Agent, Version}
-  alias Ontic.Projects.Project
   alias Ontic.Safety.AskFirst
   alias Ontic.Tools.{Context, Render}
   alias Ontic.Tools.Status.Elsewhere
@@ -189,18 +188,11 @@ defmodule Ontic.Tools.Agents do
 
   defp agent(key, ctx) do
     with %Agent{} = agent <- Agents.get(key),
-         true <- visible?(agent, ctx) do
+         [agent] <- Context.visible_agents(ctx, [agent]) do
       {:ok, agent}
     else
       _ -> {:error, "Unknown agent #{key}."}
     end
-  end
-
-  defp visible?(%Agent{project_id: nil}, _ctx), do: true
-
-  defp visible?(%Agent{project_id: id}, ctx) do
-    not Context.work?(ctx) or ctx.shared_project_id == id or
-      match?(%Project{domain: :work}, Repo.get(Project, id))
   end
 
   defp attrs(args, ctx, extra) do

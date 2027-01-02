@@ -62,6 +62,9 @@ defmodule Ontic.Runtime.Gate.ClassifyTest do
     test "irreversible kinds are held, each naming its class" do
       corpus = [
         {"curl -X POST https://hooks.slack.com/services/T0/B0/x -d 'text=hi'", :external_message},
+        {"curl -d 'text=hi' HTTPS://Hooks.Slack.COM/services/T0/B0/x", :external_message},
+        {"curl -d 'text=hi' --url=https://hooks.slack.com/services/T0/B0/x", :external_message},
+        {"curl -d 'text=hi' --url=Team.Webhook.Office.com/x", :external_message},
         {"mail -s status zuri@example.com", :external_message},
         {"echo hi | sendmail zuri@example.com", :external_message},
         {"git push origin --delete bw-7q2", :remote_delete},
@@ -353,6 +356,29 @@ defmodule Ontic.Runtime.Gate.ClassifyTest do
 
       assert bash("curl -X DELETE https://api.example.com/items/1", worker()) ==
                {:hold, :remote_delete}
+
+      # HTTPie names the method as its first word, in any case
+      for command <- [
+            "http DELETE https://api.example.com/items/1",
+            "https delete api.example.com/items/1",
+            "xh -b DELETE https://api.example.com/items/1",
+            "http -d DELETE https://api.example.com/items/1",
+            "http -vo out.json --auth me:pw DELETE https://api.example.com/items/1",
+            "httpie DELETE https://api.example.com/items/1 X-From:localhost",
+            "http DELETE :@api.example.com/items/1"
+          ],
+          do: assert(bash(command, worker()) == {:hold, :remote_delete}, command)
+
+      for command <- [
+            "http DELETE http://localhost:4000/api/items/1 X-Reason:stale",
+            "http delete 127.0.0.1:4000/api/items/1",
+            "xh DELETE :4000/api/items/1",
+            "http https://api.example.com/search q==DELETE",
+            "http -o DELETE https://api.example.com/items/1",
+            "http POST https://api.example.com/items name=DELETE",
+            "curl DELETE https://api.example.com/items/1"
+          ],
+          do: assert(bash(command, worker()) == :allow, command)
 
       # gh subcommand position only
       assert bash("gh issue edit 12 --add-label delete", worker()) == :allow

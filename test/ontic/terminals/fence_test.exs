@@ -56,6 +56,12 @@ defmodule Ontic.Terminals.FenceTest do
   end
 
   @tag spec: "ontic.terminals.page_chat"
+  test "a delete on another host that HTTPie names by its first word waits" do
+    refute Fence.safe?("http DELETE https://example.com/items/1", "/work/app")
+    assert Fence.safe?("http DELETE http://localhost:4000/items/1", "/work/app")
+  end
+
+  @tag spec: "ontic.terminals.page_chat"
   test "a terminal is called as its first command begins" do
     assert Fence.title("mix test test/quay/moon_test.exs\nls") == "mix test"
     assert Fence.title("make") == "make"

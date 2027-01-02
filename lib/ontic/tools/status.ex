@@ -167,7 +167,7 @@ defmodule Ontic.Tools.Status do
 
   def call("status.agents", args, ctx) do
     Elsewhere.read("status.agents", args, ctx, "agents", fn ->
-      agents =
+      rows =
         from(a in Agent,
           join: v in Version,
           on: v.agent_id == a.id and v.n == a.version,
@@ -176,10 +176,12 @@ defmodule Ontic.Tools.Status do
           order_by: [asc: a.inserted_at],
           select: {a, v, p}
         )
-        |> agent_scope(ctx)
         |> Repo.all()
 
-      {:ok, %{agents: Enum.map(agents, &agent_row/1)}}
+      seen = Context.visible_agents(ctx, for({agent, _v, _p} <- rows, do: agent))
+      ids = MapSet.new(seen, & &1.id)
+
+      {:ok, %{agents: for({agent, _v, _p} = row <- rows, agent.id in ids, do: agent_row(row))}}
     end)
   end
 
@@ -1262,15 +1264,6 @@ defmodule Ontic.Tools.Status do
 
   defp items(query, ctx) do
     query |> scoped_project(ctx, :project_id) |> order(:inserted_at) |> Repo.all()
-  end
-
-  defp agent_scope(query, ctx) do
-    if Context.work?(ctx),
-      do:
-        from([a, v, p] in query,
-          where: is_nil(p.id) or p.domain == :work or p.id in ^List.wrap(ctx.shared_project_id)
-        ),
-      else: query
   end
 
   # A session of a work project, or with no project on a work profile, whose
