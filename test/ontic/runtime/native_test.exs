@@ -90,11 +90,13 @@ defmodule Ontic.Runtime.NativeTest do
       assert Enum.any?(argv, &(&1 =~ "ONTIC_MCP_TOKEN" and &1 =~ "ONTIC_GATE_TOKEN"))
     end
 
-    # Ask overrides the user's own [sandbox_workspace_write]; Run free leaves it alone.
-    for flag <- ~w(writable_roots=[] network_access=false) do
-      assert "sandbox_workspace_write.#{flag}" in HookPlan.argv(:ask)
-      refute "sandbox_workspace_write.#{flag}" in HookPlan.argv(:run_free)
+    # Both settings drop the user's own extra folders, and Ask the network access too.
+    for perm <- [:ask, :run_free] do
+      assert "sandbox_workspace_write.writable_roots=[]" in HookPlan.argv(perm)
     end
+
+    assert "sandbox_workspace_write.network_access=false" in HookPlan.argv(:ask)
+    refute "sandbox_workspace_write.network_access=false" in HookPlan.argv(:run_free)
 
     run_free_policy = %{
       "cwd" => cwd,
@@ -104,6 +106,8 @@ defmodule Ontic.Runtime.NativeTest do
 
     assert HookPlan.sandbox?(run_free_policy, cwd, :run_free)
     refute HookPlan.sandbox?(run_free_policy, cwd, :ask)
+    extra_root = Map.put(run_free_policy, "runtimeWorkspaceRoots", [cwd, "/"])
+    refute HookPlan.sandbox?(extra_root, cwd, :run_free)
   end
 
   @tag spec: "ontic.harness.codex.write_fence"

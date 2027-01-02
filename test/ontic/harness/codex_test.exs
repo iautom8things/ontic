@@ -267,6 +267,7 @@ defmodule Ontic.Harness.CodexTest do
              Codex.handle_line(msg, %{ready() | native?: true, mode: :ask})
   end
 
+  @tag :capture_log
   @tag spec: "ontic.harness.codex.write_fence"
   test "native MCP items from another server end the session, and native handshake stops without a trusted hook" do
     state = %{ready() | native?: true}
@@ -300,10 +301,16 @@ defmodule Ontic.Harness.CodexTest do
 
     assert [%{"method" => "hooks/list", "id" => id}] = decode(writes)
 
-    assert {events, [], %{phase: :failed}} =
-             Codex.handle_line(line(%{id: id, result: %{data: []}}), state)
+    {{events, [], failed}, log} =
+      ExUnit.CaptureLog.with_log(fn ->
+        Codex.handle_line(line(%{id: id, result: %{data: []}}), state)
+      end)
 
+    assert failed.phase == :failed
     assert Enum.any?(events, &match?({:turn_failed, _}, &1))
+    assert log =~ "session=#{state.session}"
+    assert log =~ "Codex did not verify the Ontic hook and workspace sandbox."
+    refute log =~ "hello"
   end
 
   ## The fake app-server
@@ -1383,6 +1390,19 @@ defmodule Ontic.Harness.CodexTest do
     refute Enum.any?(written, &(&1["method"] == "turn/start"))
     assert {:turn_failed, %{reason: :error, detail: detail}} = List.last(events)
     assert detail =~ "(ontic)"
+  end
+
+  @tag :capture_log
+  @tag spec: "ontic.harness.codex.mcp_set_proof"
+  @tag spec: "ontic.workers.crash_words"
+  test "a session Codex refuses before its first prompt keeps the reason on its row" do
+    fake_codex!(script!(records("mcp_no_ontic.jsonl")))
+    id = start!(personal_agent!("personal"))
+    await_status(id, :ended)
+
+    session = Repo.get!(Session, id)
+    assert session.end_reason == :error
+    assert Ontic.Workers.last_error(session) =~ "Codex did not load Ontic's MCP server (ontic)"
   end
 
   ## History

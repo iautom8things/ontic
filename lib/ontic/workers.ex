@@ -607,9 +607,8 @@ defmodule Ontic.Workers do
   # The harness, model and profile the call names, checked, and the ones the
   # session runs on: the Worker template's where the call names none.
   defp run_on(opts) do
-    version = Agents.current_version(template())
-
-    with {:ok, harness} <- harness(opts[:harness]) do
+    with {:ok, version} <- worker_version(),
+         {:ok, harness} <- harness(opts[:harness]) do
       run = harness || version.harness
       profile = blank(opts[:profile])
       model = blank(opts[:model])
@@ -621,6 +620,29 @@ defmodule Ontic.Workers do
          profile: profile || version.profile,
          model: model || model_for(run, version)
        }}
+    end
+  end
+
+  # A new install makes its agents with the first thread, and a worker can come before it.
+  defp worker_version do
+    case template() || first_template() do
+      %Agent{} = template ->
+        {:ok, Agents.current_version(template)}
+
+      nil ->
+        {:error,
+         "#{Ontic.Instances.name()} has no Worker agent yet. Sign in to an agent program there, then start the worker again."}
+    end
+  end
+
+  defp first_template do
+    case Ontic.Threads.with_first_agent(fn _agent -> {:ok, template()} end) do
+      {:ok, template} ->
+        template
+
+      {:error, reason} ->
+        Logger.warning("no Worker agent, and the first agents were not made: #{inspect(reason)}")
+        nil
     end
   end
 

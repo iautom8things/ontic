@@ -724,7 +724,10 @@ defmodule Ontic.Harness.Codex do
 
   defp unexpected_server?(_, _expected), do: true
 
+  # Every text here is Ontic's own, so the log holds nothing Codex sent.
   defp native_failure(state, text) do
+    Logger.warning("codex session refused: session=#{state.session} reason=#{inspect(text)}")
+
     {[{:notice, %{text: text, severity: :error}}, failure(:error, text)], [],
      %{state | phase: :failed, queue: []}}
   end
@@ -748,8 +751,7 @@ defmodule Ontic.Harness.Codex do
           "Codex did not confirm Ontic's hook, which asks you before one of your MCP servers acts, so the session ended before its first prompt. Switch your MCP servers off for it, or try again.",
         else: "Codex did not verify the Ontic hook and workspace sandbox."
 
-    {[{:notice, %{text: text, severity: :error}}, failure(:error, text)], [],
-     %{state | phase: :failed, queue: []}}
+    native_failure(state, text)
   end
 
   defp failed_request({:steer, mid, _turn}, _error, state) do
