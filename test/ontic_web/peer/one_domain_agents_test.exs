@@ -142,6 +142,13 @@ defmodule OnticWeb.Peer.OneDomainAgentsTest do
         refute line =~ ~r/#{closed.name}/i
       end
 
+      for ref <- [seen.worker, closed.worker, "no-such"] do
+        params = %{"ticket_ref" => ref}
+        route = call(only, :get, "/workers/read", params)
+        assert {status, line} = ask.("worker-read", params)
+        assert {status, Jason.decode!(line)} == {route.status, Jason.decode!(route.resp_body)}
+      end
+
       assert {200, body} = ask.("threads", %{})
       assert body =~ seen.thread.id
       refute body =~ ~r/#{closed.name}/i

@@ -45,7 +45,7 @@ defmodule Ontic.Fleet.Line do
   }
   # An older Ontic asks these of a machine that keeps a login. They are refused.
   @keeping ~w(events-offer events-page events-ready)
-  @kinds ~w(machine threads session worker-status recall swarm events events-check events-read messages) ++
+  @kinds ~w(machine threads session worker-status worker-read recall swarm events events-check events-read messages) ++
            @keeping ++
            Map.keys(@status) ++ @tickets ++ Map.keys(@reads)
   @max_question 16 * 1024
@@ -65,6 +65,8 @@ defmodule Ontic.Fleet.Line do
   # What became of a start is no question here, since none goes over the stream.
   def question(:get, "/workers/status", params) when not is_map_key(params, "start_id"),
     do: {"worker-status", params}
+
+  def question(:get, "/workers/read", params), do: {"worker-read", params}
 
   def question(:get, "/" <> kind, params) when is_map_key(@status, kind), do: {kind, params}
   def question(:get, "/tools/" <> _ = path, params), do: {String.trim_leading(path, "/"), params}
@@ -276,8 +278,9 @@ defmodule Ontic.Fleet.Line do
   defp checked(peer, _other), do: {:error, "#{Instances.name()} does not answer that to #{peer}."}
 
   # As on its route, a machine that may do anything here hears of a worker it started itself.
-  defp own?("worker-status", peer, %{"ticket_ref" => "" <> _ = ref}),
-    do: Instances.agents_may_act_here?(peer) and Workers.started_from?(ref, peer)
+  defp own?(kind, peer, %{"ticket_ref" => "" <> _ = ref})
+       when kind in ["worker-status", "worker-read"],
+       do: Instances.agents_may_act_here?(peer) and Workers.started_from?(ref, peer)
 
   defp own?(_kind, _peer, _params), do: false
 
@@ -289,6 +292,12 @@ defmodule Ontic.Fleet.Line do
     else
       _unlisted_or_off -> []
     end
+  end
+
+  defp reader(peer, domain) do
+    only = only(peer)
+    whole? = only != nil and Instances.shared_projects(peer) == :full
+    %{domain: domain, only: only, whole?: whole?}
   end
 
   defp only(peer), do: with([only] <- domains(peer), do: only, else: (_both_or_none -> nil))
@@ -311,11 +320,13 @@ defmodule Ontic.Fleet.Line do
     ForLink.read(@reads[kind], params, DateTime.utc_now(), opts)
   end
 
-  defp read("worker-status", peer, domain, params) do
-    only = only(peer)
-    whole? = only != nil and Instances.shared_projects(peer) == :full
-    {:ok, WorkerStatus.answer(params, %{domain: domain, only: only, whole?: whole?})}
-  end
+  defp read("worker-status", peer, domain, params),
+    do: {:ok, WorkerStatus.answer(params, reader(peer, domain))}
+
+  # The question names no agent and no session, and a read keeps neither.
+  defp read("worker-read", peer, domain, params),
+    do:
+      WorkerStatus.read(params, {:remote_agent, peer, "agent", "", domain}, reader(peer, domain))
 
   defp read("session", peer, domain, %{"id" => id}) when is_binary(id) do
     if OnticWeb.Peer.Scope.session?(only(peer), id),

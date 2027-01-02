@@ -258,10 +258,25 @@ defmodule OnticWeb.Peer.SharedProjectAgentsTest do
     assert [%{"ticket" => ^ref, "harness" => _} = told] = route["workers"]
     assert [%{"ticket" => ^ref} = said] = over_line(params)["workers"]
     assert Map.keys(said) == Map.keys(told)
+
+    route = call(:get, "/workers/read", params) |> json_response(200)
+    assert %{"ticket" => ^ref} = route
+    assert over_line(params, "worker-read") == route
+
+    closed = worker!(c.closed, "Quillfeather import", :running).ticket_ref
+
+    question = %{
+      "kind" => "worker-read",
+      "domain" => "work",
+      "params" => %{"ticket_ref" => closed}
+    }
+
+    assert {422, body} = Ontic.Fleet.Line.answer("annex", question)
+    assert Jason.decode!(body) == %{"error" => "#{closed} has no worker."}
   end
 
-  defp over_line(params) do
-    question = %{"kind" => "worker-status", "domain" => "work", "params" => params}
+  defp over_line(params, kind \\ "worker-status") do
+    question = %{"kind" => kind, "domain" => "work", "params" => params}
     assert {200, body} = Ontic.Fleet.Line.answer("annex", question)
     Jason.decode!(body)
   end

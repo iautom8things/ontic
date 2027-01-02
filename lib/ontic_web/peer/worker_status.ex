@@ -1,10 +1,12 @@
 defmodule OnticWeb.Peer.WorkerStatus do
   @moduledoc """
   What an agent on a linked machine reads of the workers here (ontic.workers.remote_callers).
-  Its route (`OnticWeb.Peer.AgentController`) and its question over an open stream
+  Its routes (`OnticWeb.Peer.AgentController`) and its questions over an open stream
   (`Ontic.Fleet.Line`) both answer with it, so neither shows more than the other.
   """
   alias Ontic.{Domains, Harness, Workers}
+  alias Ontic.Projects.Shared
+  alias Ontic.Tools.Schema
 
   @type domain :: :work | :personal
 
@@ -21,7 +23,7 @@ defmodule OnticWeb.Peer.WorkerStatus do
   @spec answer(map(), reader()) :: map()
   def answer(params, %{only: only} = reader) do
     ref = ref(params["ticket_ref"])
-    limit = Ontic.Tools.Schema.integer(params, "limit")
+    limit = Schema.integer(params, "limit")
     now = DateTime.utc_now()
 
     answer =
@@ -34,10 +36,64 @@ defmodule OnticWeb.Peer.WorkerStatus do
   end
 
   @doc """
+  The live output of the worker `ticket_ref`, at most `lines` of it, as `Ontic.Workers.read/3`
+  gives it to `actor`.
+  """
+  @spec read(map(), tuple(), reader()) :: {:ok, map()} | {:error, String.t()}
+  def read(params, actor, reader) do
+    with {:ok, ref, _session} <- visible(params, reader) do
+      opened? = opened?(ref, reader)
+      work_only? = reader.domain == :work and not opened?
+      opts = [lines: Schema.integer(params, "lines"), work_only: work_only?]
+
+      actor |> caller(opened?) |> Workers.read(ref, opts)
+    end
+  end
+
+  @doc "The caller for `actor`, who reads all of a worker of a project that the owner opened."
+  @spec caller(tuple(), boolean()) :: map()
+  def caller(actor, true), do: actor |> Workers.remote_caller() |> Map.put(:whole?, true)
+  def caller(actor, false), do: Workers.remote_caller(actor)
+
+  @doc """
+  The ticket that `ticket_ref` names and the session, when it named one. A worker that `reader`
+  cannot see reads as missing, as the list leaves it out. The answer says the name that was asked,
+  so a session id tells nobody its ticket.
+  """
+  @spec visible(map(), reader()) ::
+          {:ok, String.t(), String.t() | nil} | {:error, String.t()}
+  def visible(params, reader) do
+    named = params["ticket_ref"]
+
+    if is_binary(named) and String.trim(named) != "" do
+      {ref, session} =
+        case Workers.ref_of(named) do
+          nil -> {named, nil}
+          ref -> {ref, named}
+        end
+
+      if sees(reader) == [work_only: false, personal_only: false] or opened?(ref, reader) or
+           Workers.status(ref, DateTime.utc_now(), [{:git, false} | sees(reader)]) != [],
+         do: {:ok, ref, session},
+         else: {:error, "#{named} has no worker."}
+    else
+      {:error, "ticket_ref is required."}
+    end
+  end
+
+  @doc "Whether the worker `ref` is of a project that the link of `reader` gets all of."
+  @spec opened?(String.t(), reader()) :: boolean()
+  def opened?(ref, %{only: only, whole?: true}) when only != nil,
+    do: only |> Shared.with_link() |> Shared.open?(:worker, ref)
+
+  def opened?(_ref, _reader), do: false
+
+  @doc """
   The workers a key sees, as `Ontic.Workers.status/3` takes it: a work key those of work, a
   personal key all, and over a link for personal alone the personal ones.
   """
-  @spec sees(%{domain: domain(), only: domain() | nil}) :: keyword()
+  @spec sees(%{:domain => domain(), :only => domain() | nil, optional(:whole?) => boolean()}) ::
+          keyword()
   def sees(%{domain: domain, only: only}),
     do: [work_only: domain == :work, personal_only: only == :personal]
 
