@@ -20,8 +20,8 @@ defmodule Ontic.Harness.Grok do
   mcpd write), and a hold opens one tool hold and denies with "Held for
   the owner as hold h-N. ...". Run free has no shell floor
   (ontic.runtime.floor.run_free_no_floor), so a run-free hook answer
-  denies only an unmounted server's tool, a Slack, Jira or mcpd-questions
-  write and a rival call from a work session. Grok lets a call through when a hook times out
+  denies only an unmounted server's tool and a Slack, Jira or mcpd-questions
+  write. Grok lets a call through when a hook times out
   or answers something it cannot read (S0a), so the hook registers a
   600-second timeout, and anything Ontic cannot read or check is denied:
   input that is not an object, a shell command or patch that is missing or

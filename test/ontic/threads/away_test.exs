@@ -302,6 +302,19 @@ defmodule Ontic.Threads.AwayTest do
     refute Away.brought_swarm?(came, there.id, "studio")
     assert length(Place.last(came).pointer["swarms"]) == 2
 
+    # A machine is known by its id, whatever the one it left calls it.
+    Ontic.FleetStub.use_stub!()
+    {attic, other} = {Ecto.UUID.generate(), Ecto.UUID.generate()}
+    Ontic.FleetStub.peer!("loft", %{snapshot: %{"instance_id" => attic}})
+    Ontic.FleetStub.peer!("attic", %{snapshot: %{"instance_id" => other}})
+    [home, _there] = Enum.sort_by(pack["swarms"], &(&1["id"] != here.id))
+    assert home["home_id"] == Ontic.Instances.local!().id
+    named = [home, %{"id" => there.id, "home" => "attic", "home_id" => attic}]
+    pack = Map.put(pack, "swarms", named)
+    {:ok, came} = Away.arrive(ThreadAway.id(), pack, nil, nil, "studio")
+    assert Away.brought_swarm?(came, there.id, "loft")
+    refute Away.brought_swarm?(came, there.id, "attic")
+
     # One that leads none says so, and what is no swarm is left out.
     for swarms <- [[], nil, "x", [%{"id" => "x"}, 1]] do
       pack = Map.put(pack, "swarms", swarms)

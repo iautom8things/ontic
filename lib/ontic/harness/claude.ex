@@ -116,8 +116,7 @@ defmodule Ontic.Harness.Claude do
   The callback lives in this protocol alone: no hook file, binary or HTTP
   call, and nothing in the profile's settings. Run free has no shell floor
   (ontic.runtime.floor.run_free_no_floor), so the gate allows every call
-  but an unmounted server's tool, a Slack, Jira or mcpd-questions write and
-  a rival call from a work session.
+  but an unmounted server's tool and a Slack, Jira or mcpd-questions write.
 
   Config, `config :ontic, Ontic.Harness.Claude`: `:gate` and `:usage` (the
   `Ontic.Usage` implementation).

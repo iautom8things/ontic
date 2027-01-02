@@ -19,11 +19,19 @@ defmodule Ontic.Fleet.MachineNames do
     peers =
       for %{name: name, allowed_domains: domains} = peer <- Store.list(),
           one == nil or one in domains,
-          id = id(peer),
+          id = of(peer),
           into: %{},
           do: {name, id}
 
     Map.put(peers, Instances.name(), Instances.local!().id)
+  end
+
+  @doc "The id of the machine that this one calls `name`, or nil while it is not known."
+  @spec id(String.t()) :: Ecto.UUID.t() | nil
+  def id(name) do
+    if name == Instances.name(),
+      do: Instances.local!().id,
+      else: with(%{} = peer <- Store.get(name), do: of(peer))
   end
 
   @doc """
@@ -51,11 +59,11 @@ defmodule Ontic.Fleet.MachineNames do
   defp by_id("" <> _ = id) do
     if id == Instances.local!().id,
       do: :here,
-      else: Enum.find_value(Store.list(), &if(id(&1) == id, do: {:linked, &1.name}))
+      else: Enum.find_value(Store.list(), &if(of(&1) == id, do: {:linked, &1.name}))
   end
 
   defp by_id(_none), do: nil
 
-  defp id(%{snapshot: %{"instance_id" => "" <> _ = id}}), do: id
-  defp id(%{name: name}), do: Line.id(name)
+  defp of(%{snapshot: %{"instance_id" => "" <> _ = id}}), do: id
+  defp of(%{name: name}), do: Line.id(name)
 end

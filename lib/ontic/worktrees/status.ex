@@ -7,13 +7,15 @@ defmodule Ontic.Worktrees.Status do
 
   `read/1` is the behaviour's one callback. The real one runs `git status
   --porcelain=v1 --branch` with a 5 second limit, with
-  `--no-optional-locks` so it never takes index.lock from under a live
-  agent's commit and `core.fsmonitor` off so a repo's config runs no hook
-  in Ontic (ontic.git_diff.git_safety), and answers `:unknown`
-  when git fails or runs over. Config `config :ontic, Ontic.Worktrees.Status,
+  the options of `Ontic.Git.Inert`: it never takes index.lock from under a
+  live agent's commit, and a repo's config runs no program in Ontic
+  (ontic.git_diff.git_safety). It answers `:unknown` when git fails or
+  runs over. Config `config :ontic, Ontic.Worktrees.Status,
   impl: module`; test config puts `Ontic.Worktrees.Status.Stub` there, so no
   test forks git outside an explicit boundary test.
   """
+
+  alias Ontic.Git.Inert
 
   @type t :: %{
           dirty: non_neg_integer(),
@@ -69,8 +71,9 @@ defmodule Ontic.Worktrees.Status do
   @impl __MODULE__
   def work(path) do
     with true <- File.dir?(path),
+         {:ok, flags} <- Inert.flags(path),
          {:ok, output} <-
-           whole(git(path, ~w(status --porcelain=v2 --branch --untracked-files=normal))),
+           whole(git(path, ~w(status --porcelain=v2 --branch --untracked-files=normal), flags)),
          %{commit: "" <> commit} = work <- parse_work(output),
          {:ok, on} <-
            git(
@@ -96,14 +99,15 @@ defmodule Ontic.Worktrees.Status do
     end
   end
 
-  defp git(path, args) do
+  defp git(path, args, flags \\ Inert.flags()) do
     Ontic.Worktrees.run(
       "git " <> hd(args),
       "git",
-      ["--no-optional-locks", "-c", "core.fsmonitor=false"] ++ args,
+      flags ++ args,
       path,
       @timeout,
-      max_bytes: @max_bytes
+      max_bytes: @max_bytes,
+      env: Inert.env()
     )
   end
 
@@ -145,20 +149,12 @@ defmodule Ontic.Worktrees.Status do
 
   @impl __MODULE__
   def read(path) do
-    if File.dir?(path) do
-      case Ontic.Worktrees.run(
-             "git status",
-             "git",
-             ["--no-optional-locks", "-c", "core.fsmonitor=false"] ++
-               ["status", "--porcelain=v1", "--branch"],
-             path,
-             @timeout
-           ) do
-        {:ok, output} -> parse(output)
-        {:error, _failure} -> :unknown
-      end
+    with true <- File.dir?(path),
+         {:ok, flags} <- Inert.flags(path),
+         {:ok, output} <- whole(git(path, ~w(status --porcelain=v1 --branch), flags)) do
+      parse(output)
     else
-      :unknown
+      _unknown -> :unknown
     end
   end
 

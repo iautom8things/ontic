@@ -230,7 +230,7 @@ decisions:
   when:
     - "the launch writes the session's MCP config"
   then:
-    - "the file sits in the session's workdir with mode 0600, its servers are exactly ontic and mcpd, and ontic's URL ends in /mcp on the agent endpoint"
+    - "the file sits under the state root's mcp directory with mode 0600, its servers are exactly ontic and mcpd, and ontic's URL ends in /mcp on the agent endpoint"
     - "the file holds `${ONTIC_MCP_TOKEN}` and not ontic_test_tok_A1, and no argv element contains ontic_test_tok_A1"
 - id: ontic.harness.claude.scn.config_file_deleted
   covers:

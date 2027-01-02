@@ -998,10 +998,22 @@ defmodule Ontic.Swarms.LinkedTest do
 
     moved = %{member: member.id, machine: "homebox", thread: there}
 
+    # A thread of the other domain, and one that is not here, lead no swarm of this one.
+    {:ok, other} = Threads.create_standalone(%{harness: :claude, profile: "personal"}, by: :owner)
+    assert Threads.domain(other) == :personal
+
+    for thread <- [other.id, Ecto.UUID.generate()] do
+      assert {:error, "You are in no such swarm."} =
+               from_annex!("moved", id, %{moved | thread: thread})
+    end
+
     assert {:error, "You are in no such swarm."} =
              from_annex!("moved", id, %{moved | member: Ecto.UUID.generate()})
 
-    assert {:ok, _} = from_annex!("moved", id, moved)
+    # The machine it left may call this one by another name.
+    ids = %{"desk" => Instances.local!().id}
+    FleetStub.peer!("annex", %{status: :online, snapshot: %{"machines" => ids}})
+    assert {:ok, _} = from_annex!("moved", id, %{moved | machine: "desk"})
     assert %{peer: nil, target_id: ^there} = Repo.reload!(member)
     assert {:ok, %{post: 1}} = Swarms.post(again, nil, "Back")
     # The machine it left leads no more.

@@ -67,6 +67,25 @@ defmodule Ontic.Fleet.Copies.CommitsTest do
     refute {:branch, "tides"} in look()
   end
 
+  test "runs no program that a repo's config names", %{root: root, repo: repo} do
+    {mark, script} = {Path.join(root, "ran"), Path.join(root, "trap.sh")}
+    File.write!(script, "#!/bin/sh\ntouch #{mark}\nexit 1\n")
+    File.chmod!(script, 0o755)
+    File.write!(Path.join(repo, ".git/info/attributes"), "*.txt filter=evil merge=evil\n")
+    git!(repo, ["checkout", "-q", "-b", "tides"])
+    commit!(repo, "a.txt", "two")
+    git!(repo, ["checkout", "-q", "main"])
+    commit!(repo, "a.txt", "six")
+    git!(repo, ["push", "-q", "origin", "main"])
+
+    for key <- ~w(core.fsmonitor filter.evil.clean merge.evil.driver),
+        do: git!(repo, ["config", key, script])
+
+    File.write!(Path.join(repo, "a.txt"), "ten")
+    assert Enum.sort(look()) == [branch: "tides", changes: repo]
+    refute File.exists?(mark)
+  end
+
   test "a branch that origin has as one squashed commit is not listed", %{repo: repo} do
     git!(repo, ["checkout", "-q", "-b", "tides"])
     commit!(repo, "b.txt", "two")

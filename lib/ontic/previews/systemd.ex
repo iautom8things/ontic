@@ -10,7 +10,8 @@ defmodule Ontic.Previews.Systemd do
     * An empty home and an empty `/run`: no logins, keys, agent sockets or sudo.
       Only the tools in `@tools` show, and what they downloaded, read only.
     * Beside the system's own files it sees its worktree, which it may write, and the
-      repo's git folder. Other checkouts are hidden.
+      repo's git folder. Other checkouts are hidden. The worktree's `.git` is read only, since
+      it says which git config Ontic reads there afterwards.
     * A clean environment.
 
   The one way in is the slot's port. systemd listens there, on loopback, and
@@ -115,7 +116,7 @@ defmodule Ontic.Previews.Systemd do
       "ProtectHome=tmpfs",
       "TemporaryFileSystem=#{Enum.join(["/run" | hidden([path, common])], " ")}",
       "BindPaths=#{path} #{runtime}/systemd/notify",
-      "BindReadOnlyPaths=#{Enum.join([common | Enum.map(@tools, &"-#{home}/#{&1}")], " ")}"
+      "BindReadOnlyPaths=#{Enum.join(git_paths(path, common) ++ tools(home), " ")}"
     ]
 
     environment = [
@@ -134,6 +135,9 @@ defmodule Ontic.Previews.Systemd do
       Enum.flat_map(environment, &["-E", &1]) ++
       ["/bin/bash", "-c", @script]
   end
+
+  defp git_paths(path, common), do: Enum.uniq([common, Path.join(path, ".git")])
+  defp tools(home), do: Enum.map(@tools, &"-#{home}/#{&1}")
 
   # The top folders that hold checkouts. ProtectHome hides the homes.
   defp hidden(paths) do

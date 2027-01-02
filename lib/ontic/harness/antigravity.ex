@@ -28,9 +28,8 @@ defmodule Ontic.Harness.Antigravity do
   run-free or gate-answered session's requests at once from
   `Gate.answer/2`. Run free has no shell floor
   (ontic.runtime.floor.run_free_no_floor), so every request gets
-  `allow_once` except an unmounted server's tool, a Slack, Jira or
-  mcpd-questions write and a rival call from a work session, which get
-  `reject_once`. The reply carries no reason, so the agent reads only that
+  `allow_once` except an unmounted server's tool and a Slack, Jira or
+  mcpd-questions write, which get `reject_once`. The reply carries no reason, so the agent reads only that
   the call was rejected. A plugin hook of the owner's that posts to `POST /gate`
   runs before agy asks (S0a), and a call it took through the gate is answered
   from that check instead of a second one. No request reaches

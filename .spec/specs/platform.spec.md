@@ -1193,7 +1193,7 @@ decisions:
     switches the link off in its entry, both or none, so a second tap ends what a broken
     one began. Off is both ways: that machine and its agents may do nothing here. The entry keeps
     what they could do as before_off, and the link's sheet ticks it again together with the
-    connection. Nothing is deleted on either side. The link switched on again undoes it,
+    connection, either way. Nothing is deleted on either side. The link switched on again undoes it,
     and the next run tells the temporary machine. Keep using it on that machine's own
     page undoes it there and leaves the link as it is. Retired machines stand on
     /instances in a list of their own, folded, each with how many of its sessions are kept

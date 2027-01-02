@@ -16,6 +16,7 @@ defmodule Ontic.Threads.Place do
   import Ecto.Query, only: [from: 2]
 
   alias Ontic.{Agents, Harness, Paths, Projects, Repo, Runtime, Threads, Worktrees}
+  alias Ontic.Git.Inert
   alias Ontic.Projects.{Lead, Project}
   alias Ontic.Sessions.Session
   alias Ontic.Threads.{Move, Thread}
@@ -145,7 +146,11 @@ defmodule Ontic.Threads.Place do
   end
 
   defp lines(path, args) do
-    with {:ok, out} <- Worktrees.run("git " <> hd(args), "git", args, path, @status_timeout),
+    opts = [env: Inert.env()]
+    label = "git " <> hd(args)
+
+    with {:ok, out} <-
+           Worktrees.run(label, "git", Inert.flags() ++ args, path, @status_timeout, opts),
          do: {:ok, String.split(out, "\n", trim: true)}
   end
 
@@ -160,8 +165,13 @@ defmodule Ontic.Threads.Place do
   defp uncommitted(path) do
     args = ~w(status --porcelain=v1 --untracked-files=all --ignore-submodules=all)
 
-    case Worktrees.run("git status", "git", args, path, @status_timeout, max_bytes: 4_000_000) do
-      {:ok, out} -> out |> String.split("\n", trim: true) |> length()
+    opts = [max_bytes: 4_000_000, env: Inert.env()]
+
+    with {:ok, flags} <- Inert.flags(path),
+         {:ok, out} <-
+           Worktrees.run("git status", "git", flags ++ args, path, @status_timeout, opts) do
+      out |> String.split("\n", trim: true) |> length()
+    else
       {:error, _failure} -> :unknown
     end
   end

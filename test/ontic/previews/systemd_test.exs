@@ -22,6 +22,7 @@ defmodule Ontic.Previews.SystemdTest do
 
     assert notify =~ ~r{\A\S*/systemd/notify\z}
     [shown] = Enum.filter(argv, &String.starts_with?(&1, "BindReadOnlyPaths="))
+    assert "BindReadOnlyPaths=/srv/dev/app/.git /srv/dev/app-x/.git " <> _tools = shown
     refute shown =~ ~r{\.(ssh|aws|config|claude|codex|hex)}
   end
 
