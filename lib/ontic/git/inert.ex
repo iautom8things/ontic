@@ -6,8 +6,9 @@ defmodule Ontic.Git.Inert do
   `flags/0` switches off hooks, the file monitor and signature checks. It is enough for a read of
   commits and refs. `flags/1` is for a git that looks at files. It switches off each content filter
   and merge driver that the own config of the repo, of its worktree or of a submodule names.
-  One that stands only in the config of the user or the system is theirs and runs, and so does
-  their file monitor. Without its filter, each file of Git LFS in a new worktree shows as changed.
+  One of the config of the user or the system is theirs and runs, and so does their file monitor,
+  also where the repo's own config says the very same, as `git lfs install --local` writes it.
+  Without its filter, each file of Git LFS in a new worktree shows as changed.
 
   `env/0` keeps git from fetching an object that is missing, since a repo says how to fetch.
   """
@@ -53,12 +54,24 @@ defmodule Ontic.Git.Inert do
 
   # Git reads a submodule with its own config, and with the options that it got itself.
   defp programs(dir) do
-    with {:ok, keys} <- git(dir, ~w(config --list --show-scope --name-only -z)),
+    with {:ok, config} <- git(dir, ~w(config --list --show-scope -z)),
          {:ok, index} <- git(dir, ~w(ls-files --stage -z)) do
+      entries =
+        for [scope, entry] <- config |> split() |> Enum.chunk_every(2),
+            do: {scope, String.split(entry, "\n", parts: 2)}
+
+      # The last one counts.
+      users =
+        for {scope, [key | value]} <- entries,
+            scope in ~w(system global),
+            into: %{},
+            do: {key, value}
+
       own =
-        for [scope, key] <- keys |> split() |> Enum.chunk_every(2),
+        for {scope, [key | value]} <- entries,
             scope in ~w(local worktree),
             program = program(key),
+            extension?(key) or users[key] != value,
             do: program
 
       subs =
@@ -86,10 +99,12 @@ defmodule Ontic.Git.Inert do
          ) do
       [_key, "filter", name] -> {"filter", name}
       [_key, "", "", "merge", name] -> {"merge", name}
-      # Git LFS runs the commands of its extensions, so the user's own filter would run them.
-      nil -> if key =~ ~r/\Alfs\.extension\./i, do: {"filter", "lfs"}
+      nil -> if extension?(key), do: {"filter", "lfs"}
     end
   end
+
+  # Git LFS runs the commands of its extensions, so the user's own filter would run them.
+  defp extension?(key), do: key =~ ~r/\Alfs\.extension\./i
 
   defp split(out), do: String.split(out, <<0>>, trim: true)
 

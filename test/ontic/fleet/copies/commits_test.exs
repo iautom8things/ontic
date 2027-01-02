@@ -58,10 +58,12 @@ defmodule Ontic.Fleet.Copies.CommitsTest do
     File.write!(Path.join(repo, "a.txt"), "stashed")
     git!(repo, ["stash", "-q"])
     index = Path.join(repo, ".git/index")
-    before = {File.read!(index), File.stat!(index)}
+    # When git last wrote it, never when somebody last read it.
+    written = fn -> {File.read!(index), %{File.stat!(index) | atime: nil}} end
+    before = written.()
 
     assert Enum.sort(look()) == [branch: "tides", changes: tree, stash: "1"]
-    assert {File.read!(index), File.stat!(index)} == before
+    assert written.() == before
 
     git!(repo, ["push", "-q", "origin", "tides"])
     refute {:branch, "tides"} in look()

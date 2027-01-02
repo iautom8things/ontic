@@ -120,6 +120,34 @@ defmodule Ontic.Git.InertTest do
     refute File.exists?(repos) or File.exists?(users)
   end
 
+  test "the user's own filter runs when the repo says the very same, and no other", ctx do
+    repo = repo!(ctx, "app")
+    {mark, script} = filter!(ctx, "users")
+    filter = %{"filter.lfs.clean" => script, "filter.lfs.required" => "true"}
+
+    for {key, value} <- filter,
+        where <- ~w(--global --local),
+        do: git!(repo, ctx.env, ["config", where, key, value])
+
+    File.write!(Path.join(repo, ".gitattributes"), "*.txt filter=lfs\n")
+    File.write!(Path.join(repo, "a.txt"), "xxone\n")
+    git!(repo, ctx.env, ~w(add -A))
+    git!(repo, ctx.env, ~w(commit -q -m attributes))
+    File.write!(Path.join(repo, "a.txt"), "xoxne\n")
+    File.rm(mark)
+    assert %{files: []} = Status.work(repo)
+    assert File.exists?(mark)
+
+    # One character more, and one command that the user's config does not have.
+    for {key, value} <- [{"filter.lfs.clean", script <> " "}, {"filter.lfs.process", script}] do
+      File.rm(mark)
+      git!(repo, ctx.env, ["config", "--local", key, value])
+      assert %{files: ["a.txt"]} = Status.work(repo)
+      refute File.exists?(mark)
+      git!(repo, ctx.env, ["config", "--local", "filter.lfs.clean", script])
+    end
+  end
+
   test "a name that cannot be passed on refuses the read", ctx do
     repo = repo!(ctx, "app")
     git!(repo, ctx.env, ["config", "filter.a b.clean", "cat"])
