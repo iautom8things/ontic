@@ -111,7 +111,7 @@ def keep_report(since):
 def keep_words(report):
     left = report["left"]
     if report["state"] == "off":
-        return ["This machine is not being prepared for teardown."]
+        return ["This machine is not being prepared for teardown. Start that on its page in Ontic."]
     if report["state"] == "safe":
         lines = ["Safe to tear down. " + " and ".join(report["to"]) + " has all of it.",
                  "Files that Git ignores, such as .env files, were not looked at and go with the machine."]
@@ -690,7 +690,7 @@ def arguments():
     start.add_argument("--agent-port", type=int)
     commands.add_parser("uninstall").add_argument("--erase-data", action="store_true")
     commands.add_parser("update").add_argument("bundle", type=Path, nargs="?")
-    keep = commands.add_parser("keep")
+    keep = commands.add_parser("keep", help="Ask whether a temporary machine can be torn down")
     keep.add_argument("action", choices=("status",))
     keep.add_argument("--wait", action="store_true",
                       help="Wait while it copies. Ends with 0 when safe, 2 when something would be lost, else 1")
