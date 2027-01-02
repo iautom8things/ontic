@@ -217,9 +217,6 @@ defmodule Ontic.Tools.Routines do
       {:error, :secret} ->
         {:error, @secret_script}
 
-      {:error, {:screen_unfinished, _fields, _why}} ->
-        {:error, "Ontic could not screen that command for secrets. Try again."}
-
       {:error, message} when is_binary(message) ->
         {:error, message}
 
@@ -231,7 +228,9 @@ defmodule Ontic.Tools.Routines do
 
   # The payload holds the names a save reads, and its other keys are for the card.
   defp activate_command(ctx, payload) do
-    case CommandRoutines.create(payload, now: ctx.now, proposed_by: ctx.agent.id) do
+    opts = [now: ctx.now, proposed_by: ctx.agent.id, verdict: :required]
+
+    case CommandRoutines.create(payload, opts) do
       {:ok, routine} ->
         record_start(ctx, "Activated command \"#{routine.name}\" via autonomy")
 
@@ -248,6 +247,10 @@ defmodule Ontic.Tools.Routines do
              "Activated command \"#{routine.name}\" (#{payload["cadence"]}) via autonomy. " <>
                "If this replaces a launchd job or a crontab line, turn that one off now, or it runs twice."
          }}
+
+      # Nobody has checked it for secrets, so the owner reads it first.
+      {:error, :unscreened} ->
+        propose_command(ctx, payload)
 
       {:error, {:secret, _field, _text}} ->
         {:error, @secret_script}

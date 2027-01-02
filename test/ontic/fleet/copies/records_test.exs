@@ -150,6 +150,11 @@ defmodule Ontic.Fleet.Copies.RecordsTest do
     assert {_row, body} = waiting("hold", :work)[hold.id]
     assert %{"payload" => %{"question" => "Blue or green?"}, "result" => "Blue"} = body
 
+    # Of a proposed command's environment only the names go.
+    Hold |> Repo.get!(hold.id) |> change!(%{payload: %{"environment" => "CI=1\nCOLOR=teal"}})
+    assert {_row, body} = waiting("hold", :work)[hold.id]
+    assert body["payload"] == %{"environment" => "CI\nCOLOR"}
+
     for change <- [%{kind: :cross_domain}, %{kind: :ask, session_id: nil}] do
       Hold |> Repo.get!(hold.id) |> change!(change)
       refute is_map_key(waiting("hold", :work), hold.id)

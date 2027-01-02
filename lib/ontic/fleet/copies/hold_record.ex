@@ -5,12 +5,14 @@ defmodule Ontic.Fleet.Copies.HoldRecord do
   `sent` the receipt of whoever delivered it. One that still waits for the owner is not
   copied, since `Ontic.Fleet.Copies.Teardown` names it as what would be lost.
 
-  A message to the other domain has words of both, so it is personal.
+  A message to the other domain has words of both, so it is personal. Of a proposed command's
+  environment only the names are copied.
   """
   @behaviour Ontic.Fleet.Copies.Kind
 
   import Ecto.Query
 
+  alias Ontic.CommandRoutines.Environment
   alias Ontic.Fleet.Copies.Row
   alias Ontic.Holds.{Delivery, DraftRevision, Hold}
   alias Ontic.Projects.Project
@@ -90,6 +92,7 @@ defmodule Ontic.Fleet.Copies.HoldRecord do
       {hold.id,
        hold
        |> Map.drop(@here)
+       |> Map.update!(:payload, &names_only/1)
        |> Map.merge(%{
          project: projects[hold.project_id],
          versions: Map.get(versions, hold.id, []),
@@ -97,4 +100,9 @@ defmodule Ontic.Fleet.Copies.HoldRecord do
        })}
     end)
   end
+
+  defp names_only(%{"environment" => text} = payload) when is_binary(text),
+    do: %{payload | "environment" => Environment.names(text)}
+
+  defp names_only(payload), do: payload
 end

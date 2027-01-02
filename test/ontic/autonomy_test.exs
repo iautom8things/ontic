@@ -510,6 +510,14 @@ defmodule Ontic.AutonomyTest do
       assert Repo.exists?(
                from i in Item, where: fragment("?->>'hold_id' = ?", i.refs, ^flagged_hold.id)
              )
+
+      # Nor does one without a verdict.
+      refute Autonomy.allows_outbox?(%{"slack_reply" => true}, %{
+               "kind" => "slack_reply",
+               "to" => "C1",
+               "thread_ts" => "1700.123",
+               "screen" => %{"unscreened" => true}
+             })
     end
   end
 

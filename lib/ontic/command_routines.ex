@@ -24,7 +24,11 @@ defmodule Ontic.CommandRoutines do
   @type by :: :owner | {:agent, agent_id :: String.t(), session_id :: String.t()}
   @type refusal :: {:refused, String.t()}
   @type save_error ::
-          Ecto.Changeset.t() | refusal() | {:secret, field :: atom(), String.t()} | :pick_domain
+          Ecto.Changeset.t()
+          | refusal()
+          | {:secret, field :: atom(), String.t()}
+          | :unscreened
+          | :pick_domain
 
   @topic "command_routines"
 
@@ -257,9 +261,10 @@ defmodule Ontic.CommandRoutines do
   instruction, delivery and domain. A blank cron means only when started.
 
   A secret answers `{:secret, field, text}`. With no verdict it saves and logs a
-  warning. The scan runs before the transaction, never inside it.
+  warning, or answers `:unscreened` and saves nothing with `verdict: :required`. The
+  scan runs before the transaction, never inside it.
 
-  Options: `:now`, `:allow_secret` (true skips the scan), `:proposed_by` (an agent
+  Options: `:now`, `:verdict`, `:allow_secret` (true skips the scan), `:proposed_by` (an agent
   id) and `:tests` (ids of finished tests that become its first runs).
   """
   @spec create(map(), keyword()) :: {:ok, Routine.t()} | {:error, save_error()}
@@ -274,7 +279,7 @@ defmodule Ontic.CommandRoutines do
     changeset = change(routine, attrs)
 
     with {:ok, wanted} <- Changeset.apply_action(changeset, :save),
-         :ok <- if(opts[:allow_secret], do: :ok, else: screen(changeset.changes)),
+         :ok <- if(opts[:allow_secret], do: :ok, else: screen(changeset.changes, opts)),
          {:ok, place} <- place(wanted.agent_id, wanted.domain && to_string(wanted.domain)) do
       changes = changeset.changes |> Map.merge(place) |> Map.merge(proposer(opts))
 
@@ -337,11 +342,11 @@ defmodule Ontic.CommandRoutines do
 
   # One scan of all new text, since each takes seconds on a busy machine. The
   # finding's place says which field it is in.
-  defp screen(changes) do
+  defp screen(changes, opts) do
     texts =
       for field <- [:script, :name, :instruction, :environment],
           text = changes[field],
-          do: {field, if(field == :environment, do: values(text), else: text)}
+          do: {field, text}
 
     case scan(Enum.map_join(texts, "\n", &elem(&1, 1))) do
       :clean ->
@@ -351,18 +356,17 @@ defmodule Ontic.CommandRoutines do
         {:error, {:secret, field_at(texts, start), @secret}}
 
       {:error, _reason} ->
-        Logger.warning("a command routine was saved unscreened: no verdict from the scanner")
-        :ok
+        if opts[:verdict] == :required do
+          {:error, :unscreened}
+        else
+          Logger.warning("a command routine was saved unscreened: no verdict from the scanner")
+          :ok
+        end
     end
   end
 
   defp scan(""), do: :clean
   defp scan(text), do: Secrets.screen(text)
-
-  defp values(environment) do
-    {:ok, pairs} = Environment.parse(environment)
-    Enum.map_join(pairs, "\n", &elem(&1, 1))
-  end
 
   # Spans count codepoints, and a line break stands between two fields.
   defp field_at([{field, _last}], _start), do: field

@@ -169,11 +169,24 @@ defmodule Ontic.CommandRoutinesTest do
 
     ToolsHelpers.unfinished_secrets()
 
+    assert {:error, :unscreened} = CommandRoutines.create(attrs(), verdict: :required)
+
     log =
       capture_log(fn -> assert {:ok, _saved} = CommandRoutines.create(attrs(%{"cron" => ""})) end)
 
     assert log =~ "saved unscreened"
     refute log =~ "make test"
+  end
+
+  @tag spec: "ontic.command_routines.req.save"
+  test "a variable's name tells that its value is a password, and inspect shows neither text" do
+    ToolsHelpers.use_secrets(impl: Ontic.Secrets.Builtin)
+    extra = %{"environment" => "COLOR=teal\nDB_PASSWORD=#{"fake-value-1"}"}
+
+    assert {:error, {:secret, :environment, _text}} = CommandRoutines.create(attrs(extra))
+    routine = create!(extra, allow_secret: true)
+    refute inspect(routine) =~ "fake-value-1"
+    refute inspect(routine) =~ "make test"
   end
 
   @tag spec: "ontic.command_routines.req.save"

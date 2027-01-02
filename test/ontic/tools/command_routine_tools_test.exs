@@ -203,6 +203,20 @@ defmodule Ontic.Tools.CommandRoutineToolsTest do
     end
 
     @tag spec: "ontic.command_routines.req.approval"
+    @tag :capture_log
+    test "without a verdict it waits for the owner as unscreened, also with routines_auto" do
+      for autonomy <- [%{}, %{"routines_auto" => true}] do
+        {_pm, ctx} = pm!(:work, %{autonomy: autonomy})
+        unfinished_secrets()
+
+        assert {:ok, %{status: "pending", hold_id: id}} = propose(ctx, %{})
+        assert %{status: :pending, payload: %{"unscreened" => true}} = Ontic.Holds.get(id)
+      end
+
+      assert CommandRoutines.list() == []
+    end
+
+    @tag spec: "ontic.command_routines.req.approval"
     test "a secret in any text of it opens no hold", %{ctx: ctx} do
       use_secrets(impl: FoundSecrets)
 
