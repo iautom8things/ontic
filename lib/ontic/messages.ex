@@ -2050,6 +2050,12 @@ defmodule Ontic.Messages do
   defp reason_text(reason) when is_atom(reason),
     do: reason |> Atom.to_string() |> String.replace("_", " ")
 
+  defp reason_text({:unknown_profile, harness, name}) do
+    "#{Ontic.Instances.name()} has no #{Ontic.Harness.label(harness)} profile named #{name}. " <>
+      "#{Ontic.Identity.display_name()} can pick another one in the agent's settings, under Agents, " <>
+      "or in the thread's model menu"
+  end
+
   defp reason_text(_reason), do: "the harness did not start"
 
   defp delivery_text("another session", text, old, id, agent) do

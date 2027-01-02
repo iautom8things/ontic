@@ -196,7 +196,7 @@ defmodule Ontic.HostCatalog do
   def installed?(%{checked_at: nil}, _harness, _profile), do: nil
 
   def installed?(%{profiles: profiles}, harness, profile),
-    do: Enum.any?(Map.get(profiles, harness, []), &Profiles.same_login?(harness, &1, profile))
+    do: profiles |> Map.get(harness, []) |> Profiles.listed?(harness, profile)
 
   @doc """
   The account `profile` of `harness` is signed in with, or nil when its CLI
