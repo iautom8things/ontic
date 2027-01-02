@@ -495,6 +495,24 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
       assert UpdaterStub.asked(dir) == ["now"]
     end
 
+    @tag spec: "ontic.access.req.manages_machine"
+    test "a link with both domains that does not manage this machine approves no build", %{
+      dir: dir
+    } do
+      path = Ontic.Instances.peers_path()
+      [entry] = path |> File.read!() |> Jason.decode!()
+      File.write!(path, Jason.encode!([Map.put(entry, "whole_machine", false)]))
+      File.chmod!(path, 0o600)
+
+      body = %{idempotency_key: Ecto.UUID.generate(), decision: "approve"}
+      approval = "/approvals/update_approval/update-" <> UpdaterStub.commit()
+      words = "Approve updates on #{Ontic.Instances.name()}."
+
+      assert {403, %{"error" => ^words}} = ask_updater(approval, body)
+      assert {403, %{"error" => ^words}} = ask_updater("/updates", %{ask: "now"})
+      assert UpdaterStub.asked(dir) == []
+    end
+
     @tag spec: ["ontic.attention.machine_updates", "ontic.web.shell.req.linked_updates"]
     test "Home there approves the build that waits here and clears the failure", %{dir: dir} do
       rows = Map.new(Remote.rows([updating_peer()]), &{&1.kind, &1})

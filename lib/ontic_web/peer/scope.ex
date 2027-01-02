@@ -10,7 +10,7 @@ defmodule OnticWeb.Peer.Scope do
   whose link has no domain, since peers.json does not list it, gets `:open`, `:snapshot` and the
   owner's one update, and nothing else (`without_domain?/2`).
 
-  `@rules` names what each route is about. A route without a rule is refused for such a machine,
+  `@rules` names what each route is about. A route without a rule is refused for every machine,
   so a new one shares nothing until somebody wrote down what it shares:
 
     * `:thread`, `:worker`, `:session`, `:file`, `:approval`, `:start` and `:watch` name a
@@ -678,6 +678,9 @@ defmodule OnticWeb.Peer.Scope do
       [domain] ->
         pass(conn, rule, domain)
 
+      _both when rule == nil ->
+        refuse(conn, 403, @outside)
+
       # Nothing here is hidden from it, but the owner says whether it manages the machine.
       _both when rule in [:machine, :all, :update] ->
         pass(conn, rule, nil)
@@ -716,13 +719,11 @@ defmodule OnticWeb.Peer.Scope do
   defp start_in(conn, board, project),
     do: conn |> assign(:opened, true) |> assign(:ticket_board, board) |> assign(:project, project)
 
+  # The route that the router dispatches to, found by the same decoded segments.
   defp route(conn) do
-    case Phoenix.Router.route_info(
-           conn.private.phoenix_router,
-           conn.method,
-           conn.request_path,
-           conn.host
-         ) do
+    path = Enum.map(conn.path_info, &URI.decode/1)
+
+    case Phoenix.Router.route_info(conn.private.phoenix_router, conn.method, path, conn.host) do
       %{plug: controller, plug_opts: action} -> {controller, action}
       :error -> nil
     end

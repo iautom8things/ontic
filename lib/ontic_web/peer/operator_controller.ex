@@ -182,12 +182,21 @@ defmodule OnticWeb.Peer.OperatorController do
       nil ->
         {status, body} =
           ScribeNote.refusal(id, conn.assigns[:peer_domains] || []) ||
+            unmanaged(conn, kind) ||
             decide(peer, kind, id, params, opened?(conn))
 
         if params["idempotency_key"] && status == 200, do: Store.idem_put(idem, {status, body})
         reply(conn, status, body)
     end
   end
+
+  # Only a link that manages this machine approves its updates (ontic.access.req.manages_machine).
+  defp unmanaged(conn, "update_approval") do
+    if not Scope.manages?(conn),
+      do: {403, %{error: "Approve updates on #{Ontic.Instances.name()}."}}
+  end
+
+  defp unmanaged(_conn, _kind), do: nil
 
   defp reply(conn, status, body), do: conn |> put_status(status) |> json(body)
 
