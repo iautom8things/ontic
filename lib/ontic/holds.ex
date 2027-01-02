@@ -550,7 +550,7 @@ defmodule Ontic.Holds do
   kept as it is, and its approval creates an `Ontic.CommandRoutines.Routine`. When
   the screen finds a secret in it, no hold opens and the answer is
   `{:error, :secret}`: with the secret replaced, the owner would approve another
-  script than the one proposed.
+  script than the one proposed. Without a verdict the hold opens and says so to the owner.
   """
   @spec open_routine_proposal(Ontic.Tools.Context.t() | map(), map()) ::
           {:ok, Hold.t()} | {:error, term()}
@@ -694,6 +694,11 @@ defmodule Ontic.Holds do
         if attrs[:as_given?] && change.texts.payload != attrs.payload,
           do: Repo.rollback(:secret)
 
+        unscreened =
+          if attrs[:as_given?] && change.unscreened_fields != [],
+            do: %{"unscreened" => true},
+            else: %{}
+
         if attrs.kind in [:ask, :question] and
              is_nil(Runtime.Records.lock_live_session(row.session_id)),
            do: Repo.rollback(:not_live)
@@ -729,7 +734,8 @@ defmodule Ontic.Holds do
             tool: attrs.tool,
             digest: attrs.digest,
             target: change.texts.target,
-            payload: Map.merge(change.texts.payload, attrs[:bound] || %{})
+            payload:
+              change.texts.payload |> Map.merge(attrs[:bound] || %{}) |> Map.merge(unscreened)
           })
 
         Impact.bind_session(:hold, hold.id, hold.session_id)
@@ -747,7 +753,8 @@ defmodule Ontic.Holds do
 
         {:ok, hold}
       end,
-      texts: texts
+      texts: texts,
+      unfinished: if(attrs[:as_given?], do: :flag, else: :refuse)
     )
     |> case do
       {:ok, {_change, hold}} ->

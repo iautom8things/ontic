@@ -314,5 +314,39 @@ defmodule OnticWeb.Components.CommandComponentsTest do
              "Runs as you, with your logins. After this your agents can start it without asking again."
 
     refute has?(html, "#q-controls")
+    refute has?(html, "#p-unscreened")
+  end
+
+  @tag spec: "ontic.command_routines.req.approval"
+  test "a proposal crosses a link with the names of its environment alone, and says when nobody screened it" do
+    hold = %Ontic.Holds.Hold{
+      ref: "h-1",
+      kind: :routine_proposal,
+      payload: %{
+        "runs" => "command",
+        "script" => "make",
+        "environment" => "CI=1\nCOLOR=teal",
+        "unscreened" => true
+      }
+    }
+
+    %{"payload" => payload} = OnticWeb.Peer.OperatorController.hold_json(hold)
+    assert payload == %{hold.payload | "environment" => "CI\nCOLOR"}
+
+    assigns = %{now: @now, payload: payload}
+
+    html =
+      doc(~H"""
+      <CommandComponents.command_proposal
+        id="p"
+        payload={@payload}
+        from="barn"
+        who="Triage PM"
+        at={@now}
+      />
+      """)
+
+    assert text(html, "#p") =~ "Environment, names only CI COLOR"
+    assert text(html, "#p-unscreened") == "Not screened for secrets."
   end
 end

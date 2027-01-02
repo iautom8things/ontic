@@ -162,6 +162,10 @@ defmodule Ontic.Jobs.Backup do
   defp dump(path, opts) do
     partial = path <> ".partial"
 
+    # Private from the start, since pg_dump writes into the file as it is.
+    File.rm(partial)
+    :ok = Snapshot.create(partial)
+
     with_password_file(opts, fn pgpass ->
       args =
         ["-Fc", "--no-password", "-f", partial] ++

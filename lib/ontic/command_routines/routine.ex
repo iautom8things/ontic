@@ -21,9 +21,9 @@ defmodule Ontic.CommandRoutines.Routine do
 
   schema "command_routines" do
     field :name, :string
-    field :script, :string
+    field :script, :string, redact: true
     field :folder, :string, default: "~"
-    field :environment, :string, default: ""
+    field :environment, :string, default: "", redact: true
     field :cron, :string
     field :time_limit_minutes, :integer, default: Limits.time_limit_minutes()
     field :retries, :integer, default: Limits.retries()

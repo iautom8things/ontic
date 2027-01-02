@@ -79,6 +79,34 @@ defmodule Ontic.Secrets.BuiltinTest do
              screen("password: [redacted] secret=correcthorse api_key=correcthorse")
   end
 
+  test "a password in a URL, a web token and a PGP key are found" do
+    url = &"postgres://kite:#{&1}@#{&2}/garden"
+    assert {:found, [hit]} = screen(url.("fake-value-1", "db.example.com"))
+
+    assert Secrets.redact(url.("fake-value-1", "db.example.com"), [hit]) ==
+             url.("[redacted]", "db.example.com")
+
+    for {password, host} <- [
+          {"[redacted]", "db.example.com"},
+          {"password", "db.example.com"},
+          {"$DB_PASS", "db.example.com"},
+          {"${DB_PASS}", "db.example.com"},
+          {"fake-value-1", "localhost"}
+        ],
+        do: assert({password, host, screen(url.(password, host))} == {password, host, :clean})
+
+    assert screen("http://localhost:4000/@kite and ssh://git@example.com:22/x") == :clean
+
+    part = String.duplicate("a1", 10)
+    assert kinds("sent eyJ#{part}.eyJ#{part}.#{part} there") == ["web token"]
+    assert screen("eyJ#{part} alone") == :clean
+
+    label = "PGP PRIVATE KEY BLOCK-----"
+    key = "-----BEGIN #{label}\nabc\n-----END #{label}"
+    assert {:found, [hit]} = screen(key)
+    assert Secrets.redact(key <> " fin", [hit]) == "[redacted] fin"
+  end
+
   defp screen(text), do: Secrets.Builtin.screen(text, [])
 
   defp kinds(text) do

@@ -84,6 +84,8 @@ defmodule Ontic.Ledger do
     * `:archive` - true when the text comes from the frozen archive: a
       finding or a failed screen refuses the call with
       `{:error, {:archive_text_refused, fields, why}}` and writes nothing.
+    * `:unfinished` - `:flag` when the owner reads the text before anything comes of it, as with
+      a proposed command: a screen cut short twice then counts as one without a verdict.
     * `:screen_reason` - false when the reason is Ontic's own words with no
       agent text in it, such as a draft's "Drafted a Slack reply". The screen
       skips it, so a scan cut short never refuses a write over it.
@@ -405,7 +407,7 @@ defmodule Ontic.Ledger do
       archive? and outcome.unscreened != [] ->
         {:error, {:archive_text_refused, outcome.unscreened, {:screen_failed, outcome.why}}}
 
-      outcome.unfinished? ->
+      outcome.unfinished? and opts[:unfinished] != :flag ->
         {:error, {:screen_unfinished, outcome.unscreened, outcome.why}}
 
       true ->

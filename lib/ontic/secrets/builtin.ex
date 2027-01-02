@@ -5,15 +5,23 @@ defmodule Ontic.Secrets.Builtin do
   What stands after a word such as `token:` counts as a credential, but for four forms that
   hold none: `[redacted]`, a 1Password reference (`op://`), a `${NAME}` placeholder, and a
   plain word after `token:` or `bearer`. In doubt it is a credential.
+
+  The password in a URL counts too, but for an example such as `user:password@`, a placeholder
+  and a URL to this machine.
   """
   @behaviour Ontic.Secrets
   @patterns [
     {"private key",
-     ~r/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)/su},
+     ~r/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)/su},
     {"provider token",
-     ~r/(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|ASIA)[a-zA-Z0-9_-]{16,}/u}
+     ~r/(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|ASIA)[a-zA-Z0-9_-]{16,}/u},
+    {"web token", ~r/eyJ[a-zA-Z0-9_-]{8,}\.eyJ[a-zA-Z0-9_-]{8,}\.[a-zA-Z0-9_-]{16,}/}
   ]
   @credential ~r/(bearer\s+|(?:password|passwd|secret|token|api[_-]?key)["']?\s*[:=]\s*)("(?:[^"\\]++|\\.)*+(?:"|\z)|'(?:[^'\\]++|\\.)*+(?:'|\z)|[^\s"'<>,;]{8,})/isu
+  # The password in a URL, and the host it is for.
+  @in_url ~r/(?<=:\/\/)[^\s\/:@?#"'<>]*:([^\s\/@?#"'<>]+)@([^\s\/:?#"'<>]*)/u
+  @example ~r/\A(?:pass(?:word)?|secret|x+|\*+|\.+|\[redacted\]|\$[A-Za-z_][A-Za-z0-9_]*)\z/i
+  @loopback ~w(localhost 127.0.0.1)
   @reference ~r/\Aop:\/\/[\w .-]+(?:\/[\w .-]+){1,3}\z/u
   @placeholder ~r/\A\$\{[A-Za-z_][A-Za-z0-9_]*\}\z/
   # Longer than any of these is a key more often than a word.
@@ -33,7 +41,7 @@ defmodule Ontic.Secrets.Builtin do
             [{start, length}] <- Regex.scan(pattern, text, return: :index),
             do: {start, start + length, kind}
 
-      spans = spans ++ credentials(text)
+      spans = spans ++ credentials(text) ++ in_urls(text)
       offsets = spans |> Enum.flat_map(fn {a, b, _} -> [a, b] end) |> Enum.uniq() |> Enum.sort()
 
       {positions, _} =
@@ -64,6 +72,13 @@ defmodule Ontic.Secrets.Builtin do
   defp credentials(text) do
     for [{start, length}, label, value] <- Regex.scan(@credential, text, return: :index),
         not harmless?(text, label, value),
+        do: {start, start + length, "credential"}
+  end
+
+  defp in_urls(text) do
+    for [_url, {start, length} = value, host] <- Regex.scan(@in_url, text, return: :index),
+        given = part(text, value),
+        not (given =~ @example or given =~ @placeholder or part(text, host) in @loopback),
         do: {start, start + length, "credential"}
   end
 

@@ -208,7 +208,7 @@ defmodule Ontic.Autonomy do
   or a map describing `kind`, `to`, `thread_ts`, and optional `screen`) to
   auto-approve and dispatch immediately without waiting for owner sign-off.
 
-  Refuses drafts whose secret screen flagged a possible secret.
+  Refuses drafts whose secret screen flagged a possible secret or gave no verdict.
   """
   @spec allows_outbox?(t() | map() | nil, Hold.t() | map() | nil) :: boolean()
   def allows_outbox?(autonomy, %Hold{kind: :draft, payload: payload}) when is_map(payload) do
@@ -216,7 +216,7 @@ defmodule Ontic.Autonomy do
   end
 
   def allows_outbox?(autonomy, %{} = draft) do
-    if flagged_secret?(draft) do
+    if flagged_secret?(draft) or unscreened?(draft) do
       false
     else
       kind = field(draft, "kind")
@@ -388,6 +388,8 @@ defmodule Ontic.Autonomy do
     flagged = field(screen, "flagged") || []
     is_list(flagged) and flagged != []
   end
+
+  defp unscreened?(draft), do: field(field(draft, "screen") || %{}, "unscreened") == true
 
   ## Validation & coercion helpers
 

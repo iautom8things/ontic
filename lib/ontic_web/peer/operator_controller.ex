@@ -116,7 +116,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   alias Ontic.Attention.{LeftWaiting, Row}
   alias Ontic.CommandRoutines
-  alias Ontic.CommandRoutines.Run
+  alias Ontic.CommandRoutines.{Environment, Run}
   alias Ontic.Evals.Sweeps
   alias Ontic.Fleet.{Manager, Remote, Store}
   alias Ontic.Holds.{About, Draft, Hold}
@@ -169,7 +169,7 @@ defmodule OnticWeb.Peer.OperatorController do
   @decision_keys ~w(topic question options recommendation impact about project_slug
                     ticket)
   @routine_keys ~w(runs name reason prompt cron cadence delivery agent_id agent_name script folder
-                   environment instruction time_limit_minutes retries retry_minutes)
+                   environment instruction time_limit_minutes retries retry_minutes unscreened)
 
   # What a peer's object draws of an mcpd card, with mcpd's digest of it.
   @card_keys ~w(id digest risk short_name label reason body editor mount tool target
@@ -2928,7 +2928,11 @@ defmodule OnticWeb.Peer.OperatorController do
       "tool" => hold.tool,
       "target" => hold.target,
       "class" => hold.class && to_string(hold.class),
-      "payload" => (hold.payload || %{}) |> Map.take(payload_keys(hold.kind)) |> named_board(),
+      "payload" =>
+        (hold.payload || %{})
+        |> Map.take(payload_keys(hold.kind))
+        |> named_board()
+        |> names_only(),
       "inserted_at" => hold.inserted_at && DateTime.to_iso8601(hold.inserted_at)
     }
     |> then(&if hold.kind == :draft, do: Map.put(&1, "revision", hold.revision), else: &1)
@@ -2939,6 +2943,12 @@ defmodule OnticWeb.Peer.OperatorController do
     do: put_in(payload, ["ticket", "board"], Path.basename(board))
 
   defp named_board(payload), do: payload
+
+  # No value of a command's environment crosses, only the names.
+  defp names_only(%{"environment" => text} = payload) when is_binary(text),
+    do: %{payload | "environment" => Environment.names(text)}
+
+  defp names_only(payload), do: payload
 
   defp payload_keys(:draft), do: @draft_keys
   defp payload_keys(:decision_ask), do: @decision_keys

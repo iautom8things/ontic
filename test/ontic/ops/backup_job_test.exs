@@ -111,6 +111,8 @@ defmodule Ontic.Ops.BackupJobTest do
     assert opts[:timeout] == to_timeout(minute: 20)
 
     assert File.read!(Path.join(backups, "nightly-2026-12-15.dump")) == "PGDMP"
+    new = File.stat!(Path.join(backups, "nightly-2026-12-15.dump"))
+    assert Bitwise.band(new.mode, 0o777) == 0o600
     assert length(nightly(backups)) == 14
     refute "nightly-2026-12-01.dump" in nightly(backups)
     assert File.read!(Path.join(backups, "pre-8b41d2f.dump")) == "PGDMP pre-ship"

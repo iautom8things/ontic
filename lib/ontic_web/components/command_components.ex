@@ -605,6 +605,7 @@ defmodule OnticWeb.Components.CommandComponents do
         cron: filled(p["cron"]),
         folder: filled(p["folder"]) || "~",
         environment: filled(p["environment"]),
+        environment_label: if(assigns.from, do: "Environment, names only", else: "Environment"),
         reason: filled(p["reason"]),
         instruction: p["agent_id"] && filled(p["instruction"])
       )
@@ -638,7 +639,7 @@ defmodule OnticWeb.Components.CommandComponents do
       </div>
       <dl class="grid gap-x-6 gap-y-2 text-body-sm desk:grid-cols-2">
         <.fact label="Folder"><code class="font-mono text-code wrap-anywhere">{@folder}</code></.fact>
-        <.fact :if={@environment} label="Environment">
+        <.fact :if={@environment} label={@environment_label}>
           <code
             id={@id <> "-environment"}
             class="block font-mono text-code wrap-anywhere whitespace-pre-wrap"
@@ -652,6 +653,14 @@ defmodule OnticWeb.Components.CommandComponents do
         class="text-body-sm whitespace-pre-wrap wrap-anywhere text-ink"
         phx-no-format
       ><span class="text-graphite">They will be asked to:</span> {@instruction}</p>
+      <p
+        :if={@payload["unscreened"]}
+        id={@id <> "-unscreened"}
+        class="flex items-start gap-1.5 rounded-md bg-stuck-wash px-3 py-2 text-meta font-medium text-stuck-ink"
+      >
+        <.icon name="hero-shield-exclamation-micro" class="mt-0.5 size-3.5 shrink-0" />
+        <span class="min-w-0 flex-1 wrap-anywhere">Not screened for secrets.</span>
+      </p>
       <p id={@id <> "-rule"} class="text-meta text-ink-2">
         Runs as you, with your logins. {after_words(@cron)}
       </p>

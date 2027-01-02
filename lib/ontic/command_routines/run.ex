@@ -45,9 +45,9 @@ defmodule Ontic.CommandRoutines.Run do
     field :asked_by_session_id, Ecto.UUID
     field :scheduled_for, :utc_datetime_usec
     field :name, :string
-    field :script, :string
+    field :script, :string, redact: true
     field :folder, :string
-    field :environment, :string, default: ""
+    field :environment, :string, default: "", redact: true
     field :time_limit_minutes, :integer
     field :retries, :integer, default: 0
     field :retry_minutes, :integer, default: 5
