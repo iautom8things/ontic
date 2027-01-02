@@ -2962,7 +2962,7 @@ a:has(> .md-url-icon):focus-visible::before {
     height: calc(var(--o-spacing) * 3);
   }
 
-  #composer-switch #composer-fast {
+  #composer-switch :is(#composer-fast, #composer-daybreak) {
     padding-inline: var(--o-sp-2);
   }
 }
