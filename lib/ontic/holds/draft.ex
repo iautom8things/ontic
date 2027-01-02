@@ -96,6 +96,15 @@ defmodule Ontic.Holds.Draft do
     "jira_update" => [{"summary", :kept}, {"description", :kept}],
     "jira_transition" => [{"comment", :optional}]
   }
+  # The fields of a new Jira issue that its preview leaves out.
+  @issue_fields [
+    {"parent_key", "Parent"},
+    {"assignee", "Assignee"},
+    {"labels", "Labels"},
+    {"components", "Components"}
+  ]
+  # How much of a recipient's name shows before its id.
+  @name_limit 80
   @edited "These approved values were passed to the action:\n"
 
   @refusals %{
@@ -393,7 +402,7 @@ defmodule Ontic.Holds.Draft do
       |> then(&if(call_id, do: Map.put(&1, "tool_use_id", call_id), else: &1))
       |> then(&if(auto_approved?, do: Map.put(&1, "auto_approved", true), else: &1))
 
-    target = fields["to_label"] || fields["to"] || spec.label
+    target = named(fields["to_label"], fields["to"]) || spec.label
 
     ledger_reason =
       if auto_approved?,
@@ -954,8 +963,8 @@ defmodule Ontic.Holds.Draft do
 
     sent_line =
       if sent[:autonomy?] == true,
-        do: "Auto-sent at #{clock(sent[:at])} to #{hold.target} via Ontic autonomy.",
-        else: "Sent at #{clock(sent[:at])} to #{hold.target}."
+        do: "Auto-sent at #{clock(sent[:at])} to #{target(hold)} via Ontic autonomy.",
+        else: "Sent at #{clock(sent[:at])} to #{target(hold)}."
 
     facts =
       cond do
@@ -1210,6 +1219,82 @@ defmodule Ontic.Holds.Draft do
   end
 
   ## What the owner reads
+
+  @doc """
+  Who a draft goes to, in one line: the name and the id it is sent to, such as
+  "#support-triage (C0123)". A draft whose recipient was flagged as a possible secret keeps
+  the name of its kind here. Its card shows the recipient (`recipient/2`).
+  """
+  @spec target(Hold.t()) :: String.t() | nil
+  def target(%Hold{kind: :draft, target: target, payload: payload} = hold) do
+    if target in [nil, label(payload["kind"])], do: target, else: recipient(hold)
+  end
+
+  @doc """
+  The recipient as the card shows it, always with the id it is sent to. mcpd's own name for
+  that id, from its `card`, stands in for the name the agent wrote.
+  """
+  @spec recipient(Hold.t(), map() | nil) :: String.t() | nil
+  def recipient(%Hold{payload: payload, target: target}, card \\ nil) do
+    to = payload["to"]
+    theirs = if to && card["target"] == to, do: card["target_label"]
+    own = if target != label(payload["kind"]), do: target
+
+    named(theirs || payload["to_label"] || own, to) || target
+  end
+
+  # The name is an agent's text, so it is one short line that cannot reorder or push away the id.
+  defp named(name, to) when is_binary(name) do
+    name =
+      name
+      |> String.replace(~r/[\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u, "")
+      |> String.replace(~r/[\p{Cc}\s]+/u, " ")
+      |> String.trim()
+
+    cond do
+      not is_binary(to) -> name
+      name in ["", to] -> to
+      String.ends_with?(name, "(#{to})") and String.length(name) <= @name_limit -> name
+      true -> "#{clip(name)} (#{to})"
+    end
+  end
+
+  defp named(_name, to) when is_binary(to), do: to
+  defp named(_name, _to), do: nil
+
+  defp clip(name) do
+    if String.length(name) > @name_limit,
+      do: String.slice(name, 0, @name_limit - 1) <> "…",
+      else: name
+  end
+
+  @doc """
+  What a Jira draft sends beside the text on its card, as names and values: every field of a
+  new issue that its preview leaves out, and the reason the agent gave.
+  """
+  @spec sent_fields(Hold.t()) :: [{String.t(), String.t()}]
+  def sent_fields(%Hold{payload: %{"kind" => "jira_create"} = payload}) do
+    named = for {field, name} <- @issue_fields, value = payload[field], do: {name, value}
+    custom = if is_map(payload["fields"]), do: Enum.sort(payload["fields"]), else: []
+
+    for {name, value} <- named ++ custom ++ reason(payload), do: {name, field_text(value)}
+  end
+
+  def sent_fields(%Hold{payload: %{"kind" => "jira_" <> _} = payload}),
+    do: for({name, value} <- reason(payload), do: {name, field_text(value)})
+
+  def sent_fields(%Hold{}), do: []
+
+  defp reason(%{"reason" => reason}) when is_binary(reason), do: [{"Reason", reason}]
+  defp reason(_payload), do: []
+
+  defp field_text(value) when is_binary(value), do: value
+
+  defp field_text(value) when is_list(value) do
+    if Enum.all?(value, &is_binary/1), do: Enum.join(value, ", "), else: Jason.encode!(value)
+  end
+
+  defp field_text(value), do: Jason.encode!(value)
 
   @doc """
   The lines the sign-off object shows above Approve: a possible secret by

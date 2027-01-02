@@ -158,9 +158,13 @@ defmodule OnticWeb.Peer.OperatorController do
 
   # What a peer's object draws of a hold's payload: an ask's call and
   # offers, a held command and where it runs, a cross-domain message, a
-  # field change, a question's prompts, and a draft's text.
+  # field change and a question's prompts.
   @payload_keys ~w(offers own_server soft_limit crosses_project command input cwd terminal terminal_title sender target owner_target sender_domain target_domain text
                    field to table body kind questions about summary description comment)
+
+  # Everything a draft sends, so its card shows the same as on this machine.
+  @draft_keys ~w(kind to to_label thread_ts body summary description comment issue_type transition
+                 parent_key assignee reason labels components fields)
 
   @decision_keys ~w(topic question options recommendation impact about project_slug
                     ticket)
@@ -2918,6 +2922,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp named_board(payload), do: payload
 
+  defp payload_keys(:draft), do: @draft_keys
   defp payload_keys(:decision_ask), do: @decision_keys
   defp payload_keys(:routine_proposal), do: @routine_keys
   defp payload_keys(_kind), do: @payload_keys
