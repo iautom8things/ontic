@@ -485,7 +485,8 @@ decisions:
     sentence is confirmed, and an equal one an agent wrote becomes confirmed. An
     agent's decision is advisory, with the role delegated. A sentence may replace
     standing facts of any kind, which read superseded by it. An agent never
-    replaces a fact the owner wrote, confirmed or corrected, nor one that waits
+    replaces a fact the owner wrote, confirmed or corrected, which the ledger
+    and the review state say and no qualifier does, nor one that waits
     for the owner's answer. One Undo brings back what was replaced. The answer to
     a decision card is kept with its question, unless the two are too long or
     hold a secret, and then the answer is kept alone.
@@ -951,7 +952,10 @@ decisions:
     `{:error, {:qualifiers_differ, ref}}` and writes nothing, and one with
     none, or with only another note, adds its sources and keeps the fact's
     own. A note can say that an agent sent a source message for a person. That
-    is information only and changes no write, review state or sign-off. An agent's qualifier values pass the secret
+    is information only and changes no write, review state or sign-off. The role
+    owner marks the owner's own words: an assert or a replace with it from
+    anyone else, in any letter case, answers `{:error, :owners_role}` and
+    leaves no node behind. An agent's qualifier values pass the secret
     screen as `Ledger.transact` texts, like a value. A replacement carries
     the qualifiers it was given, a correction keeps the old fact's, a node
     merge moves a fact with its own, and a fold or a merge keeps the

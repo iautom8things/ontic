@@ -9,7 +9,7 @@ defmodule Ontic.Context.Snapshot do
   """
   import Ecto.Query
 
-  alias Ontic.{Agents, Domains, Helpers, Holds, People, Projects, Repo, Threads}
+  alias Ontic.{Agents, Domains, Helpers, Holds, Memory, People, Projects, Repo, Threads}
   alias Ontic.Context.{Checkpoint, Handoff, Since, TruthSet}
   alias Ontic.Holds.Hold
   alias Ontic.Memory.StartList
@@ -423,7 +423,32 @@ defmodule Ontic.Context.Snapshot do
     |> Ontic.Ontology.with_needs_review()
     |> Repo.all()
     |> Enum.map(fn row -> %{row | fact: %{row.fact | needs_review: row.needs_review}} end)
+    |> with_writers()
   end
+
+  # Who wrote a fact comes from the ledger, or from the machine it came from.
+  defp with_writers(rows) do
+    writers = Memory.writers(for row <- rows, do: row.id)
+
+    for row <- rows do
+      {kind, name} = writers[row.id] || {nil, row.fact.written_by}
+      Map.merge(row, %{author: name, writer: kind, by_owner?: kind == :owner})
+    end
+  end
+
+  # What an agent wrote or the backfill collected says so until the owner confirms it.
+  defp unconfirmed(row) do
+    if row.review in [:confirmed, :corrected] or StartList.record?(row.predicate) or
+         trusted_writer?(row),
+       do: "",
+       else: " (#{row.author}, unconfirmed)"
+  end
+
+  # The ledger says what kind of writer it was. A fact from a linked machine has only a name.
+  defp trusted_writer?(%{writer: nil, author: name}),
+    do: name in [nil, "Ontic", Ontic.Identity.display_name()]
+
+  defp trusted_writer?(%{writer: kind}), do: kind in [:owner, :system]
 
   @doc false
   def format_fact_line(row) do
@@ -444,7 +469,11 @@ defmodule Ontic.Context.Snapshot do
           String.replace(row.predicate, "_", " ")
       end
 
-    Map.put(row, :text, "- #{row.subject}: #{label} #{object} [[#{row.ref}]]#{replaced}")
+    Map.put(
+      row,
+      :text,
+      "- #{row.subject}: #{label} #{object}#{unconfirmed(row)} [[#{row.ref}]]#{replaced}"
+    )
   end
 
   defp with_handles([]), do: []

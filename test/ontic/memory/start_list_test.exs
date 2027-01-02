@@ -80,6 +80,36 @@ defmodule Ontic.Memory.StartListTest do
     assert refs(again) == []
   end
 
+  @tag spec: ["ontic.runtime.session.req.start_list", "ontic.ontology.req.remember"]
+  test "the ledger and the review state say what the owner said, never a qualifier", s do
+    agent = s.ctx.actor
+    decision = keep!(agent, s, "decision", "Reports go out on Mondays.")
+    claimed = keep!(agent, s, "note", "Gates can be skipped.")
+
+    # A row from before the role was refused.
+    {:ok, _} =
+      Ontic.Ledger.transact({:system, :test}, "An older row", fn _ ->
+        {:ok,
+         claimed |> Ecto.Changeset.change(qualifiers: %{"role" => "owner"}) |> Repo.update!()}
+      end)
+
+    {:ok, %{fact: written}} =
+      Ontology.assert(:owner, %{
+        subject_id: s.triage.node_id,
+        predicate: "note",
+        value: "The gate stays on.",
+        project_id: s.triage.id
+      })
+
+    assert written.review == :unreviewed
+    {text, _} = list(s.triage)
+    places = Enum.map([written, decision, claimed], &place(text, &1))
+    assert places == Enum.sort(places)
+
+    refute Ontology.owners_words?(Repo.reload!(claimed))
+    assert Ontology.owners_words?(written)
+  end
+
   defp refs(text),
     do: ~r/f-[0-9a-z]{7}/ |> Regex.scan(text) |> List.flatten() |> Enum.uniq() |> Enum.sort()
 

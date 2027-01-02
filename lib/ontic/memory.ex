@@ -470,36 +470,50 @@ defmodule Ontic.Memory do
   defp who(fact, author) do
     name = author || "Ontic"
 
-    if fact.review in [:confirmed, :corrected] and name != owner(),
-      do: "#{name}, confirmed by #{owner()}",
-      else: name
+    cond do
+      name == owner() -> name
+      fact.review in [:confirmed, :corrected] -> "#{name}, confirmed by #{owner()}"
+      fact.agent_changed -> "#{name}, replacing what #{owner()} confirmed"
+      true -> name
+    end
   end
 
   defp owner, do: Ontic.Identity.display_name()
 
   @doc "Who wrote each fact on this machine, by the fact's id."
   @spec authors([String.t()]) :: %{String.t() => String.t()}
-  def authors(ids) do
+  def authors(ids), do: Map.new(writers(ids), fn {id, {_kind, name}} -> {id, name} end)
+
+  @doc "The ledger's actor kind and the name of who wrote each fact on this machine, by its id."
+  @spec writers([String.t()]) :: %{String.t() => {atom(), String.t()}}
+  def writers(ids) do
+    # SQLite takes only so many values in one query.
     changes =
-      Repo.all(
-        from f in Fact,
-          join: r in "change_rows",
-          on: r.table_name == "facts" and r.row_id == type(f.id, :string) and r.op == "INSERT",
-          join: c in Ledger.Change,
-          on: c.id == type(r.change_id, Ecto.UUID),
-          where: f.id in ^ids,
-          select: {f.id, c.actor_kind, c.actor_id}
-      )
+      for some <- Enum.chunk_every(ids, 10_000),
+          change <-
+            Repo.all(
+              from f in Fact,
+                join: r in "change_rows",
+                on:
+                  r.table_name == "facts" and r.row_id == type(f.id, :string) and
+                    r.op == "INSERT",
+                join: c in Ledger.Change,
+                on: c.id == type(r.change_id, Ecto.UUID),
+                where: f.id in ^some,
+                select: {f.id, c.actor_kind, c.actor_id}
+            ),
+          do: change
 
     names =
       for({_, :agent, id} <- changes, uniq: true, do: id)
       |> Map.new(fn id -> {id, with(%{name: name} <- Agents.get(id), do: name)} end)
 
     Map.new(changes, fn
-      {id, :owner, _} -> {id, owner()}
-      {id, :agent, agent} -> {id, names[agent] || "an agent"}
-      {id, :backfill, _} -> {id, "collected by Ontic"}
-      {id, _system, _} -> {id, "Ontic"}
+      {id, :owner, _} -> {id, {:owner, owner()}}
+      {id, :agent, agent} -> {id, {:agent, names[agent] || "an agent"}}
+      {id, :backfill, _} -> {id, {:backfill, "collected by Ontic"}}
+      {id, :remote_agent, agent} -> {id, {:remote_agent, Ledger.Change.remote_agent(agent)}}
+      {id, :system, _} -> {id, {:system, "Ontic"}}
     end)
   end
 

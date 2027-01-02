@@ -165,6 +165,10 @@ defmodule Ontic.Tools.Render do
   def error({:qualifier_too_long, key}),
     do: "Qualifier #{key} is longer than #{Qualifiers.max_length()} characters."
 
+  def error(:owners_role),
+    do:
+      "The role owner marks what #{Ontic.Identity.display_name()} said, so only they can write it. Use another word for the role, such as maintainer."
+
   def error(:too_many_qualifiers), do: "A fact takes at most 8 qualifiers."
   def error(:qualifiers_not_map), do: "Pass qualifiers as an object of key to text."
 
