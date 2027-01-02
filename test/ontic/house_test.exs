@@ -421,6 +421,78 @@ defmodule Ontic.HouseTest do
     end
   end
 
+  describe "the README in a project's description" do
+    @describetag :tmp_dir
+    @describetag spec: "ontic.house.req.jobs"
+
+    # The prompt the model gets for a project that works in `dir`.
+    defp described(dir) do
+      Ontic.TestEnv.put(Ontic.House,
+        enabled: true,
+        runner: runner(%{description: "Predicts tides."})
+      )
+
+      {:ok, project} =
+        Projects.create(:owner, %{
+          name: "Tides #{System.unique_integer([:positive])}",
+          domain: :personal,
+          workdir: dir
+        })
+
+      assert {:ok, %{description: "Predicts tides."}} = House.describe_project(project)
+      assert_received {:ran, _pick, prompt}
+      assert prompt =~ "Project: #{project.name}"
+      prompt
+    end
+
+    test "a regular file is read", %{tmp_dir: dir} do
+      File.write!(Path.join(dir, "README.md"), "Tide tables for small harbors.")
+      assert described(dir) =~ "README:\nTide tables for small harbors."
+    end
+
+    test "a symlink is not followed, out of the folder or within it", %{tmp_dir: tmp} do
+      dir = Path.join(tmp, "project")
+      File.mkdir_p!(dir)
+      link = Path.join(dir, "README.md")
+
+      for target <- [Path.join(tmp, "outside.md"), Path.join(dir, "inside.md")] do
+        File.write!(target, "Words behind the link.")
+        File.ln_s!(target, link)
+        refute described(dir) =~ "README:"
+        File.rm!(link)
+      end
+    end
+
+    test "only the start of a large file is read, and less is sent", %{tmp_dir: dir} do
+      Ontic.SecretsProbe.use!()
+      # Two bytes a letter after the first, so the read ends inside a letter.
+      File.write!(Path.join(dir, "README.md"), "a" <> String.duplicate("é", 500_000))
+
+      assert [_, sent] = String.split(described(dir), "README:\n")
+      assert String.length(sent) == 1_500
+
+      assert_received {:scanned, "aé" <> _ = scanned, _in_transaction?}
+      assert byte_size(scanned) == 8_191
+    end
+
+    test "a secret in it, or a screen with no verdict, leaves it out", %{tmp_dir: dir} do
+      # The secret stands past the part that would be sent.
+      File.write!(
+        Path.join(dir, "README.md"),
+        "Tide tables. " <> String.duplicate("word ", 400) <> "ghp_madeup"
+      )
+
+      Ontic.ToolsHelpers.use_secrets(impl: Ontic.FoundSecrets)
+      refute described(dir) =~ "README:"
+
+      Ontic.SecretsProbe.use!(fn text ->
+        if text =~ "Tide tables", do: {:error, "No scanner to run."}, else: :clean
+      end)
+
+      refute described(dir) =~ "README:"
+    end
+  end
+
   describe "Suggest a name" do
     @tag spec: "ontic.house.req.suggest_name"
     test "renames over the owner's title, and Undo puts theirs back" do

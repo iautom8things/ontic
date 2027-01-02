@@ -29,12 +29,22 @@ defmodule Ontic.House do
 
   require Logger
 
-  alias Ontic.{Domains, HostCatalog, Instances, JobModels, Projects, Repo, Secrets, Threads}
+  alias Ontic.{
+    Domains,
+    Files,
+    HostCatalog,
+    Instances,
+    JobModels,
+    Projects,
+    Repo,
+    Secrets,
+    Threads
+  }
 
   alias Ontic.Harness.Models.Refresh
   alias Ontic.House.{Run, Runner}
   alias Ontic.Ontology.Fact
-  alias Ontic.Ops.LocalZone
+  alias Ontic.Ops.{Disk, LocalZone}
   alias Ontic.Projects.Project
   alias Ontic.Sessions.Session
   alias Ontic.Threads.{Said, Thread}
@@ -49,6 +59,7 @@ defmodule Ontic.House do
   @name_chars 4_000
   @describe_chars 6_000
   @readme_chars 1_500
+  @readme_bytes 8_192
   @facts 20
   @title_chars 60
 
@@ -963,14 +974,7 @@ defmodule Ontic.House do
   end
 
   defp project_input(project) do
-    readme =
-      with "/" <> _ = dir <- project.workdir,
-           [path | _] <- Path.wildcard(Path.join(dir, "{README,readme,Readme}{.md,}")),
-           {:ok, text} <- File.read(path) do
-        String.slice(text, 0, @readme_chars)
-      else
-        _ -> nil
-      end
+    readme = readme(project.workdir)
 
     facts =
       from(f in Fact,
@@ -989,4 +993,24 @@ defmodule Ontic.House do
     |> Enum.filter(&is_binary/1)
     |> Enum.join("\n\n")
   end
+
+  # The start of the README, or nil when it is a symlink, lies outside the
+  # folder or did not pass the secret screen. The screen reads more than the
+  # model gets, so a secret that the cut would split is still found whole.
+  defp readme("/" <> _ = dir) do
+    with [path | _] <- Path.wildcard(Path.join(dir, "{README,readme,Readme}{.md,}")),
+         {:ok, %{type: :regular}} <- Disk.lstat(path),
+         {:ok, root} <- Files.realpath(dir),
+         {:ok, real} <- Files.realpath(path),
+         true <- Files.allowed?(real, [root]),
+         {:ok, head} <- Disk.head(real, @readme_bytes),
+         text = String.replace_invalid(head, ""),
+         :clean <- Secrets.screen(text, by: :ontic) do
+      String.slice(text, 0, @readme_chars)
+    else
+      _ -> nil
+    end
+  end
+
+  defp readme(_no_folder), do: nil
 end
