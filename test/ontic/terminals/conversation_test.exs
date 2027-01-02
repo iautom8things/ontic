@@ -107,6 +107,21 @@ defmodule Ontic.Terminals.ConversationTest do
     assert Terminals.get(last.id) == nil
   end
 
+  test "a Rex that is stopped ends no terminal", c do
+    alias Ontic.Terminals.Backend.Rex
+    Ontic.TestEnv.put(Terminals, backends: [{"rex", Rex}])
+    {:ok, thread} = Threads.create(c.seeded.triage, %{title: "Tide tables"}, by: :owner)
+    Ontic.RexReplay.start!()
+    terminal = open!("thread:" <> thread.id)
+
+    link = {:global, {__MODULE__, make_ref()}}
+    Ontic.TestEnv.put(Rex, socket: "/nowhere/s", link: link)
+    callers = Ontic.Env.test_callers()
+    start_supervised!({Rex.Link, name: link, callers: callers}, id: :stopped)
+    assert {:error, :unavailable} = Terminals.facts(terminal)
+    assert Terminals.get(terminal.id)
+  end
+
   test "an agent's terminals end with the agent, and those of its threads stay", %{seeded: s} do
     agent = agent!(s)
     terminal = open!("chat:" <> agent.id)
