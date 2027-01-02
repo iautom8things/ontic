@@ -55,6 +55,17 @@ defmodule OnticWeb.ProjectWorktreesTest do
     view
   end
 
+  @tag spec: ["ontic.worktrees.project_tab", "ontic.worktrees.domain_isolation"]
+  test "the tab of a work project finds its repo without a remote", %{conn: conn, repo: repo} do
+    %{project: work} = project!(repo, domain: :work)
+    assert conn |> tab(work) |> has_element?("#worktrees-no-repo")
+
+    work_folder!(repo)
+    view = tab(conn, work)
+    refute has_element?(view, "#worktrees-no-repo")
+    assert render(view) =~ "app-feat-x"
+  end
+
   @tag spec: [
          "ontic.worktrees.project_tab",
          "ontic.worktrees.status",

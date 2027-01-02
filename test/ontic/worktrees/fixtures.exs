@@ -19,6 +19,15 @@ defmodule Ontic.WorktreeFixtures do
     repo
   end
 
+  @doc "Makes the folder `repo` lies in one for work, as the owner's path rules would."
+  def work_folder!(repo) do
+    Ontic.TestEnv.put(Ontic.Repos,
+      roots: [],
+      domain_rules: [{Path.dirname(repo), :work}],
+      work_owners: ["northwind"]
+    )
+  end
+
   @doc "Registers a linked worktree of `repo` in the folder `name` beside it, with `head`."
   def linked!(repo, name, head, opts \\ []) do
     path = Path.join(Path.dirname(repo), name)

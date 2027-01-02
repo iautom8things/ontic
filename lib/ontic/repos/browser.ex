@@ -25,6 +25,8 @@ defmodule Ontic.Repos.Browser do
 
   @max 500
   @time_ms to_timeout(second: 3)
+  # What a folder without a repo, or with one just made, has to say about its domain.
+  @no_repo %{remote_owner: nil, no_remote?: true}
   # What one read may take of it.
   @read_ms 500
   @git_ms to_timeout(second: 20)
@@ -99,7 +101,7 @@ defmodule Ontic.Repos.Browser do
          {:ok, _folder, around} <- open(parent, view),
          path = Path.join(parent, name),
          :ok <- allowed(path),
-         :ok <- makes(path, if(git?, do: new_repo(path), else: around), view),
+         :ok <- makes(path, if(git?, do: Map.put(@no_repo, :path, path), else: around), view),
          :ok <- make(path, name) do
       note = set_up(path, name, git?, opts[:bw] == true)
       if git?, do: Catalog.refresh()
@@ -290,7 +292,7 @@ defmodule Ontic.Repos.Browser do
 
     with {:ok, _file} <- Disk.lstat(Path.join(path, ".git"), timeout: timeout),
          {:ok, meta} <- GitMeta.read(path, details: true, timeout: timeout) do
-      {%{path: path, owner: meta.remote_owner, no_remote?: meta.no_remote?}, meta}
+      {meta, meta}
     else
       {:error, :enoent} -> {nil, %{}}
       _ignored_or_unread -> {:unknown, %{}}
@@ -325,25 +327,21 @@ defmodule Ontic.Repos.Browser do
 
   # The rules call what they do not know personal. Here it has no domain, so the owner is asked.
   defp domain(_path, :unknown, _boards), do: nil
-  defp domain(path, :none, boards), do: path |> Domain.classify(nil, boards) |> placed(true)
+  defp domain(path, :none, boards), do: path |> Domain.for_project(@no_repo, boards) |> placed()
 
-  defp domain(path, %{owner: owner, no_remote?: no_remote?} = repo, boards) do
-    own = Domain.classify(path, owner, boards)
+  defp domain(path, %{path: root} = repo, boards) do
+    own = Domain.for_project(path, repo, boards)
 
     # A board gives its whole repo a domain, and the rules know it by the repo's folder alone.
-    case {own, Domain.classify(repo.path, owner, boards)} do
+    case {own, Domain.for_project(root, repo, boards)} do
       {{domain, :bw_board}, _repo} -> domain
       {_own, {domain, :bw_board}} -> domain
-      {_own, _repo} -> placed(own, no_remote?)
+      {_own, _repo} -> placed(own)
     end
   end
 
-  defp placed({_personal, :default_personal}, _no_remote?), do: nil
-  # Nobody's remote makes it personal, so a new project can begin among the work folders.
-  defp placed({_personal, :owner_not_work}, true), do: :work
-  defp placed({domain, _source}, _no_remote?), do: domain
-
-  defp new_repo(path), do: %{path: path, owner: nil, no_remote?: true}
+  defp placed({_personal, :default_personal}), do: nil
+  defp placed({domain, _source}), do: domain
 
   defp serves?(%{domains: :all}, _domain), do: true
   defp serves?(%{domains: domains}, domain), do: domain in domains

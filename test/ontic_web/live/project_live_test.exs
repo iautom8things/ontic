@@ -1743,6 +1743,30 @@ defmodule OnticWeb.ProjectLiveTest do
       refute has_element?(view, "#workdir-refusal")
       refute has_element?(view, "#project-submit[disabled]")
     end
+
+    @tag spec: "ontic.web.project.req.form_domain_refusal"
+    test "Work takes a repo without a remote among the work folders", %{conn: conn} do
+      on_exit(&Ontic.Repos.Catalog.reset!/0)
+      root = Ontic.TestTmp.physical_dir!("begun")
+      path = Path.join(root, "begun")
+      File.mkdir_p!(Path.join(path, ".git"))
+      File.write!(Path.join(path, ".git/HEAD"), "ref: refs/heads/main\n")
+      rules = [roots: [], domain_rules: [{root, :work}], work_owners: ["northwind"]]
+      Ontic.ToolsHelpers.put_env(Ontic.Repos, rules)
+      entry = %{repo_key: "local:box:begun", basename: "begun", display_name: "begun"}
+      :ok = Ontic.Repos.Catalog.put_for_test(Map.merge(entry, %{path: path, domain: :personal}))
+
+      {:ok, view, _} = live(conn, ~p"/projects/new")
+      fields = %{name: "Begun", domain: "work", workdir: path}
+      view |> form("#project-form", project: fields) |> render_change()
+      refute has_element?(view, "#workdir-refusal")
+      refute has_element?(view, "#project-submit[disabled]")
+
+      url = "[remote \"origin\"]\n  url = git@github.com:octocat/begun.git\n"
+      File.write!(Path.join(path, ".git/config"), url)
+      view |> form("#project-form", project: fields) |> render_change()
+      assert has_element?(view, "#workdir-refusal", "This folder holds begun, a personal repo.")
+    end
   end
 
   ## Overview
