@@ -39,6 +39,7 @@ defmodule Ontic.Runtime.Inbox do
   alias Ontic.Agents.Agent
   alias Ontic.CommandRoutines.Tell
   alias Ontic.Compat.LegacyOwner
+  alias Ontic.Domains.Crossing
   alias Ontic.Harness.Models
   alias Ontic.Ontology.Impact
   alias Ontic.Runtime.Gate.Rows
@@ -928,6 +929,9 @@ defmodule Ontic.Runtime.Inbox do
 
   defp prompt_time(_), do: nil
 
+  # A kept no (`keep_no/1`) is nothing a page shows.
+  @only_no %{"said_no" => true}
+
   defp deliveries_for(session_ids, bounds, ids) do
     turns =
       from t in Turn,
@@ -948,7 +952,9 @@ defmodule Ontic.Runtime.Inbox do
             t.started_at <= r.delivered_at,
         where: is_nil(t.next_at) or r.delivered_at < t.next_at,
         where: is_nil(r.attachments["skipped"]),
-        where: r.by in [:peer, :system] or r.attachments != ^%{} or r.via == "pm.workspace",
+        where:
+          r.by in [:peer, :system] or r.via == "pm.workspace" or
+            (r.attachments != ^%{} and r.attachments != ^@only_no),
         order_by: [desc: t.started_at, asc: r.delivered_at, asc: r.inserted_at],
         select: %{
           message_id: r.message_id,
@@ -1143,11 +1149,24 @@ defmodule Ontic.Runtime.Inbox do
           end
 
         Repo.update_all(taken, set: [text: nil, updated_at: now])
+        Enum.each(rows, &keep_no/1)
         List.first(rows)
       end)
 
     row
   end
+
+  # The text goes, but a no of the owner must still not read as a yes
+  # (ontic.domains.req.crossing_caution).
+  defp keep_no(%Row{by: :owner} = row) do
+    if Crossing.no?(Row.owner_text(row)) do
+      Repo.update_all(from(r in Row, where: r.id == ^row.id),
+        set: [attachments: Map.put(row.attachments, "said_no", true)]
+      )
+    end
+  end
+
+  defp keep_no(_row), do: :ok
 
   def broadcast_delivery(%Row{by: :owner} = row) do
     Phoenix.PubSub.broadcast(

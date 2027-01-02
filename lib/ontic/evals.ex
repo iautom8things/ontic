@@ -212,7 +212,9 @@ defmodule Ontic.Evals do
              kind: :eval,
              harness: harness,
              profile: profile,
-             model: model
+             model: model,
+             # An eval session runs free, so Claude gets no tool of its own beside Ontic's reads.
+             builtin_tools: harness != :claude and version.builtin_tools
            ) do
       session = Repo.get!(Session, session_id)
       questions = questions(project, set)

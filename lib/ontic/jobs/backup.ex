@@ -18,6 +18,10 @@ defmodule Ontic.Jobs.Backup do
   the dumps an earlier Postgres build left, so there all go after 14 days, the nightly
   ones too.
 
+  When Ontic starts and the newest nightly backup is over 26 hours old, one runs a few
+  minutes later (`Ontic.Schedules.catch_up_backup/1`). At most one job waits or runs, so a
+  restart adds none and two never write the same file.
+
   A failed dump deletes nothing and fails the job. The job never touches a link, a
   folder or a file of any other name, such as before-first-facts.db.
 
@@ -31,7 +35,10 @@ defmodule Ontic.Jobs.Backup do
   `"date"` arg replaces today's local date.
   """
 
-  use Oban.Worker, queue: :default, max_attempts: 3
+  use Oban.Worker,
+    queue: :default,
+    max_attempts: 3,
+    unique: [fields: [:worker], states: :incomplete, period: :infinity]
 
   require Logger
 

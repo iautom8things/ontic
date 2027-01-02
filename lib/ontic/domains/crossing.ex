@@ -154,14 +154,18 @@ defmodule Ontic.Domains.Crossing do
       )
 
     said =
-      Enum.map(messages, &{&1.inserted_at, [Row.owner_text(&1)]}) ++
+      Enum.map(messages, &{&1.inserted_at, said(&1)}) ++
         Enum.map(answers, &{&1.updated_at, answered(&1)})
 
     said
     |> Enum.sort_by(&elem(&1, 0), {:desc, DateTime})
-    |> Enum.take_while(fn {_at, words} -> not Enum.any?(words, &no?/1) end)
+    |> Enum.take_while(fn {_at, words} -> words != :no and not Enum.any?(words, &no?/1) end)
     |> Enum.any?()
   end
+
+  # A delivered message has no text left. The inbox keeps whether it said no.
+  defp said(%Row{attachments: %{"said_no" => true}}), do: :no
+  defp said(row), do: [Row.owner_text(row)]
 
   defp answered(%Hold{kind: :decision_ask, answer: answer}), do: [answer["choice"]]
 
@@ -171,8 +175,10 @@ defmodule Ontic.Domains.Crossing do
   # "No problem" and "Don't ask, just do it" are none.
   @no ~r/^\W*(no(?!\s+(problem|worries|objection))|nope|nah|never|(don['’]?t|do not)(?!\s+(ask|worry|mind))|not (now|yet))\b/iu
 
-  defp no?(words) when is_binary(words), do: words =~ @no
-  defp no?(_none), do: false
+  @doc "Whether the owner's `words` say no."
+  @spec no?(term()) :: boolean()
+  def no?(words) when is_binary(words), do: words =~ @no
+  def no?(_none), do: false
 
   defp caution(session, what, crosses \\ "crosses") do
     now = DateTime.utc_now()
