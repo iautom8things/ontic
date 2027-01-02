@@ -12,6 +12,7 @@ defmodule OnticWeb.LinkedProjectEdit do
   alias Ontic.Fleet.{Protocol, Reach, Store}
   alias Ontic.{Handover, Projects}
   alias Ontic.Projects.{Project, VaultFolder}
+  alias Ontic.Repos.{Browser, Catalog}
   alias OnticWeb.{LinkedAsk, LinkedProjects}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ProjectLive.Form
@@ -28,6 +29,8 @@ defmodule OnticWeb.LinkedProjectEdit do
     workdir: "Working folder",
     handover_from: "Takes over from"
   }
+  # The same for every folder, so it tells nothing of the other domain.
+  @not_over_link "This folder cannot be used over this link. Pick another one, or set it on the machine itself."
 
   @type options :: [{String.t(), String.t()}]
   @type found :: %{
@@ -171,24 +174,28 @@ defmodule OnticWeb.LinkedProjectEdit do
       (now[:domain] || hd(seen.domains)) not in seen.domains ->
         "Your machine's link does not serve that domain."
 
-      now[:workdir] not in [nil, ""] and
-          (not Scope.folder?(seen.only, now.workdir) or
-             (seen.only != nil and VaultFolder.near?(now.workdir))) ->
-        "This folder cannot be used for this project. Pick another folder."
+      seen.only != nil and now[:workdir] not in [nil, ""] and not its_own?(now.workdir, seen.only) ->
+        @not_over_link
 
       true ->
         nil
     end
   end
 
+  # Whether a link for `only` one domain may have a project work in `folder`: one that is known to
+  # be of that domain, by a repo, a project or what the folder picker says of it, and has nothing of the other domain inside.
+  defp its_own?(folder, only) do
+    Scope.folder?(only, folder) and not VaultFolder.near?(folder) and
+      not Browser.mixed?(folder, only) and
+      (match?(%{domain: ^only}, Catalog.by_path(folder)) or
+         Scope.folder?({:opened, only}, folder) or
+         match?({:ok, %{folder: %{domain: ^only}}}, Browser.list(folder, domains: [only], max: 0)))
+  end
+
   # The words for this machine's own form name the repo in the folder.
   defp folder_refusal(changeset, only) do
     with "" <> _ = why <- Form.workdir_refusal(changeset),
-         do:
-           if(only,
-             do: "This folder cannot be used for this project. Pick another folder.",
-             else: why
-           )
+         do: if(only, do: @not_over_link, else: why)
   end
 
   defp sentence(%{errors: [{:slug, {_text, opts}} | _more]}, only) when is_list(opts) do

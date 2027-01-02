@@ -57,21 +57,30 @@ defmodule Ontic.Projects.SetupTest do
     assert {:refused, _closed} = run(request("/etc"), [:work, :personal])
   end
 
+  test "a link for one domain makes no project in a folder on the way to its own", c do
+    assert {:refused, why} = run(request(c.root), [:work])
+    assert why =~ "on the machine itself"
+
+    # One of its own with a project of the other domain inside.
+    inside = %{name: "Plum", domain: :personal, workdir: Path.join(c.root, "work/quay")}
+    {:ok, _} = Projects.create(:owner, Map.put(inside, :slug, request(c.root)["slug"]))
+    assert {:refused, ^why} = run(request(Path.join(c.root, "work")), [:work])
+  end
+
   test "a link for one domain makes no project in the vault or around it", c do
-    vault = Path.join(c.root, "notes/vault")
+    vault = Path.join(c.root, "work/vault")
     File.mkdir_p!(vault)
     env = Ontic.Env.get(Ontic.Paths, [])
     Ontic.TestEnv.put(Ontic.Paths, Keyword.put(env, :vault, vault))
 
-    # The root is a folder on the way to the work folder, so the link sees it.
-    for folder <- [vault, Path.join(c.root, "notes"), c.root] do
+    for folder <- [vault, Path.join(c.root, "work"), c.root] do
       request = request(folder)
       assert {:refused, _why} = run(request, [:work])
       refute Projects.get_by_slug(request["slug"], as: :owner)
     end
 
-    assert {:refused, why} = run(request(c.root), [:work])
-    assert why =~ "cannot be used for this project"
+    assert {:refused, why} = run(request(Path.join(c.root, "work")), [:work])
+    assert why =~ "cannot be used over this link"
 
     root = c.root
     request = request(root, %{"no_pm" => true})

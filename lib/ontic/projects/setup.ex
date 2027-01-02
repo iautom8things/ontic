@@ -245,6 +245,7 @@ defmodule Ontic.Projects.Setup do
 
     with {:ok, %{folder: %{domain: of, path: path}}} when of in [nil, domain] <-
            Browser.list(folder, domains: seen),
+         :ok <- known(of, path, domains),
          :ok <- clear_of_vault(path, domains) do
       Projects.create(
         actor,
@@ -257,8 +258,8 @@ defmodule Ontic.Projects.Setup do
       {:error, why} ->
         {:cannot, why}
 
-      near_vault ->
-        near_vault
+      not_over_link ->
+        not_over_link
     end
   end
 
@@ -276,14 +277,22 @@ defmodule Ontic.Projects.Setup do
     end
   end
 
-  # A folder on the way to one that the link serves can have the vault inside.
-  defp clear_of_vault(path, domains) do
-    if both?(domains) or not VaultFolder.near?(path),
+  # A link for one domain sees a folder on the way to its own by name. Nobody knows whose that is,
+  # and one of its own can have a folder of the other domain inside.
+  defp known(domain, path, domains) do
+    if both?(domains) or (domain != nil and not Browser.mixed?(path, domain)),
       do: :ok,
-      else:
-        {:cannot,
-         "That folder on #{Instances.name()} cannot be used for this project. Pick another one."}
+      else: not_over_link()
   end
+
+  defp clear_of_vault(path, domains) do
+    if both?(domains) or not VaultFolder.near?(path), do: :ok, else: not_over_link()
+  end
+
+  defp not_over_link,
+    do:
+      {:cannot,
+       "That folder on #{Instances.name()} cannot be used over this link. Pick another one, or set it on the machine itself."}
 
   defp both?(domains), do: Enum.sort(domains) == [:personal, :work]
 

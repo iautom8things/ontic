@@ -111,6 +111,23 @@ defmodule Ontic.Repos.Browser do
     end
   end
 
+  @doc "Whether a place of the other domain than `domain` lies in the folder `path`, by a rule, a board or a project."
+  @spec mixed?(Path.t(), domain()) :: boolean()
+  def mixed?(path, domain) do
+    path = Path.expand(path)
+    view = view([])
+    rules = Keyword.get(Repos.config(), :domain_rules, [])
+
+    places =
+      for %{domain: of} = place <- view.boards ++ view.projects,
+          do: {place[:path] || folder(place), of}
+
+    Enum.any?(rules ++ places, fn {place, of} ->
+      of != domain and place != nil and Path.expand(place) != path and
+        Domain.inside?(Path.expand(place), path)
+    end)
+  end
+
   defp view(opts) do
     %{
       domains: Keyword.get(opts, :domains, :all),

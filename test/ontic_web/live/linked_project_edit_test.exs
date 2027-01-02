@@ -418,7 +418,8 @@ defmodule OnticWeb.LinkedProjectEditTest do
   end
 
   test "a link for one domain cannot set the working folder to the vault or around it", c do
-    root = Ontic.TestTmp.dir!("linked-edit-vault")
+    root = Path.join(File.cwd!(), ".linked-vault-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(root) end)
     vault = Path.join(root, "notes/vault")
     beside = Path.join(root, "notes/vault-tools")
     for dir <- [Path.join(vault, "daily"), beside], do: File.mkdir_p!(dir)
@@ -426,6 +427,8 @@ defmodule OnticWeb.LinkedProjectEditTest do
     File.ln_s!(vault, link)
     env = Ontic.Env.get(Ontic.Paths, [])
     Ontic.TestEnv.put(Ontic.Paths, Keyword.put(env, :vault, vault))
+    rules = [{root, :personal}]
+    Ontic.TestEnv.put(Ontic.Repos, roots: [root], domain_rules: rules, work_owners: [])
 
     save = fn folder, domains ->
       was = Repo.reload!(c.project).workdir
@@ -450,5 +453,50 @@ defmodule OnticWeb.LinkedProjectEditTest do
 
     assert {:ok, %{"project" => %{"workdir" => ^beside}}} = save.(beside, [:personal])
     assert {:ok, %{"project" => %{"workdir" => ^vault}}} = save.(vault, [:work, :personal])
+  end
+
+  test "a link for one domain sets a working folder that is known to be of it alone", c do
+    root = Path.join(File.cwd!(), ".linked-edit-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(root) end)
+
+    for dir <- ~w(own/quay own/mixed/work work/dock plain/own),
+        do: File.mkdir_p!(Path.join(root, dir))
+
+    File.ln_s!(Path.join(root, "plain"), Path.join(root, "own/link"))
+
+    rules =
+      for {dir, of} <- [
+            {"own", :personal},
+            {"plain/own", :personal},
+            {"own/mixed/work", :work},
+            {"work", :work}
+          ],
+          do: {Path.join(root, dir), of}
+
+    Ontic.TestEnv.put(Ontic.Repos, roots: [root], domain_rules: rules, work_owners: [])
+
+    save = fn folder, domains ->
+      was = Repo.reload!(c.project).workdir
+      changes = %{"workdir" => %{"was" => was, "now" => folder}}
+      LinkedProjectEdit.run(c.project.slug, %{"changes" => changes}, domains)
+    end
+
+    said =
+      for dir <- ~w(plain work/dock own/mixed own/link gone) do
+        assert {:error, why} = save.(Path.join(root, dir), [:personal])
+        assert Repo.reload!(c.project).workdir == c.project.workdir
+        why
+      end
+
+    assert [words] = Enum.uniq(said)
+    assert words =~ "on the machine itself"
+
+    # By a rule, by a project of its own, and any folder over a link for both.
+    quay = Path.join(root, "own/quay")
+    assert {:ok, %{"project" => %{"workdir" => ^quay}}} = save.(quay, [:personal])
+    shared = project!(repo!("shared")).project.workdir
+    assert {:ok, %{"project" => %{"workdir" => ^shared}}} = save.(shared, [:personal])
+    plain = Path.join(root, "plain")
+    assert {:ok, %{"project" => %{"workdir" => ^plain}}} = save.(plain, [:work, :personal])
   end
 end
