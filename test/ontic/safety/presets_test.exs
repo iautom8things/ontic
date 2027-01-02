@@ -94,11 +94,12 @@ defmodule Ontic.Safety.PresetsTest do
     state = Safety.read()
     assert %{preset: :standard, free: %{agents: 0, others: []}, ask_first?: true} = state
     assert %{terminals?: true, new_links?: true, setup_pages?: true, links_allow?: true} = state
+    assert state.linked_facts?
     assert Presets.differs(state) == []
 
     assert :ok = set(:open)
     assert saved() == %{"permission" => "run_free", "safety_preset" => "open"}
-    assert %{preset: :open, free: %{agents: n, total: n}} = Safety.read()
+    assert %{preset: :open, free: %{agents: n, total: n}, linked_facts?: true} = Safety.read()
     assert autonomy(garden)["slack_post"]
 
     assert :ok = set(:locked)
@@ -109,6 +110,7 @@ defmodule Ontic.Safety.PresetsTest do
     assert %{terminals?: false, new_links?: false, setup_pages?: false, links_allow?: false} =
              state
 
+    refute state.linked_facts?
     assert Presets.differs(state) == []
 
     # Going back gives nothing back.
@@ -317,6 +319,13 @@ defmodule Ontic.Safety.PresetsTest do
     assert %{agents: [], work: [], switches: [new_links: true]} = Presets.plan(:open)
     assert :ok = set(:open)
     assert Threads.get(thread.id).permission == :ask
+
+    # The same for facts of linked machines.
+    :ok = Switches.switch(:owner, :linked_facts, false)
+    assert Presets.differs(Safety.read()) == [:linked_facts]
+    assert %{switches: [linked_facts: true]} = back = Presets.plan(:open)
+    assert :ok = Presets.set(:owner, back)
+    assert Switches.on?(:linked_facts)
 
     plan = Presets.plan(:locked)
     assert {:error, :owner_only} = Presets.set({:system, :test}, plan)

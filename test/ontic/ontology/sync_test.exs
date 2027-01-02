@@ -6,7 +6,7 @@ defmodule Ontic.Ontology.SyncTest do
   @moduletag :ontology
   @moduletag spec: "ontic.ontology.req.fact_sync"
 
-  alias Ontic.{Instances, Ledger, Ontology, Projects, TestEnv}
+  alias Ontic.{Context, Instances, Ledger, Ontology, Projects, Settings, TestEnv}
 
   alias Ontic.Ontology.{
     Conflict,
@@ -16,12 +16,16 @@ defmodule Ontic.Ontology.SyncTest do
     Kind,
     LinkKind,
     Node,
+    Resolver,
     Source,
     Sync
   }
 
-  alias Ontic.Ontology.Sync.{Receipt, Refused, Waiting}
+  alias Ontic.Ontology.Sync.{Receipt, Refused, Said, Waiting}
   alias Ontic.Pending.Item
+  alias Ontic.Safety.Switches
+  alias OnticWeb.MemoryFacts
+  alias OnticWeb.ProjectLive.Facts
 
   @all Enum.to_list(0..255)
 
@@ -411,6 +415,451 @@ defmodule Ontic.Ontology.SyncTest do
           refute Repo.get_by(Conflict, status: :open)
         end)
       end
+    end
+  end
+
+  describe "while linked facts do not count as confirmed here" do
+    @describetag spec: "ontic.ontology.req.linked_facts_wait"
+
+    @rule %{"applies_to" => "protect:lib/vault"}
+
+    # The two machines share the settings of one test, so the switch is off around each import.
+    defp take_off!(project, rows) do
+      :ok = Settings.put_now(:owner, "linked_facts_confirmed", false)
+      done = take!(project, rows)
+      :ok = Settings.put_now(:owner, "linked_facts_confirmed", true)
+      done
+    end
+
+    defp robin(project), do: node(project, "person", "Robin Reed")
+    defp read(id), do: Repo.get!(Fact, id)
+    defp standing, do: Enum.filter(Repo.all(Fact), &Fact.standing?/1)
+    defp waiting(id), do: Repo.get(Said, id)
+    defp asked_by(filter), do: MemoryFacts.page(wanted(filter), nil, Facts.labels()).rows
+
+    defp wanted(filter) do
+      %{tab: "facts", review_filter: filter, domain: nil, project_filter: nil, kind_filter: nil}
+      |> Map.merge(%{subject_filter: nil, q: nil})
+    end
+
+    # A fact that the owner confirmed on the other machine, and what that one hands out.
+    defp confirmed_there do
+      elsewhere(fn project ->
+        fact = fact(project, robin(project), "note", "flies on Sundays")
+        {:ok, _} = Ontology.confirm(:owner, fact.id)
+        {fact.id, all(project), marks(project)}
+      end)
+    end
+
+    # The same after `change` there.
+    defp then_there(rows, change) do
+      elsewhere(fn project ->
+        take!(project, rows)
+        change.(project)
+        {all(project), marks(project)}
+      end)
+    end
+
+    # Two open transactions cannot hold one fact, so each machine is done before the next starts.
+    test "a fact that was confirmed there waits here, and nobody sends it again" do
+      {id, rows, there} = confirmed_there()
+
+      {mine, mine_marks} =
+        elsewhere(fn project ->
+          assert %{new: 1} = take_off!(project, rows)
+          assert %Fact{review: :unreviewed, status: :current, written_by: "Owner"} = read(id)
+          assert marks(project) == there
+          assert %{same: 1, new: 0, changed: 0} = take_off!(project, rows)
+          assert project |> all() |> differs(rows) == []
+          # An agent may replace it, as any fact that nobody confirmed here.
+          refute Ontology.owners_words?(read(id))
+
+          # Their own review counts, and travels once.
+          {:ok, _} = Ontology.confirm(:owner, id)
+          assert read(id).review == :confirmed
+          assert marks(project) != there
+          assert %{changed: 0} = take_off!(project, rows)
+          assert read(id).review == :confirmed
+          {all(project), marks(project)}
+        end)
+
+      assert {_rows, ^mine_marks} = then_there(rows, &take!(&1, mine))
+    end
+
+    test "a fact that was here unreviewed stays so, and a confirmed one stays confirmed" do
+      {id, first} =
+        elsewhere(fn project ->
+          fact = fact(project, robin(project), "note", "flies on Sundays")
+          {fact.id, all(project)}
+        end)
+
+      {sure, sure_marks} = then_there(first, fn _ -> {:ok, _} = Ontology.confirm(:owner, id) end)
+
+      here = fn project ->
+        take_off!(project, first)
+        assert waiting(id) == nil
+        assert %{changed: 1} = take_off!(project, sure)
+        assert read(id).review == :unreviewed
+        assert marks(project) == sure_marks
+        {:ok, _} = Ontology.confirm(:owner, id)
+        all(project)
+      end
+
+      # Confirmed here, and then taken back there.
+      {unsure, unsure_marks} =
+        here
+        |> elsewhere()
+        |> then_there(fn _ ->
+          {:ok, _} =
+            Ledger.transact(:owner, "unsure", fn _ ->
+              {:ok, Repo.update_all(Fact, set: [review: :unreviewed])}
+            end)
+        end)
+
+      project = project()
+      here.(project)
+      assert %{changed: 1} = take_off!(project, unsure)
+      assert read(id).review == :confirmed
+      assert marks(project) == unsure_marks
+    end
+
+    test "an end of a fact that was confirmed here waits, and the owner keeps it or ends it" do
+      {id, rows, _there} = confirmed_there()
+
+      {ended, ended_marks} =
+        then_there(rows, fn _ -> {:ok, _} = Ontology.retract(:owner, id) end)
+
+      here = fn project ->
+        take!(project, rows)
+        assert %{changed: 1} = take_off!(project, ended)
+        assert Fact.standing?(read(id))
+        assert marks(project) == ended_marks
+        assert %{same: 1, changed: 0} = take_off!(project, ended)
+
+        # It waits for the owner, wherever a fact that needs review does.
+        assert %{needs_review: true, there: %{what: "ended", machine: "north"}} =
+                 Ontology.review_state(read(id))
+
+        assert [%{fact: %{id: ^id, there: %{what: "ended", machine: "north"}}}] =
+                 asked_by("needs_review")
+
+        assert MapSet.member?(Ontology.needs_review_for([id]), id)
+      end
+
+      elsewhere(fn project ->
+        here.(project)
+        assert {:error, :owner_only} = Ontology.as_there({:system, :test}, id)
+        assert :ok = Ontology.as_there(:owner, id)
+        assert %Fact{end_reason: :retracted, retired_at: %DateTime{}} = read(id)
+        assert marks(project) == ended_marks
+        assert {:error, _} = Ontology.as_there(:owner, id)
+      end)
+
+      for keep <- [&Ontology.confirm(:owner, &1), &Ontology.confirm_all(:owner, [&1])] do
+        {kept, kept_marks} =
+          elsewhere(fn project ->
+            here.(project)
+            {:ok, _} = keep.(id)
+            assert %{needs_review: false, there: %{what: nil}} = Ontology.review_state(read(id))
+            assert asked_by("needs_review") == []
+            # What the other machine said before tells it nothing new.
+            assert %{changed: 0} = take_off!(project, ended)
+            assert Fact.standing?(read(id))
+            {all(project), marks(project)}
+          end)
+
+        then_there(ended, fn there ->
+          take!(there, kept)
+          assert Fact.standing?(read(id))
+          assert marks(there) == kept_marks
+        end)
+      end
+    end
+
+    # A rule that the owner confirmed on both machines.
+    defp rule_everywhere do
+      elsewhere(fn project ->
+        vault = node(project, "decision", "Vault")
+        fact = fact(project, vault, "note", "Ask first", qualifiers: @rule)
+        {:ok, _} = Ontology.confirm(:owner, fact.id)
+        {fact.id, all(project)}
+      end)
+    end
+
+    defp rewrite!(id, set) do
+      {:ok, _} =
+        Ledger.transact({:system, :test}, "Rewritten", fn _ ->
+          {:ok, Repo.update_all(from(f in Fact, where: f.id == ^id), set: set)}
+        end)
+    end
+
+    defp protects(project),
+      do: for({ref, _at, "protect:lib/vault"} <- Resolver.rules(project.id, :work), do: ref)
+
+    # Both machines hold the same after `mine` comes back, whether the other one runs a release
+    # from before the switch, which takes all as it comes, or has it off too.
+    defp settled_with(rows, mine, mine_marks) do
+      for take <- [&take!/2, &take_off!/2] do
+        then_there(rows, fn there ->
+          take.(there, mine)
+          assert marks(there) == mine_marks
+          assert %{changed: 0, new: 0} = take.(there, mine)
+        end)
+      end
+    end
+
+    test "a rule that was confirmed here keeps its dates and qualifiers until the owner decides" do
+      {id, rows} = rule_everywhere()
+      now = DateTime.utc_now()
+      later = DateTime.add(now, 30, :day)
+
+      for set <- [[qualifiers: %{}], [valid_from: later], [valid_to: now]] do
+        {changed, there} = then_there(rows, fn _ -> rewrite!(id, set) end)
+
+        here = fn project ->
+          take!(project, rows)
+          before = Map.take(read(id), [:qualifiers, :valid_from, :valid_to])
+          assert %{changed: 1} = take_off!(project, changed)
+          assert Map.take(read(id), [:qualifiers, :valid_from, :valid_to]) == before
+          assert protects(project) == [read(id).ref]
+
+          assert marks(project) == there
+          assert project |> all() |> differs(changed) == []
+          assert %{same: 1, changed: 0} = take_off!(project, changed)
+          assert [%{fact: %{there: %{what: "changed"}}}] = asked_by("needs_review")
+        end
+
+        {kept, kept_marks} =
+          elsewhere(fn project ->
+            here.(project)
+            {:ok, _} = Ontology.confirm(:owner, id)
+            assert asked_by("needs_review") == []
+            assert %{changed: 0} = take_off!(project, changed)
+            assert protects(project) == [read(id).ref]
+            {all(project), marks(project)}
+          end)
+
+        settled_with(changed, kept, kept_marks)
+
+        elsewhere(fn project ->
+          here.(project)
+          assert :ok = Ontology.as_there(:owner, id)
+          assert protects(project) == []
+          assert marks(project) == there
+          assert {:ok, _} = Ontology.undo(:owner, Facts.last_change(id))
+          assert protects(project) == [read(id).ref]
+        end)
+      end
+    end
+
+    test "a confirmed rule that is written again there without its path keeps it here" do
+      {id, rows} = rule_everywhere()
+
+      {again, there} =
+        then_there(rows, fn project ->
+          {:ok, _} = Ontology.retract(:owner, id)
+          source = %{kind: :slack_message, locator: %{"channel" => "C1", "ts" => "9.1"}}
+          source = Map.put(source, :observed_at, DateTime.add(DateTime.utc_now(), 60))
+
+          fact(project, node(project, "decision", "Vault"), "note", "Ask first",
+            sources: [source]
+          )
+        end)
+
+      {first, rest} = Enum.split_with(again, &(&1["id"] == id))
+
+      for parts <- [[again], [first, rest]] do
+        {kept, kept_marks} =
+          elsewhere(fn project ->
+            take!(project, rows)
+            for part <- parts, do: take_off!(project, part)
+            assert [%Fact{review: :confirmed, qualifiers: @rule} = last] = standing()
+            assert last.id != id
+            assert protects(project) == [last.ref]
+            assert marks(project) == there
+            assert %{new: 0, changed: 0} = take_off!(project, again)
+            assert [%{fact: %{there: %{what: "changed"}}}] = asked_by("needs_review")
+
+            {:ok, _} = Ontology.confirm(:owner, last.id)
+            assert asked_by("needs_review") == []
+            assert %{changed: 0} = take_off!(project, again)
+            {all(project), marks(project)}
+          end)
+
+        settled_with(again, kept, kept_marks)
+      end
+    end
+
+    test "a replacement from there leaves a decision that was confirmed here until the owner agrees" do
+      {old, rows} =
+        elsewhere(fn project ->
+          fact = fact(project, node(project, "decision", "Old queue"), "note", "Use Redis")
+          {:ok, _} = Ontology.confirm(:owner, fact.id)
+          {fact.id, all(project)}
+        end)
+
+      {replaced, there} =
+        then_there(rows, fn project ->
+          new = node(project, "decision", "New queue")
+          {:ok, _} = Ontology.confirm(:owner, fact(project, new, "note", "Use Postgres").id)
+          fact(project, new, "supersedes", Repo.get!(Node, read(old).subject_id))
+        end)
+
+      project = project()
+      take!(project, rows)
+      take_off!(project, replaced)
+      :ok = Settings.put_now(:owner, "linked_facts_confirmed", false)
+      assert marks(project) == there
+      link = Repo.get_by!(Fact, predicate: "supersedes")
+      now = DateTime.add(DateTime.utc_now(), 60)
+      ids = [read(old).subject_id]
+
+      lists = fn ->
+        for opts <- [[], [start_list: :in_order]] do
+          {lines, _pins} = Context.claims(project, :work, now, %{}, opts)
+          Enum.join(lines, "\n")
+        end
+      end
+
+      for list <- lists.(), do: assert(list =~ "Use Redis")
+      refute Enum.join(lists.()) =~ "superseded by"
+      assert Resolver.replacing(ids, :work) == %{}
+
+      # It waits with its own words, in both lists of Memory and on the project's page.
+      assert %{there: %{what: "replaces"}} = Ontology.review_state(link)
+      assert link.id in for(%{fact: fact} <- asked_by("needs_review"), do: fact.id)
+      decisions = %{wanted("needs_review") | tab: "decisions"}
+
+      assert link.id in for(
+               row <- MemoryFacts.page(decisions, nil, Facts.labels()).rows,
+               do: row.fact.id
+             )
+
+      assert link.id in for(fact <- Resolver.agreements(project).attention, do: fact.id)
+
+      {:ok, _} = Ontology.confirm(:owner, link.id)
+      refute link.id in for(%{fact: fact} <- asked_by("needs_review"), do: fact.id)
+      [brief, start] = lists.()
+      assert brief =~ "(superseded by New queue)"
+      refute start =~ "Use Redis"
+      assert [{"New queue", _ref}] = Resolver.replacing(ids, :work)[hd(ids)]
+    end
+
+    test "an end of a fact that nobody confirmed here counts at once" do
+      {id, rows, _there} = confirmed_there()
+      {ended, there} = then_there(rows, fn _ -> {:ok, _} = Ontology.retract(:owner, id) end)
+      project = project()
+      take_off!(project, rows)
+      take_off!(project, ended)
+      assert %Fact{retired_at: %DateTime{}} = read(id)
+      assert marks(project) == there
+    end
+
+    test "a later value from there disagrees with one confirmed here, until the owner picks" do
+      {id, rows} =
+        elsewhere(fn project ->
+          ticket = node(project, "ticket", "Repair the spools")
+          fact = fact(project, ticket, "status", "open", valid_from: ~U[2026-12-01 09:00:00Z])
+          {:ok, _} = Ontology.confirm(:owner, fact.id)
+          {fact.id, all(project)}
+        end)
+
+      new = %{value: "done", valid_from: ~U[2026-12-02 09:00:00Z]}
+
+      {later, later_marks} =
+        then_there(rows, fn _ -> {:ok, _} = Ontology.replace(:owner, id, new, []) end)
+
+      for here? <- [true, false] do
+        {mine, mine_marks} =
+          elsewhere(fn project ->
+            take!(project, rows)
+            take_off!(project, later)
+            assert read(id).status == :conflict
+            assert marks(project) == later_marks
+
+            conflict = Repo.get_by!(Conflict, status: :open)
+            keep = if conflict.fact_a_id == id == here?, do: :a, else: :b
+            {:ok, _} = Ontology.resolve_conflict(:owner, conflict.id, keep)
+            assert Fact.standing?(read(id)) == here?
+            assert Ontology.needs_review_for([id]) == MapSet.new()
+            {all(project), marks(project)}
+          end)
+
+        # The other machine ends with the same one.
+        then_there(later, fn there ->
+          take!(there, mine)
+          assert [%{status: :current, id: stands}] = standing()
+          assert stands == id == here?
+          assert marks(there) == mine_marks
+        end)
+      end
+    end
+
+    test "the same statement under another id goes on with the review from here" do
+      {older, rows} =
+        elsewhere(fn project ->
+          fact = fact(project, robin(project), "note", "flies on Sundays")
+          {fact.id, all(project)}
+        end)
+
+      {newer, mine, mine_marks} =
+        elsewhere(fn project ->
+          newer = fact(project, robin(project), "note", "flies on Sundays").id
+          {:ok, _} = Ontology.confirm(:owner, newer)
+          take_off!(project, rows)
+          assert %Fact{status: :replaced, end_reason: :merged} = read(newer)
+          assert %Fact{status: :current, review: :confirmed} = read(older)
+          {newer, all(project), marks(project)}
+        end)
+
+      # It ends there, and somebody writes it again.
+      {again, there} =
+        then_there(mine, fn project ->
+          assert marks(project) == mine_marks
+          {:ok, _} = Ontology.retract(:owner, older)
+          source = %{kind: :slack_message, locator: %{"channel" => "C1", "ts" => "9.1"}}
+          source = Map.put(source, :observed_at, DateTime.add(DateTime.utc_now(), 60))
+          fact(project, robin(project), "note", "flies on Sundays", sources: [source])
+        end)
+
+      {end_first, rest} = Enum.split_with(again, &(&1["id"] == older))
+      project = project()
+      take!(project, mine)
+      take_off!(project, end_first)
+      assert Fact.standing?(read(older))
+      take_off!(project, rest)
+      assert [%Fact{review: :confirmed, id: last}] = standing()
+      assert last not in [older, newer]
+      assert marks(project) == there
+    end
+
+    test "all that waited counts once the owner turns it on, and then facts come as they are" do
+      {id, rows, _there} = confirmed_there()
+      {ended, there} = then_there(rows, fn _ -> {:ok, _} = Ontology.retract(:owner, id) end)
+
+      elsewhere(fn project ->
+        take_off!(project, rows)
+        before = marks(project)
+        :ok = Switches.switch(:owner, :linked_facts, true)
+        assert %Fact{review: :confirmed, written_by: "Owner"} = read(id)
+        assert waiting(id) == nil
+        assert marks(project) == before
+
+        # Who wrote it is still somebody elsewhere.
+        assert Ontic.Memory.writers([id]) == %{}
+        take_off!(project, ended)
+        assert Fact.standing?(read(id))
+        :ok = Switches.switch(:owner, :linked_facts, true)
+        assert %Fact{end_reason: :retracted} = read(id)
+        assert marks(project) == there
+      end)
+
+      project = project()
+      take!(project, rows)
+      assert read(id).review == :confirmed
+      take!(project, ended)
+      assert %Fact{end_reason: :retracted} = read(id)
+      assert Repo.aggregate(Said, :count) == 0
     end
   end
 

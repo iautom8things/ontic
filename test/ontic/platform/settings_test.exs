@@ -51,7 +51,8 @@ defmodule Ontic.Platform.SettingsTest do
     for {name, key} <- [
           ask_first: "ask_first_starts_free",
           new_links: "new_links_allowed",
-          setup_pages: "setup_pages_here"
+          setup_pages: "setup_pages_here",
+          linked_facts: "linked_facts_confirmed"
         ] do
       assert Ontic.Safety.Switches.on?(name)
       assert %{source: "default", value: true} = Resolve.explain()[key]

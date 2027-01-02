@@ -71,6 +71,7 @@ defmodule OnticWeb.SafetyLiveTest do
     refute has_element?(view, "#safety-rights, #safety-shared")
     assert has_element?(view, "#safety-new-links-switch[aria-checked=true]")
     assert has_element?(view, "#safety-setup-pages-switch[aria-checked=true]")
+    assert has_element?(view, "#safety-linked-facts-switch[aria-checked=true]")
     # The presets are there and none is picked.
     for name <- ~w(locked standard open),
         do: assert(has_element?(view, "#safety-preset-#{name}[data-state=unchecked]"))
@@ -322,6 +323,28 @@ defmodule OnticWeb.SafetyLiveTest do
     assert {:error, :owner_only} = Switches.switch({:system, :test}, :setup_pages, false)
   end
 
+  @tag spec: "ontic.web.shell.req.safety_presets"
+  test "whether linked facts count changes in place, and Set back names it", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/settings/safety")
+    {:ok, other, _html} = live(conn, ~p"/settings/safety")
+    view |> element("#safety-linked-facts-switch") |> render_click()
+    refute Switches.on?(:linked_facts)
+    assert has_element?(view, "#safety-linked-facts", "They wait for your review")
+    assert has_element?(other, "#safety-linked-facts-switch[aria-checked=false]")
+    refute has_element?(view, "#safety-differs")
+    assert {:error, :owner_only} = Switches.switch({:system, :test}, :linked_facts, true)
+
+    :ok = Ontic.Settings.put_now(:owner, "safety_preset", "standard")
+    send(view.pid, :again)
+    line = "\"Linked facts count as confirmed\" is off here. Standard has it on."
+    assert has_element?(view, "#safety-differs", line)
+    assert has_element?(view, "#safety-linked-facts", "Differs from Standard")
+    view |> element("#safety-set-back") |> render_click()
+    assert has_element?(view, "#preset-changes", "on, also for those that wait")
+    view |> element("#preset-set") |> render_click()
+    assert Switches.on?(:linked_facts)
+  end
+
   @tag spec: ["ontic.terminals.switch", "ontic.access.req.setup_page_there"]
   test "in a frame it is there to read, takes no tap and names no third machine" do
     FramedPage.link!()
@@ -342,7 +365,8 @@ defmodule OnticWeb.SafetyLiveTest do
     for {row, event, name} <- [
           {"ask-first", "switch-ask-first", :ask_first},
           {"new-links", "switch-new-links", :new_links},
-          {"setup-pages", "switch-setup-pages", :setup_pages}
+          {"setup-pages", "switch-setup-pages", :setup_pages},
+          {"linked-facts", "switch-linked-facts", :linked_facts}
         ] do
       assert has_element?(view, "#safety-#{row}", "On")
       render_hook(view, event, %{})

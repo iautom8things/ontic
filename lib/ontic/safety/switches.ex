@@ -7,17 +7,22 @@ defmodule Ontic.Safety.Switches do
       (`Ontic.Safety.AskFirst`).
     * `:new_links`: the form for a new link starts with every right (`Ontic.Fleet.Links.form/1`).
     * `:setup_pages`: setup pages of linked machines open in a frame here (`OnticWeb.SetupPages`).
+    * `:linked_facts`: what the owner confirmed on a linked machine counts as confirmed here, and
+      that machine can end a fact that they confirmed here (`Ontic.Ontology.Sync.Said`). Turning
+      it on lets in what waited.
 
   All are on until the owner turns them off. Only the owner can, and no agent has a tool for it.
   """
+  alias Ontic.Ontology.Sync
   alias Ontic.Settings
 
-  @type name :: :ask_first | :new_links | :setup_pages
+  @type name :: :ask_first | :new_links | :setup_pages | :linked_facts
 
   @keys %{
     ask_first: "ask_first_starts_free",
     new_links: "new_links_allowed",
-    setup_pages: "setup_pages_here"
+    setup_pages: "setup_pages_here",
+    linked_facts: "linked_facts_confirmed"
   }
 
   @doc "The workspace setting that holds it."
@@ -30,8 +35,11 @@ defmodule Ontic.Safety.Switches do
 
   @doc "Turns it on or off for this machine, at once."
   @spec switch(Ontic.Ledger.actor(), name(), boolean()) :: :ok | {:error, term()}
-  def switch(:owner, name, on?) when is_boolean(on?),
-    do: Settings.put_now(:owner, key(name), on?)
+  def switch(:owner, name, on?) when is_boolean(on?) do
+    with :ok <- Settings.put_now(:owner, key(name), on?) do
+      if name == :linked_facts and on?, do: Sync.let_in(:owner), else: :ok
+    end
+  end
 
   def switch(_agent_or_system, _name, _on?), do: {:error, :owner_only}
 

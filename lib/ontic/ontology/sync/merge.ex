@@ -16,6 +16,8 @@ defmodule Ontic.Ontology.Sync.Merge do
       and of two the smaller id does.
     * `twin_corrected`: whether that link stands on a fact that was merged into this one, which
       left its sources here. It does not travel, since each machine has both facts.
+    * `here`: the `life` and `review` that count on this machine, for a fact that is here. They
+      differ from those above while something waits for the owner (`here/2`).
 
   For `life` and `review` the higher `rev` wins, each for itself. At a tie, ended wins over
   standing and confirmed over unreviewed, and then the greater canonical text does.
@@ -35,6 +37,8 @@ defmodule Ontic.Ontology.Sync.Merge do
         }
 
   @reviews ~w(unreviewed corrected overridden confirmed)
+  # What the owner stands by.
+  @sure ~w(confirmed corrected)
 
   @doc "One fact as two machines hold it."
   @spec join(state(), state()) :: state()
@@ -101,6 +105,80 @@ defmodule Ontic.Ontology.Sync.Merge do
       })
 
     %{newest | life: life}
+  end
+
+  @doc """
+  The rows, each with what counts of its `state` on this machine under `here`.
+
+  With `counts?` that is all of it. Without, a fact that the owner confirmed on another machine
+  alone reads unreviewed here, and one they confirmed here stays as they confirmed it: it goes on
+  when it ends there, and keeps its dates and qualifiers. It does end when another row says the
+  same, since the statement then stands. That one reads confirmed, with the same dates and
+  qualifiers.
+  """
+  @spec here([map()], boolean()) :: [map()]
+  def here(rows, true),
+    do: for(row <- rows, do: Map.put(row, :here, Map.take(row.state, [:life, :review])))
+
+  def here(rows, false) do
+    sure = for row <- rows, sure_here?(row.state[:here]), into: %{}, do: {statement(row), row}
+    standing = Enum.filter(rows, &standing?(&1.state))
+    standing = Enum.group_by(standing, &statement/1, & &1.state.id)
+
+    for %{state: %{id: id} = state} = row <- rows do
+      own = if sure_here?(state[:here]), do: row
+      confirmed = own || sure[statement(row)]
+      others = Map.get(standing, statement(row), []) -- [id]
+
+      Map.put(row, :here, %{
+        life: life_here(state, own, confirmed, others),
+        review: review_here(state, state[:here], confirmed != nil)
+      })
+    end
+  end
+
+  # When a confirmed fact holds, and under which conditions, is part of what the owner confirmed.
+  @terms [:valid_from, :valid_to, :qualifiers]
+
+  defp life_here(%{life: life} = state, own, confirmed, others) do
+    cond do
+      standing?(state) and confirmed != nil ->
+        Map.merge(life, Map.take(confirmed.state.here.life, @terms))
+
+      own != nil and others == [] ->
+        %{own.state.here.life | rev: life.rev}
+
+      true ->
+        life
+    end
+  end
+
+  defp statement(row), do: Map.take(row, [:subject_id, :predicate, :object_key])
+
+  defp sure_here?(nil), do: false
+  defp sure_here?(%{life: life, review: review}), do: not ended?(life) and sure?(review)
+  defp sure?(review), do: review.state in @sure
+
+  defp review_here(%{review: said} = state, before, sure_here?) do
+    back? = before != nil and standing?(state) and ended?(before.life)
+
+    cond do
+      standing?(state) and sure_here? ->
+        cond do
+          sure?(said) -> said
+          sure_here?(before) -> %{before.review | rev: said.rev}
+          true -> %{said | state: "confirmed", agent_changed: false}
+        end
+
+      before == nil or back? ->
+        if sure?(said), do: %{said | state: "unreviewed", agent_changed: false}, else: said
+
+      sure?(said) == sure?(before.review) ->
+        said
+
+      true ->
+        %{before.review | rev: said.rev}
+    end
   end
 
   @doc "The fact that this one was merged into, or nil."

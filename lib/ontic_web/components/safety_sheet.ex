@@ -153,6 +153,7 @@ defmodule OnticWeb.SafetySheet do
   defp works(false), do: "Threads, workers and helpers that run free"
 
   defp becomes(:setup_pages, false), do: "off, open ones close"
+  defp becomes(:linked_facts, true), do: "on, also for those that wait"
   defp becomes(_switch, true), do: "on"
   defp becomes(_switch, false), do: "off"
 

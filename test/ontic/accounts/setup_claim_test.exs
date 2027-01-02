@@ -80,7 +80,7 @@ defmodule Ontic.Accounts.SetupClaimTest do
 
   @owner %{email: "owner@example.com", password: "correct horse battery staple"}
   @switches ~w(permission safety_preset ask_first_starts_free terminals new_links_allowed
-               setup_pages_here)
+               setup_pages_here linked_facts_confirmed)
 
   defp saved, do: Map.take(Settings.Resolve.export(), @switches)
 
@@ -103,7 +103,8 @@ defmodule Ontic.Accounts.SetupClaimTest do
                "ask_first_starts_free" => on?,
                "terminals" => on?,
                "new_links_allowed" => on?,
-               "setup_pages_here" => on?
+               "setup_pages_here" => on?,
+               "linked_facts_confirmed" => on?
              }
 
       assert to_string(Presets.picked()) == picked
