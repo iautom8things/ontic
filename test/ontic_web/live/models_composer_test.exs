@@ -182,11 +182,18 @@ defmodule OnticWeb.ModelsComposerTest do
       )
 
     view = page(conn, "/chat/" <> thread.id)
-    assert has_element?(view, "#composer-switch #composer-fast[aria-pressed=false]", "Fast")
+
+    assert has_element?(
+             view,
+             "#composer-switch #composer-fast[aria-pressed=false][aria-label=Fast]"
+           )
+
     assert has_element?(view, "#composer #composer-fast[type=button]")
     assert has_element?(view, "#composer-fast .hero-bolt-micro")
     refute has_element?(view, "#composer-effort-picker .hero-bolt-micro")
-    refute has_element?(view, "#composer-fast[title], #composer-fast-cost")
+    assert has_element?(view, "#composer-fast[title=Fast]")
+    refute has_element?(view, "#composer-fast", "Fast")
+    refute has_element?(view, "#composer-fast-cost")
     assert has_element?(view, "#composer-effort-picker-button svg[data-effort-glyph]")
 
     view |> element("#composer-fast") |> render_click()
@@ -212,7 +219,7 @@ defmodule OnticWeb.ModelsComposerTest do
 
     view = page(conn, "/chat/" <> thread.id)
     cost = "Claude bills Fast as extra usage, not from your plan"
-    assert has_element?(view, "#composer-fast[aria-pressed=false][title='#{cost}']", "Fast")
+    assert has_element?(view, "#composer-fast[aria-pressed=false][title='#{cost}']")
     assert has_element?(view, "#composer-fast-cost.hidden", cost)
     first = say!(view, thread, "One.")
     assert %{service_tier: nil} = first
@@ -220,7 +227,7 @@ defmodule OnticWeb.ModelsComposerTest do
 
     view |> element("#composer-fast") |> render_click()
     assert %{service_tier: "fast"} = Threads.get(thread.id)
-    assert has_element?(view, "#composer-fast[aria-pressed=true]:not([title])")
+    assert has_element?(view, "#composer-fast[aria-pressed=true][title=Fast]")
     second = say!(view, thread, "Two.")
     assert second.id != first.id
     assert second.service_tier == "fast"

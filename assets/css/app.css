@@ -2837,7 +2837,6 @@ a:has(> .md-url-icon):focus-visible::before {
 
   @container composer-row (width < 52rem) {
     #composer-effort-picker-button > [data-switch-word],
-    #composer-daybreak > [data-daybreak-word],
     #composer-quota [data-quota-meter] > :first-child {
       display: none;
     }
