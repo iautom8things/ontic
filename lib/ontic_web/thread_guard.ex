@@ -33,7 +33,7 @@ defmodule OnticWeb.ThreadGuard do
   alias Ontic.Schedules.{Run, Schedule}
   alias Ontic.Sessions.Session
   alias Ontic.Watches.Watch
-  alias Ontic.Workers.{Commitment, Promise, Proposal, Server, Worker}
+  alias Ontic.Workers.{Commitment, Proposal, Server, Worker}
   alias OnticWeb.{DomainFocus, PrWatchView, WorkerComponents}
 
   # Active means a worker still runs or waits on the owner. An idle worker
@@ -143,13 +143,8 @@ defmodule OnticWeb.ThreadGuard do
   def guard_counts(nil), do: Map.put(empty_guard(), :counts_only?, true)
 
   def guard_counts(thread) do
-    record = Map.get(thread, :record)
-    agent = Map.get(thread, :agent)
-    project = Map.get(thread, :project)
-    %{thread: thread_id, agent: agent_id, project: project_id} = ids = scope_ids(thread)
-
-    is_lead? =
-      is_nil(record) and project != nil and agent != nil and project.lead_agent_id == agent.id
+    %{thread: thread_id, agent: agent_id} = ids = scope_ids(thread)
+    lead_project_id = led_project_id(thread)
 
     watches = target_watches(thread)
     pr_watches = target_pr_watches(thread)
@@ -166,8 +161,6 @@ defmodule OnticWeb.ThreadGuard do
         order_by: [desc: r.started_at],
         limit: 1,
         select: r.status
-
-    lead_project_id = if is_lead?, do: project_id
 
     started =
       from s in Session,
@@ -271,15 +264,16 @@ defmodule OnticWeb.ThreadGuard do
 
   defp any_of(conditions), do: Enum.reduce(conditions, &dynamic(^&2 or ^&1))
 
-  # A promise belongs to the thread, or to its agent or project when it names
-  # no thread.
-  defp own_promises(%{thread: thread_id, agent: agent_id, project: project_id}) do
-    loose = any_of([owned(:agent_id, agent_id), owned(:project_id, project_id)])
-    loose = dynamic([p], is_nil(p.thread_id) and ^loose)
-    from p in Promise, where: ^any_of([owned(:thread_id, thread_id), loose])
-  end
+  # The project whose lead's own chat this is. That chat alone shows what waits
+  # across the project: its proposals, ticket commitments and decisions.
+  defp led_project(%{record: nil, agent: %{id: id}, project: %{lead_agent_id: id} = project}),
+    do: project
 
-  defp own_commitments(%{project: project_id}) do
+  defp led_project(_thread), do: nil
+
+  defp led_project_id(thread), do: with(%{id: id} <- led_project(thread), do: uuid(id))
+
+  defp own_commitments(project_id) do
     from c in Commitment,
       where: is_nil(c.cancelled_at) and c.instruction != "verify",
       where: ^owned(:project_id, project_id)
@@ -289,13 +283,51 @@ defmodule OnticWeb.ThreadGuard do
     from p in Proposal, where: is_nil(p.resolved_at), where: ^owned(:project_id, project_id)
   end
 
-  # A thread with no agent has no holds, whatever its project has.
-  defp own_holds(%{agent: nil}), do: from(h in Hold, where: false)
+  # What asks for the owner in this conversation, in the workers it started and in
+  # the helpers of either.
+  defp own_holds(thread) do
+    sessions = own_sessions(thread)
 
-  defp own_holds(%{agent: agent_id, project: project_id}) do
+    helpers =
+      from s in Session,
+        where: s.kind == :helper,
+        where: coalesce(s.root_session_id, s.parent_session_id) in subquery(sessions),
+        select: s.id
+
     from h in Hold,
       where: ^Hold.asking(),
-      where: ^any_of([owned(:agent_id, agent_id), owned(:project_id, project_id)])
+      where:
+        ^any_of([
+          dynamic([h], h.session_id in subquery(sessions)),
+          dynamic([h], h.session_id in subquery(helpers)),
+          dynamic([h], is_nil(h.session_id) and ^owned(:agent_id, chat_agent_id(thread)))
+        ])
+  end
+
+  # A hold that names no session is of its agent's own chat.
+  defp chat_agent_id(%{key: {:chat, id}}), do: id
+  defp chat_agent_id(_thread), do: nil
+
+  defp own_sessions(%{kind: :helper, key: {:session, id}}),
+    do: from(s in Session, where: s.id == ^id, select: s.id)
+
+  defp own_sessions(%{kind: :worker, ref: ref}),
+    do: from(s in Session, where: s.kind == :worker and s.ticket_ref == ^ref, select: s.id)
+
+  defp own_sessions(thread) do
+    %{thread: thread_id, agent: agent_id} = ids = scope_ids(thread)
+    workers = own_workers(from(w in Worker, as: :worker), ids)
+    refs = from [worker: w] in workers, select: w.ticket_ref
+    here = dynamic(^owned(:agent_id, agent_id) and ^Ontic.Sessions.thread_filter(thread_id))
+
+    from s in Session,
+      where:
+        ^dynamic(
+          [s],
+          (s.kind == :chat and ^here) or
+            (s.kind == :worker and s.ticket_ref in subquery(refs))
+        ),
+      select: s.id
   end
 
   defp target_watches(thread) do
@@ -382,11 +414,9 @@ defmodule OnticWeb.ThreadGuard do
   end
 
   def header_summary(thread) do
-    project = Map.get(thread, :project)
-    has_lead? = project != nil and is_binary(project.lead_agent_id)
-    %{project: project_id} = ids = scope_ids(thread)
-    commitments = own_commitments(ids)
-    promises = own_promises(ids)
+    lead_project_id = led_project_id(thread)
+    commitments = own_commitments(lead_project_id)
+    promises = Commitment.promises_of(thread.key)
 
     {counts, ledger_counts} =
       Repo.read_many([
@@ -396,10 +426,8 @@ defmodule OnticWeb.ThreadGuard do
             from one in fragment("(SELECT 1)"),
               select: %{
                 proposals:
-                  subquery(
-                    from p in open_proposals(if(has_lead?, do: project_id)), select: count(p.id)
-                  ),
-                holds: subquery(from h in own_holds(ids), select: count(h.id)),
+                  subquery(from p in open_proposals(lead_project_id), select: count(p.id)),
+                holds: subquery(from h in own_holds(thread), select: count(h.id)),
                 commitments: subquery(from c in commitments, select: count(c.id)),
                 promises:
                   subquery(
@@ -842,14 +870,17 @@ defmodule OnticWeb.ThreadGuard do
     pr_watches =
       from w in target_pr_watches(thread), where: w.status in [:active, :paused, :errored]
 
-    main_chat = dynamic([s], is_nil(s.thread_id) and ^owned(:agent_id, agent_id))
-
     routines =
       from s in Schedule,
         where: is_nil(s.deleted_at),
-        where: ^any_of([owned(:thread_id, thread_id), main_chat])
+        where: ^if(thread_id, do: owned(:thread_id, thread_id), else: owned(:agent_id, agent_id))
 
-    promises = from p in own_promises(ids), where: p.status in [:open, :blocked]
+    # Nil in every other conversation, where nothing of the project shows.
+    project = led_project(thread)
+    lead_project_id = led_project_id(thread)
+
+    promises =
+      from p in Commitment.promises_of(thread.key), where: p.status in [:open, :blocked]
 
     decisions =
       from f in Fact,
@@ -857,16 +888,16 @@ defmodule OnticWeb.ThreadGuard do
         on: s.id == f.subject_id,
         where: f.status == :current and is_nil(f.retired_at) and is_nil(s.retired_at),
         where: s.kind_key == "decision",
-        where: ^owned(:project_id, project_id)
+        where: ^owned(:project_id, lead_project_id)
 
     flags =
       from one in fragment("(SELECT 1)"),
         select:
           {boolean(exists(watches)), boolean(exists(pr_watches)), boolean(exists(routines)),
            boolean(exists(live_workers(ids, project_id))),
-           boolean(exists(open_proposals(project_id))),
-           boolean(exists(own_commitments(ids)) or exists(promises)),
-           boolean(exists(own_holds(ids))), boolean(exists(decisions))}
+           boolean(exists(open_proposals(lead_project_id))),
+           boolean(exists(own_commitments(lead_project_id)) or exists(promises)),
+           boolean(exists(own_holds(thread))), boolean(exists(decisions))}
 
     flags =
       case read_one(flags) do
@@ -886,42 +917,34 @@ defmodule OnticWeb.ThreadGuard do
 
     all_workers = if wk?, do: list_thread_workers(thread), else: nil
 
-    # The ledger asks about every worker of the agent, the list shows this conversation's.
-    delegated =
+    workers =
       if wk? do
         all_workers
         |> filter_delegated_workers(thread)
+        |> started_here(thread)
         |> attach_worker_holds()
       else
         []
       end
 
-    workers = started_here(delegated, thread)
-    delegated_sids = Enum.flat_map(delegated, &worker_session_ids/1)
-    has_delegated_holds? = Enum.any?(delegated, &((&1[:pending_holds] || []) != []))
-
     ledger =
-      if prop? or com? or hold? or dec? or has_delegated_holds? do
-        project = thread.project
-
-        proposals =
-          if prop? && project && is_binary(project.lead_agent_id),
-            do: Proposal.pending(project),
-            else: []
-
+      if prop? or com? or hold? or dec? do
+        proposals = if prop? && project, do: Proposal.pending(project), else: []
         commitments = if com?, do: open_commitments(thread, project), else: []
 
         holds =
-          if hold? or has_delegated_holds?,
-            do: open_holds(thread, project, delegated_sids),
-            else: []
+          if hold? do
+            from(h in own_holds(thread), order_by: [asc: h.inserted_at])
+            |> Repo.all()
+            |> Enum.map(&Hold.current/1)
+          else
+            []
+          end
 
         hold_workers =
-          if holds != [] do
-            worker_lookup_map(all_workers || list_workers_for_lookup(thread, holds))
-          else
-            %{}
-          end
+          ((all_workers || []) ++ list_workers_for_lookup(holds))
+          |> Enum.uniq_by(& &1.worker.id)
+          |> worker_lookup_map()
 
         decisions = if dec?, do: attention_decisions(project, focus), else: []
         waiting_count = length(proposals) + length(holds) + length(decisions)
@@ -1027,19 +1050,8 @@ defmodule OnticWeb.ThreadGuard do
 
   defp list_thread_workers(_), do: []
 
-  # A worker whose change merged goes on while its session is live.
-  defp live_refs do
-    from s in Session,
-      where: s.kind == :worker and s.status != :ended and not is_nil(s.ticket_ref),
-      select: s.ticket_ref
-  end
-
-  defp list_workers_for_lookup(_thread, holds) when is_list(holds) and holds != [] do
-    sids =
-      holds
-      |> Enum.map(&Map.get(&1, :session_id))
-      |> Enum.filter(&is_binary/1)
-      |> Enum.uniq()
+  defp list_workers_for_lookup(holds) do
+    sids = for %{session_id: "" <> _ = id} <- holds, uniq: true, do: id
 
     if sids == [] do
       []
@@ -1063,44 +1075,6 @@ defmodule OnticWeb.ThreadGuard do
       |> Enum.map(&%{worker: &1, session: nil})
     end
   end
-
-  defp list_workers_for_lookup(%{agent: %{id: agent_id}, project: %{id: project_id}}, _holds)
-       when is_binary(project_id) do
-    from(w in Worker,
-      where:
-        is_nil(w.stopped_at) and
-          (is_nil(w.merged_at) or w.ticket_ref in subquery(live_refs())) and
-          (w.project_id == ^project_id or w.started_by_agent_id == ^agent_id),
-      select: struct(w, ^@worker_summary_fields)
-    )
-    |> Repo.all()
-    |> hydrate_worker_views()
-  end
-
-  defp list_workers_for_lookup(%{project: %{id: project_id}}, _holds)
-       when is_binary(project_id) do
-    from(w in Worker,
-      where:
-        is_nil(w.stopped_at) and w.project_id == ^project_id and
-          (is_nil(w.merged_at) or w.ticket_ref in subquery(live_refs())),
-      select: struct(w, ^@worker_summary_fields)
-    )
-    |> Repo.all()
-    |> hydrate_worker_views()
-  end
-
-  defp list_workers_for_lookup(%{agent: %{id: agent_id}}, _holds) do
-    from(w in Worker,
-      where:
-        is_nil(w.stopped_at) and w.started_by_agent_id == ^agent_id and
-          (is_nil(w.merged_at) or w.ticket_ref in subquery(live_refs())),
-      select: struct(w, ^@worker_summary_fields)
-    )
-    |> Repo.all()
-    |> hydrate_worker_views()
-  end
-
-  defp list_workers_for_lookup(_thread, _holds), do: []
 
   # Builds the exact worker view shape returned by `Ontic.Workers.list/1`, but
   # strictly over the SQL-filtered subset of workers rather than scanning all
@@ -1495,169 +1469,16 @@ defmodule OnticWeb.ThreadGuard do
   ## Scrollback-proof Ledger (Commitments, Proposals, Open Holds, Decisions Attention)
 
   @doc """
-  Loads the thread's open ledger state:
-    * `waiting`: open holds/decision asks/routine proposals + open PM proposals
-    * `commitments`: open ticket commitments (not vanishing after 15s!) + agent promises
-    * `decisions`: contested/provisional/impacted project decisions needing review
+  The open commitments of a conversation: its own promises, and the ticket
+  commitments of `project`, which its caller names for the lead's own chat alone.
+  With no thread, all of the project's.
   """
-  def thread_ledger(nil, _focus), do: empty_ledger()
+  def open_commitments(nil, project), do: Commitment.list_open_for_project(project)
 
-  def thread_ledger(thread, focus) do
-    project = thread.project
-
-    proposals =
-      if project && is_binary(project.lead_agent_id), do: Proposal.pending(project), else: []
-
-    commitments = open_commitments(thread, project)
-    all_workers = list_thread_workers(thread)
-
-    delegated_sids =
-      all_workers |> filter_delegated_workers(thread) |> Enum.flat_map(&worker_session_ids/1)
-
-    holds = open_holds(thread, project, delegated_sids)
-
-    hold_workers =
-      if holds != [] do
-        (all_workers ++ list_workers_for_lookup(thread, holds))
-        |> Enum.uniq_by(& &1.worker.id)
-        |> worker_lookup_map()
-      else
-        %{}
-      end
-
-    decisions = attention_decisions(project, focus)
-
-    waiting_count = length(proposals) + length(holds) + length(decisions)
-    failed_commitments = Enum.count(commitments, &commitment_failed?/1)
-
-    %{
-      proposals: proposals,
-      holds: holds,
-      hold_workers: hold_workers,
-      commitments: commitments,
-      decisions: decisions,
-      waiting_count: waiting_count,
-      failed_commitments: failed_commitments,
-      total: waiting_count + length(commitments)
-    }
+  def open_commitments(thread, project) do
+    tickets = if project, do: Commitment.list_open_tickets(project.id), else: []
+    tickets ++ Commitment.list_open_for_thread(thread.key)
   end
-
-  defp empty_ledger do
-    %{
-      proposals: [],
-      holds: [],
-      hold_workers: %{},
-      commitments: [],
-      decisions: [],
-      waiting_count: 0,
-      failed_commitments: 0,
-      total: 0
-    }
-  end
-
-  @doc "Open commitments (both ticket commitments past 15s and general promises)."
-  def open_commitments(thread, project \\ nil) do
-    thread_key =
-      case thread do
-        %{record: %{id: id}} when is_binary(id) -> {:thread, id}
-        %{key: key} when not is_nil(key) -> key
-        %{agent: %{id: id}} when is_binary(id) -> {:chat, id}
-        _ -> nil
-      end
-
-    has_thread_api? =
-      thread_key != nil and Code.ensure_loaded?(Commitment) and
-        function_exported?(Commitment, :list_open_for_thread, 1)
-
-    from_thread =
-      if has_thread_api? do
-        apply(Commitment, :list_open_for_thread, [thread_key])
-      else
-        []
-      end
-
-    # `Commitment.list_open_for_thread/1` already includes project commitments
-    # for project threads and canonical chats; only fall back to project query
-    # when the thread key did not cover them.
-    covered_project? =
-      has_thread_api? and match?({kind, _} when kind in [:thread, :chat, :agent], thread_key)
-
-    from_project =
-      cond do
-        covered_project? ->
-          []
-
-        project && Code.ensure_loaded?(Commitment) &&
-            function_exported?(Commitment, :list_open_for_project, 1) ->
-          apply(Commitment, :list_open_for_project, [project.id])
-
-        project ->
-          project
-          |> Commitment.latest()
-          |> Enum.reject(&commitment_closed?/1)
-          |> Enum.map(&normalize_commitment/1)
-
-        true ->
-          []
-      end
-
-    (Enum.map(from_thread, &normalize_commitment/1) ++
-       Enum.map(from_project, &normalize_commitment/1))
-    |> Enum.uniq_by(&Map.get(&1, :id))
-  end
-
-  defp normalize_commitment(%{kind: kind} = item) when kind in [:ticket, :promise], do: item
-
-  defp normalize_commitment(%Commitment{} = row) do
-    now = DateTime.utc_now()
-
-    undoable? =
-      is_nil(row.cancelled_at) and is_nil(row.dispatched_at) and
-        row.dispatch_after != nil and DateTime.after?(row.dispatch_after, now)
-
-    status =
-      cond do
-        is_binary(row.failure) and row.failure != "" -> :failed
-        row.instruction == "hold" -> :held
-        not is_nil(row.dispatched_at) -> :dispatched
-        undoable? -> :queued
-        true -> :open
-      end
-
-    %{
-      kind: :ticket,
-      id: row.id,
-      project_id: row.project_id,
-      thread_id: nil,
-      session_id: row.dispatch_session_id,
-      agent_id: nil,
-      ticket: row.ticket,
-      revision: row.revision,
-      instruction: row.instruction,
-      summary: row.outcome || row.quote || row.ticket,
-      next_action: row.evidence,
-      wake_trigger: nil,
-      status: status,
-      failure: row.failure,
-      undoable?: undoable?,
-      dispatch_after: row.dispatch_after,
-      dispatched_at: row.dispatched_at,
-      due_at: nil,
-      inserted_at: row.inserted_at,
-      updated_at: row.updated_at,
-      record: row
-    }
-  end
-
-  defp normalize_commitment(other), do: other
-
-  defp commitment_closed?(%{cancelled_at: %DateTime{}}), do: true
-
-  defp commitment_closed?(%{status: s}) when s in [:done, :cancelled, "done", "cancelled"],
-    do: true
-
-  defp commitment_closed?(%{observed: obs}) when obs in ["merged", "closed", "done"], do: true
-  defp commitment_closed?(_), do: false
 
   def commitment_failed?(%{failure: f}) when is_binary(f) and f != "", do: true
 
@@ -1665,51 +1486,6 @@ defmodule OnticWeb.ThreadGuard do
     do: true
 
   def commitment_failed?(_), do: false
-
-  defp open_holds(thread, project, worker_session_ids) do
-    agent_id = thread.agent && thread.agent.id
-    project_id = project && project.id
-    sids = worker_session_ids |> Enum.filter(&is_binary/1) |> Enum.uniq()
-
-    query =
-      cond do
-        is_binary(agent_id) and is_binary(project_id) and sids != [] ->
-          from h in Hold,
-            where: ^Hold.asking(),
-            where:
-              h.agent_id == ^agent_id or h.project_id == ^project_id or h.session_id in ^sids,
-            order_by: [asc: h.inserted_at]
-
-        is_binary(agent_id) and is_binary(project_id) ->
-          from h in Hold,
-            where: ^Hold.asking(),
-            where: h.agent_id == ^agent_id or h.project_id == ^project_id,
-            order_by: [asc: h.inserted_at]
-
-        is_binary(agent_id) and sids != [] ->
-          from h in Hold,
-            where: ^Hold.asking(),
-            where: h.agent_id == ^agent_id or h.session_id in ^sids,
-            order_by: [asc: h.inserted_at]
-
-        is_binary(agent_id) ->
-          from h in Hold,
-            where: ^Hold.asking(),
-            where: h.agent_id == ^agent_id,
-            order_by: [asc: h.inserted_at]
-
-        sids != [] ->
-          from h in Hold,
-            where: ^Hold.asking(),
-            where: h.session_id in ^sids,
-            order_by: [asc: h.inserted_at]
-
-        true ->
-          nil
-      end
-
-    if query, do: query |> Repo.all() |> Enum.map(&Hold.current/1), else: []
-  end
 
   defp attention_decisions(nil, _focus), do: []
 

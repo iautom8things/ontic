@@ -1628,6 +1628,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
 
     other_guards_count = length(g.watches || []) + length(g.routines_list || [])
 
+    {tickets, promises} = Enum.split_with(l.commitments, & &1[:ticket])
+
     empty? =
       l.proposals == [] and l.holds == [] and l.commitments == [] and l.decisions == [] and
         g.watches == [] and pr_groups == [] and g.routines_list == []
@@ -1635,6 +1637,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     assigns =
       assign(assigns,
         l: l,
+        tickets: tickets,
+        promises: promises,
         hold_workers: hold_workers,
         g: g,
         pr_groups: pr_groups,
@@ -1693,15 +1697,15 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           </:action>
         </.empty_state>
 
-        <%!-- 1. Waiting on you (Decision asks, Routine proposals, PM proposals, open holds) --%>
+        <%!-- 1. Waiting on you (Decision asks, Routine proposals, open holds) --%>
         <section
-          :if={@l.holds != [] or @l.proposals != []}
+          :if={@l.holds != []}
           id="ledger-waiting"
           class="grid min-w-0 grid-cols-1 gap-2"
         >
           <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
             Waiting on you
-            <.badge>{length(@l.holds) + length(@l.proposals)}</.badge>
+            <.badge>{length(@l.holds)}</.badge>
           </h3>
           <div :for={hold <- @l.holds} id={"ledger-hold-" <> hold.id} class="min-w-0">
             <.ledger_hold_card
@@ -1712,6 +1716,17 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
               answer={@answers[hold.ref]}
             />
           </div>
+        </section>
+
+        <%!-- What the lead's own chat shows of the whole project says so in its heading. --%>
+        <section
+          :if={@l.proposals != []}
+          id="ledger-proposals"
+          class="grid min-w-0 grid-cols-1 gap-2"
+        >
+          <.project_heading label="Proposals" thread={@thread}>
+            <.badge>{length(@l.proposals)}</.badge>
+          </.project_heading>
           <div :for={prop <- @l.proposals} id={"ledger-proposal-" <> prop.id} class="min-w-0">
             <.object_card id={"ledger-prop-card-" <> prop.id} raised>
               <:title><span class="line-clamp-2 font-semibold">Start {prop.ticket}?</span></:title>
@@ -1804,27 +1819,35 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           </div>
         </section>
 
-        <%!-- 3. Commitments (Ticket commitments persisting past 15s + agent promises) --%>
+        <%!-- 3. Commitments: the promises made here, then the project's tickets past 15s --%>
         <section
-          :if={@l.commitments != []}
+          :if={@promises != []}
           id="ledger-commitments"
           class="grid min-w-0 grid-cols-1 gap-2"
         >
           <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
             Commitments
-            <.badge tone={:quiet}>{length(@l.commitments)}</.badge>
+            <.badge tone={:quiet}>{length(@promises)}</.badge>
           </h3>
-          <div :for={c <- @l.commitments} id={"ledger-commitment-" <> c.id} class="min-w-0">
+          <div :for={c <- @promises} id={"ledger-commitment-" <> c.id} class="min-w-0">
+            <.commitment_card commitment={c} linked={@linked} />
+          </div>
+        </section>
+
+        <section :if={@tickets != []} id="ledger-tickets" class="grid min-w-0 grid-cols-1 gap-2">
+          <.project_heading label="Tickets" thread={@thread}>
+            <.badge tone={:quiet}>{length(@tickets)}</.badge>
+          </.project_heading>
+          <div :for={c <- @tickets} id={"ledger-commitment-" <> c.id} class="min-w-0">
             <.commitment_card commitment={c} linked={@linked} />
           </div>
         </section>
 
         <%!-- 4. Decisions needing review --%>
         <section :if={@l.decisions != []} id="ledger-decisions" class="grid min-w-0 grid-cols-1 gap-2">
-          <h3 class="flex items-center gap-2 text-meta font-semibold text-graphite">
-            Decisions to review
+          <.project_heading label="Decisions to review" thread={@thread}>
             <.badge>{length(@l.decisions)}</.badge>
-          </h3>
+          </.project_heading>
           <ul class="grid min-w-0 grid-cols-1 gap-2">
             <li
               :for={item <- @l.decisions}
@@ -2638,6 +2661,21 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   end
 
   defp non_empty(_), do: nil
+
+  attr :label, :string, required: true
+  attr :thread, :map, required: true
+  slot :inner_block, required: true
+
+  defp project_heading(assigns) do
+    ~H"""
+    <h3 class="flex min-w-0 items-center gap-2 text-meta font-semibold text-graphite">
+      <span class="min-w-0 wrap-anywhere">
+        {@label} in {(@thread && @thread.project && @thread.project.name) || "the project"}
+      </span>
+      {render_slot(@inner_block)}
+    </h3>
+    """
+  end
 
   attr :commitment, :map, required: true
   attr :linked, :string, default: nil

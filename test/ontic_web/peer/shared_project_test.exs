@@ -1150,7 +1150,8 @@ defmodule OnticWeb.Peer.SharedProjectTest do
     end
 
     test "no decision about a thing of a closed project is in the Ledger or its counts", c do
-      row = waiting!(c.pm, c.thread, c.opened)
+      {:ok, _} = Projects.update(:owner, c.opened, %{lead_agent_id: c.pm.id})
+      row = waiting!(c.pm, nil, c.opened)
       card = decision!(row)
       hidden = decision!(row, %{topic: "Quillfeather roof", project: c.closed})
       fact!(c.opened, c.opened, "The gate")
@@ -1158,12 +1159,12 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       disputed!(c.opened, c.closed, "Quillfeather wall")
 
       # Here the owner reads all four.
-      thread = OnticWeb.ThreadLive.Thread.load(c.thread.id)
+      thread = OnticWeb.ThreadLive.Thread.load(c.pm.slug)
       {_guard, _workers, here} = OnticWeb.ThreadGuard.load_all(thread, :all)
       assert length(here.holds) == 2
       assert length(here.decisions) == 2
 
-      answer = call(:get, thread_path(c.thread.id, "/ledger"))
+      answer = call(:get, thread_path(c.pm.slug, "/ledger"))
       assert %{"ledger" => ledger} = json_response(answer, 200)
       assert [%{"ref" => ref}] = ledger["holds"]
       assert ref == card.ref
@@ -1171,7 +1172,7 @@ defmodule OnticWeb.Peer.SharedProjectTest do
       refute answer.resp_body =~ "Quillfeather"
       refute answer.resp_body =~ hidden.id
 
-      stream = stream!(c.thread.id)
+      stream = stream!(c.pm.slug)
       assert sent_until(~s("waiting":)) =~ ~s("waiting":2)
       FleetStreamAdapter.stop(stream)
     end

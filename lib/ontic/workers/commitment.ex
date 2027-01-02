@@ -143,135 +143,63 @@ defmodule Ontic.Workers.Commitment do
   def list_open_for_project(project_id) when is_binary(project_id) do
     case Ecto.UUID.cast(project_id) do
       {:ok, uuid} ->
-        now = DateTime.utc_now()
-
-        tickets =
-          uuid
-          |> latest()
-          |> Enum.filter(&open_ticket_commitment?/1)
-          |> Enum.map(&ticket_item(&1, now))
-
-        promises =
-          Repo.all(
-            from p in Promise,
-              where: p.project_id == ^uuid and p.status in [:open, :blocked],
-              order_by: [desc: p.inserted_at]
-          )
-          |> Enum.map(&promise_item/1)
-
-        sort_open(tickets ++ promises)
+        promises = open_promises(from p in Promise, where: p.project_id == ^uuid)
+        sort_open(list_open_tickets(uuid) ++ promises)
 
       :error ->
         []
     end
   end
 
-  @doc """
-  Returns all open commitments for a thread or canonical agent chat.
-
-  Accepts:
-    * `thread_id` (UUID string of an `Ontic.Threads.Thread`)
-    * `%Ontic.Threads.Thread{}`
-    * `{:thread, thread_id}`
-    * `{:chat, agent_id}` or `{:agent, agent_id}` (canonical chat)
-    * `nil` (returns `[]`)
-
-  Includes thread-scoped open/blocked agent promises AND, for a project PM
-  thread or canonical PM chat, open project ticket commitments (not vanishing
-  after 15s) and project-scoped promises.
-  """
-  @spec list_open_for_thread(term()) :: [map()]
-  def list_open_for_thread(nil), do: []
-  def list_open_for_thread({:thread, id}), do: list_open_for_thread(id)
-
-  def list_open_for_thread({kind, agent_id})
-      when kind in [:chat, :agent] and is_binary(agent_id) do
-    case Ecto.UUID.cast(agent_id) do
-      {:ok, uuid} ->
-        agent = Ontic.Agents.get(uuid)
-        project_id = agent && agent.project_id
-
-        direct_promises =
-          Repo.all(
-            from p in Promise,
-              where:
-                p.agent_id == ^uuid and is_nil(p.thread_id) and p.status in [:open, :blocked],
-              order_by: [desc: p.inserted_at]
-          )
-          |> Enum.map(&promise_item/1)
-
-        project_items =
-          if is_binary(project_id), do: list_open_for_project(project_id), else: []
-
-        (direct_promises ++ project_items)
-        |> Enum.uniq_by(&{&1.kind, &1.id})
-        |> sort_open()
-
-      :error ->
-        []
-    end
-  end
-
-  def list_open_for_thread(%Thread{} = thread) do
+  @doc "The open ticket commitments of a project, past the 15s Undo window too."
+  @spec list_open_tickets(String.t()) :: [map()]
+  def list_open_tickets(project_id) do
     now = DateTime.utc_now()
 
-    thread_promises =
-      Repo.all(
-        from p in Promise,
-          where: p.thread_id == ^thread.id and p.status in [:open, :blocked],
-          order_by: [desc: p.inserted_at]
-      )
-      |> Enum.map(&promise_item/1)
-
-    project_items =
-      if is_binary(thread.project_id) do
-        tickets =
-          thread.project_id
-          |> latest()
-          |> Enum.filter(&open_ticket_commitment?/1)
-          |> Enum.map(&ticket_item(&1, now))
-
-        project_promises =
-          Repo.all(
-            from p in Promise,
-              where:
-                p.project_id == ^thread.project_id and is_nil(p.thread_id) and
-                  p.status in [:open, :blocked],
-              order_by: [desc: p.inserted_at]
-          )
-          |> Enum.map(&promise_item/1)
-
-        tickets ++ project_promises
-      else
-        []
-      end
-
-    (thread_promises ++ project_items)
-    |> Enum.uniq_by(&{&1.kind, &1.id})
+    project_id
+    |> latest()
+    |> Enum.filter(&open_ticket_commitment?/1)
+    |> Enum.map(&ticket_item(&1, now))
     |> sort_open()
   end
 
-  def list_open_for_thread(thread_id) when is_binary(thread_id) do
-    case Ecto.UUID.cast(thread_id) do
-      {:ok, uuid} ->
-        case Repo.get(Thread, uuid) do
-          %Thread{} = thread ->
-            list_open_for_thread(thread)
+  @doc """
+  The open and blocked promises of one conversation: a thread (its id,
+  `{:thread, id}` or the struct), an agent's own chat (`{:chat, agent_id}`), a
+  worker (`{:worker, ticket_ref}`) or a helper (`{:session, id}`). None of another conversation, whatever
+  project they share.
+  """
+  @spec list_open_for_thread(term()) :: [map()]
+  def list_open_for_thread(%Thread{id: id}), do: list_open_for_thread({:thread, id})
+  def list_open_for_thread(id) when is_binary(id), do: list_open_for_thread({:thread, id})
+  def list_open_for_thread(key), do: key |> promises_of() |> open_promises() |> sort_open()
 
-          nil ->
-            # Fallback if a caller passed an agent_id or project_id directly
-            case Ontic.Agents.get(uuid) do
-              %{id: aid} -> list_open_for_thread({:chat, aid})
-              nil -> list_open_for_project(uuid)
-            end
-        end
+  @doc "The promises made in the conversation `key`, settled ones too."
+  @spec promises_of(term()) :: Ecto.Query.t()
+  def promises_of({:thread, id}) when is_binary(id),
+    do: from(p in Promise, where: p.thread_id == ^id)
 
-      :error ->
-        []
-    end
+  def promises_of({:chat, agent_id}) when is_binary(agent_id),
+    do: from(p in Promise, where: p.agent_id == ^agent_id and is_nil(p.thread_id))
+
+  def promises_of({:worker, ref}) when is_binary(ref) do
+    sessions = from s in Session, where: s.kind == :worker and s.ticket_ref == ^ref, select: s.id
+    from p in Promise, where: p.session_id in subquery(sessions)
   end
 
-  def list_open_for_thread(_other), do: []
+  def promises_of({:session, id}) when is_binary(id),
+    do: from(p in Promise, where: p.session_id == ^id)
+
+  def promises_of(_key), do: from(p in Promise, where: false)
+
+  defp open_promises(promises) do
+    from(p in promises,
+      where: p.status in [:open, :blocked],
+      order_by: [desc: p.inserted_at]
+    )
+    |> Repo.all()
+    |> Enum.map(&promise_item/1)
+  end
 
   @doc """
   All failed ticket commitments (latest revision per ticket with non-nil `failure`
