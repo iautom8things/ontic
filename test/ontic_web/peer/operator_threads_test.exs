@@ -24,7 +24,8 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
   import Ontic.ToolsHelpers, only: [session!: 2]
   import Phoenix.LiveViewTest, only: [has_element?: 2, has_element?: 3, live: 2, render_hook: 3]
 
-  alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Repo, Runtime}
+  alias Ontic.{Agents, FakeHarness, FleetStreamAdapter, FleetStub, Projects, Repo, Runtime}
+  alias Ontic.Fleet.{Links, Manager}
   alias Ontic.Harness.Models.Catalog
   alias Ontic.Ledger.Change
   alias Ontic.Threads.Move
@@ -87,6 +88,68 @@ defmodule OnticWeb.Peer.OperatorThreadsTest do
       |> FleetStreamAdapter.wrap(test, 1, hung_up?)
       |> OnticWeb.AgentEndpoint.call(OnticWeb.AgentEndpoint.init([]))
     end)
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "an open stream ends at once when its link loses something, and goes on when not" do
+    ends = [
+      unlinked: fn -> Links.remove("homebox") end,
+      off: fn -> Links.switch_off("homebox") end,
+      key: fn -> FleetStub.write_key!("homebox", "another-key") end,
+      domains: fn -> FleetStub.link!("homebox", [:work]) end
+    ]
+
+    for {what, change} <- ends do
+      FleetStub.write_key!("homebox", "operator-key")
+      FleetStub.link!("homebox")
+      stream = open_stream("triage-pm")
+      await_sse("page", "")
+
+      Manager.check_now()
+      send(stream.pid, :thread_heartbeat)
+      assert_receive {:fleet_stream, 1, ": heartbeat\n\n"}, 5_000
+
+      change.()
+      Manager.check_now()
+      assert {:ok, %Plug.Conn{}} = Task.yield(stream, 5_000), "#{what} left it open"
+    end
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "the heartbeat finds a link that was changed by hand" do
+    stream = open_stream("triage-pm")
+    await_sse("page", "")
+    FleetStub.write_key!("homebox", "another-key")
+    send(stream.pid, :thread_heartbeat)
+    assert {:ok, %Plug.Conn{}} = Task.yield(stream, 5_000)
+  end
+
+  @tag spec: "ontic.web.threads.req.remote_thread_api"
+  test "a stream for one domain ends at the heartbeat once its thread is of the other one" do
+    slug = "harbour-#{System.unique_integer([:positive])}"
+    {:ok, project} = Projects.create(:owner, %{name: slug, slug: slug, domain: :work})
+
+    {:ok, _created} =
+      Agents.create(:owner, %{
+        slug: slug <> "-pm",
+        name: "Harbour PM",
+        kind: :chat,
+        project_id: project.id,
+        harness: :claude,
+        model: "opus",
+        profile: "work",
+        permission: :ask
+      })
+
+    FleetStub.link!("homebox", [:work])
+    stream = open_stream(slug <> "-pm")
+    await_sse("page", "")
+    send(stream.pid, :thread_heartbeat)
+    assert_receive {:fleet_stream, 1, ": heartbeat\n\n"}, 5_000
+
+    {:ok, _moved} = Projects.update(:owner, project, %{domain: :personal})
+    send(stream.pid, :thread_heartbeat)
+    assert {:ok, %Plug.Conn{}} = Task.yield(stream, 5_000)
   end
 
   # Reads the stream's events until one of `name` holds `text`.

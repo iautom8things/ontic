@@ -89,6 +89,7 @@ defmodule OnticWeb.InstancesLinkTest do
     command = view |> element("#link-allow-command") |> render()
     assert command =~ public
     assert command =~ "permitopen"
+    assert command =~ "permitlisten=" and command =~ "127.0.0.1:1"
     assert has_element?(view, "#peer-instance-#{name}")
   end
 

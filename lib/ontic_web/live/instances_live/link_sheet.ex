@@ -44,6 +44,7 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
      |> assign(assigns)
      |> assign_new(:form, fn -> Links.form(assigns.name) end)
      |> then(&assign_new(&1, :had, fn -> if(assigns.name, do: &1.assigns.form["domains"]) end))
+     |> assign_new(:before_off, fn -> before_off(assigns.name) end)
      |> assign_new(:errors, fn -> %{} end)
      |> assign(:command, assigns.name && allow_command(assigns.name))}
   end
@@ -59,15 +60,17 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
       was
       |> merge(Map.put(params, "may_terminal_here", terminals))
       |> follow(touched)
+      |> again(touched, socket.assigns.before_off)
       |> whole(was)
 
     {:noreply, assign(socket, errors: errors, form: form)}
   end
 
   def handle_event("save", %{"link" => params}, socket) do
-    # The last change came before this and holds what the agents may do, and the terminals. Save
-    # can be tapped while the boxes still show what turning the machine away took from them.
-    kept = Map.take(socket.assigns.form, ["agents", "may_terminal_here"])
+    # The last change came before this and holds whether the machine may connect, what its agents
+    # may do, and the terminals. Save can be tapped while the boxes still show what they were
+    # before that change turned them.
+    kept = Map.take(socket.assigns.form, ["may_call_here", "agents", "may_terminal_here"])
     form = socket.assigns.form |> merge(params) |> Map.merge(kept)
 
     link = %{
@@ -173,6 +176,18 @@ defmodule OnticWeb.InstancesLive.LinkSheet do
   end
 
   defp follow(form, _touched), do: form
+
+  # A frame changes nothing of what lets its machine in.
+  defp before_off(name), do: if(name && not Paths.framed?(), do: Links.had(name))
+
+  # A link that was switched off both ways gets back what the machine could do here with the tick
+  # that connects it again, and loses it with the tick taken out.
+  defp again(%{"enabled" => "true"} = form, "enabled", %{} = had), do: Map.merge(form, had)
+
+  defp again(form, "enabled", %{}),
+    do: Map.merge(form, %{"may_call_here" => "false", "agents" => []})
+
+  defp again(form, _touched, _had), do: form
 
   # A link with both domains manages this machine unless the owner says no, and one that loses
   # a domain does not until they tick it again.

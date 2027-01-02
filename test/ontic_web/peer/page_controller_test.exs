@@ -361,4 +361,17 @@ defmodule OnticWeb.Peer.PageControllerTest do
     render(view)
     assert_received %{event: "disconnect"}
   end
+
+  test "a page that was fetched before opens no socket once the link is gone" do
+    conn = ask()
+    :ok = Ontic.Fleet.Links.remove("annex")
+    there = PageEndpoint.prefix() <> "/settings"
+    assert {:error, {:redirect, %{to: ^there}}} = live(conn)
+  end
+
+  test "what the setup pages sign counts on their own endpoint alone" do
+    salt = & &1.config(:live_view)[:signing_salt]
+    assert is_binary(salt.(PageEndpoint))
+    assert salt.(PageEndpoint) != salt.(OnticWeb.Endpoint)
+  end
 end

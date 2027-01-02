@@ -1380,10 +1380,17 @@ defmodule OnticWeb.InstancesComponents do
     end
   end
 
+  # Off is only this machine's side while the other one or its agents may still call.
+  defp off_line(peer) do
+    if one_way?(peer),
+      do: "Ontic leaves it alone while it is switched off.",
+      else: "This machine does not connect to it. It may still connect here."
+  end
+
   defp state_line(%{enabled: false} = peer) do
     case status_word(peer) do
       "Restarting" -> "It connects again by itself. Messages wait until then."
-      "Switched off" -> "Ontic leaves it alone while it is switched off."
+      "Switched off" -> off_line(peer)
       "Connected" -> "It opened the connection to this machine and fetches its messages."
       _not_now -> "It opens the connection to this machine itself. Messages wait until then."
     end

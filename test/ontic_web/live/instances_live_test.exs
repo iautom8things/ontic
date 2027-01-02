@@ -501,6 +501,21 @@ defmodule OnticWeb.InstancesLiveTest do
       assert has_element?(view, "#peer-instance-#{name}", "Switched off")
       refute has_element?(view, lamp)
     end
+
+    @tag spec: "ontic.web.shell.req.instances_page"
+    test "a machine that is switched off here says whether it may still connect", %{
+      conn: conn,
+      name: name
+    } do
+      none = Map.new(~w(call write ask start)a, &{:"may_#{&1}_here", false})
+
+      for {may, said} <- [{%{}, "It may still connect here."}, {none, "leaves it alone"}] do
+        live_peer!(name, %{}, Map.merge(%{enabled: false}, may))
+        {:ok, view, _html} = live(conn, ~p"/instances?tab=machines&item=#{name}")
+        render_async(view)
+        assert has_element?(view, "#peer-sheet-state", said)
+      end
+    end
   end
 
   @tag spec: "ontic.web.shell.req.instances_page"

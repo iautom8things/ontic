@@ -8,7 +8,7 @@ defmodule Ontic.Fleet.Transport.SshTunnel do
     * The key is the peer's own `ssh_key_path`, with `IdentitiesOnly=yes`
       and `IdentityAgent=none`, so ssh offers that key and nothing from the
       agent. On the peer, authorized_keys pins it with
-      `restrict,port-forwarding,permitopen="127.0.0.1:<port>",command="/usr/bin/false"`.
+      `restrict,port-forwarding,permitopen="127.0.0.1:<port>",permitlisten="127.0.0.1:1",command="/usr/bin/false"`.
     * The socket is `/tmp/ontic-<uid>/p-<hash>-<gen>.sock`: short enough
       for the 104-byte Unix socket limit, in a folder of mode 0700, bound
       with mask 0177, new for every generation so a late close of an old

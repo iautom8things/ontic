@@ -89,7 +89,8 @@ defmodule OnticWeb.Peer.ReadController do
   alias Ontic.Sessions.Session
   alias Ontic.Workers.{Machines, Worker}
   alias OnticWeb.{DomainFocus, FlowView, ThreadGuard, WorkerComponents}
-  alias OnticWeb.Peer.{LoadNews, OperatorController, PutAway, Scope, ScribeNote, SnapshotCache}
+  alias OnticWeb.Peer.{LoadNews, OperatorController, PeerAuth, PutAway, Scope}
+  alias OnticWeb.Peer.{ScribeNote, SnapshotCache}
 
   @coalesce_ms 200
   @artifacts_ms 500
@@ -1992,6 +1993,7 @@ defmodule OnticWeb.Peer.ReadController do
   ## Events
 
   def events(conn, params) do
+    :ok = Manager.subscribe()
     Enum.each(local_topics(), &Phoenix.PubSub.subscribe(Ontic.PubSub, &1))
     Phoenix.PubSub.subscribe(Ontic.PubSub, Ontic.Fleet.Outbox.topic())
     Phoenix.PubSub.subscribe(Ontic.PubSub, Watch.topic())
@@ -2133,7 +2135,12 @@ defmodule OnticWeb.Peer.ReadController do
 
       :peer_heartbeat ->
         heartbeat = Process.send_after(self(), :peer_heartbeat, heartbeat_ms())
-        send_event(conn, ": heartbeat\n\n", %{timers | heartbeat: heartbeat})
+        timers = %{timers | heartbeat: heartbeat}
+        if calls?(conn), do: send_event(conn, ": heartbeat\n\n", timers), else: conn
+
+      # The owner changed a link. This one ends when its machine may not call any more.
+      :links_changed ->
+        if calls?(conn), do: stream(conn, timers), else: conn
 
       :peer_outbox_retry ->
         send_event(conn, "event: outbox\ndata: {}\n\n", %{timers | outbox_retry: nil})
@@ -2253,6 +2260,9 @@ defmodule OnticWeb.Peer.ReadController do
           else: stream(conn, timers)
     end
   end
+
+  # It names nothing of a domain, and a machine whose domains changed asks again over it.
+  defp calls?(conn), do: PeerAuth.calls?(PeerAuth.link(conn))
 
   defp artifacts?({:ledger_changed, %{tables: tables}}), do: "nodes" in tables
   defp artifacts?(_other), do: false
