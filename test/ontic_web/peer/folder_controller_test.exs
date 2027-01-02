@@ -97,6 +97,40 @@ defmodule OnticWeb.Peer.FolderControllerTest do
     assert names(c.work) == ~w(begun new quay)
   end
 
+  test "a folder with one of the other domain inside is marked, and no spelling opens that one",
+       c do
+    Ontic.ToolsHelpers.put_env(Repos,
+      roots: [c.root],
+      domain_rules: [{c.own, :personal}, {Path.join(c.own, "office"), :work}],
+      work_owners: []
+    )
+
+    for name <- ~w(office/desk garden), do: File.mkdir_p!(Path.join(c.own, name))
+    annex!([:personal])
+
+    assert {:ok, %{folder: own, entries: entries}} = LinkedFolders.read("annex", c.own)
+    assert %{way_only?: true, domain: nil} = own
+    assert Enum.map(entries, &{&1.name, &1.way_only?}) == [{"garden", false}, {"letters", false}]
+
+    assert OnticWeb.NewProjectLive.Folders.refusal(:source, "annex", own, false) =~
+             "on annex itself"
+
+    for name <- ~w(office OFFICE OFFICE/desk office/Desk),
+        do: assert({:error, _gone} = LinkedFolders.read("annex", Path.join(c.own, name)))
+
+    # A new one can still go in it.
+    assert {:ok, %{domain: :personal}, nil} = LinkedFolders.create("annex", c.own, "new")
+
+    both = LinkedFolders.answer(%{"path" => c.own}, [:work, :personal])
+    assert %{"way_only" => false, "domain" => :personal} = both["folder"]
+
+    # Nor does a project start in a folder that has the vault inside.
+    env = Ontic.Env.get(Ontic.Paths, [])
+    Ontic.TestEnv.put(Ontic.Paths, Keyword.put(env, :vault, Path.join(c.own, "garden/vault")))
+    garden = Path.join(c.own, "garden")
+    assert {:ok, %{folder: %{way_only?: true}}} = LinkedFolders.read("annex", garden)
+  end
+
   test "an older Ontic and one that only connects here are named in one sentence", c do
     annex!([:work, :personal])
     Ontic.Fleet.Store.update("annex", &Map.put(&1, :line, true))

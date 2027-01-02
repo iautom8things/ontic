@@ -11,9 +11,10 @@ defmodule Ontic.Projects.Setup do
   """
   alias Ontic.{Agents, Bw, Instances, Projects, Repo, Repos}
   alias Ontic.Bw.{Boards, Provision}
-  alias Ontic.Projects.{BoardLinks, Clones, Lead, LeadPin, Project, Repository, VaultFolder}
+  alias Ontic.Projects.{BoardLinks, Clones, Lead, LeadPin, LinkedFolder, Project, Repository}
   alias Ontic.Safety.AskFirst
   alias Ontic.Repos.{Browser, Catalog, Domain, GitMeta}
+  alias OnticWeb.Peer.Scope
 
   @typedoc "The project as the asking machine has it, as JSON gives it."
   @type request :: %{optional(String.t()) => term()}
@@ -29,8 +30,14 @@ defmodule Ontic.Projects.Setup do
           {:there, Project.t()} | :can | :clone | {:cannot, String.t()}
   def offer(request, domains) do
     with {:ok, wanted} <- read(request),
-         {:taken, slug} <- find(wanted, domains),
-         do: {:cannot, not_free(slug)}
+         :can <- find(wanted, domains),
+         {:cannot, _why} = refused <- place(wanted, domains) do
+      refused
+    else
+      {:taken, slug} -> {:cannot, not_free(slug)}
+      {found, _place} when found in [:ok, :error] -> :can
+      there_clone_or_cannot -> there_clone_or_cannot
+    end
   end
 
   @doc """
@@ -236,65 +243,63 @@ defmodule Ontic.Projects.Setup do
   defp no_checkout_here(%{repo: repo, domain: domain}),
     do: {:cannot, "#{Instances.name()} has no checkout of #{repo} for #{domain} projects."}
 
-  # With no repository it gets a folder only when the owner picked one here.
-  defp create(actor, %{repo: nil, folder: nil} = wanted, _domains),
-    do: Projects.create(actor, Map.take(wanted, [:slug, :name, :domain]))
-
-  defp create(actor, %{repo: nil, folder: folder, domain: domain} = wanted, domains) do
-    seen = if both?(domains), do: :all, else: domains
-
-    with {:ok, %{folder: %{domain: of, path: path}}} when of in [nil, domain] <-
-           Browser.list(folder, domains: seen),
-         :ok <- known(of, path, domains),
-         :ok <- clear_of_vault(path, domains) do
-      Projects.create(
-        actor,
-        wanted |> Map.take([:slug, :name, :domain]) |> Map.put(:workdir, path)
-      )
-    else
-      {:ok, _other_domain} ->
-        {:cannot, "That folder on #{Instances.name()} is not for #{domain} projects."}
-
-      {:error, why} ->
-        {:cannot, why}
-
-      not_over_link ->
-        not_over_link
+  defp create(actor, %{repo: nil} = wanted, domains) do
+    with {:ok, folder} <- place(wanted, domains) do
+      attrs = Map.take(wanted, [:slug, :name, :domain])
+      Projects.create(actor, if(folder, do: Map.put(attrs, :workdir, folder), else: attrs))
     end
   end
 
   # The very checkout that was looked at, so a new scan cannot change its domain.
   defp create(actor, %{repo: repo, domain: domain} = wanted, domains) do
-    with %{domain: ^domain} = entry <- checkout(repo),
-         :ok <- clear_of_vault(entry.path, domains),
+    with {:ok, entry} <- place(wanted, domains),
          opts = [entry: entry, as: Map.take(wanted, [:slug, :name])],
          {:ok, %Project{domain: ^domain, archived_at: nil} = project} <-
            Repos.ensure_project(actor, repo, opts) do
       {:ok, project}
     else
-      {:cannot, _why} = near_vault -> near_vault
+      {:cannot, _why} = refused -> refused
       _changed_or_refused -> {:error, :not_made}
     end
   end
 
-  # A link for one domain sees a folder on the way to its own by name. Nobody knows whose that is,
-  # and one of its own can have a folder of the other domain inside.
-  defp known(domain, path, domains) do
-    if both?(domains) or (domain != nil and not Browser.mixed?(path, domain)),
-      do: :ok,
-      else: not_over_link()
+  # Where it would work: the checkout of its repository, or the folder that the owner picked here,
+  # if any. An offer asks this too, so that a refusal comes before anything is made.
+  defp place(%{repo: nil, folder: nil}, _domains), do: {:ok, nil}
+
+  defp place(%{repo: nil, folder: folder, domain: domain}, domains) do
+    all? = Scope.sees_all?(domains)
+
+    case Browser.list(folder, domains: if(all?, do: :all, else: domains), max: 0) do
+      {:ok, %{folder: %{domain: of, path: path}}} when of == domain or (all? and of == nil) ->
+        if LinkedFolder.clear?(path, domains), do: {:ok, path}, else: not_over_link()
+
+      {:ok, _other_domain} when all? ->
+        {:cannot, "That folder on #{Instances.name()} is not for #{domain} projects."}
+
+      {:error, why} when all? ->
+        {:cannot, why}
+
+      _not_known ->
+        not_over_link()
+    end
   end
 
-  defp clear_of_vault(path, domains) do
-    if both?(domains) or not VaultFolder.near?(path), do: :ok, else: not_over_link()
+  defp place(%{repo: repo, domain: domain}, domains) do
+    case checkout(repo) do
+      %{domain: ^domain} = entry ->
+        if LinkedFolder.clear?(entry.path, domains), do: {:ok, entry}, else: not_over_link()
+
+      _changed ->
+        {:error, :not_made}
+    end
   end
 
+  # The same for every folder, so it tells nothing of the other domain.
   defp not_over_link,
     do:
       {:cannot,
        "That folder on #{Instances.name()} cannot be used over this link. Pick another one, or set it on the machine itself."}
-
-  defp both?(domains), do: Enum.sort(domains) == [:personal, :work]
 
   defp finish(project, wanted, actor) do
     notes = [lead(project, wanted, actor), board(project, wanted, actor)]

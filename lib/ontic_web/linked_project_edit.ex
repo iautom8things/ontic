@@ -11,8 +11,7 @@ defmodule OnticWeb.LinkedProjectEdit do
   """
   alias Ontic.Fleet.{Protocol, Reach, Store}
   alias Ontic.{Handover, Projects}
-  alias Ontic.Projects.{Project, VaultFolder}
-  alias Ontic.Repos.{Browser, Catalog}
+  alias Ontic.Projects.{LinkedFolder, Project}
   alias OnticWeb.{LinkedAsk, LinkedProjects}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ProjectLive.Form
@@ -174,24 +173,14 @@ defmodule OnticWeb.LinkedProjectEdit do
       (now[:domain] || hd(seen.domains)) not in seen.domains ->
         "Your machine's link does not serve that domain."
 
-      seen.only != nil and now[:workdir] not in [nil, ""] and not its_own?(now.workdir, seen.only) ->
+      seen.only != nil and now[:workdir] not in [nil, ""] and
+          not (Scope.folder?(seen.only, now.workdir) and
+                   LinkedFolder.allowed?(now.workdir, [seen.only])) ->
         @not_over_link
 
       true ->
         nil
     end
-  end
-
-  # Whether a link for `only` one domain may have a project work in `folder`: one that is known to
-  # be of that domain, by a repo, a project or what the folder picker says of it, and has nothing of
-  # the other domain inside. This looks once, at the save. What comes to lie at the path of a folder
-  # that is not there yet, such as a link to another one, is not looked at again.
-  defp its_own?(folder, only) do
-    Scope.folder?(only, folder) and not VaultFolder.near?(folder) and
-      not Browser.mixed?(folder, only) and
-      (match?(%{domain: ^only}, Catalog.by_path(folder)) or
-         Scope.folder?({:opened, only}, folder) or
-         Browser.of?(Path.expand(folder), only))
   end
 
   # The words for this machine's own form name the repo in the folder.

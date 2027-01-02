@@ -111,6 +111,20 @@ defmodule OnticWeb.LinkedReposTest do
     assert names() == []
   end
 
+  test "a repo with a folder of the other domain inside is not tracked over a link for one", c do
+    entry = repo!(c, "pier-tools", :personal)
+    inside = Path.join(entry.path, "office")
+    fields = %{slug: "office-#{c.n}", name: "Office #{c.n}", domain: :work, workdir: inside}
+    {:ok, _} = Projects.create(:owner, fields)
+    annex!([:personal])
+    {:ok, [%{id: id}]} = LinkedRepos.read("annex")
+
+    assert {:ok, %{"refused" => why}} = LinkedRepos.run(%{"id" => id}, [:personal])
+    assert why =~ "itself"
+    refute Repo.get_by(Project, repo_key: entry.repo_key)
+    assert {:ok, %{"slug" => _}} = LinkedRepos.run(%{"id" => id}, [:work, :personal])
+  end
+
   test "a sheet that was closed stays closed when its answer comes late", c do
     repo!(c, "pier-tools", :personal)
     repo!(c, "quay-tools", :personal)

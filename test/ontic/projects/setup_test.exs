@@ -45,12 +45,15 @@ defmodule Ontic.Projects.SetupTest do
   test "a folder of the other domain, a closed one and one that is gone make no project", c do
     for {folder, domains, why} <- [
           {"own/letters", [:work, :personal], "is not for work projects."},
-          {"own/letters", [:work], "That folder is not there"},
+          {"own/letters", [:work], "set it on the machine itself."},
+          {"loose", [:work], "set it on the machine itself."},
           {"gone", [:work, :personal], "That folder is not there"}
         ] do
       request = request(Path.join(c.root, folder))
-      assert {:refused, said} = run(request, domains)
+      # The offer says it first, before the asking machine makes anything.
+      assert {:cannot, said} = Setup.offer(request, domains)
       assert said =~ why
+      assert {:refused, ^said} = run(request, domains)
       refute Projects.get_by_slug(request["slug"], as: :owner)
     end
 
@@ -64,7 +67,11 @@ defmodule Ontic.Projects.SetupTest do
     # One of its own with a project of the other domain inside.
     inside = %{name: "Plum", domain: :personal, workdir: Path.join(c.root, "work/quay")}
     {:ok, _} = Projects.create(:owner, Map.put(inside, :slug, request(c.root)["slug"]))
-    assert {:refused, ^why} = run(request(Path.join(c.root, "work")), [:work])
+
+    for dir <- ~w(work WORK work/QUAY) do
+      assert {:cannot, ^why} = Setup.offer(request(Path.join(c.root, dir)), [:work])
+      assert {:refused, ^why} = run(request(Path.join(c.root, dir)), [:work])
+    end
   end
 
   test "a link for one domain makes no project in the vault or around it", c do

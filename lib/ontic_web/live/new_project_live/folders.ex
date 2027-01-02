@@ -119,6 +119,9 @@ defmodule OnticWeb.NewProjectLive.Folders do
       use == :source and top? ->
         "Pick a folder inside this one."
 
+      use == :source and entry[:way_only?] == true ->
+        "Pick a folder inside this one, or set this one on #{machine} itself."
+
       use == :source and (entry.already_in_ontic? or tracked_here?(machine, entry)) ->
         "#{entry.name} is already in Ontic."
 
