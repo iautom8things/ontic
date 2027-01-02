@@ -124,7 +124,7 @@ defmodule Ontic.Agents.SeedsTest do
     # Agent tool path also refuses with the placeholder name and writes nothing.
     chief = Agents.get("chief-of-staff")
     session = Ontic.ToolsHelpers.session!(chief)
-    ctx = %{actor: {:agent, chief.id, session.id, 1}, scope: :owner, shared_project_id: nil}
+    ctx = Ontic.ToolsHelpers.ctx(session)
 
     assert {:error, tool_error} =
              Ontic.Tools.Agents.call(

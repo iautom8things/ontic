@@ -347,6 +347,7 @@ defmodule Ontic.Runtime.Gate do
   @deleters ~w(rm rmdir unlink shred srm trash)
   @mailers ~w(mail mailx sendmail mutt neomutt msmtp swaks s-nail slackcat slack-cli telegram-send twilio)
   @http ~w(curl wget http https xh httpie)
+  @httpie ~w(http https xh httpie)
   @sql ~w(psql mysql mariadb sqlite3 pgcli mycli duckdb clickhouse-client)
   @clouds ~w(gcloud az doctl hcloud linode-cli vultr-cli oci)
   @servers ~w(instance instances vm vms droplet droplets server servers machine machines cluster clusters linodes node-pools)
@@ -384,7 +385,7 @@ defmodule Ontic.Runtime.Gate do
         gh(args)
 
       name in @http ->
-        http(args)
+        http(args, name in @httpie)
 
       name in @mailers ->
         {:hold, :external_message}
@@ -838,18 +839,51 @@ defmodule Ontic.Runtime.Gate do
 
   @http_values ~w(-X --request --method -H --header -d --data --data-raw --data-binary --data-urlencode -F --form -u --user -o --output -A --user-agent -e --referer -b --cookie -c --cookie-jar -m --max-time --connect-timeout -w --write-out -x --proxy --resolve --cacert --cert --key -T --upload-file)
 
-  defp http(args) do
+  defp http(args, httpie?) do
+    {method, urls} = if httpie?, do: httpie(args), else: {method(args), http_positionals(args)}
+
     cond do
       Enum.any?(args, &webhook?(&1.text)) -> {:hold, :external_message}
-      method(args) == "DELETE" and not loopback_only_http?(args) -> {:hold, :remote_delete}
+      method == "DELETE" and not loopback_only?(urls) -> {:hold, :remote_delete}
       true -> :allow
     end
   end
 
-  defp loopback_only_http?(args) do
-    urls = http_positionals(args)
-    urls != [] and Enum.all?(urls, &loopback_url?/1)
+  @http_methods ~w(GET HEAD POST PUT PATCH DELETE OPTIONS TRACE CONNECT)
+
+  # HTTPie's own line is `[METHOD] URL [ITEM...]`, with the method in any case.
+  # The items after the URL are headers and data, never another address.
+  defp httpie(args) do
+    words = httpie_positionals(args)
+    first = words |> Enum.take(1) |> Enum.map_join(& &1.text) |> String.upcase()
+
+    if first in @http_methods,
+      do: {first, words |> Enum.drop(1) |> Enum.take(1) |> Enum.map(&httpie_url/1)},
+      else: {method(args), words |> Enum.take(1) |> Enum.map(&httpie_url/1)}
   end
+
+  # :4000/items and :/items are short for localhost.
+  defp httpie_url(%{text: text} = word) do
+    if text =~ ~r{^:\d*(/|\?|$)}, do: %{word | text: "localhost" <> text}, else: word
+  end
+
+  # Its options that take the next word. Many letters mean something else to curl:
+  # -d, -b, -c, -F and -m take none here.
+  @httpie_values ~w(--auth --auth-type --boundary --cert --cert-key --cert-key-pass --ciphers --default-scheme --format-options --history-print --http-version --interface --max-headers --max-redirects --output --pretty --print --proxy --raw --resolve --response-charset --response-mime --session --session-read-only --ssl --style --timeout --unix-socket --verify --bearer)
+
+  defp httpie_positionals([]), do: []
+  defp httpie_positionals([%{text: "--"} | rest]), do: rest
+
+  defp httpie_positionals([%{text: "-" <> _ = flag, dynamic?: false} | rest]) do
+    # A short cluster whose last letter takes a value: -vo file.
+    if flag in @httpie_values or flag =~ ~r/^-[^-aAopPs]*[aAopPs]$/,
+      do: rest |> Enum.drop(1) |> httpie_positionals(),
+      else: httpie_positionals(rest)
+  end
+
+  defp httpie_positionals([word | rest]), do: [word | httpie_positionals(rest)]
+
+  defp loopback_only?(urls), do: urls != [] and Enum.all?(urls, &loopback_url?/1)
 
   defp http_positionals([]), do: []
   defp http_positionals([%{text: "--"} | rest]), do: rest
@@ -872,13 +906,17 @@ defmodule Ontic.Runtime.Gate do
 
   defp loopback_url?(_), do: false
 
-  @doc "Whether a URL, with or without its scheme, points at a webhook host."
+  @doc "Whether a URL, with or without its scheme or in `--url=`, points at a webhook host."
   @spec webhook?(String.t()) :: boolean()
+  def webhook?("--url=" <> url), do: webhook?(url)
+
   def webhook?(text) do
-    url = if text =~ ~r{^[a-z]+://}, do: text, else: "https://" <> text
+    url = if text =~ ~r{^[a-z]+://}i, do: text, else: "https://" <> text
 
     case URI.parse(url) do
       %URI{host: host, path: path} when is_binary(host) ->
+        host = String.downcase(host)
+
         Enum.any?(@webhooks, fn {webhook, prefix} ->
           host == webhook and String.starts_with?(path || "", prefix)
         end) or

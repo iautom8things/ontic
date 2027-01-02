@@ -16,7 +16,7 @@ defmodule Ontic.Tools.Context do
   """
   import Ecto.Query, only: [from: 2]
 
-  alias Ontic.{Agents, Domains, Repo}
+  alias Ontic.{Agents, Domains, Repo, ThreadGroups}
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Evals.StandIns
   alias Ontic.Sessions.{Session, Turn}
@@ -150,6 +150,24 @@ defmodule Ontic.Tools.Context do
   def sees?(%__MODULE__{} = ctx, domain, project_id) do
     not work?(ctx) or domain != :personal or
       (project_id != nil and project_id == ctx.shared_project_id)
+  end
+
+  @doc """
+  Those of `agents` that the call may read. A call from work leaves out each agent that is personal
+  by its project, the project it leads or its login (`Ontic.ThreadGroups.agent_domains/1`). Ontic's
+  own definitions serve both domains and stay (`Ontic.Agents.Seeds.built_in?/1`).
+  """
+  @spec visible_agents(t(), [Agent.t()]) :: [Agent.t()]
+  def visible_agents(ctx, agents) do
+    if work?(ctx) do
+      domains = ThreadGroups.agent_domains(for agent <- agents, do: agent.id)
+
+      for agent <- agents,
+          Agents.Seeds.built_in?(agent) or sees?(ctx, domains[agent.id], agent.project_id),
+          do: agent
+    else
+      agents
+    end
   end
 
   @doc "Whether the call reads the work domain only."
