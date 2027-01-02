@@ -42,6 +42,8 @@ defmodule Ontic.Tools.Status do
   alias Ontic.{Agents, Domains, Holds, Instances, Messages, Operator, Projects, Repo}
   alias Ontic.{ThreadGroups, Threads}
   alias Ontic.Agents.{Agent, Presence, Version}
+  alias Ontic.Attention.Row
+  alias Ontic.Cards.Place
   alias Ontic.Domains.ProfileDomain
   alias Ontic.Holds.Hold
   alias Ontic.Ledger.Change
@@ -358,16 +360,14 @@ defmodule Ontic.Tools.Status do
   def waiting(%Context{} = ctx, link \\ nil) do
     {items, facts} =
       from(i in Item, where: i.status == :open and i.inserted_at <= ^ctx.now)
-      |> items(ctx)
+      |> waiting_rows(ctx)
       |> in_domain_items(ctx)
 
     held = for %Item{kind: :hold, refs: %{"hold_id" => id}} <- items, into: MapSet.new(), do: id
 
     {backed, holds} =
       from(h in Hold, where: ^Hold.waiting(), where: h.inserted_at <= ^ctx.now)
-      |> scoped_project(ctx, :project_id)
-      |> order(:inserted_at)
-      |> Repo.all()
+      |> waiting_rows(ctx)
       |> Enum.split_with(&MapSet.member?(held, &1.id))
 
     {items, holds} = waiting_for(items, holds, backed, link)
@@ -1249,22 +1249,61 @@ defmodule Ontic.Tools.Status do
 
   ## Scoping
 
-  # Rows of a personal project are left out of a work session's reads.
-  defp scoped_project(query, ctx, field) do
+  # The items or holds of `query` that the caller may see, oldest first. A work session gets those
+  # of work projects, and of those without a project the ones known to be of work.
+  defp waiting_rows(query, ctx) do
     if Context.work?(ctx) do
       from(r in query,
-        join: p in Project,
-        on: p.id == field(r, ^field),
-        where: p.domain == :work
+        left_join: p in Project,
+        on: p.id == r.project_id,
+        where: is_nil(r.project_id) or p.domain == :work
       )
+      |> order(:inserted_at)
+      |> Repo.all()
+      |> known_work(ctx)
     else
-      query
+      query |> order(:inserted_at) |> Repo.all()
     end
   end
 
-  defp items(query, ctx) do
-    query |> scoped_project(ctx, :project_id) |> order(:inserted_at) |> Repo.all()
+  # An item of a hold goes by its hold, which knows both sides of a message between the domains.
+  defp known_work(things, ctx) do
+    loose = Enum.filter(things, &is_nil(&1.project_id))
+    ids = for %Item{refs: %{"hold_id" => id}} <- loose, do: id
+    holds = Map.new(Repo.all(from h in Hold, where: h.id in ^ids), &{&1.id, &1})
+
+    rows =
+      for thing <- loose do
+        data =
+          case thing do
+            %Hold{} = hold -> %{hold: hold}
+            item -> if hold = holds[item.refs["hold_id"]], do: %{hold: hold}, else: %{item: item}
+          end
+
+        %Row{id: thing.id, group: nil, kind: nil, source: :ontic, title: "", data: data}
+      end
+
+    domains = Place.domains(rows)
+    cites = Visible.facts(ctx, Enum.flat_map(rows, &cites/1))
+
+    work =
+      for row <- rows,
+          domains[row.id] == :work,
+          not names_personal?(row),
+          Enum.all?(cites(row), &Map.has_key?(cites, &1)),
+          into: MapSet.new(),
+          do: row.id
+
+    Enum.filter(things, &(&1.project_id != nil or &1.id in work))
   end
+
+  defp cites(%Row{data: %{hold: hold}}), do: hold.cites || []
+  defp cites(_row), do: []
+
+  defp names_personal?(%Row{data: %{hold: %Hold{payload: %{} = payload}}}),
+    do: "personal" in [payload["sender_domain"], payload["target_domain"]]
+
+  defp names_personal?(_row), do: false
 
   # A session of a work project, or with no project on a work profile, whose
   # thread (when it has one) still sits in work now (Threads.domain/1). A
