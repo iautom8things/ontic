@@ -13,7 +13,7 @@ defmodule OnticWeb.LinkedRepos do
   alias Ontic.Bw.Boards
   alias Ontic.Fleet.Remote
   alias Ontic.Ontology.{Fact, Node}
-  alias Ontic.Projects.{Lead, Project, Repository}
+  alias Ontic.Projects.{Lead, LinkedFolder, Project, Repository}
   alias Ontic.Repos.{Catalog, Domain}
   alias OnticWeb.LinkedAsk
   alias OnticWeb.ProjectLive.Facts
@@ -64,9 +64,18 @@ defmodule OnticWeb.LinkedRepos do
   @spec run(map(), domains()) :: {:ok, map()} | :none
   def run(%{"id" => id}, domains) do
     with %{} = entry <- find(id, domains) do
-      case Repos.ensure_project(:owner, entry.repo_key) do
-        {:ok, project} -> {:ok, made(project, domains)}
-        {:error, _why} -> {:ok, %{"refused" => "#{Instances.name()} could not track that repo."}}
+      with true <- LinkedFolder.clear?(entry.path, domains),
+           {:ok, project} <- Repos.ensure_project(:owner, entry.repo_key) do
+        {:ok, made(project, domains)}
+      else
+        false ->
+          why =
+            "That repo cannot be tracked over this link. Track it on #{Instances.name()} itself."
+
+          {:ok, %{"refused" => why}}
+
+        {:error, _why} ->
+          {:ok, %{"refused" => "#{Instances.name()} could not track that repo."}}
       end
     end
   end

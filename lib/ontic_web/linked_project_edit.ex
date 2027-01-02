@@ -11,7 +11,7 @@ defmodule OnticWeb.LinkedProjectEdit do
   """
   alias Ontic.Fleet.{Protocol, Reach, Store}
   alias Ontic.{Handover, Projects}
-  alias Ontic.Projects.{Project, VaultFolder}
+  alias Ontic.Projects.{LinkedFolder, Project}
   alias OnticWeb.{LinkedAsk, LinkedProjects}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ProjectLive.Form
@@ -28,6 +28,8 @@ defmodule OnticWeb.LinkedProjectEdit do
     workdir: "Working folder",
     handover_from: "Takes over from"
   }
+  # The same for every folder, so it tells nothing of the other domain.
+  @not_over_link "This folder cannot be used over this link. Pick another one, or set it on the machine itself."
 
   @type options :: [{String.t(), String.t()}]
   @type found :: %{
@@ -171,10 +173,10 @@ defmodule OnticWeb.LinkedProjectEdit do
       (now[:domain] || hd(seen.domains)) not in seen.domains ->
         "Your machine's link does not serve that domain."
 
-      now[:workdir] not in [nil, ""] and
-          (not Scope.folder?(seen.only, now.workdir) or
-             (seen.only != nil and VaultFolder.near?(now.workdir))) ->
-        "This folder cannot be used for this project. Pick another folder."
+      seen.only != nil and now[:workdir] not in [nil, ""] and
+          not (Scope.folder?(seen.only, now.workdir) and
+                   LinkedFolder.allowed?(now.workdir, [seen.only])) ->
+        @not_over_link
 
       true ->
         nil
@@ -184,11 +186,7 @@ defmodule OnticWeb.LinkedProjectEdit do
   # The words for this machine's own form name the repo in the folder.
   defp folder_refusal(changeset, only) do
     with "" <> _ = why <- Form.workdir_refusal(changeset),
-         do:
-           if(only,
-             do: "This folder cannot be used for this project. Pick another folder.",
-             else: why
-           )
+         do: if(only, do: @not_over_link, else: why)
   end
 
   defp sentence(%{errors: [{:slug, {_text, opts}} | _more]}, only) when is_list(opts) do

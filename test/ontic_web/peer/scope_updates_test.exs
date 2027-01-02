@@ -9,10 +9,10 @@ defmodule OnticWeb.Peer.ScopeUpdatesTest do
   import Ontic.ToolsHelpers, only: [put_env: 2]
 
   alias Ontic.{Agents, Domains, Ledger, Projects, Repo}
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Project, Setup}
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
-  alias OnticWeb.LinkedAutonomy
+  alias OnticWeb.{LinkedAutonomy, LinkedFolders, LinkedProjectEdit}
   alias OnticWeb.Peer.Scope
 
   setup do
@@ -95,6 +95,40 @@ defmodule OnticWeb.Peer.ScopeUpdatesTest do
     # What the link does not hear of stays as it was.
     assert %{"cross_domain" => true, "jira_edit" => true} = kept = Repo.reload!(project).autonomy
     refute kept["linked_messages"]
+  end
+
+  @tag spec: "ontic.web.project.req.linked_edit"
+  test "a link that sees the whole machine takes every folder that its picker shows" do
+    root = Path.join(File.cwd!(), ".whole-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(root) end)
+    loose = Path.join(root, "loose")
+    File.mkdir_p!(loose)
+    put_env(Ontic.Repos, roots: [root], domain_rules: [], work_owners: [])
+
+    project =
+      insert!(%Project{
+        slug: "garden",
+        name: "Garden",
+        domain: :personal,
+        home_instance_id: Ontic.Instances.reconcile!().id
+      })
+
+    changes = %{"workdir" => %{"was" => "", "now" => loose}}
+    save = fn -> LinkedProjectEdit.run(project.slug, %{"changes" => changes}, [:personal]) end
+    new = %{"slug" => "plum", "name" => "Plum", "domain" => "personal", "folder" => loose}
+    offer = fn -> Setup.offer(new, [:personal]) end
+    shown = fn -> LinkedFolders.answer(%{"path" => loose}, [:personal]) end
+
+    # It serves work too, so the link gets what is known to be personal alone.
+    put_env(Ontic.Instances.Config, domains: [:work, :personal], enabled_harnesses: [:claude])
+    assert %{"refused" => _} = shown.()
+    assert {:error, _why} = save.()
+    assert {:cannot, _why} = offer.()
+
+    serves!(:personal)
+    assert %{"folder" => %{"path" => ^loose, "way_only" => false}} = shown.()
+    assert :can = offer.()
+    assert {:ok, %{"project" => %{"workdir" => ^loose}}} = save.()
   end
 
   test "a thread on an unmarked login is work" do

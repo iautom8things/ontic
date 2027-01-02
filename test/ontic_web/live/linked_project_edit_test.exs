@@ -418,7 +418,8 @@ defmodule OnticWeb.LinkedProjectEditTest do
   end
 
   test "a link for one domain cannot set the working folder to the vault or around it", c do
-    root = Ontic.TestTmp.dir!("linked-edit-vault")
+    root = Path.join(File.cwd!(), ".linked-vault-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(root) end)
     vault = Path.join(root, "notes/vault")
     beside = Path.join(root, "notes/vault-tools")
     for dir <- [Path.join(vault, "daily"), beside], do: File.mkdir_p!(dir)
@@ -426,6 +427,8 @@ defmodule OnticWeb.LinkedProjectEditTest do
     File.ln_s!(vault, link)
     env = Ontic.Env.get(Ontic.Paths, [])
     Ontic.TestEnv.put(Ontic.Paths, Keyword.put(env, :vault, vault))
+    rules = [{root, :personal}]
+    Ontic.TestEnv.put(Ontic.Repos, roots: [root], domain_rules: rules, work_owners: [])
 
     save = fn folder, domains ->
       was = Repo.reload!(c.project).workdir
@@ -450,5 +453,95 @@ defmodule OnticWeb.LinkedProjectEditTest do
 
     assert {:ok, %{"project" => %{"workdir" => ^beside}}} = save.(beside, [:personal])
     assert {:ok, %{"project" => %{"workdir" => ^vault}}} = save.(vault, [:work, :personal])
+  end
+
+  test "a link for one domain sets a working folder that is known to be of it alone", c do
+    root = Path.join(File.cwd!(), ".linked-edit-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(root) end)
+
+    for dir <- ~w(own/quay own/mixed/work work/dock plain/own),
+        do: File.mkdir_p!(Path.join(root, dir))
+
+    File.ln_s!(Path.join(root, "plain"), Path.join(root, "own/link"))
+
+    rules =
+      for {dir, of} <- [
+            {"own", :personal},
+            {"plain/own", :personal},
+            {"own/mixed/work", :work},
+            {"own/soon", :work},
+            {"work", :work}
+          ],
+          do: {Path.join(root, dir), of}
+
+    Ontic.TestEnv.put(Ontic.Repos, roots: [root], domain_rules: rules, work_owners: [])
+
+    save = fn folder, domains ->
+      was = Repo.reload!(c.project).workdir
+      changes = %{"workdir" => %{"was" => was, "now" => folder}}
+      LinkedProjectEdit.run(c.project.slug, %{"changes" => changes}, domains)
+    end
+
+    held = %{name: c.project.slug <> " held", slug: c.project.slug <> "-held", domain: :work}
+    {:ok, _} = Projects.create(:owner, Map.put(held, :workdir, Path.join(root, "own/held")))
+
+    said =
+      for dir <-
+            ~w(plain work/dock own/mixed own/MIXED own/mixed/WORK own/link gone own/soon own/soon/er own/held/in own/link/gone own/.ssh) do
+        assert {dir, {:error, why}} = {dir, save.(Path.join(root, dir), [:personal])}
+        assert Repo.reload!(c.project).workdir == c.project.workdir, dir
+        why
+      end
+
+    assert [words] = Enum.uniq(said)
+    assert words =~ "on the machine itself"
+
+    # One that is not there yet, in a folder of its own.
+    later = Path.join(root, "own/later/on")
+    assert {:ok, %{"project" => %{"workdir" => ^later}}} = save.(later, [:personal])
+
+    # By a rule, by a project of its own, and any folder over a link for both.
+    quay = Path.join(root, "own/quay")
+    assert {:ok, %{"project" => %{"workdir" => ^quay}}} = save.(quay, [:personal])
+    shared = project!(repo!("shared")).project.workdir
+    assert {:ok, %{"project" => %{"workdir" => ^shared}}} = save.(shared, [:personal])
+    plain = Path.join(root, "plain")
+    assert {:ok, %{"project" => %{"workdir" => ^plain}}} = save.(plain, [:work, :personal])
+  end
+
+  test "a link for one domain takes the checkout of a repo that is of its domain alone", c do
+    root = Path.join(File.cwd!(), ".linked-twin-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf!(root) end)
+    [own, work, found] = for dir <- ~w(own/twin work/twin found), do: Path.join(root, dir)
+    for dir <- [own, work, found], do: File.mkdir_p!(dir)
+    rules = for {dir, of} <- [{"own", :personal}, {"work", :work}], do: {Path.join(root, dir), of}
+
+    Ontic.TestEnv.put(Ontic.Repos, roots: [root], domain_rules: rules, work_owners: ["northwind"])
+
+    # The catalog calls a repo personal when one of its checkouts is.
+    for {path, others, owner} <- [{own, [work], "northwind"}, {found, [], "someone"}] do
+      :ok =
+        Ontic.Repos.Catalog.put_for_test(%{
+          repo_key: "#{owner}/twin-#{System.unique_integer([:positive])}",
+          remote_owner: owner,
+          basename: "twin",
+          display_name: "twin",
+          path: path,
+          alternate_paths: others,
+          domain: :personal,
+          domain_source: :domain_rule
+        })
+    end
+
+    save = fn folder ->
+      was = Repo.reload!(c.project).workdir
+      changes = %{"workdir" => %{"was" => was, "now" => folder}}
+      LinkedProjectEdit.run(c.project.slug, %{"changes" => changes}, [:personal])
+    end
+
+    assert {:error, "This folder cannot be used" <> _} = save.(work)
+
+    for path <- [own, found],
+        do: assert({:ok, %{"project" => %{"workdir" => ^path}}} = save.(path))
   end
 end

@@ -9,7 +9,8 @@ defmodule Ontic.Repos.Browser do
   link is followed. A list stops after 500 folders or 3 seconds and says that it was cut.
 
   Option `:domains` is `:all`, or the domains of a link that does not see all of this machine. Such a
-  link gets the folders known to be of its domain, and of those on the way to them the name alone.
+  link gets the folders known to be of its domain, and of those on the way to them, or with a place of
+  the other domain inside, the name alone.
   Every other folder reads as one that is not there.
   """
   import Ecto.Query, only: [from: 2]
@@ -48,7 +49,9 @@ defmodule Ontic.Repos.Browser do
           bw?: boolean(),
           spec?: boolean(),
           domain: domain() | nil,
-          already_in_ontic?: boolean()
+          already_in_ontic?: boolean(),
+          # A link may open it, and no project may start in it.
+          way_only?: boolean()
         }
   @type listing :: %{
           folder: entry(),
@@ -111,14 +114,76 @@ defmodule Ontic.Repos.Browser do
     end
   end
 
+  @doc """
+  Whether the folder `path` is known to be of `domain`. One that is not there yet is when its nearest
+  parent is, and no rule and no project of the other domain has the path itself.
+  """
+  @spec of?(Path.t(), domain()) :: boolean()
+  def of?(path, domain) do
+    view = view(domains: [domain])
+
+    allowed(path) == :ok and not others?(path, view) and not respelled?(path, view) and
+      case Disk.lstat(path) do
+        {:error, :enoent} ->
+          domain(path, :none, view.boards) in [nil, domain] and of?(Path.dirname(path), domain)
+
+        _there ->
+          there_of?(path, domain, view)
+      end
+  end
+
+  # The catalog has one domain for all checkouts of a repo, so this one is asked about its own path.
+  defp there_of?(path, domain, view) do
+    with :ok <- Catalog.directory_path(path) do
+      {entry, _around} = entry(path, around(path, view), view)
+      repo = Catalog.by_path(path)
+
+      entry.domain == domain or
+        (repo != nil and
+           match?({^domain, _why}, Domain.classify(path, repo[:remote_owner], view.boards)))
+    else
+      _gone_or_link -> false
+    end
+  end
+
+  @doc "Whether the folder `path` has a place of the other domain than `domain` inside, or is one in other letters."
+  @spec mixed?(Path.t(), domain()) :: boolean()
+  def mixed?(path, domain) do
+    view = view(domains: [domain])
+    holds_others?(path, view) or respelled?(path, view)
+  end
+
   defp view(opts) do
+    domains = Keyword.get(opts, :domains, :all)
+    boards = Boards.entries()
+
+    projects =
+      Repo.all(from p in Project, select: map(p, [:workdir, :repo_key, :domain, :archived_at]))
+
     %{
-      domains: Keyword.get(opts, :domains, :all),
+      domains: domains,
       deadline: now() + Keyword.get(opts, :time_ms, @time_ms),
-      boards: Boards.entries(),
-      projects:
-        Repo.all(from p in Project, select: map(p, [:workdir, :repo_key, :domain, :archived_at]))
+      boards: boards,
+      projects: projects,
+      others: others(domains, boards, projects)
     }
+  end
+
+  # The places that a link for `domains` has no part in: the vault, and by a rule, a board or a project.
+  defp others(:all, _boards, _projects), do: []
+
+  defp others(domains, boards, projects) do
+    rules = Keyword.get(Repos.config(), :domain_rules, [])
+
+    places =
+      for(b <- boards, do: {b.path, b.domain}) ++ for(p <- projects, do: {folder(p), p.domain})
+
+    others =
+      for {"" <> _ = place, domain} <- rules ++ places,
+          domain not in domains,
+          do: Path.expand(place)
+
+    [Path.expand(Paths.vault_dir()) | others]
   end
 
   ## Which folders
@@ -281,7 +346,8 @@ defmodule Ontic.Repos.Browser do
       bw?: meta[:has_bw_board?] == true,
       spec?: directory?(Path.join(path, ".spec"), view),
       domain: domain(path, around, view.boards),
-      already_in_ontic?: tracked?(path, meta[:repo_key], view)
+      already_in_ontic?: tracked?(path, meta[:repo_key], view),
+      way_only?: false
     }
 
     {entry, around}
@@ -350,9 +416,9 @@ defmodule Ontic.Repos.Browser do
 
   defp shown(entry, view) do
     cond do
-      others?(entry.path, view) -> nil
-      serves?(view, entry.domain) -> entry
-      on_the_way?(entry.path, view) -> name_only(entry)
+      others?(entry.path, view) or respelled?(entry.path, view) -> nil
+      serves?(view, entry.domain) and not holds_others?(entry.path, view) -> entry
+      serves?(view, entry.domain) or on_the_way?(entry.path, view) -> name_only(entry)
       true -> nil
     end
   end
@@ -361,9 +427,25 @@ defmodule Ontic.Repos.Browser do
   defp others?(path, view) do
     Enum.any?(view.projects, fn project ->
       folder = folder(project)
-      folder != nil and not serves?(view, project.domain) and Domain.inside?(path, folder)
+
+      folder != nil and not serves?(view, project.domain) and
+        Domain.inside?(plain(path), plain(folder))
     end)
   end
+
+  # A Mac disk reads a name in any letter case and either Unicode form, and the rules do not.
+  defp respelled?(path, view) do
+    Enum.any?(view.others, fn place ->
+      Domain.inside?(plain(path), plain(place)) and not Domain.inside?(path, place)
+    end)
+  end
+
+  defp holds_others?(path, view) do
+    low = plain(path)
+    Enum.any?(view.others, &(plain(&1) != low and Domain.inside?(plain(&1), low)))
+  end
+
+  defp plain(path), do: path |> String.normalize(:nfc) |> String.downcase()
 
   defp on_the_way?(path, view) do
     rules = Keyword.get(Repos.config(), :domain_rules, [])
@@ -383,7 +465,8 @@ defmodule Ontic.Repos.Browser do
         bw?: false,
         spec?: false,
         domain: nil,
-        already_in_ontic?: false
+        already_in_ontic?: false,
+        way_only?: true
     }
   end
 
@@ -406,9 +489,10 @@ defmodule Ontic.Repos.Browser do
   defp makes(_path, _around, %{domains: :all}), do: :ok
 
   defp makes(path, around, view) do
-    if serves?(view, domain(path, around, view.boards)) and not others?(path, view),
-      do: :ok,
-      else: {:error, "The link does not allow that folder there."}
+    if serves?(view, domain(path, around, view.boards)) and not others?(path, view) and
+         not respelled?(path, view),
+       do: :ok,
+       else: {:error, "The link does not allow that folder there."}
   end
 
   defp make(path, name) do

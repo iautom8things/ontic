@@ -13,7 +13,13 @@ defmodule OnticWeb.LinkedFolders do
 
   @path "/peer/v1/operator/folders"
   @what "folders"
-  @flags [git?: "git", bw?: "bw", spec?: "spec", already_in_ontic?: "in_ontic"]
+  @flags [
+    git?: "git",
+    bw?: "bw",
+    spec?: "spec",
+    already_in_ontic?: "in_ontic",
+    way_only?: "way_only"
+  ]
   @texts [branch: "branch", remote: "remote"]
 
   ## The machine that answers
