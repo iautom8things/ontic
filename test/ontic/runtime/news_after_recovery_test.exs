@@ -35,6 +35,7 @@ defmodule Ontic.Runtime.NewsAfterRecoveryTest do
   @tag spec: "ontic.runtime.session.req.news_after_recovery"
   test "messages stay on the other machine until Recovery is done" do
     FleetStub.use_stub!()
+    FleetStub.link!("annex")
     put_env(Recovery, running: true)
     # No stub answers, so a request would raise.
     assert {:error, "Ontic still starts here."} = Outbox.pull("annex", Req.new(url: "/"))

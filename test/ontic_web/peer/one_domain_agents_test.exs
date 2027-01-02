@@ -302,11 +302,15 @@ defmodule OnticWeb.Peer.OneDomainAgentsTest do
     end
   end
 
-  test "a machine that is not listed still reads with its work key", c do
+  @tag spec: "ontic.access.req.peer_bearer"
+  test "the agent keys of a machine that is not listed open no route" do
     File.write!(Instances.peers_path(), "[]")
     File.chmod!(Instances.peers_path(), 0o600)
-    {rows, _} = listed(:work)
-    assert c.work.thread.id in rows
+
+    for key <- [:work, :personal] do
+      assert %{"error" => "wrong peer key"} =
+               key |> call(:get, "/threads", %{}) |> json_response(401)
+    end
   end
 
   test "over a link for both a personal key reads both", c do

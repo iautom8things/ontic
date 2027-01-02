@@ -57,8 +57,8 @@ defmodule Ontic.Holds.Relay do
 
   @doc """
   The mount, tool and arguments of a hold's relay card: the agent and the
-  tool in the title, then the input summary, why it waits and the hold's
-  link in Ontic.
+  tool in the title, then the input summary, whether a part of it is hidden,
+  why it waits and the hold's link in Ontic.
   """
   @spec mcpd_call(Hold.t()) :: {String.t(), String.t(), map()}
   def mcpd_call(%Hold{kind: kind} = hold) when kind in [:ask, :tool] do
@@ -74,7 +74,14 @@ defmodule Ontic.Holds.Relay do
       end
 
     question =
-      Enum.join([hold.target || hold.tool, why, "In Ontic: #{Draft.item_url(hold.ref)}"], "\n\n")
+      [
+        hold.target || hold.tool,
+        Holds.hidden_part(hold),
+        why,
+        "In Ontic: #{Draft.item_url(hold.ref)}"
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join("\n\n")
 
     {"relay", "ask", %{"hold" => hold.ref, "title" => title, "question" => question}}
   end

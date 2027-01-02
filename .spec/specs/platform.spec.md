@@ -1249,7 +1249,8 @@ decisions:
     but refuses its owner's calls (ontic.access.req.peer_bearer), asks it for
     no sessions (ontic.repo_backfill.peer_pull). may_write_here, may_ask_here and
     may_start_here say what that machine's agents may do here
-    (ontic.access.req.peer_agent_acts), each as may_call_here when missing.
+    (ontic.access.req.peer_agent_acts), each as may_call_here when missing
+    from an entry, and false for a machine the file does not list.
     With writing off this machine pulls none of its messages
     (ontic.tools.remote_messages) and puts none of its words into a notice
     that wakes an agent (ontic.tools.remote_workers). spillover_here (default

@@ -29,6 +29,7 @@ defmodule Ontic.Workers.RemoteCallersTest do
     FleetStub.write_key!("annex", "work-key", :agent_work)
     FleetStub.write_key!("annex", "personal-key", :agent_personal)
     FleetStub.write_key!("annex", "operator-key", :operator)
+    FleetStub.link!("annex")
     t = boards!(%{"triage" => [project: "triage", tickets: ~w(bw-9k1)]})
     {:ok, t: t}
   end

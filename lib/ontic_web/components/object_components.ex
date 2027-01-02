@@ -399,6 +399,7 @@ defmodule OnticWeb.ObjectComponents do
             </div>
           </details>
         </div>
+        <.hidden_part id={@id} hold={@hold} />
         <p :if={@cwd} class="text-meta text-graphite wrap-anywhere">In {@cwd}.</p>
         <p :if={@permanent?} class="text-meta text-graphite">
           Raising the limit changes it for every session.
@@ -1714,6 +1715,7 @@ defmodule OnticWeb.ObjectComponents do
         >
           Show all
         </.button>
+        <.hidden_part :if={!@change?} id={@id} hold={@hold} />
         <p :if={@hold.payload["cwd"]} class="text-meta text-graphite wrap-anywhere">
           In {@hold.payload["cwd"]}.
         </p>
@@ -1772,6 +1774,17 @@ defmodule OnticWeb.ObjectComponents do
       </div>
       <.receipt :if={!@pending?} id={@id <> "-receipt"} hold={@hold} />
     </section>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :hold, Hold, required: true
+
+  defp hidden_part(assigns) do
+    assigns = assign(assigns, line: Holds.hidden_part(assigns.hold))
+
+    ~H"""
+    <p :if={@line} id={@id <> "-hidden"} class="text-meta text-pretty text-ink-2">{@line}</p>
     """
   end
 

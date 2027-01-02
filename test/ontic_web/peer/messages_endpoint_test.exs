@@ -17,6 +17,7 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
     FleetStub.write_key!("annex", "operator-key")
     FleetStub.write_key!("annex", "work-key", :agent_work)
     FleetStub.write_key!("annex", "personal-key", :agent_personal)
+    FleetStub.link!("annex")
     %{s: ToolsHelpers.seed!()}
   end
 
@@ -100,6 +101,8 @@ defmodule OnticWeb.Peer.MessagesEndpointTest do
   test "a machine that is not listed here gets work alone, and a personal message stays here", %{
     s: s
   } do
+    File.write!(Ontic.Instances.peers_path(), "[]")
+
     sender =
       s.chief |> ToolsHelpers.session!(%{kind: :helper}) |> Ontic.Tools.Context.for_session()
 
