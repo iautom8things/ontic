@@ -1,5 +1,5 @@
-// A helper and a worker have no switches in their message field, so their header and the workbench's
-// About name the login (ontic.web.threads.req.thread_info).
+// A worker has no switches in its message field, so its header names the login, and the workbench's
+// About names it for a helper too (ontic.web.threads.req.thread_info).
 async (page, {act}) => {
   const proof = await page.evaluate(() => window.__onticProofDir || ".")
   const misses = [], storageState = await page.context().storageState()
@@ -27,9 +27,11 @@ async (page, {act}) => {
         await tab.waitForTimeout(700)
         want(await tab.evaluate(() => "pair" in document.documentElement.dataset) === paired, "has the wrong number of cards")
         await el("#workbench-about").scrollIntoViewIfNeeded()
-        whole(await shown("#thread-runs [data-profile]", "#thread-runs"), "the header")
+        // A helper's model picker names it instead.
+        if (name === "worker") whole(await shown("#thread-runs [data-profile]", "#thread-runs"), "the header")
+        else want(!await el("#thread-runs").count(), "the header names the login beside the picker")
         whole(await shown("#workbench-about [data-profile]", "#thread-workbench"), "About")
-        const head = await el("#thread-runs").evaluate(el => ({right: el.getBoundingClientRect().right, edge: el.closest("#thread-header").getBoundingClientRect().right}))
+        const head = await el(name === "worker" ? "#thread-runs" : "#thread-title-line").evaluate(el => ({right: el.getBoundingClientRect().right, edge: el.closest("#thread-header").getBoundingClientRect().right}))
         want(head.right <= head.edge + 1, "the tags pass the header: " + JSON.stringify(head))
         const wide = await el("#workbench-about").evaluate(part => {
           const edge = part.closest("#thread-workbench").getBoundingClientRect().right

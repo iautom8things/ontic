@@ -1103,7 +1103,8 @@ defmodule OnticWeb.Peer.OperatorController do
              do: follow(conn, s)
 
       # The owner allowed one of their MCP servers in this thread, or took that back.
-      {:session, ^id, :own_servers} when is_binary(id) ->
+      # A helper's turn ended and the owner's pick for its next one counts now.
+      {:session, ^id, change} when is_binary(id) and change in [:own_servers, :switched] ->
         send(self(), {:thread, nil, :switched})
         follow(conn, s)
 
@@ -1534,7 +1535,7 @@ defmodule OnticWeb.Peer.OperatorController do
 
   defp end_line(%{thread: thread} = s, :ended) do
     case Thread.session(s.id) do
-      %Session{end_reason: :harness_switched} = session ->
+      %Session{kind: :chat, end_reason: :harness_switched} = session ->
         session |> TurnEnd.switched(thread.record) |> line_json()
 
       _other ->
@@ -2293,11 +2294,12 @@ defmodule OnticWeb.Peer.OperatorController do
 
   def thread_switch(conn, %{"slug" => slug} = params) do
     with %Thread{} = thread <- load_thread(conn, slug) do
-      with %Thread{kind: :chat, version: %{}} <- thread,
+      with %Thread{kind: kind, version: %{}} when kind in [:chat, :helper] <- thread,
            {:ok, picked} <- Thread.picked(thread, params),
            :ok <- link_login(conn, picked),
            :ok <- Thread.save_switch(thread, picked, operator(conn).actor) do
-        session = Thread.session(Runtime.lookup(thread.key))
+        # A helper's session takes the pick itself, and only its next turn starts on it.
+        session = if kind == :chat, do: Thread.session(Runtime.lookup(thread.key))
         _ = session && Thread.end_for_switch(session, picked)
         topic = Thread.topic(thread)
         Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, :switched})
@@ -2309,7 +2311,7 @@ defmodule OnticWeb.Peer.OperatorController do
       else
         {:error, :no_change} -> json(conn, %{"outcome" => "switched"})
         {:error, {_kind, words}} -> reply(conn, 422, %{error: words})
-        %Thread{} -> reply(conn, 422, %{error: "Only a chat thread can switch its model."})
+        %Thread{} -> reply(conn, 422, %{error: "Only a chat or a helper can switch its model."})
         :error -> reply(conn, 422, %{error: "Pick a model or effort this machine offers."})
       end
     end

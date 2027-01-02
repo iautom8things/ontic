@@ -2052,6 +2052,62 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   end
 
   # annex's thread with a saved pick its last session did not run on, or nil for none.
+  @tag spec: "ontic.web.threads.req.helper_switch"
+  test "annex's helper has a thread's pickers, without another login or Fast", %{conn: conn} do
+    annex!()
+    {view, stream} = open!(conn)
+
+    model = &%{"value" => "codex:work:" <> &1, "id" => &1, "label" => &2, "daybreak" => &3}
+
+    models = [
+      model.("gpt-6.3-astra", "GPT-6.3 Astra", false),
+      model.("gpt-6-sol", "GPT-6 Sol", true)
+    ]
+
+    thread =
+      Map.merge(page()["thread"], %{
+        "kind" => "helper",
+        "harness" => "codex",
+        "model" => "gpt-6-sol",
+        "switch" => %{
+          "label" => "GPT-6 Sol",
+          "models" => models,
+          "others" => [],
+          "logins" => [
+            %{"harness" => "codex", "profile" => "work", "own" => true, "models" => models}
+          ],
+          "efforts" => ["low", "high"],
+          "tiers" => [],
+          "daybreak" => false
+        }
+      })
+
+    emit(stream, "thread", thread)
+    emit(stream, "status", %{"status" => "running"})
+    menu = "#composer-model-picker-menu"
+    assert has_element?(view, menu, "Applies on the next turn.")
+    refute has_element?(view, menu, "Switching ends")
+    refute has_element?(view, "#composer-fast")
+    assert has_element?(view, "#permission-switch")
+
+    for {control, body} <- [
+          {menu <> " [data-value='codex:work:gpt-6.3-astra']",
+           %{"pick" => "codex:work:gpt-6.3-astra"}},
+          {"#composer-effort-picker-menu [data-value=low]", %{"effort" => "low"}},
+          {"#composer-daybreak", %{"daybreak" => "on"}}
+        ] do
+      view |> element(control) |> render_click()
+      assert_receive {:posted, "/peer/v1/operator/threads/triage-pm/switch", ^body}
+    end
+
+    emit(stream, "thread", Map.put(thread, "switching", "GPT-6.3 Astra"))
+    assert has_element?(view, "#composer-switching", "Switches to GPT-6.3 Astra after this turn.")
+
+    render_click(view, "info")
+    render_async(view)
+    refute has_element?(view, "#harness-select-phone")
+  end
+
   defp picked_thread(next), do: Map.put(page()["thread"], "next_switch", next)
 
   defp next_switch(fields \\ %{}),

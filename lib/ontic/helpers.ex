@@ -39,8 +39,8 @@ defmodule Ontic.Helpers do
   "Gemini 4 Neon xhigh".
 
   The watcher closes an idle helper after delivering its answer or
-  delivering its council's summary. The owner can resume it in the same thread
-  and change its Run free switch. Resume keeps its row and link.
+  delivering its council's summary. The owner can resume it in the same thread,
+  change its Run free switch and pick what it runs on (`switch/2`). Resume keeps its row and link.
   Only its first answer goes to its caller. While it owes that answer its
   watcher runs (`answering?/1`), and the limit counts those helpers.
   The message that tells the caller carries the helper's own message id
@@ -856,6 +856,82 @@ defmodule Ontic.Helpers do
   defp picked(:run_free, :run_free), do: :run_free
   defp picked(_mode, :run_free), do: :gate_answered
   defp picked(_mode, :ask), do: :ask
+
+  @typedoc "What a helper runs on, on its own login."
+  @type runs :: %{
+          model: String.t() | nil,
+          effort: atom() | nil,
+          access_program: String.t() | nil
+        }
+
+  @doc """
+  The owner's pick of what helper `id` runs on. Its login stays, since its conversation is
+  kept there. A running turn finishes first, and the next turn goes on in the same
+  conversation on the pick. An ended helper takes it with the owner's next message.
+  """
+  @spec switch(String.t(), runs()) :: :ok | {:error, :not_found}
+  def switch(id, runs) do
+    runs = Map.take(runs, [:model, :effort, :access_program])
+
+    with {:error, :not_live} <- Runtime.Session.pick_runs(id, runs) do
+      # One that starts just now has read its row already.
+      Runtime.with_launch_lock({:session, id}, fn ->
+        with {:error, :not_live} <- Runtime.Session.pick_runs(id, runs) do
+          case Repo.get(Session, id) do
+            %Session{kind: :helper} = row -> Records.apply!(row, {:runs, runs})
+            _other -> {:error, :not_found}
+          end
+        end
+      end)
+    end
+  end
+
+  @doc """
+  Whether helper `row` starts again by itself: its program ended for the owner's pick and a
+  message waits for the next one (`go_on/1`), or that one is up already.
+  """
+  @spec goes_on?(Session.t()) :: boolean()
+  def goes_on?(%Session{status: :ended, end_reason: :harness_switched, id: id}),
+    do: Inbox.waiting(id) != []
+
+  def goes_on?(%Session{status: status}), do: status != :ended
+
+  @doc "Starts helper `id` again on the owner's pick, for the messages that wait."
+  @spec go_on(String.t()) :: :ok
+  def go_on(id) do
+    row = Repo.get!(Session, id)
+
+    case Runtime.start_session(row.agent_id, resume: row) do
+      {:ok, id} ->
+        topic = thread_topic(row)
+        Phoenix.PubSub.broadcast(Ontic.PubSub, topic, {:thread, topic, {:session, id}})
+
+      {:error, :live} ->
+        :ok
+
+      {:error, reason} ->
+        if Runtime.updating?(reason),
+          do: wait_for_boot(row),
+          else: could_not_go_on(row, reason)
+    end
+  end
+
+  # Recovery starts a live row whose messages wait.
+  defp wait_for_boot(row) do
+    row |> Ecto.Changeset.change(status: :idle, end_reason: nil, ended_at: nil) |> Repo.update!()
+    :ok
+  end
+
+  defp could_not_go_on(row, reason) do
+    Logger.warning("Helper #{row.id} did not start again on the owner's pick: #{inspect(reason)}")
+    Records.end_row!(row, :error, DateTime.utc_now())
+
+    Phoenix.PubSub.broadcast(
+      Ontic.PubSub,
+      Runtime.topic(row.id),
+      {:session, row.id, {:status, :ended}}
+    )
+  end
 
   defp start(parent, template, project, run) do
     opts = [

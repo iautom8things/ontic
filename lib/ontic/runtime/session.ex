@@ -209,6 +209,20 @@ defmodule Ontic.Runtime.Session do
   end
 
   @doc """
+  The owner's pick of what live helper `session_id` runs on (`Ontic.Helpers.switch/2`): a
+  running turn finishes first, and the next one runs on it with the conversation kept.
+  """
+  @spec pick_runs(String.t(), Ontic.Helpers.runs()) :: :ok | {:error, :not_live}
+  def pick_runs(session_id, runs) do
+    case Ontic.Runtime.whereis(session_id) do
+      nil -> {:error, :not_live}
+      pid -> GenServer.call(pid, {:pick_runs, runs}, 15_000)
+    end
+  catch
+    :exit, _ -> {:error, :not_live}
+  end
+
+  @doc """
   Asks live session `session_id`'s harness for a fresh report of its MCP
   servers, at most once in 10 seconds, without waiting for it: the report
   arrives as `{:mcp_status, status}` on `session:<id>`.
@@ -342,6 +356,12 @@ defmodule Ontic.Runtime.Session do
     case Ontic.PrWatcher.Poller.verify_live_delivery(msg[:from]) do
       :ok ->
         case take_message(s, msg) do
+          # Its next start reads it, on what the owner picked (`Ontic.Helpers.go_on/1`).
+          {:ok,
+           %{finished?: true, session: %{kind: :helper}, core: %{end_reason: :harness_switched}} =
+               next} ->
+            reply(next, {:ok, :queued})
+
           {:ok, %{finished?: true, core: %{end_reason: reason}} = next}
           when reason != :restarted ->
             reply(next, {:error, :not_live})
@@ -396,6 +416,11 @@ defmodule Ontic.Runtime.Session do
 
     if Enum.all?(refs, &Ontic.Attachments.in_scope?(&1, Ontic.Attachments.scope(s.session))) do
       case take_message(s, msg) do
+        {:ok,
+         %{finished?: true, session: %{kind: :helper}, core: %{end_reason: :harness_switched}} =
+             next} ->
+          reply(next, :ok)
+
         {:ok, %{finished?: true, core: %{end_reason: reason}} = next} when reason != :restarted ->
           reply(next, {:error, :not_live})
 
@@ -467,6 +492,12 @@ defmodule Ontic.Runtime.Session do
     if s.finished?, do: reply(s, {:error, :not_live}), else: reply(s, {:ok, s.core.mode})
   end
 
+  # `s.session` is the row this program was started on.
+  def handle_call({:pick_runs, runs}, _from, %{session: %{kind: :helper} = started} = s) do
+    same? = Map.take(started, Map.keys(runs)) == runs
+    s |> input({:command, {:runs, runs, same?}, DateTime.utc_now()}) |> reply(:ok)
+  end
+
   def handle_call({:call_detail, call_id}, _from, s),
     do: reply(s, Core.call_detail(s.core, call_id))
 
@@ -489,7 +520,13 @@ defmodule Ontic.Runtime.Session do
       idle_worker_turn: idle_worker_turn(s.core),
       current_turn: s.core.turn,
       ring: Core.ring(s.core),
-      switching?: s.core.end_after_turn == :harness_switched,
+      # A helper's next message starts it on the pick, so only one that a turn holds up waits.
+      switching?:
+        if(s.core.kind == :helper,
+          do: s.core.pick != nil and s.core.end_after_turn != nil,
+          else: s.core.end_after_turn == :harness_switched
+        ),
+      pick: s.core.pick,
       recent_events: Enum.reverse(s.recent_events),
       recent_calls: recent_calls(s.core),
       stderr: utf8_tail(s.stderr, @stderr_persist_bytes),
@@ -870,12 +907,26 @@ defmodule Ontic.Runtime.Session do
     :ok
   end
 
+  def terminate(:normal, %{
+        finished?: true,
+        session: %{kind: :helper, id: id},
+        core: %{end_reason: :harness_switched, queue: [_ | _]},
+        test_callers: callers
+      }) do
+    Task.Supervisor.start_child(Ontic.Ops.Health.Tasks, fn ->
+      Ontic.Env.adopt_callers(callers)
+      Ontic.Helpers.go_on(id)
+    end)
+
+    :ok
+  end
+
   def terminate(_reason, %{finished?: true}), do: :ok
 
   # The app is stopping: the group goes, and the record stays live so
   # Recovery resumes it or ends it with the handoff on the next boot.
-  def terminate(:shutdown, s), do: shut(s)
-  def terminate({:shutdown, _}, s), do: shut(s)
+  def terminate(:shutdown, s), do: shut_down(s)
+  def terminate({:shutdown, _}, s), do: shut_down(s)
 
   def terminate(_crash, s) do
     # Cleanup can fail after the end record commits. The callback still
@@ -1884,6 +1935,12 @@ defmodule Ontic.Runtime.Session do
     s
   end
 
+  defp effect({:record, {:runs, _runs} = record}, s) do
+    Records.apply!(s.session, record)
+    broadcast(s, :switched)
+    s
+  end
+
   defp effect({:record, {:foreign_servers, foreign}} = record, s) do
     Records.apply!(s.session, elem(record, 1))
     put_foreign(s, foreign)
@@ -2168,6 +2225,13 @@ defmodule Ontic.Runtime.Session do
     after
       4_000 -> :ok
     end
+  end
+
+  # Recovery goes on with the turn on what the owner picked while it ran.
+  defp shut_down(s) do
+    stopped = shut(s)
+    if runs = s.core.pick, do: Records.apply!(s.session, {:runs, runs})
+    stopped
   end
 
   defp shut(s) do

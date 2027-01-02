@@ -1172,7 +1172,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   end
 
   # What the page's quick switches offer, for a thread whose harness can change.
-  defp switch_json(%Thread{kind: :chat, version: %{}} = thread, only) do
+  defp switch_json(%Thread{kind: kind, version: %{}} = thread, only)
+       when kind in [:chat, :helper] do
     {pairs, refused, domains} = Thread.choices(thread)
     pairs = Enum.filter(pairs, &Domains.shown?(only, {&1.harness, &1.profile}))
     refused = for {h, p, _why} = one <- refused, Domains.shown?(only, {h, p}), do: one
@@ -1183,8 +1184,8 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp switch_json(_thread, _only), do: nil
 
   # What the running turn makes way for.
-  defp switching(%Thread{kind: :chat, version: %{}} = thread, %{id: id, status: status} = session)
-       when status != :ended do
+  defp switching(%Thread{kind: kind, version: %{}} = thread, %{id: id, status: status} = session)
+       when kind in [:chat, :helper] and status != :ended do
     if match?(%{switching?: true}, Runtime.info(id)), do: ThreadLive.switch_words(thread, session)
   end
 
@@ -8005,6 +8006,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           switch={@remote.thread.switch}
           headroom={headroom(@remote)}
           live={live?(@remote)}
+          helper={@remote.thread.kind == :helper}
         />
         <.quota_sheet
           :if={@remote.quota && @remote.quota.warning}
@@ -8517,6 +8519,7 @@ defmodule OnticWeb.ThreadLive.Remote do
                   switch={@remote.thread.switch}
                   headroom={headroom(@remote)}
                   live={live?(@remote)}
+                  helper={@remote.thread.kind == :helper}
                 />
                 <PlaceMenu.place_button
                   :if={place?(@remote)}
@@ -9028,7 +9031,7 @@ defmodule OnticWeb.ThreadLive.Remote do
           class="grid gap-2 desk:flex desk:flex-wrap desk:justify-end"
         >
           <.remote_harness_picker
-            :if={@remote.thread[:switch]}
+            :if={@remote.thread[:switch] && @remote.thread.kind != :helper}
             runs={@remote.thread.runs}
             name={voice(@remote.thread).name}
             switch={@remote.thread.switch}

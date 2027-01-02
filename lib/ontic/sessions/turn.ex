@@ -45,6 +45,9 @@ defmodule Ontic.Sessions.Turn do
   `usage_counted` says how `Ontic.Usage.Entries` counted the turn: `live` as it ended or
   `filled` from an older one. It is nil on one that it has not counted yet.
 
+  `ran` holds the `model`, `effort` and `access_program` a helper's turn ran on once the owner
+  picked others for its next turns. It is nil where the session's row still says it.
+
   Some numbers are parts of another, and no total adds them: `thinking` of `output`,
   `cache_write_5m` and `cache_write_1h` of `cache_write`.
   """
@@ -71,6 +74,7 @@ defmodule Ontic.Sessions.Turn do
     field :usage, :map, default: %{}
     field :tools, :map
     field :usage_counted, :string
+    field :ran, :map
     field :cited_refs, {:array, :string}, default: []
     field :uncited, :boolean, default: false
     timestamps()

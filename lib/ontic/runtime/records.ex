@@ -211,6 +211,26 @@ defmodule Ontic.Runtime.Records do
     :ok
   end
 
+  # A helper keeps one row, so each turn before the switch keeps what the row said of it.
+  def apply!(session, {:runs, runs}) do
+    {:ok, result} =
+      Repo.transaction(fn ->
+        row = Repo.one!(from s in Session, where: s.id == ^session.id, lock: "FOR UPDATE")
+        ran = Map.take(row, [:model, :effort, :access_program])
+
+        if ran != runs do
+          Repo.update_all(
+            from(t in Turn, where: t.session_id == ^row.id and is_nil(t.ran)),
+            set: [ran: ran, updated_at: DateTime.utc_now()]
+          )
+        end
+
+        update!(row.id, Map.to_list(runs))
+      end)
+
+    result
+  end
+
   def apply!(session, {:foreign_servers, foreign}),
     do: update!(session.id, foreign_servers: foreign)
 

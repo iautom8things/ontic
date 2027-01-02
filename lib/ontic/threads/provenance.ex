@@ -17,7 +17,8 @@ defmodule Ontic.Threads.Provenance do
   @typedoc """
   What answered one turn. `asked` is the model its session was started on, `confirmed?`
   whether the program named `model` itself, and `rerouted?` whether another model answered
-  the turn before it in the same session.
+  the turn before it in the same session. `switched?` is the owner's pick inside one session,
+  which only a helper has: each turn from before it keeps what it `ran` on.
   """
   @type answer :: %{
           session_id: String.t(),
@@ -30,8 +31,10 @@ defmodule Ontic.Threads.Provenance do
           effort: atom() | nil,
           service_tier: String.t() | nil,
           access_program: String.t() | nil,
+          helper?: boolean(),
           confirmed?: boolean(),
-          rerouted?: boolean()
+          rerouted?: boolean(),
+          switched?: boolean()
         }
 
   @doc "The answers of every turn of the sessions `ids`, oldest first."
@@ -47,8 +50,17 @@ defmodule Ontic.Threads.Provenance do
           where: t.session_id in ^ids,
           order_by: [asc: t.started_at, asc: t.seq],
           select:
-            {map(t, [:session_id, :seq, :started_at, :usage]),
-             map(s, [:id, :harness, :profile, :model, :effort, :service_tier, :access_program])}
+            {map(t, [:session_id, :seq, :started_at, :usage, :ran]),
+             map(s, [
+               :id,
+               :kind,
+               :harness,
+               :profile,
+               :model,
+               :effort,
+               :service_tier,
+               :access_program
+             ])}
       )
 
     turns = for {turn, _session} <- rows, do: Map.put(turn, :at, turn.started_at)
@@ -57,7 +69,7 @@ defmodule Ontic.Threads.Provenance do
 
   @doc """
   What answered each of `turns`, a thread's turns oldest first with their `session_id`,
-  `seq`, `at` and `usage`. `sessions` are the sessions they ran in.
+  `seq`, `at`, `usage` and `ran`. `sessions` are the sessions they ran in.
   """
   @spec for_thread([map()], [map()]) :: [answer()]
   def for_thread(turns, sessions) do
@@ -74,7 +86,9 @@ defmodule Ontic.Threads.Provenance do
   end
 
   defp answer(turn, session, before) do
-    known = if before, do: before.model, else: session.model
+    session = Map.merge(session, ran(turn[:ran]))
+    switched? = before != nil and picked(before, before.asked) != picked(session, session.model)
+    known = if before && not switched?, do: before.model, else: session.model
     usage = turn[:usage] || %{}
     model = answered(session.harness, usage, known)
 
@@ -89,14 +103,28 @@ defmodule Ontic.Threads.Provenance do
       effort: session.effort,
       service_tier: session.service_tier,
       access_program: Map.get(session, :access_program),
+      helper?: session[:kind] == :helper,
+      switched?: switched?,
       confirmed?: model != nil and usage["model_confirmed"] == true,
       # The first answer of a session is what its own divider stands for: a session asked for
       # "default" or "opusplan" and the program picked. Codex says so when it moved a turn.
       rerouted?:
         model != nil and not same?(model, known) and
-          (before != nil or (session.harness == :codex and is_list(usage["models"])))
+          ((before != nil and not switched?) or
+             (session.harness == :codex and is_list(usage["models"])))
     }
   end
+
+  defp ran(%{"model" => model} = ran),
+    do: %{
+      model: model,
+      effort: Ontic.Helpers.effort(ran["effort"]),
+      access_program: ran["access_program"]
+    }
+
+  defp ran(_same), do: %{}
+
+  defp picked(run, model), do: {model, run.effort, Map.get(run, :access_program)}
 
   # Several models can answer in one turn, a subagent's too, and then the main one is only a
   # guess where the session was started on a short name. So the model of the turn before stays
@@ -113,14 +141,15 @@ defmodule Ontic.Threads.Provenance do
 
   @doc """
   The switches inside a session: each turn that another model answered than the one before it,
-  as `t:Ontic.Threads.switch/0` with `reroute?`.
+  as `t:Ontic.Threads.switch/0` with `reroute?`, and without it where the owner picked it.
   """
   @spec reroutes([answer()]) :: [map()]
   def reroutes(answers) do
-    for %{rerouted?: true} = answer <- answers do
+    for %{rerouted?: rerouted?, switched?: switched?} = answer <- answers,
+        rerouted? or switched? do
       answer
       |> Map.take([:harness, :profile, :model, :effort, :service_tier, :access_program, :at])
-      |> Map.merge(%{id: "turn-#{answer.session_id}-#{answer.seq}", reroute?: true})
+      |> Map.merge(%{id: "turn-#{answer.session_id}-#{answer.seq}", reroute?: rerouted?})
     end
   end
 

@@ -83,6 +83,7 @@ defmodule Ontic.PhoneProbes do
       "seed-artifact-versions" => fn -> seed_wave23(tmp) end,
       "seed-projects" => &seed_wave19/0,
       "seed-daybreak" => &seed_daybreak/0,
+      "seed-helper-picks" => &seed_helper_picks/0,
       "seed-new-project" => &seed_wave82/0,
       "drop-new-project" => &drop_wave82/0,
       "drop-daybreak" => fn ->
@@ -246,7 +247,7 @@ defmodule Ontic.PhoneProbes do
       "seed-wakes" => &seed_wave61/0,
       "seed-tide-desk" => fn -> Agents.get("tide-desk") || seed_wave69() end,
       "seed-long-usage" => fn -> Agents.get("grain-store") || seed_wave80() end,
-      "seed-logins-shown" => &seed_wave84/0,
+      "seed-logins-shown" => &seed_logins_shown/0,
       "seed-context-fill" => &seed_wave85/0,
       "tide-desk-works" => &work_wave69/0,
       "look-tokyo-night" => fn ->
@@ -2600,8 +2601,8 @@ defmodule Ontic.PhoneProbes do
     end
   end
 
-  # A helper and a worker with long names, whose pages have no switches that name the login.
-  defp seed_wave84 do
+  # A helper and a worker with long names, whose headers name the login.
+  defp seed_logins_shown do
     crew = Agents.get("triage-pm")
 
     runs = %{
@@ -2756,8 +2757,23 @@ defmodule Ontic.PhoneProbes do
     :ok = Ontic.Repos.Catalog.ensure_loaded()
   end
 
-  # A Codex login that has Daybreak for its older models.
   defp seed_daybreak do
+    daybreak_login("work")
+
+    {:ok, _thread} =
+      Ontic.Threads.create_standalone(
+        %{
+          title: "Check the harbour locks",
+          harness: :codex,
+          profile: "work",
+          model: "gpt-6.2-sol"
+        },
+        by: :owner
+      )
+  end
+
+  # A Codex login that has Daybreak for its older models.
+  defp daybreak_login(profile) do
     data =
       for line <- File.stream!("test/fixtures/codex/probe_models_work.jsonl"),
           %{"dir" => "in", "msg" => %{"result" => %{"data" => [%{"model" => _} | _] = data}}} <-
@@ -2766,7 +2782,7 @@ defmodule Ontic.PhoneProbes do
           do: model
 
     models = Ontic.Harness.Codex.model_entries(data)
-    :ok = Ontic.Harness.Models.Catalog.put(:codex, "work", models)
+    :ok = Ontic.Harness.Models.Catalog.put(:codex, profile, models)
 
     login = %{
       signed_in?: true,
@@ -2781,20 +2797,44 @@ defmodule Ontic.PhoneProbes do
 
     Ontic.HostCatalog.put_for_test(%{
       hosts
-      | profiles: Map.put(hosts.profiles, :codex, ["work"]),
-        accounts: Map.put(hosts.accounts, {:codex, "work"}, login)
+      | profiles: Map.put(hosts.profiles, :codex, [profile]),
+        accounts: Map.put(hosts.accounts, {:codex, profile}, login)
     })
+  end
 
-    {:ok, _thread} =
-      Ontic.Threads.create_standalone(
-        %{
-          title: "Check the harbour locks",
-          harness: :codex,
-          profile: "work",
-          model: "gpt-6.2-sol"
-        },
-        by: :owner
-      )
+  # A Codex helper in the middle of its turn, on a model that has Daybreak.
+  defp seed_helper_picks do
+    daybreak_login("personal")
+    id = "01a2c000-0000-7000-8000-000000000085"
+    runs = %{harness: :codex, model: "gpt-6-sol", effort: :high, profile: "personal"}
+    runs = Map.put(runs, :domain, :personal)
+
+    if Ontic.Runtime.whereis(id) do
+      # The pick of the last round is taken back.
+      :ok = Ontic.Helpers.switch(id, Map.merge(runs, %{access_program: nil}))
+    else
+      parent = ToolsHelpers.session!(Agents.get("triage-pm"), runs)
+
+      row =
+        ToolsHelpers.session!(
+          Agents.get("helper"),
+          Map.merge(runs, %{
+            id: id,
+            kind: :helper,
+            status: :starting,
+            turn: 0,
+            parent_session_id: parent.id,
+            title: "Compare the three offers for the new mooring ropes"
+          })
+        )
+
+      fake = Ontic.FakeHarness
+      fake.setup(keep_paths: true)
+      TestEnv.put(Ontic.Harness, modules: %{codex: fake, claude: Ontic.Harness.Claude})
+      {:ok, ^id} = Ontic.Runtime.start_session(row.agent_id, resume: row)
+      say = "!reply The second offer is cheapest.\n!hang"
+      :ok = Ontic.Runtime.send_message(id, "ropes", say)
+    end
   end
 
   # Its next turn, which goes on, and a helper beside it.

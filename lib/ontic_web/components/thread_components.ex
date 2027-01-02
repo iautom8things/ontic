@@ -1596,7 +1596,8 @@ defmodule OnticWeb.ThreadComponents do
   Where a thread runs now, as its composer's switches read it
   (ontic.web.threads.req.composer_switch): its harness, profile, model,
   effort, service tier and access program. A project thread's effort is its own pick; a
-  chat agent's is its definition's, and only a thread picks a tier or a program.
+  chat agent's is its definition's, and only a thread picks a tier. A helper's are its own,
+  for its next turn.
   """
   @spec current_runs(Thread.t()) :: %{
           harness: atom(),
@@ -1615,7 +1616,11 @@ defmodule OnticWeb.ThreadComponents do
       service_tier: tier_of(thread),
       access_program: program_of(thread)
     }
+    |> Map.merge(picks_of(thread))
   end
+
+  defp picks_of(%Thread{kind: :helper, picks: %{} = picks}), do: picks
+  defp picks_of(_thread), do: %{}
 
   defp effort_of(%Thread{record: %{effort: effort}}), do: effort
   defp effort_of(%Thread{version: version}), do: Map.get(version, :effort)
@@ -1705,7 +1710,7 @@ defmodule OnticWeb.ThreadComponents do
         older: older,
         profiles: if(not active? or worth_listing?(profiles), do: profiles, else: []),
         others: other_harnesses(runs, assigns.pairs, assigns.harnesses),
-        note: model_note(refused, assigns.live)
+        note: model_note(refused, assigns.live, assigns.thread.kind == :helper)
       )
 
     model_menu(assigns)
@@ -1955,7 +1960,7 @@ defmodule OnticWeb.ThreadComponents do
         older: older,
         profiles:
           if(harness != :antigravity and worth_listing?(profiles), do: profiles, else: []),
-        note: model_note(refused, assigns.live)
+        note: model_note(refused, assigns.live, assigns.thread.kind == :helper)
       )
 
     model_choices(assigns)
@@ -2320,7 +2325,7 @@ defmodule OnticWeb.ThreadComponents do
   # Whether Daybreak is on for the thread, and nil where its login has none for its model.
   defp daybreak(_thread, %{access_program: "" <> _}), do: true
 
-  defp daybreak(%Thread{record: %{}}, runs),
+  defp daybreak(%Thread{record: record, kind: kind}, runs) when is_map(record) or kind == :helper,
     do: if(Models.daybreak(runs.harness, runs.profile, runs.model), do: false)
 
   defp daybreak(_thread, _runs), do: nil
@@ -2350,7 +2355,7 @@ defmodule OnticWeb.ThreadComponents do
 
   # The note under the model menu: which profiles can't run now and why, then
   # that a switch ends the live session.
-  defp model_note(refused, live) do
+  defp model_note(refused, live, helper?) do
     refusals =
       refused
       |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
@@ -2359,7 +2364,12 @@ defmodule OnticWeb.ThreadComponents do
         {why, names} -> "#{and_list(names)} can't run this thread. #{why}"
       end)
 
-    refusals ++ if(live, do: ["Switching ends this session after its turn."], else: [])
+    refusals ++
+      cond do
+        helper? -> ["Applies on the next turn."]
+        live -> ["Switching ends this session after its turn."]
+        true -> []
+      end
   end
 
   defp and_list([name]), do: name
@@ -2505,6 +2515,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :switch, :map, required: true
   attr :headroom, :map, default: %{}
   attr :live, :boolean, default: false
+  attr :helper, :boolean, default: false, doc: "a helper keeps its session and its login"
 
   def remote_switch(assigns) do
     %{runs: runs, switch: switch} = assigns
@@ -2519,7 +2530,7 @@ defmodule OnticWeb.ThreadComponents do
         older: older,
         profiles: if(current == [] or worth_listing?(profiles), do: profiles, else: []),
         others: Enum.reject(switch.others, &(&1.harness == runs.harness)),
-        note: linked_note(switch, runs.harness, assigns.live)
+        note: linked_note(switch, runs.harness, assigns.live, assigns.helper)
       )
 
     ~H"""
@@ -2559,6 +2570,7 @@ defmodule OnticWeb.ThreadComponents do
   attr :switch, :map, required: true
   attr :headroom, :map, default: %{}
   attr :live, :boolean, default: false
+  attr :helper, :boolean, default: false, doc: "a helper keeps its session and its login"
 
   def remote_sheet(%{picker: :effort} = assigns) do
     ~H"""
@@ -2591,7 +2603,7 @@ defmodule OnticWeb.ThreadComponents do
             do: Enum.map(choices, &%{&1 | own?: &1.profile == profile}),
             else: []
           ),
-        note: linked_note(switch, harness, assigns.live)
+        note: linked_note(switch, harness, assigns.live, assigns.helper)
       )
 
     ~H"""
@@ -2640,12 +2652,12 @@ defmodule OnticWeb.ThreadComponents do
     if left == %{}, do: choices, else: Enum.sort_by(choices, &(&1.left || -1), :desc)
   end
 
-  defp linked_note(switch, harness, live) do
+  defp linked_note(switch, harness, live, helper?) do
     refused =
       for %{harness: ^harness, reason: "" <> _ = why, profile: name} <- switch.logins,
           do: {name, why}
 
-    model_note(refused, live)
+    model_note(refused, live, helper?)
   end
 
   @doc """
@@ -3306,7 +3318,7 @@ defmodule OnticWeb.ThreadComponents do
           class="grid gap-2 desk:flex desk:flex-wrap desk:justify-end"
         >
           <.harness_picker
-            :if={@pairs != []}
+            :if={@pairs != [] && @thread.kind != :helper}
             id="harness-select-phone"
             pairs={@pairs}
             profile_domains={@profile_domains}
