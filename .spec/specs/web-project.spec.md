@@ -56,6 +56,9 @@ surface:
   - "lib/ontic_web/live/project_live/fields.ex"
   - "lib/ontic_web/linked_worktrees.ex"
   - "lib/ontic_web/linked_repos.ex"
+  - "lib/ontic/repos/browser.ex"
+  - "lib/ontic_web/linked_folders.ex"
+  - "lib/ontic_web/peer/folder_controller.ex"
   - "lib/ontic_web/peer/repo_controller.ex"
   - "lib/ontic_web/live/project_live/repos_there.ex"
   - "lib/ontic_web/linked_sources.ex"
@@ -253,6 +256,12 @@ decisions:
 - id: ontic.web.project.req.linked_repos
   priority: must
   statement: "Below the projects of other machines /projects lists the repositories there that no project there tracks (#peer-repos, `OnticWeb.ProjectLive.ReposThere`), most recently active first, at most 15 until 'Show all N repos', and the filters of the page narrow and count them. One that this machine has too, tracked or not, is not listed twice. Each machine is asked in its own task when the page opens and on Refresh (`OnticWeb.LinkedRepos`, GET /peer/v1/operator/repos). A row opens the sheet of a repository here at /projects?repo=<id>&on=<machine>, with the machine in place of the folder and with what that machine knows about it. An answer for a sheet that is not open any more opens none. Chat with its PM, also on the row on the desktop, and Track as project make the project and its PM there and open the chat or the project's page there, and a message says why when no PM was made. A second tap meanwhile does nothing. A repository goes by a hash of its key, its key crosses only when another machine can have it too, and no path crosses. A link for one domain gets those of its domain alone, by the rules for every checkout, not one whose folder a project of the other domain has, and only facts of which all they name is of the domain. One that it may not see reads as one that is not there. An older Ontic and a machine out of reach have one line, and one that refuses takes its rows with it."
+- id: ontic.web.project.req.folder_browser
+  priority: must
+  statement: "`Ontic.Repos.Browser` reads the folders of this machine for the owner who picks one for a project. It opens the home folder, the configured folders of repos and what lies in them. The folders that the repo catalog does not scan and those that can hold secrets (`Ontic.Tools.Thread.secret?/1`) stay closed, and a folder behind a link is none. A list gives the folder, the way down to it, the places where browsing starts and the folders in it by name, hidden ones only when asked. Each has its path, whether it is a Git repo with its branch and its remote, whether it has a ticket board and a .spec folder, its domain and whether an open project has the folder or its repo. The domain is the one of `Ontic.Repos.Domain`, and a folder that no board and no rule places has none, so the owner is asked. Among the work folders a plain folder and a repo with no remote at all are work, so a new work project can begin there, and a remote of another owner makes a repo personal. What lies in a repo with a ticket board has the board's domain. A list stops after 500 folders or 3 seconds and says that it was cut, and when files took all the time a sentence says to type the path. A new folder takes one plain name that is not hidden, and a name that is taken is refused. Git and the ticket board are set up in it on request, with the name as one argument and no shell. When one of them fails the folder stays and a sentence says so."
+- id: ontic.web.project.req.linked_folders
+  priority: must
+  statement: "The folders of a linked machine are read and made from here (`OnticWeb.LinkedFolders`, GET and POST /peer/v1/operator/folders), with the rules and limits of ontic.web.project.req.folder_browser there. Paths cross, since the owner picks by them. A link that does not see all of that machine gets the folders known to be of its domain, and of a folder on the way to them the name alone. One of the other domain, one without a domain, one in a repo of the other domain and one where a project of the other domain works read as folders that are not there, and no new folder is made in them or outside the link's domain. A machine that only connects here is read over its open line, and a sentence says that a new folder is made there. An older Ontic is named in one sentence that says to update it."
 - id: ontic.web.project.req.linked_worktrees
   priority: must
   statement: "The Worktrees tab of a project on a linked machine (`OnticWeb.ProjectLive.LinkedWorktrees`) is the tab of ontic.worktrees.project_tab, drawn by the same part, and does there what that tab does: New thread here, New worktree, Remove, End session and remove, Remove and lose its changes, and Archive thread for a setup that failed. A thread it opens is on that machine and opens at once. GET and POST /peer/v1/operator/projects/:slug/worktrees (`OnticWeb.LinkedWorktrees`) answer and act for a project of a domain the link serves, when the link may read the repo's folder. No path crosses the link: a worktree goes by an id and by its folder beside the main checkout. A worker of another domain is left out with its pull requests, and a worktree where a session of another domain runs has no Remove. A thread whose login the link may not use is not made. A tap is sent once, and a second one meanwhile does nothing. Git looks into every worktree there for one answer, so the tab asks again at most every 15 seconds when that machine sends something new, every 3 seconds while it sets up a worktree, and never while a question is out. A machine out of reach keeps what it said last, an older Ontic is named in one sentence, and a project that is only shared (ontic.access.req.shared_project) has no such tab."
@@ -322,6 +331,8 @@ decisions:
     - ontic.web.project.req.linked_accounts
     - ontic.web.project.req.linked_worktrees
     - ontic.web.project.req.linked_repos
+    - ontic.web.project.req.folder_browser
+    - ontic.web.project.req.linked_folders
     - ontic.web.project.req.linked_edit
     - ontic.web.project.req.linked_pin
     - ontic.web.project.req.linked_autonomy

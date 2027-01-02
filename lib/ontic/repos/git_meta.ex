@@ -12,11 +12,16 @@ defmodule Ontic.Repos.GitMeta do
   @value ~r/^(?:"((?:[^"\\]|\\.)*)"|([^#;]*))\s*(?:[#;].*)?$/
   @scp ~r/^(?:[^\/\s@]+@)?([\w.-]+):([^\/\s].*|\/.*)$/
 
-  @doc "Returns metadata, :ignored for an excluded checkout, or a disk error."
+  @doc """
+  Returns metadata, :ignored for an excluded checkout, or a disk error. With `details: true` it has
+  the `branch` and the `remote` as host, owner and name too, each nil when there is none, and
+  `no_remote?` says that its config names no remote at all.
+  """
   def read(path, opts \\ []) do
     path = Path.expand(path)
     dot = Path.join(path, ".git")
     {primary_only?, opts} = Keyword.pop(opts, :primary_only, false)
+    {details?, opts} = Keyword.pop(opts, :details, false)
     opts = Keyword.put_new(opts, :timeout, 1_000)
 
     with {:ok, git, common, mtime} <- checkout(dot, primary_only?, opts),
@@ -25,20 +30,39 @@ defmodule Ontic.Repos.GitMeta do
          has_bw_board? when is_boolean(has_bw_board?) <- beadwork(common, opts) do
       {repo_key, remote_owner} = identity(remote(sections), path, opts)
 
+      details = if details?, do: details(git, sections, opts), else: %{}
+
       {:ok,
-       %{
+       Map.merge(details, %{
          path: path,
          repo_key: repo_key,
          remote_owner: remote_owner,
          basename: Path.basename(path),
          has_bw_board?: has_bw_board?,
          last_activity_at: DateTime.from_unix!(mtime)
-       }}
+       })}
     else
       {:error, reason} when reason in [:enoent, :enotdir, :eloop] -> :ignored
       {:error, reason} -> {:error, reason}
       _ -> :ignored
     end
+  end
+
+  defp details(git, sections, opts) do
+    branch =
+      with {:ok, "ref: refs/heads/" <> name} <-
+             Disk.read_bounded(Path.join(git, "HEAD"), 1_024, opts),
+           true <- String.valid?(name) do
+        String.trim(name)
+      else
+        _detached_or_unread -> nil
+      end
+
+    %{
+      branch: branch,
+      remote: peer_origin(remote(sections)),
+      no_remote?: not Enum.any?(sections, &match?({{"remote", _name}, _settings}, &1))
+    }
   end
 
   @doc "Finds the nearest checkout and its origin without following links or opening refs."

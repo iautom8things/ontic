@@ -62,6 +62,7 @@ defmodule OnticWeb.Peer.Scope do
     EditController,
     EventsController,
     FactsController,
+    FolderController,
     HandoverController,
     LineController,
     MemoryController,
@@ -231,6 +232,8 @@ defmodule OnticWeb.Peer.Scope do
     {RepoController, :index} => :narrowed,
     {RepoController, :show} => :narrowed,
     {RepoController, :create} => :narrowed,
+    {FolderController, :index} => :narrowed,
+    {FolderController, :create} => :narrowed,
     {MachineController, :check} => :machine,
     # A setup page as it is here, which filters nothing (OnticWeb.Peer.PageLink asks more).
     {PageController, :show} => :all,
