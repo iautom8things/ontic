@@ -8781,7 +8781,7 @@ defmodule OnticWeb.ThreadLive.Remote do
             class={[
               "relative whitespace-nowrap max-desk:hidden",
               if(@remote.thread.runs[:profile] && @remote.thread.runs[:domain],
-                do: "o-keep-domain",
+                do: "o-keep-domain o-keep-login",
                 else: "o-drop-tags shrink-9999"
               )
             ]}

@@ -382,11 +382,17 @@ defmodule OnticWeb.ThreadComponents do
             id="thread-runs"
             variant={:tags}
             harness={@thread.runs.harness}
-            model={@thread.runs.model}
+            model={if @thread.kind != :helper, do: @thread.runs.model}
             profile={@thread.runs.profile}
             domain={@thread.runs.domain}
             permission={@thread.kind == :worker && (mode_pill(@mode) || @thread.runs[:permission])}
-            class="o-drop-tags shrink-9999 whitespace-nowrap max-desk:hidden"
+            class={[
+              "relative whitespace-nowrap max-desk:hidden",
+              if(@thread.runs.profile,
+                do: "o-keep-domain o-keep-login",
+                else: "o-drop-tags shrink-9999"
+              )
+            ]}
           />
         </div>
       </div>
