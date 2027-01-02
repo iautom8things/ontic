@@ -82,6 +82,9 @@ decisions:
 - id: ontic.web.threads.req.fast_tier
   priority: must
   statement: "`#composer-fast` sits right of the effort switch only when the thread's model offers a service tier beside its default (`Models.tiers/3`), and is absent, never disabled, otherwise: one tier is a tertiary pressed toggle with hero-bolt-micro, the bolt meaning speed and nothing else, and the tier's name (\"Fast\"), lit ink with canvas text and aria-pressed true while on, icon only on the phone with the name in its label; two or more are a menu with Default first. A pick sends pick_tier and saves the thread's tier through `Threads.update/3` like any switch; a model pick drops a tier the new model does not offer. Only a thread picks a tier. On Claude the button's hint says while it is off that Claude bills Fast as extra usage, not from the plan, and on the phone turning it on shows the same line under the composer until it is off again or the next message is sent."
+- id: ontic.web.threads.req.daybreak
+  priority: must
+  statement: "Each model the login has Codex's Daybreak for (`Models.daybreak/3`) wears `<.daybreak_glyph>` after its name in the desktop model menu, its Older versions page and the phone's model sheet, with the word Daybreak for a screen reader. `#composer-daybreak` sits right of Fast only while the thread's login has Daybreak for its model, or while it is on, and is absent, never disabled, otherwise: a pressed toggle, off by default, with the glyph and \"Daybreak\", the glyph alone on the phone and where the desktop composer is narrower than 52rem, with the name in its label. A tap sends pick_daybreak and saves the thread's access program through `Threads.update/3` like any switch. A pick of a model or login without Daybreak turns it off. Only a thread has it, and a switch divider names it last (\"GPT-6 Sol · High · Daybreak\")."
 - id: ontic.web.threads.req.composer_refusal
   priority: must
   statement: "A composer switch a save refuses shows as `<.refusal id=\"composer-refusal\">` inside #composer-card above the switches, never as a toast, and the next pick clears it."
@@ -1803,6 +1806,7 @@ decisions:
     - ontic.web.threads.req.starter_recall
     - ontic.web.threads.req.code_mode_script
     - ontic.web.threads.req.fast_tier
+    - ontic.web.threads.req.daybreak
     - ontic.web.threads.req.composer_refusal
     - ontic.web.threads.req.move_card
     - ontic.web.threads.req.wake_quiet

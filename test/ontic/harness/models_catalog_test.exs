@@ -90,6 +90,37 @@ defmodule Ontic.Harness.ModelsCatalogTest do
     refute Map.has_key?(Codex.turn_params(prompt, base), "serviceTier")
   end
 
+  @tag spec: "ontic.harness.codex.req.daybreak"
+  test "Codex's model/list says which models the login has Daybreak for, and only a thread with it on asks for it" do
+    daybreak = &for(%{id: id, daybreak: program} <- &1, program, into: %{}, do: {id, program})
+    entries = Codex.model_entries(codex_models("probe_models_work.jsonl"))
+
+    assert %{"gpt-6-sol" => "daybreakBlue", "gpt-6-luna" => "daybreakBlue"} = daybreak.(entries)
+    refute is_map_key(daybreak.(entries), "gpt-6.2-sol")
+    assert daybreak.(Codex.model_entries(codex_models("probe_models_personal.jsonl"))) == %{}
+
+    model = fn programs -> %{"model" => "gpt-6-sol", "availableAccessPrograms" => programs} end
+    both = ~w(standard daybreakBlue daybreakRed)
+
+    for {programs, expected} <- [
+          {%{"cyber" => both, "daybreakAvailability" => "available"}, "daybreakRed"},
+          {%{"cyber" => both, "daybreakAvailability" => "enrollmentRequired"}, nil},
+          {%{"cyber" => ["standard"], "daybreakAvailability" => "available"}, nil},
+          {nil, nil}
+        ] do
+      assert [%{daybreak: ^expected}] = Codex.model_entries([model.(programs)])
+    end
+
+    base = %{cwd: "/tmp/w", model: "gpt-6-sol", instructions: nil, thread: "thr_1", skills: []}
+    prompt = %{message_id: "m-1", text: "Hi", context: nil}
+    on = Map.put(base, :access_program, "daybreakBlue")
+
+    assert %{"daybreakEnabled" => true} = Codex.thread_params(on)
+    assert %{"cyberAccessProgram" => "daybreakBlue"} = Codex.turn_params(prompt, on)
+    refute is_map_key(Codex.thread_params(base), "daybreakEnabled")
+    refute is_map_key(Codex.turn_params(prompt, base), "cyberAccessProgram")
+  end
+
   @tag spec: "ontic.helpers.models_catalog"
   test "a captured profile reads its catalog; one not captured yet falls back to the static list" do
     entries = Claude.model_entries(claude_reply("probe_models_work.jsonl")["models"])

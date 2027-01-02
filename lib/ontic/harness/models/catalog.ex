@@ -151,6 +151,7 @@ defmodule Ontic.Harness.Models.Catalog do
       fast?: Map.get(fields, :fast?, tiers != []) == true,
       tiers: tiers,
       default_tier: Map.get(fields, :default_tier),
+      daybreak: Map.get(fields, :daybreak),
       older?: Map.get(fields, :older?, false) == true,
       hidden?: Map.get(fields, :hidden?, false) == true
     }

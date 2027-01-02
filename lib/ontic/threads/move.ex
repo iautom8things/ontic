@@ -264,7 +264,8 @@ defmodule Ontic.Threads.Move do
         profile: profile,
         model: model,
         effort: effort,
-        service_tier: nil
+        service_tier: nil,
+        access_program: nil
       })
       |> Repo.update()
       |> words()

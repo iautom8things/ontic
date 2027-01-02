@@ -6858,6 +6858,10 @@ defmodule OnticWeb.ThreadLive do
           service_tier:
             if({harness, profile} == {current.harness, current.profile},
               do: current.service_tier
+            ),
+          access_program:
+            if({harness, profile} == {current.harness, current.profile},
+              do: current.access_program
             )
         }
 
@@ -7006,8 +7010,8 @@ defmodule OnticWeb.ThreadLive do
   end
 
   # The composer's Fast control: a tier the model offers, or "" for its
-  # default (ontic.web.threads.req.fast_tier).
-  def handle_event("pick_tier", params, socket) do
+  # default (ontic.web.threads.req.fast_tier), and its Daybreak toggle.
+  def handle_event(pick, params, socket) when pick in ["pick_tier", "pick_daybreak"] do
     case Thread.picked(socket.assigns.thread, params) do
       {:ok, picked} -> {:noreply, request_switch(socket, picked)}
       :error -> {:noreply, socket}
@@ -7852,7 +7856,7 @@ defmodule OnticWeb.ThreadLive do
   defp put_switch(socket, before, picked, at) do
     run =
       picked
-      |> Map.take([:harness, :profile, :model, :effort, :service_tier])
+      |> Map.take([:harness, :profile, :model, :effort, :service_tier, :access_program])
       |> Map.put(:at, at)
 
     case Map.get(socket.assigns, :pending_switch) do
@@ -8179,7 +8183,7 @@ defmodule OnticWeb.ThreadLive do
   defp new_thread_picks(%Thread{version: %{}} = thread) do
     thread
     |> OnticWeb.ThreadComponents.current_runs()
-    |> Map.take([:harness, :profile, :model, :effort, :service_tier])
+    |> Map.take([:harness, :profile, :model, :effort, :service_tier, :access_program])
     |> Map.put(:permission, thread.version.permission)
     |> Enum.reject(fn {_k, v} -> is_nil(v) end)
     |> Map.new()
@@ -12996,6 +13000,7 @@ defmodule OnticWeb.ThreadLive do
                 />
                 <.effort_switch thread={@thread} />
                 <.fast_switch thread={@thread} />
+                <.daybreak_switch thread={@thread} />
                 <OnticWeb.PlaceMenu.place_button
                   :if={@thread.record && !(@places && !@session && MapSet.size(@seen) == 0)}
                   project={@thread.project && @thread.project.name}

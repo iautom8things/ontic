@@ -2837,6 +2837,7 @@ a:has(> .md-url-icon):focus-visible::before {
 
   @container composer-row (width < 52rem) {
     #composer-effort-picker-button > [data-switch-word],
+    #composer-daybreak > [data-daybreak-word],
     #composer-quota [data-quota-meter] > :first-child {
       display: none;
     }
@@ -2990,8 +2991,13 @@ a:has(> .md-url-icon):focus-visible::before {
     display: none;
   }
 
-  #composer-tools #composer-switch #composer-fast {
+  #composer-tools #composer-switch :is(#composer-fast, #composer-daybreak) {
     padding-inline: var(--o-sp-1_5);
+  }
+
+  /* With Daybreak beside Fast the switches give up their chevrons too. */
+  #composer-switch:has(#composer-daybreak) > :is([data-kind=menu], #composer-place) > button > [class*=hero-chevron] {
+    display: none;
   }
 }
 

@@ -71,7 +71,7 @@ defmodule Ontic.Host.CodexHostTest do
     fresh = Ontic.TestTmp.dir!("fresh-codex-schema")
 
     {_, 0} =
-      System.cmd(shim(), ["app-server", "generate-json-schema", "--out", fresh],
+      System.cmd(shim(), ["app-server", "generate-json-schema", "--experimental", "--out", fresh],
         env: [{"CODEX_HOME", Ontic.TestTmp.dir!("codex-schema-home")}],
         stderr_to_stdout: true
       )

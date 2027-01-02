@@ -253,6 +253,87 @@ defmodule OnticWeb.ModelsComposerTest do
     refute fast?(log)
   end
 
+  @tag spec: "ontic.web.threads.req.daybreak"
+  test "Daybreak marks the models the login has it for, and its toggle is the thread's own", %{
+    conn: conn
+  } do
+    codex_catalog!("work")
+    codex_catalog!("personal")
+
+    {:ok, thread} =
+      Threads.create_standalone(
+        %{harness: :codex, profile: "work", model: "gpt-6.2-sol"},
+        by: :owner
+      )
+
+    view = page(conn, "/chat/" <> thread.id)
+    row = &"#composer-model-picker-menu [data-value='codex:work:#{&1}']"
+    assert has_element?(view, row.("gpt-6-sol") <> "[data-page=older] [data-daybreak-glyph]")
+    assert has_element?(view, row.("gpt-6-luna"), "Daybreak")
+    refute has_element?(view, row.("gpt-6.2-sol") <> " [data-daybreak-glyph]")
+    refute has_element?(view, "#composer-daybreak")
+
+    # A tap that comes late, for a model without it, saves nothing.
+    render_click(view, "pick_daybreak", %{"daybreak" => "on"})
+    assert %{access_program: nil} = Threads.get(thread.id)
+
+    # The phone's sheet marks the same rows.
+    render_click(view, "open_composer_picker", %{"picker" => "model"})
+    sheet = "#composer-model-sheet [data-value='codex:work:gpt-6-sol'] [data-daybreak-glyph]"
+    assert has_element?(view, sheet)
+
+    render_click(view, "pick_model", %{"pick" => "codex:work:gpt-6-sol"})
+    assert has_element?(view, "#composer-fast + #composer-daybreak[aria-pressed=false]")
+
+    view |> element("#composer-daybreak") |> render_click()
+    assert %{access_program: "daybreakBlue"} = Threads.get(thread.id)
+    assert has_element?(view, "#composer-daybreak[aria-pressed=true]")
+
+    # It stays for another model that has it, and goes with one that has none.
+    render_click(view, "pick_model", %{"pick" => "codex:work:gpt-6-luna"})
+    assert %{access_program: "daybreakBlue"} = Threads.get(thread.id)
+    render_click(view, "pick_model", %{"pick" => "codex:work:gpt-6.2-sol"})
+    assert %{access_program: nil} = Threads.get(thread.id)
+    refute has_element?(view, "#composer-daybreak")
+
+    # A login without Daybreak shows neither.
+    render_click(view, "pick_model", %{"pick" => "codex:work:gpt-6-luna"})
+    view |> element("#composer-daybreak") |> render_click()
+    render_click(view, "pick_model", %{"pick" => "codex:personal:gpt-6-luna"})
+    assert %{profile: "personal", access_program: nil} = Threads.get(thread.id)
+    refute has_element?(view, "#composer-daybreak, [data-daybreak-glyph]")
+  end
+
+  @tag spec: ["ontic.web.threads.req.daybreak", "ontic.harness.codex.req.daybreak"]
+  test "turning Daybreak on goes on in the same Codex thread, and what it starts runs without", %{
+    conn: conn,
+    log: log
+  } do
+    codex_catalog!("work")
+
+    {:ok, thread} =
+      Threads.create_standalone(
+        %{harness: :codex, profile: "work", model: "gpt-6-sol"},
+        by: :owner
+      )
+
+    view = page(conn, "/chat/" <> thread.id)
+    first = say!(view, thread, "One.")
+    assert %{access_program: nil} = first
+
+    view |> element("#composer-daybreak") |> render_click()
+    second = say!(view, thread, "Two.")
+    assert second.id != first.id
+    assert second.access_program == "daybreakBlue"
+    assert List.last(FakeHarness.starts(log))["resume"] == first.harness_session_id
+    assert has_element?(view, "#entries", "Daybreak")
+
+    {:ok, id} =
+      Runtime.start_session(thread.agent_id, kind: :helper, parent_session_id: second.id)
+
+    assert %{access_program: nil} = Repo.get!(Session, id)
+  end
+
   # Sends `text`, waits for the answer, and returns the session that gave it.
   defp say!(view, thread, text) do
     view

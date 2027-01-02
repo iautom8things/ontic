@@ -294,7 +294,8 @@ defmodule Ontic.Runtime do
         require_same_row: row.status != :ended,
         thread_id: row.thread_id,
         ticket_ref: row.ticket_ref,
-        service_tier: launch_tier(row.harness, thread)
+        service_tier: launch_tier(row.harness, thread),
+        access_program: access_program(row.harness, thread)
       ]
 
       project = project(agent, kind, thread, opts)
@@ -1444,6 +1445,7 @@ defmodule Ontic.Runtime do
     # Only Codex and Claude take a service tier, and only a thread picks one. A
     # helper, a worker and a side chat get no thread here, so none inherits it.
     tier = launch_tier(harness, thread)
+    program = access_program(harness, thread)
 
     project = Keyword.get_lazy(opts, :project, fn -> project(agent, kind, thread, opts) end)
 
@@ -1495,7 +1497,8 @@ defmodule Ontic.Runtime do
             do: StandIns.narrow(version),
             else: kind |> narrow(version) |> inherit_helper_mounts(kind, opts)
 
-        opts = opts |> Keyword.put(:effort, effort) |> Keyword.put(:service_tier, tier)
+        opts =
+          Keyword.merge(opts, effort: effort, service_tier: tier, access_program: program)
 
         with :ok <- Impact.authorize(project && project.id, version),
              {:ok, plan} <- plan(agent, kind, version, project, now, opts) do
@@ -1512,6 +1515,9 @@ defmodule Ontic.Runtime do
   defp launch_tier(:codex, %Thread{service_tier: tier}), do: tier
   defp launch_tier(:claude, %Thread{harness: :claude, service_tier: tier}), do: tier
   defp launch_tier(_harness, _thread), do: nil
+
+  defp access_program(:codex, %Thread{harness: :codex, access_program: program}), do: program
+  defp access_program(_harness, _thread), do: nil
 
   defp pick(nil, field, version), do: Map.fetch!(version, field)
   defp pick(thread, field, _version), do: Map.fetch!(thread, field)
@@ -2044,6 +2050,7 @@ defmodule Ontic.Runtime do
     # that agent's instructions, and a changed service tier starts fresh,
     # since a resumed Codex thread keeps the tier it ran on. Claude takes the
     # tier with each launch, so an ended conversation goes on at the new one.
+    # Codex takes the access program with each turn, so there it goes on too.
     same? =
       opts[:fresh] != true and not renamed? and same_scope? and previous != nil and
         previous.harness == version.harness and
@@ -2055,7 +2062,8 @@ defmodule Ontic.Runtime do
         (carried? or
            (same_cwd?(previous, thread) and same_speaker?(previous, agent, kind))) and
         (previous.service_tier == opts[:service_tier] or
-           (version.harness == :claude and previous.status == :ended))
+           (version.harness == :claude and previous.status == :ended)) and
+        (previous.access_program == opts[:access_program] or previous.status == :ended)
 
     cond do
       same? and opts[:require_same_row] == true and Ontic.Workers.Commitment.reserved?(previous) and
@@ -2417,6 +2425,7 @@ defmodule Ontic.Runtime do
                    model: version.model,
                    effort: opts[:effort],
                    service_tier: opts[:service_tier],
+                   access_program: opts[:access_program],
                    profile: version.profile,
                    domain: plan.domain,
                    project_id: project && project.id,
@@ -2484,6 +2493,7 @@ defmodule Ontic.Runtime do
         resume_id: plan.resume_id,
         effort: session.effort && Atom.to_string(session.effort),
         service_tier: session.service_tier,
+        access_program: session.access_program,
         mcpd: mcpd_launch(version, session.id, cwd, project),
         plan_tool_known?: Ontic.Harness.PlanTool.known?(version)
       }

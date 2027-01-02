@@ -20,6 +20,7 @@ defmodule Ontic.Sessions.Session do
     # (helpers.ask); nil runs at the harness's own default.
     field :effort, Ecto.Enum, values: [:low, :medium, :high, :xhigh, :max, :ultra, :persistent]
     field :service_tier, :string
+    field :access_program, :string
     field :profile, :string
     field :domain, Ecto.Enum, values: [:work, :personal]
     field :project_id, Ecto.UUID

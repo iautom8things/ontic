@@ -1625,6 +1625,33 @@ defmodule Ontic.Harness.CodexTest do
     assert Repo.get!(Session, next).harness_session_id == "thr_01"
   end
 
+  @tag spec: "ontic.harness.codex.req.daybreak"
+  test "a resumed thread saves its Daybreak choice at Codex only when Codex has another one" do
+    for {program, saved, sent} <- [
+          {"daybreakBlue", nil, [true]},
+          {"daybreakBlue", true, []},
+          {nil, true, [false]},
+          {nil, nil, []}
+        ] do
+      {_init, state} = started(%{resume_id: "thr_01", access_program: program})
+      reply = line(%{"id" => 1, "result" => %{"userAgent" => "ontic/0.174.0 (Mac OS)"}})
+      {[], _written, state} = Codex.handle_line(reply, state)
+      thread = %{"id" => "thr_01", "daybreakEnabled" => saved}
+
+      {[], written, _state} =
+        Codex.handle_line(line(%{"id" => 2, "result" => %{"thread" => thread}}), state)
+
+      updates =
+        for %{"method" => "thread/metadata/update"} = msg <- Enum.flat_map(written, &decode/1) do
+          assert :ok = Schema.validate(msg, :client, %{})
+          assert msg["params"]["threadId"] == "thr_01"
+          msg["params"]["daybreakEnabled"]
+        end
+
+      assert updates == sent
+    end
+  end
+
   ## Subagent threads
 
   # The scrubbed probes' threads: the session's own and its subagent's.

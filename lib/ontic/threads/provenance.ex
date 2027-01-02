@@ -29,6 +29,7 @@ defmodule Ontic.Threads.Provenance do
           asked: String.t() | nil,
           effort: atom() | nil,
           service_tier: String.t() | nil,
+          access_program: String.t() | nil,
           confirmed?: boolean(),
           rerouted?: boolean()
         }
@@ -47,7 +48,7 @@ defmodule Ontic.Threads.Provenance do
           order_by: [asc: t.started_at, asc: t.seq],
           select:
             {map(t, [:session_id, :seq, :started_at, :usage]),
-             map(s, [:id, :harness, :profile, :model, :effort, :service_tier])}
+             map(s, [:id, :harness, :profile, :model, :effort, :service_tier, :access_program])}
       )
 
     turns = for {turn, _session} <- rows, do: Map.put(turn, :at, turn.started_at)
@@ -87,6 +88,7 @@ defmodule Ontic.Threads.Provenance do
       asked: session.model,
       effort: session.effort,
       service_tier: session.service_tier,
+      access_program: Map.get(session, :access_program),
       confirmed?: model != nil and usage["model_confirmed"] == true,
       # The first answer of a session is what its own divider stands for: a session asked for
       # "default" or "opusplan" and the program picked. Codex says so when it moved a turn.
@@ -117,7 +119,7 @@ defmodule Ontic.Threads.Provenance do
   def reroutes(answers) do
     for %{rerouted?: true} = answer <- answers do
       answer
-      |> Map.take([:harness, :profile, :model, :effort, :service_tier, :at])
+      |> Map.take([:harness, :profile, :model, :effort, :service_tier, :access_program, :at])
       |> Map.merge(%{id: "turn-#{answer.session_id}-#{answer.seq}", reroute?: true})
     end
   end

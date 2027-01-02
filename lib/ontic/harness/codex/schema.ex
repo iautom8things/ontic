@@ -2,7 +2,8 @@ defmodule Ontic.Harness.Codex.Schema do
   @moduledoc """
   The contract Ontic holds Codex's app-server protocol to
   (ontic.harness.codex.schema_contract): priv/codex_schema is the output of
-  `codex app-server generate-json-schema` from codex-cli 0.174.0, and every
+  `codex app-server generate-json-schema --experimental` from codex-cli 0.174.0,
+  since every session asks for the experimental API, and every
   line `Ontic.Harness.Codex` writes and every recorded server line under
   test/fixtures/codex validates against it.
 
@@ -200,7 +201,7 @@ defmodule Ontic.Harness.Codex.Schema do
   @doc """
   Every kind of message Ontic writes to Codex, each built by
   `Ontic.Harness.Codex`'s own builder: `initialize`, `initialized`,
-  `thread/start` and `thread/resume`, `mcpServerStatus/list`,
+  `thread/start` and `thread/resume`, `thread/metadata/update`, `mcpServerStatus/list`,
   `skills/list`, a `turn/start` with text, a skill and a local image,
   `turn/steer`, `turn/interrupt`, accept, decline and cancel answers to command, file
   and MCP elicitation requests, an answer to a requestUserInput question,
@@ -219,6 +220,7 @@ defmodule Ontic.Harness.Codex.Schema do
     state = %{
       cwd: cwd,
       model: "gpt-5",
+      access_program: "daybreakBlue",
       instructions: "Answer briefly.",
       resume_id: nil,
       thread: "thr_contract",
@@ -237,6 +239,7 @@ defmodule Ontic.Harness.Codex.Schema do
       {"initialize", Codex.initialize_params()},
       {"thread/start", Codex.thread_params(state)},
       {"thread/resume", Codex.thread_params(%{state | resume_id: "thr_contract"})},
+      {"thread/metadata/update", Codex.daybreak_params(state)},
       {"mcpServerStatus/list", Codex.mcp_status_params(state)},
       {"skills/list", Codex.skills_params(state)},
       {"turn/start", Codex.turn_params(prompt, state)},

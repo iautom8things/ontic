@@ -184,6 +184,7 @@ defmodule OnticWeb.ThreadLive.Entries do
       model: run.model,
       effort: run.effort,
       service_tier: Map.get(run, :service_tier),
+      access_program: Map.get(run, :access_program),
       at: run.at
     }
     |> then(&if(run[:reroute?], do: Map.put(&1, :reroute?, true), else: &1))

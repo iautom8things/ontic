@@ -167,6 +167,16 @@
         "string",
         "null"
       ]
+    },
+    "workspaceRouting": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/WorkspaceRouting"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [

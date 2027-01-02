@@ -716,7 +716,8 @@ defmodule OnticWeb.ThreadLive.Thread do
   What a tap on the quick switches picks, from the thread's own page and from
   another machine's alike: `"pick"` is "harness:profile:model" and keeps the
   effort and the speed tier the new model takes, `"effort"` is a level the
-  model takes and `"tier"` a speed tier, or "" for its default. `:error` for a pick no switch offers.
+  model takes, `"tier"` a speed tier, or "" for its default, and `"daybreak"` is "on" or "". A model
+  pick keeps Daybreak where the login has it for that model. `:error` for a pick no switch offers.
   """
   @spec picked(t(), map()) :: {:ok, map()} | :error
   def picked(thread, %{"pick" => pick}) when is_binary(pick) do
@@ -732,8 +733,17 @@ defmodule OnticWeb.ThreadLive.Thread do
       tiers = Models.tiers(harness, profile, model)
       tier = if Enum.any?(tiers, &(&1.id == current.service_tier)), do: current.service_tier
 
+      program = current.access_program && Models.daybreak(harness, profile, model)
+
       {:ok,
-       %{harness: harness, profile: profile, model: model, effort: effort, service_tier: tier}}
+       %{
+         harness: harness,
+         profile: profile,
+         model: model,
+         effort: effort,
+         service_tier: tier,
+         access_program: program
+       }}
     else
       _ -> :error
     end
@@ -754,6 +764,18 @@ defmodule OnticWeb.ThreadLive.Thread do
     if tier == "" or Enum.any?(tiers, &(&1.id == tier)),
       do: {:ok, %{current | service_tier: if(tier != "", do: tier)}},
       else: :error
+  end
+
+  def picked(%__MODULE__{record: %{}} = thread, %{"daybreak" => ""}),
+    do: {:ok, %{ThreadComponents.current_runs(thread) | access_program: nil}}
+
+  def picked(%__MODULE__{record: %{}} = thread, %{"daybreak" => "on"}) do
+    current = ThreadComponents.current_runs(thread)
+
+    case Models.daybreak(current.harness, current.profile, current.model) do
+      nil -> :error
+      program -> {:ok, %{current | access_program: program}}
+    end
   end
 
   def picked(_thread, _params), do: :error
@@ -778,7 +800,13 @@ defmodule OnticWeb.ThreadLive.Thread do
     do: Ontic.Threads.update(record, picked, by: actor)
 
   defp save_picks(%{agent: agent}, picked, actor),
-    do: Agents.update(actor, agent, Map.delete(picked, :service_tier), agent.version)
+    do:
+      Agents.update(
+        actor,
+        agent,
+        Map.drop(picked, [:service_tier, :access_program]),
+        agent.version
+      )
 
   defp saved_switch({:ok, _saved}), do: :ok
   defp saved_switch({:error, :no_change}), do: {:error, :no_change}

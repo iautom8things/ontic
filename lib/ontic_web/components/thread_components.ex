@@ -1583,15 +1583,16 @@ defmodule OnticWeb.ThreadComponents do
   @doc """
   Where a thread runs now, as its composer's switches read it
   (ontic.web.threads.req.composer_switch): its harness, profile, model,
-  effort and service tier. A project thread's effort is its own pick; a
-  chat agent's is its definition's, and only a thread picks a tier.
+  effort, service tier and access program. A project thread's effort is its own pick; a
+  chat agent's is its definition's, and only a thread picks a tier or a program.
   """
   @spec current_runs(Thread.t()) :: %{
           harness: atom(),
           profile: String.t(),
           model: String.t() | nil,
           effort: atom() | nil,
-          service_tier: String.t() | nil
+          service_tier: String.t() | nil,
+          access_program: String.t() | nil
         }
   def current_runs(%Thread{version: version} = thread) do
     %{
@@ -1599,7 +1600,8 @@ defmodule OnticWeb.ThreadComponents do
       profile: version.profile,
       model: version.model,
       effort: effort_of(thread),
-      service_tier: tier_of(thread)
+      service_tier: tier_of(thread),
+      access_program: program_of(thread)
     }
   end
 
@@ -1608,6 +1610,9 @@ defmodule OnticWeb.ThreadComponents do
 
   defp tier_of(%Thread{record: %{service_tier: tier}}), do: tier
   defp tier_of(_thread), do: nil
+
+  defp program_of(%Thread{record: %{access_program: program}}), do: program
+  defp program_of(_thread), do: nil
 
   # The effort a thread runs at for its runs_on line: its own pick, its
   # definition's, or the session's a worker runs on.
@@ -1744,6 +1749,7 @@ defmodule OnticWeb.ThreadComponents do
       >
         <.harness_mark harness={@runs.harness} />
         <span class="whitespace-nowrap max-desk:min-w-0 max-desk:truncate">{entry.label}</span>
+        <.daybreak_mark entry={entry} />
       </:item>
       <:item
         :if={@older != []}
@@ -1780,6 +1786,7 @@ defmodule OnticWeb.ThreadComponents do
       >
         <.harness_mark harness={@runs.harness} />
         <span class="whitespace-nowrap max-desk:min-w-0 max-desk:truncate">{entry.label}</span>
+        <.daybreak_mark entry={entry} />
       </:item>
       <:item
         :for={{choice, i} <- Enum.with_index(@profiles)}
@@ -2051,6 +2058,7 @@ defmodule OnticWeb.ThreadComponents do
     >
       <.harness_mark harness={@harness} />
       {@entry.label}
+      <.daybreak_mark entry={@entry} />
     </.composer_choice>
     """
   end
@@ -2253,6 +2261,54 @@ defmodule OnticWeb.ThreadComponents do
           </:item>
         </.menu>
     <% end %>
+    """
+  end
+
+  @doc """
+  The composer's Daybreak toggle (ontic.web.threads.req.daybreak),
+  `#composer-daybreak`, right of Fast: shown only when the thread's login has Codex's
+  Daybreak for its model (`Ontic.Harness.Models.daybreak/3`), or while it is on, and
+  absent, never disabled, otherwise. A tap sends `pick_daybreak` with "on" or "".
+  """
+  attr :id, :string, default: "composer-daybreak"
+  attr :thread, :map, required: true
+
+  def daybreak_switch(assigns) do
+    runs = current_runs(assigns.thread)
+    on? = runs.access_program != nil
+    offered? = on? or (match?(%{record: %{}}, assigns.thread) and daybreak?(runs))
+    assigns = assign(assigns, on?: on?, offered?: offered?)
+
+    ~H"""
+    <.button
+      :if={@offered?}
+      id={@id}
+      type="button"
+      intent={:secondary}
+      size="xs"
+      pressed={@on?}
+      aria-label="Daybreak"
+      title="Daybreak: Codex's access for security work"
+      phx-click={JS.push("pick_daybreak", value: %{daybreak: if(@on?, do: "", else: "on")})}
+      class="shrink-0 gap-1"
+    >
+      <.daybreak_glyph class="size-3.5 max-desk:size-4" />
+      <span data-daybreak-word class="max-desk:hidden">Daybreak</span>
+    </.button>
+    """
+  end
+
+  defp daybreak?(runs), do: Models.daybreak(runs.harness, runs.profile, runs.model) != nil
+
+  # Beside a model the login has Daybreak for.
+  attr :entry, :map, required: true
+
+  defp daybreak_mark(assigns) do
+    ~H"""
+    <span :if={@entry[:daybreak]} title="Daybreak" class="inline-flex shrink-0 text-icon">
+      <.daybreak_glyph />
+      <span class="sr-only">Daybreak</span>
+    </span>
     """
   end
 
@@ -2725,7 +2781,7 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc """
   How a switch divider names where the thread moved: the model and, when
-  it names them, the effort level and the service tier ("Opus 5.5 · High",
+  it names them, the effort level, the service tier and Daybreak ("Opus 5.5 · High",
   "GPT-6.2 Sol · Medium · Fast"). One inside a session, which the program made, ends in
   "(rerouted)".
   """
@@ -2733,8 +2789,12 @@ defmodule OnticWeb.ThreadComponents do
   def switch_label(run) do
     effort = run[:effort] && Models.effort_label(run.effort)
 
+    daybreak = if run[:access_program], do: "Daybreak"
+
     words =
-      Enum.join([model_words(run)] ++ Enum.reject([effort, tier_label(run)], &is_nil/1), " · ")
+      [model_words(run), effort, tier_label(run), daybreak]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" · ")
 
     if run[:reroute?], do: words <> " (rerouted)", else: words
   end

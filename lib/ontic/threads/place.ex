@@ -440,7 +440,7 @@ defmodule Ontic.Threads.Place do
 
   # A model picked during the turn still waits for its end.
   defp same_picks?(thread, session) do
-    {thread.harness, thread.profile, thread.model, thread.effort, thread.service_tier} ==
-      {session.harness, session.profile, session.model, session.effort, session.service_tier}
+    picks = [:harness, :profile, :model, :effort, :service_tier, :access_program]
+    Map.take(thread, picks) == Map.take(session, picks)
   end
 end
