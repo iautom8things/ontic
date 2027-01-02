@@ -174,10 +174,10 @@ defmodule Ontic.Helpers do
 
   @doc """
   Starts a helper for `parent`, the calling session, from the tool's
-  arguments: `:brief` and `:harness`, and optionally `:topic`, `:model`, `:effort`
-  and `:profile`. Answers `{:ok, answer}` with the helper's label, session
-  id, harness, model, effort, profile and thread link, or `{:error,
-  message}`.
+  arguments: `:brief` and `:harness`, and optionally `:topic`, `:model`, `:effort`,
+  `:profile` and `:daybreak`. Answers `{:ok, answer}` with the helper's label, session
+  id, harness, model, effort, profile, whether Daybreak is on and thread link, or
+  `{:error, message}`.
   """
   @spec ask(Session.t(), map()) :: {:ok, map()} | {:error, String.t()}
   def ask(%Session{} = parent, args) do
@@ -203,12 +203,14 @@ defmodule Ontic.Helpers do
          {:ok, title} <- helper_title(args[:topic]),
          {:ok, harness} <- harness(args[:harness]),
          {:ok, profile} <- profile(parent, project, harness, args[:profile]),
-         {:ok, model, effort} <- Models.check(harness, profile, args[:model], args[:effort]) do
+         {:ok, model, program} <- daybreak(harness, profile, args[:model], args[:daybreak]),
+         {:ok, model, effort} <- Models.check(harness, profile, model, args[:effort]) do
       {:ok,
        %{
          harness: harness,
          model: model,
          effort: effort,
+         access_program: program,
          profile: profile,
          brief: brief,
          title: title
@@ -297,6 +299,35 @@ defmodule Ontic.Helpers do
         "#{Models.name(harness)} has no profile #{name}. It takes #{Models.sentence(names)}."
     end
   end
+
+  # The model to run and the access program Daybreak asks for with it, nil while it is off.
+  # Without a model named, Daybreak takes the newest that has it.
+  defp daybreak(_harness, _profile, model, off) when off in [nil, false], do: {:ok, model, nil}
+
+  defp daybreak(:codex, profile, model, true) do
+    having = Models.with_daybreak(:codex, profile)
+    model = model || List.first(having)
+
+    case {Models.daybreak(:codex, profile, model), having} do
+      {nil, []} ->
+        {:error, "The Codex login #{profile} has no Daybreak for any model."}
+
+      {nil, having} ->
+        {:error,
+         "The Codex login #{profile} has no Daybreak for #{model}, but it has it for these, newest first: #{Enum.join(having, ", ")}."}
+
+      {program, _having} ->
+        {:ok, model, program}
+    end
+  end
+
+  defp daybreak(harness, profile, _model, true),
+    do:
+      {:error,
+       "Only Codex has Daybreak, so the #{Models.name(harness)} login #{profile} has it for no model."}
+
+  defp daybreak(_harness, _profile, _model, _other),
+    do: {:error, "daybreak must be true or false."}
 
   defp template do
     case Agents.get(@template) do
@@ -836,6 +867,7 @@ defmodule Ontic.Helpers do
       title: run.title,
       model: run.model,
       effort: run.effort,
+      access_program: run.access_program,
       permission: permission(parent)
     ]
 
@@ -872,6 +904,7 @@ defmodule Ontic.Helpers do
                model: run.model,
                effort: run.effort,
                profile: run.profile,
+               daybreak: run.access_program != nil,
                thread: thread_url(id),
                message:
                  "Asked #{label}.#{waits(if place == :in_line, do: 1, else: 0)} Its answer comes to you as a message when it finishes, so you can end your turn now.#{own_answer(parent)}"
@@ -911,6 +944,7 @@ defmodule Ontic.Helpers do
       title: run.title,
       model: run.model,
       effort: run.effort,
+      access_program: run.access_program,
       permission: asked.permission
     ]
 
@@ -935,6 +969,7 @@ defmodule Ontic.Helpers do
              model: run.model,
              effort: run.effort,
              profile: run.profile,
+             daybreak: run.access_program != nil,
              message:
                "Asked #{label} on #{Ontic.Instances.name()}. It runs there on the #{Models.name(run.harness)} login #{run.profile}. Its answer comes to you as a message when it finishes, so you can end your turn now."
            }}
@@ -1109,8 +1144,8 @@ defmodule Ontic.Helpers do
   Asks a council for `parent`, the calling session, from the tool's
   arguments: `:topic` (one line), `:brief` (the
   one brief every member answers) and `:members`, two or more maps of
-  `"harness"` and optionally `"model"`, `"effort"`, `"profile"` and
-  `"role"`. Every member is checked as `ask/2` checks a helper, and the
+  `"harness"` and optionally `"model"`, `"effort"`, `"profile"`,
+  `"daybreak"` and `"role"`. Every member is checked as `ask/2` checks a helper, and the
   topic and each role are screened by secret-scan, before anything is
   written. Then, holding the parent's lock, it checks room for every
   member, launches them side by side, records a seat that failed to
@@ -1167,10 +1202,20 @@ defmodule Ontic.Helpers do
   defp council_run(parent, project, %{} = member) do
     with {:ok, harness} <- harness(member["harness"]),
          {:ok, profile} <- profile(parent, project, harness, text(member["profile"])),
+         {:ok, model, program} <-
+           daybreak(harness, profile, text(member["model"]), member["daybreak"]),
          {:ok, model, effort} <-
-           Models.check(harness, profile, text(member["model"]), text(member["effort"])),
+           Models.check(harness, profile, model, text(member["effort"])),
          {:ok, role} <- council_label(member["role"], "role") do
-      {:ok, %{harness: harness, model: model, effort: effort, profile: profile, role: role}}
+      {:ok,
+       %{
+         harness: harness,
+         model: model,
+         effort: effort,
+         access_program: program,
+         profile: profile,
+         role: role
+       }}
     end
   end
 
@@ -1295,6 +1340,7 @@ defmodule Ontic.Helpers do
       profile: run.profile,
       model: run.model,
       effort: run.effort,
+      access_program: run.access_program,
       permission: permission,
       council: %{id: council.id, topic: council.topic, role: run.role, position: run.position}
     ]
@@ -1402,6 +1448,7 @@ defmodule Ontic.Helpers do
                model: seat.run.model,
                effort: seat.run.effort,
                profile: seat.run.profile,
+               daybreak: seat.run.access_program != nil,
                thread: seat.id && thread_url(seat.id),
                error: seat_error(seat)
              }
@@ -1950,11 +1997,22 @@ defmodule Ontic.Helpers do
         {:error, _} -> nil
       end
 
-    model = text(input["model"]) || (harness && Models.default_model(harness))
+    daybreak? = input["daybreak"] == true
+
+    # Which model Daybreak picked stands in the answer alone.
+    model =
+      text(input["model"]) || if(harness && !daybreak?, do: Models.default_model(harness))
+
     effort = text(input["effort"])
 
     parts =
-      [label(model, effort), harness && Models.name(harness), model, effort]
+      [
+        label(model, effort),
+        harness && Models.name(harness),
+        model,
+        effort,
+        if(daybreak?, do: "Daybreak")
+      ]
       |> Enum.filter(&is_binary/1)
 
     Map.merge(call, %{

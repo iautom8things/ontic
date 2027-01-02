@@ -133,6 +133,31 @@ defmodule Ontic.Helpers.CouncilTest do
            ] = seats(answer.council_id)
   end
 
+  @tag spec: "ontic.helpers.daybreak"
+  test "Daybreak is each member's own, and one that cannot have it stops the council", %{
+    seeded: s
+  } do
+    pm = start!(s.pm)
+
+    Ontic.Harness.Models.Catalog.put_for_test(:codex, "work", [
+      %{id: "gpt-6.3-astra"},
+      %{id: "gpt-6-sol", daybreak: "daybreakBlue"}
+    ])
+
+    plain = %{"harness" => "codex", "profile" => "work"}
+    with_it = Map.put(plain, "daybreak", true)
+    run = &council(pm, %{"topic" => "review", "brief" => "!hang", "members" => &1})
+
+    assert {:error, "Member 2: The Codex login work has no Daybreak for gpt-6.3-astra" <> _} =
+             run.([plain, Map.put(with_it, "model", "gpt-6.3-astra")])
+
+    assert helpers(pm) == []
+    assert {:ok, answer} = run.([plain, with_it])
+    assert [%{daybreak: false}, %{daybreak: true, model: "gpt-6-sol"}] = answer.members
+
+    assert [%{access_program: nil}, %{access_program: "daybreakBlue"}] = seats(answer.council_id)
+  end
+
   @tag spec: "ontic.helpers.council"
   @tag spec: "ontic.helpers.council_one_message"
   @tag spec: "ontic.runtime.session.req.council_seat"

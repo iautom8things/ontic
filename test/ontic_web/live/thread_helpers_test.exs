@@ -52,6 +52,40 @@ defmodule OnticWeb.ThreadHelpersTest do
     path
   end
 
+  @tag spec: ["ontic.helpers.daybreak", "ontic.web.threads.req.daybreak"]
+  test "a helper's thread shows the Daybreak mark after its model while it runs with it", %{
+    conn: conn,
+    s: s
+  } do
+    Ontic.Harness.Models.Catalog.put_for_test(:codex, "work", [
+      %{id: "gpt-6-sol", daybreak: "daybreakBlue"}
+    ])
+
+    pm = start!(s.pm)
+    args = %{"brief" => "!hang", "harness" => "codex", "profile" => "work"}
+
+    # The model is the title of a helper without a topic, and stands under that of one with it.
+    for {more, mark} <- [
+          {%{"daybreak" => true}, "#thread-title-line [data-daybreak-glyph]"},
+          {%{"daybreak" => true, "topic" => "The gate"},
+           "#thread-helper-model + [title=Daybreak] [data-daybreak-glyph]"}
+        ] do
+      {:ok, %{session_id: id}} = ask(pm, Map.merge(args, more))
+      {:ok, view, _html} = live(conn, ~p"/chat/#{id}")
+      assert has_element?(view, mark)
+      render_click(view, "info", %{})
+      assert has_element?(view, "#session-info-runs-line [data-daybreak-glyph]")
+    end
+
+    {:ok, %{session_id: id}} = ask(pm, args)
+    {:ok, view, _html} = live(conn, ~p"/chat/#{id}")
+    refute has_element?(view, "[data-daybreak-glyph]")
+
+    call = Helpers.call_words(%{tool: "helpers.ask"}, Map.put(args, "daybreak", true))
+    assert call.target =~ "Codex · Daybreak"
+    refute call.target =~ "Astra"
+  end
+
   @tag spec: "ontic.web.threads.req.helper_lines"
   test "the ask's line names what it asked and opens the helper's thread, and its answer reads as a line",
        %{conn: conn, s: s} do

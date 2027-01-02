@@ -208,6 +208,8 @@ defmodule OnticWeb.ThreadComponents do
               true -> "Thread"
             end}
           </span>
+          <%!-- A helper with no title goes by its model. --%>
+          <.daybreak_mark :if={@thread && !@thread.helper_title} entry={@thread.runs} />
           <.edit_agent
             :if={@thread && @thread.kind == :chat && !@thread.record}
             thread={@thread}
@@ -255,6 +257,7 @@ defmodule OnticWeb.ThreadComponents do
           <span :if={@thread && @thread.helper_title} id="thread-helper-model" class="truncate">
             {@thread.name}
           </span>
+          <.daybreak_mark :if={@thread && @thread.helper_title} entry={@thread.runs} />
           <span
             :if={@thread && @thread.record}
             class={[
@@ -2319,7 +2322,7 @@ defmodule OnticWeb.ThreadComponents do
 
   defp daybreak(_thread, _runs), do: nil
 
-  # Beside a model the login has Daybreak for.
+  # Beside a model the login has Daybreak for, or one that a helper runs with it.
   attr :entry, :map, required: true
 
   defp daybreak_mark(assigns) do

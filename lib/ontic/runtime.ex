@@ -1445,7 +1445,12 @@ defmodule Ontic.Runtime do
     # Only Codex and Claude take a service tier, and only a thread picks one. A
     # helper, a worker and a side chat get no thread here, so none inherits it.
     tier = launch_tier(harness, thread)
-    program = access_program(harness, thread)
+
+    # A helper has the access program it was asked with, and its row keeps it.
+    program =
+      if kind == :helper,
+        do: if(resume, do: resume.access_program, else: opts[:access_program]),
+        else: access_program(harness, thread)
 
     project = Keyword.get_lazy(opts, :project, fn -> project(agent, kind, thread, opts) end)
 

@@ -127,6 +127,24 @@ defmodule Ontic.Helpers.ElsewhereTest do
     assert eventually(fn -> Repo.get!(Session, id).status == :ended end)
   end
 
+  @tag spec: "ontic.helpers.daybreak"
+  test "Daybreak goes by the login there", %{seeded: s} do
+    {:ok, _} = Domains.set_profile_domain(:owner, {:codex, "work"}, :work)
+
+    Ontic.Harness.Models.Catalog.put_for_test(:codex, "work", [
+      %{id: "gpt-6-sol", daybreak: "daybreakBlue"}
+    ])
+
+    pm = start!(s.pm)
+    assert {:ok, %{"daybreak" => false}} = ask(pm)
+    assert {:error, why} = ask(pm, %{"daybreak" => true})
+    assert why =~ "Only Codex has Daybreak"
+
+    args = %{"harness" => "codex", "profile" => "work", "daybreak" => true}
+    assert {:ok, %{"daybreak" => true, "session_id" => id}} = ask(pm, args)
+    assert Repo.get!(Session, id).access_program == "daybreakBlue"
+  end
+
   test "what is missing there is said with its name before anything starts", %{seeded: s} do
     pm = start!(s.pm)
     here = Instances.name()
