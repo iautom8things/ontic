@@ -649,6 +649,15 @@ defmodule Ontic.Holds do
     Ontic.Activity.call(tool, input).ask
   end
 
+  @hidden_part "A part is hidden because it looks like a secret. It still runs. Open the call in the thread to read it."
+
+  @doc "The line under a held call whose shown text lacks what the secret screen took out, or nil."
+  @spec hidden_part(Hold.t()) :: String.t() | nil
+  def hidden_part(%Hold{target: target, payload: payload}) do
+    shown = Jason.encode!([target, payload["command"], payload["input"]])
+    if String.contains?(shown, "[redacted]"), do: @hidden_part
+  end
+
   # An MCP call has no command, so its tool and canonical input stand in:
   # the card, the relay and the approval message then name what it acts on,
   # such as the artifact an exoterm-artifacts delete removes.

@@ -43,6 +43,7 @@ defmodule OnticWeb.PageSnap do
   alias OnticWeb.Live.Shell
   alias OnticWeb.ThreadComponents
   alias OnticWeb.ThreadLive.ContextMenu
+  alias OnticWeb.WebLink
   alias Ontic.Composer.Chip
 
   @salt "page snap"
@@ -421,7 +422,7 @@ defmodule OnticWeb.PageSnap do
           items={under_image(image_items("page-ctx", @menu.image), @acts)}
         >
           <:item
-            :if={@menu.href}
+            :if={WebLink.url(@menu.href)}
             id="page-ctx-open"
             icon="hero-arrow-top-right-on-square-mini"
             href={@menu.href}

@@ -258,6 +258,7 @@ defmodule OnticWeb.Peer.OperatorControllerTest do
     FleetStub.write_key!("annex", "annex-op-key")
     FleetStub.write_key!("annex", "annex-work-key", :agent_work)
     FleetStub.write_key!("annex", "annex-personal-key", :agent_personal)
+    FleetStub.link!("annex")
 
     send_annex = fn key, path, body ->
       build_conn()

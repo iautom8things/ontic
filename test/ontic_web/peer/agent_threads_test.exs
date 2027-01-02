@@ -25,6 +25,7 @@ defmodule OnticWeb.Peer.AgentThreadsTest do
     FleetStub.write_key!("annex", "work-key", :agent_work)
     FleetStub.write_key!("annex", "personal-key", :agent_personal)
     FleetStub.write_key!("annex", "operator-key", :operator)
+    FleetStub.link!("annex")
     :ok
   end
 

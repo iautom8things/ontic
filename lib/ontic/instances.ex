@@ -408,7 +408,8 @@ defmodule Ontic.Instances do
   from it. What its agents may write and read here has flags of its own, and the facts
   of shared projects go by the one for reading (`Ontic.Fleet.FactSync.domains/1`), as
   this machine opens the link for them. Reads the file each time, so an edit holds from the next request.
-  A machine the file does not list may call with its key. A file Ontic cannot
+  A machine the file does not list may call with its operator key, and its agents
+  may do nothing here. A file Ontic cannot
   read, or an entry it refused, lets nobody through, since the setting may be
   in the part it could not read.
   """
@@ -417,18 +418,20 @@ defmodule Ontic.Instances do
 
   @doc """
   Whether agents on the machine `name` may write to agents here, also when this
-  machine fetches their messages. As `may_call_here?/1` when its entry does not say.
-  A message wakes or resumes a conversation that exists and opens no new thread.
+  machine fetches their messages. As `may_call_here?/1` when its entry does not say, and
+  false for a machine the file does not list. A message wakes or resumes a conversation
+  that exists and opens no new thread.
   """
   @spec may_write_here?(String.t()) :: boolean()
-  def may_write_here?(name), do: allows?(name, :may_write_here, true)
+  def may_write_here?(name), do: allows?(name, :may_write_here, false)
 
   @doc """
   Whether agents on the machine `name` may read threads, sessions and memory here. As
-  `may_call_here?/1` when its entry does not say.
+  `may_call_here?/1` when its entry does not say, and false for a machine the file does
+  not list.
   """
   @spec may_ask_here?(String.t()) :: boolean()
-  def may_ask_here?(name), do: allows?(name, :may_ask_here, true)
+  def may_ask_here?(name), do: allows?(name, :may_ask_here, false)
 
   @doc "The one domain the link to `name` serves, or nil for both and for a machine that is not listed."
   @spec only_domain(String.t()) :: :work | :personal | nil
@@ -478,10 +481,11 @@ defmodule Ontic.Instances do
   @doc """
   Whether an agent on the machine `name` may start work here by naming this
   machine. False when its entry says `"may_start_here": false`: it may still
-  write to agents here. Otherwise as `may_call_here?/1`.
+  write to agents here. False too for a machine the file does not list.
+  Otherwise as `may_call_here?/1`.
   """
   @spec may_start_here?(String.t()) :: boolean()
-  def may_start_here?(name), do: allows?(name, :may_start_here, true)
+  def may_start_here?(name), do: allows?(name, :may_start_here, false)
 
   @doc """
   Whether work from the machine `name` may come here by itself. Only an entry

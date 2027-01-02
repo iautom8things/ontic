@@ -13,6 +13,7 @@ defmodule OnticWeb.Peer.PeerAuthTest do
     FleetStub.use_stub!()
     FleetStub.write_key!("annex", "operator-key-for-tests")
     FleetStub.write_key!("annex", "agent-key-for-tests", :agent_work)
+    FleetStub.link!("annex")
     File.write!(Ontic.Ops.Key.path(), "ops-key-for-tests")
     :ok
   end

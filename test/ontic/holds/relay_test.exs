@@ -102,6 +102,22 @@ defmodule Ontic.Holds.RelayTest do
   end
 
   @tag spec: "ontic.outbox.relay_timing"
+  test "a card says when a part of the call is hidden", %{session: session} do
+    at = ~U[2026-12-04 09:03:00.000000Z]
+    cut = "deploy --token [redacted]"
+    hidden = hold!(session, :tool, at, %{target: cut, payload: %{"command" => cut}})
+    whole = hold!(session, :ask, at)
+
+    line =
+      "A part is hidden because it looks like a secret. It still runs. Open the call in the thread to read it."
+
+    assert {"relay", "ask", %{"question" => question}} = Relay.mcpd_call(hidden)
+    assert question =~ cut <> "\n\n" <> line
+    assert {"relay", "ask", %{"question" => question}} = Relay.mcpd_call(whole)
+    refute question =~ "hidden"
+  end
+
+  @tag spec: "ontic.outbox.relay_timing"
   @tag spec: "ontic.outbox.scn.no_relay_for_drafts"
   @tag spec: "ontic.outbox.live_card_cap"
   @tag spec: "ontic.outbox.scn.relay_oldest_first"

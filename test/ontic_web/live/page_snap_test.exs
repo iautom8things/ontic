@@ -209,6 +209,12 @@ defmodule OnticWeb.PageSnapTest do
 
       view |> element("#page-ctx-annotate") |> render_click()
       refute has_element?(view, "#page-ctx-menu")
+
+      for href <- ["javascript:alert(1)", "file:///srv/pier.txt", "localhost:4000/pier"] do
+        hook(view, "menu", %{"x" => 1, "y" => 2, "href" => href})
+        refute has_element?(view, "#page-ctx-open")
+        assert has_element?(view, "#page-ctx-link[data-copy-menu='#{href}']")
+      end
     end
 
     @tag spec: "ontic.web.threads.req.image_copy"
