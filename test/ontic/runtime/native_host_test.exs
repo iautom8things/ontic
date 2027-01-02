@@ -40,6 +40,27 @@ defmodule Ontic.Runtime.NativeHostTest do
     refute File.exists?(marker)
   end
 
+  @tag spec: "ontic.harness.codex.write_fence"
+  test "extra folders and network access in the user's Codex settings do not fail the probe" do
+    home = Path.join(Ontic.TestTmp.dir!("native-workspace-write"), ".codex")
+    File.mkdir_p!(home)
+    Ontic.TestEnv.put(Ontic.Instances.Config, seed_set: :starter)
+    Ontic.TestEnv.put(Profiles, check_installed: true)
+    Ontic.TestEnv.put(Profiles.Native, home: home)
+
+    config = """
+    sandbox_mode = "workspace-write"
+
+    [sandbox_workspace_write]
+    writable_roots = ["#{Path.dirname(home)}"]
+    network_access = true
+    """
+
+    File.write!(Path.join(home, "config.toml"), config)
+    assert %{hook: true, sandbox: true} = Profiles.Native.probe()
+    assert File.read!(Path.join(home, "config.toml")) == config
+  end
+
   @tag spec: "ontic.runtime.session.req.launch_executable"
   test "launch takes a CLI that was updated after discovery" do
     dir = Ontic.TestTmp.dir!("native-replaced")
