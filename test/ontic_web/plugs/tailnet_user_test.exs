@@ -16,10 +16,14 @@ defmodule OnticWeb.Plugs.TailnetUserTest do
 
   defp configure(config), do: Ontic.TestEnv.put(TailnetUser, config)
 
-  defp get_login(headers) do
-    Enum.reduce(headers, build_conn(), fn {name, value}, conn ->
-      put_req_header(conn, name, value)
-    end)
+  @url "https://ontic.tailnet-test.ts.net"
+
+  # As tailscale serve hands a request on: the name that was asked for stays in Host.
+  defp served(host \\ "ontic.tailnet-test.ts.net"), do: %{build_conn() | host: host}
+
+  defp get_login(headers, conn \\ served()) do
+    headers
+    |> Enum.reduce(conn, fn {name, value}, conn -> put_req_header(conn, name, value) end)
     |> get(~p"/login")
   end
 
@@ -31,7 +35,7 @@ defmodule OnticWeb.Plugs.TailnetUserTest do
   # no route until A3b.
   defp get_home(headers) do
     conn =
-      Enum.reduce(headers, build_conn(:get, "/"), fn {name, value}, conn ->
+      Enum.reduce(headers, %{served() | request_path: "/"}, fn {name, value}, conn ->
         put_req_header(conn, name, value)
       end)
       |> init_test_session(%{})
@@ -46,7 +50,7 @@ defmodule OnticWeb.Plugs.TailnetUserTest do
 
   @tag spec: "ontic.access.req.tailnet_login_required"
   test "wrong, duplicate, or unconfigured Tailscale-User-Login gets 403 before any form" do
-    configure(login: "owner@example.com")
+    configure(url: @url, login: "owner@example.com")
 
     document =
       [{"tailscale-user-login", "someone-else@example.com"}] |> get_login() |> document(403)
@@ -55,7 +59,7 @@ defmodule OnticWeb.Plugs.TailnetUserTest do
     refute form?(document)
 
     dup =
-      build_conn()
+      served()
       |> Map.update!(
         :req_headers,
         &[
@@ -70,7 +74,7 @@ defmodule OnticWeb.Plugs.TailnetUserTest do
     refute form?(dup)
 
     for config <- [[login: ""], [login: "  \n"], []] do
-      configure(config)
+      configure([url: @url] ++ config)
       doc = [{"tailscale-user-login", "owner@example.com"}] |> get_login() |> document(403)
       assert refusal(doc) == "Tailscale-User-Login: owner@example.com"
       refute form?(doc)
@@ -79,7 +83,7 @@ defmodule OnticWeb.Plugs.TailnetUserTest do
 
   @tag spec: "ontic.access.req.tailnet_login_required"
   test "a forwarded request with no Tailscale-User-Login gets 403 with the missing-header line" do
-    configure(login: "owner@example.com")
+    configure(url: @url, login: "owner@example.com")
 
     document = [{"x-forwarded-for", "100.101.102.103"}] |> get_login() |> document(403)
 
@@ -88,20 +92,53 @@ defmodule OnticWeb.Plugs.TailnetUserTest do
 
     refute form?(document)
 
-    configure(login: "owner@example.com", forwarding_headers: ["x-probe-forwarded"])
+    configure(url: @url, login: "owner@example.com", forwarding_headers: ["x-probe-forwarded"])
     assert [{"x-probe-forwarded", "1"}] |> get_login() |> html_response(403)
     assert [{"x-forwarded-for", "100.101.102.103"}] |> get_login() |> response(403)
   end
 
   @tag spec: "ontic.access.req.tailnet_login_required"
   test "the configured login and direct loopback get the form and still need the password" do
-    configure(login: "owner@example.com")
+    configure(url: @url, login: "owner@example.com")
     headers = [{"tailscale-user-login", "owner@example.com"}, {"x-forwarded-for", "100.64.0.7"}]
 
     assert headers |> get_login() |> document(200) |> form?()
     assert headers |> get_home() |> redirected_to() == ~p"/login"
-    assert [] |> get_login() |> document(200) |> form?()
+    assert [] |> get_login(build_conn()) |> document(200) |> form?()
     assert [] |> get_home() |> redirected_to() == ~p"/login"
+  end
+
+  @tag spec: "ontic.access.req.tailnet_login_required"
+  test "a Tailscale-User-Login counts only at the tailnet address, and no login changes the answer" do
+    own = "ontic.tailnet-test.ts.net"
+
+    for {url, host} <- [
+          {@url, "other.example"},
+          {@url, "127.0.0.1"},
+          {@url, "localhost"},
+          {@url, own <> ".other.example"},
+          {"", own},
+          {nil, own}
+        ] do
+      configure(local_only: true, url: url, login: "owner@example.com")
+
+      answers =
+        for login <- ["owner@example.com", "someone-else@example.com"] do
+          conn = get_login([{"tailscale-user-login", login}], served(host))
+          {conn.status, conn.resp_body}
+        end
+
+      assert answers == [{403, "Forbidden"}, {403, "Forbidden"}], inspect({url, host})
+    end
+
+    for url <- [@url, @url <> "/", "https://Ontic.tailnet-test.ts.net"] do
+      configure(local_only: true, url: url, login: "owner@example.com")
+
+      assert [{"tailscale-user-login", "owner@example.com"}]
+             |> get_login()
+             |> document(200)
+             |> form?()
+    end
   end
 
   @tag spec: "ontic.access.req.loopback_listeners"

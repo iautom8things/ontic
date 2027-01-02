@@ -53,6 +53,7 @@ defmodule OnticWeb.PeerUiTest do
     refute_received {:asked, "/peer/v1/page" <> _, _headers}
   end
 
+  @tag :capture_log
   test "a socket opens only from a page of this Ontic", context do
     conn = context |> signed_in() |> host()
 
@@ -74,6 +75,34 @@ defmodule OnticWeb.PeerUiTest do
     # From its own page it goes on, and annex is asked.
     for path <- @sockets do
       upgrade(conn, path, [{"origin", "http://localhost"}])
+      assert_received {:asked, "/peer/v1/page/pass", _headers}
+    end
+  end
+
+  @tag :capture_log
+  test "a socket takes the origins the other sockets take, with their scheme", context do
+    Ontic.TestEnv.put(OnticWeb.Endpoint,
+      check_origin: ["http://127.0.0.1:4848", "https://ontic.tailnet-test.ts.net"]
+    )
+
+    own = "ontic.tailnet-test.ts.net"
+    conn = signed_in(context)
+    conn = %{conn | host: own, req_headers: [{"host", own} | conn.req_headers]}
+
+    Ontic.TestEnv.put(OnticWeb.Plugs.TailnetUser,
+      url: "https://" <> own,
+      login: "owner@example.com"
+    )
+
+    conn = put_req_header(conn, "tailscale-user-login", "owner@example.com")
+
+    for path <- @sockets do
+      for origin <- ["http://" <> own, "https://" <> own <> ":8443", "https://other.example"] do
+        assert conn |> upgrade(path, [{"origin", origin}]) |> response(403) == "Forbidden", origin
+      end
+
+      refute_received {:asked, "/peer/v1/page" <> _, _headers}
+      upgrade(conn, path, [{"origin", "https://" <> own}])
       assert_received {:asked, "/peer/v1/page/pass", _headers}
     end
   end

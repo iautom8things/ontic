@@ -117,10 +117,13 @@ defmodule OnticWeb.SnapControllerTest do
       assert response(SnapController.enter(proxy, %{"ticket" => good}), 404)
 
       # tailscale serve comes in over loopback with its own headers.
-      Ontic.TestEnv.put(OnticWeb.Plugs.TailnetUser, login: "owner@example.com")
+      Ontic.TestEnv.put(OnticWeb.Plugs.TailnetUser,
+        url: "https://ontic.tailnet-test.ts.net",
+        login: "owner@example.com"
+      )
 
       served =
-        build_conn()
+        %{build_conn() | host: "ontic.tailnet-test.ts.net"}
         |> put_req_header("tailscale-user-login", "owner@example.com")
         |> put_req_header("x-forwarded-for", "100.64.0.7")
 

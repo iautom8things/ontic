@@ -38,8 +38,8 @@ defmodule Ontic.Ops.TailnetConfigTest do
     ontic
   end
 
-  defp get_login(login) do
-    build_conn()
+  defp get_login(login, host \\ "ontic.tailnet-test.ts.net") do
+    %{build_conn() | host: host}
     |> put_req_header("tailscale-user-login", login)
     |> put_req_header("x-forwarded-for", "100.101.102.103")
     |> get(~p"/login")
@@ -68,6 +68,7 @@ defmodule Ontic.Ops.TailnetConfigTest do
   test "the plug serves the configured tailnet_login, refuses any other, and fails closed when missing or blank",
        %{home: home, config: config} do
     path = Path.join(config, "tailnet_login")
+    File.write!(Path.join(config, "tailnet_url"), @tailnet_url <> "\n")
 
     for contents <- [nil, "", "  \n"] do
       if contents, do: File.write!(path, contents), else: File.rm_rf!(path)
@@ -80,6 +81,7 @@ defmodule Ontic.Ops.TailnetConfigTest do
     assert boot_plug!(home)[TailnetUser][:login] == "owner@example.com"
     assert "owner@example.com" |> get_login() |> form?(200)
     refute "someone-else@example.com" |> get_login() |> form?(403)
+    assert "owner@example.com" |> get_login("other.example") |> response(403) == "Forbidden"
   end
 
   @tag spec: "ontic.access.req.socket_origins"

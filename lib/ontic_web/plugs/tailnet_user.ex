@@ -12,6 +12,10 @@ defmodule OnticWeb.Plugs.TailnetUser do
   empty login matches no request. A request straight to loopback with none of
   these headers skips the check and still needs the password.
 
+  tailscale serve keeps the name that was asked for in `Host`. So the login
+  counts only when `Host` is the name in the tailnet URL. At any other name, or
+  with no URL set, the answer is a plain 403 that is the same for each login.
+
   Trusted HTTPS ingress uses a separate credential and an exact origin
   allowlist. Both paths run before socket dispatch and require owner login.
 
@@ -19,9 +23,11 @@ defmodule OnticWeb.Plugs.TailnetUser do
 
       config :ontic, OnticWeb.Plugs.TailnetUser,
         login: "owner@example.com",
+        url: "https://ontic.example.ts.net",
         forwarding_headers: ["x-forwarded-for", ...]
 
-  A4 reads `login` from the tailnet_login file in `Ontic.Paths.config_dir/0`. `forwarding_headers`
+  A4 reads `login` and `url` from the tailnet_login and tailnet_url files in
+  `Ontic.Paths.config_dir/0`. `forwarding_headers`
   defaults to `default_forwarding_headers/0`, also when it is nil, and A4's smoke checks it against
   the real tailscale serve.
   """
@@ -76,6 +82,9 @@ defmodule OnticWeb.Plugs.TailnetUser do
       not forwarded?(conn, config) and is_nil(seen) ->
         deny(conn)
 
+      seen != nil and not tailnet_host?(conn, config[:url]) ->
+        deny(conn)
+
       seen != nil and seen == login and get_req_header(conn, @login_header) == [login] and
           known_headers?(conn, config) ->
         conn
@@ -101,6 +110,16 @@ defmodule OnticWeb.Plugs.TailnetUser do
           host = URI.parse(value).host
           is_binary(host) and ("https://" <> String.downcase(host)) in proxy.origins
         end)
+    end
+  end
+
+  defp tailnet_host?(conn, url) do
+    case URI.parse(url || "") do
+      %URI{host: host} when host not in [nil, ""] ->
+        String.downcase(conn.host) == String.downcase(host)
+
+      _unset ->
+        false
     end
   end
 

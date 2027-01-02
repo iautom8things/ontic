@@ -355,11 +355,8 @@ if config_env() == :prod do
     end
   end
 
-  tailnet_origins =
-    case read_tailnet.("tailnet_url") do
-      "" -> []
-      url -> [url]
-    end
+  tailnet_url = read_tailnet.("tailnet_url")
+  tailnet_origins = if tailnet_url == "", do: [], else: [tailnet_url]
 
   proxy =
     if System.get_env("ONTIC_ACCESS_MODE") == "trusted_proxy" and
@@ -375,6 +372,7 @@ if config_env() == :prod do
   config :ontic, OnticWeb.Plugs.TailnetUser,
     local_only: true,
     trusted_proxy: proxy,
+    url: tailnet_url,
     login: read_tailnet.("tailnet_login")
 
   # Both endpoints bind loopback only (ontic.access.req.loopback_listeners),

@@ -15,6 +15,7 @@ defmodule OnticWeb.PeerUi do
   alias Ontic.Accounts.Devices
   alias OnticWeb.Plugs.ThemeCookie
   alias OnticWeb.{PageLinks, SetupPages}
+  alias Phoenix.Socket.Transport
 
   @pass "_ontic_page"
   @asks ~w(accept accept-encoding accept-language if-none-match user-agent)
@@ -62,13 +63,23 @@ defmodule OnticWeb.PeerUi do
 
   defp upgrade?(conn), do: get_req_header(conn, "upgrade") != []
 
-  # The browser names itself. The host was checked before.
+  # The origins that the sockets of `OnticWeb.Endpoint` take. A build that lists none, as in dev,
+  # takes the address that was asked.
   defp own_origin?(conn) do
-    with [origin] <- get_req_header(conn, "origin"),
-         [host] <- get_req_header(conn, "host"),
-         host = String.replace_suffix(host, ":443", ""),
-         do: origin in ["http://" <> host, "https://" <> host],
-         else: (_none_or_many -> false)
+    allowed =
+      case Ontic.Env.get(OnticWeb.Endpoint, [])[:check_origin] do
+        origins when is_list(origins) -> origins
+        _none -> :conn
+      end
+
+    match?([_one], get_req_header(conn, "origin")) and
+      not Transport.check_origin(
+        conn,
+        Phoenix.LiveView.Socket,
+        OnticWeb.Endpoint,
+        [check_origin: allowed],
+        &Function.identity/1
+      ).halted
   end
 
   defp dest(conn), do: conn |> get_req_header("sec-fetch-dest") |> List.first()
