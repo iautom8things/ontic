@@ -625,6 +625,13 @@ defmodule Ontic.Swarms do
     {:ok, :deleted}
   end
 
+  @doc "The running swarms that the thread `id` here coordinates."
+  @spec led_by(String.t()) :: [Swarm.t()]
+  def led_by(id) do
+    for {%Swarm{status: :running} = swarm, %Member{role: :coordinator}} <- joined({:thread, id}),
+        do: swarm
+  end
+
   @doc """
   The thread `id` went on on `machine` as the thread `there` (`Ontic.Threads.Away`). The
   running swarm it coordinates follows it, and the board stays where it is.

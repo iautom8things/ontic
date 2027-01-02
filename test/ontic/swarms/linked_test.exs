@@ -733,6 +733,14 @@ defmodule Ontic.Swarms.LinkedTest do
     {thread, caller(session)}
   end
 
+  # What a move from annex leaves here: the swarms the thread led, and the machine of their board.
+  defp came!(thread, swarms) do
+    was = Repo.get_by!(Session, thread_id: thread.id)
+    swarms = for {id, home} <- swarms, do: %{"id" => id, "home" => home}
+    pointer = %{"from" => "annex", "swarms" => swarms}
+    was |> Ecto.Changeset.change(pointer: pointer) |> Repo.update!()
+  end
+
   defp goes!(thread, machine, there) do
     away = %{"move" => there, "state" => "moving", "instance" => machine, "at" => now()}
     thread = thread |> Ecto.Changeset.change(away: away) |> Repo.update!()
@@ -856,6 +864,7 @@ defmodule Ontic.Swarms.LinkedTest do
     assert {:error, "You are in no such swarm."} =
              from_annex!("lead", id, %{told | thread: Ecto.UUID.generate()})
 
+    came!(thread, [{id, "annex"}])
     assert {:ok, _} = from_annex!("lead", id, told)
     assert %{home: "annex", status: :running} = Swarms.of_coordinator({:thread, thread.id})
 
@@ -894,6 +903,89 @@ defmodule Ontic.Swarms.LinkedTest do
 
     # It is a message for that thread, and no message of the swarm's own.
     assert {:error, "No " <> _} = hand!(%{late | target_ref: Ecto.UUID.generate()})
+  end
+
+  @tag spec: "ontic.swarms.follows"
+  test "a thread leads a swarm of another machine only when its move here named both", %{
+    seeded: s
+  } do
+    {id, member} = {Ecto.UUID.generate(version: 7), Ecto.UUID.generate(version: 7)}
+    {thread, _lead} = in_thread!(s)
+    roster = [%{id: member, handle: "coordinator", role: "coordinator"}]
+    told = %{goal: "Ship", member: member, thread: thread.id, roster: roster}
+
+    for swarms <- [[], [{Ecto.UUID.generate(), "annex"}], [{id, "nas"}]] do
+      came!(thread, swarms)
+      assert {:error, "You are in no such swarm."} = from_annex!("lead", id, told)
+      assert Swarms.get(id) == nil
+    end
+
+    # A move from an older Ontic names no swarms, only the machine the thread came from.
+    was = Repo.get_by!(Session, thread_id: thread.id)
+    was = was |> Ecto.Changeset.change(pointer: %{"from" => "nas"}) |> Repo.update!()
+    assert {:error, "You are in no such swarm."} = from_annex!("lead", id, told)
+
+    was |> Ecto.Changeset.change(pointer: %{"from" => "annex"}) |> Repo.update!()
+    assert {:ok, _} = from_annex!("lead", id, told)
+    assert %{home: "annex", status: :running} = Swarms.of_coordinator({:thread, thread.id})
+  end
+
+  @tag spec: "ontic.swarms.linked"
+  test "a start brings no thread of this machine into a swarm", %{seeded: s, pm: pm} do
+    id = asked!(pm)
+    [start] = sent("start")
+    what = Jason.decode!(start.body)
+    {thread, _lead} = in_thread!(s)
+    clear!()
+
+    roster = for m <- what["roster"], do: Map.put(m, "thread", thread.id)
+    named = %{start | body: Jason.encode!(%{what | "roster" => roster})}
+    assert {:error, "You are in no such swarm."} = hand!(named)
+    assert Swarms.get(id) == nil and work!() == []
+
+    # Nor one that an earlier start named for another member.
+    [lead] = for %{"role" => "coordinator"} = m <- what["roster"], do: m
+    roster = for m <- what["roster"], do: if(m == lead, do: %{m | "thread" => thread.id}, else: m)
+    assert {:ok, _} = hand!(%{start | body: Jason.encode!(%{what | "roster" => roster})})
+
+    again = %{
+      start
+      | message_id: "msg-again",
+        body: Jason.encode!(%{what | "member" => lead["id"]})
+    }
+
+    assert {:error, "You are in no such swarm."} = hand!(again)
+    assert Repo.get!(Member, lead["id"]).peer == "annex"
+
+    # And no wake for that member reaches the thread here.
+    wake = %{member: lead["id"], text: "Go", owner: true}
+    assert {:error, "You are in no such swarm."} = from_annex!("wake", id, wake)
+  end
+
+  @tag spec: "ontic.swarms.linked"
+  test "the owner's post on a board elsewhere says which machine it comes from", %{
+    pm: pm,
+    log: log
+  } do
+    id = member_here!(pm)
+    api = Repo.get_by!(Member, swarm_id: id, handle: "api")
+    wake = %{member: api.id, text: "Keep the old format", owner: true}
+
+    # Only for a member of that very swarm.
+    other = Repo.insert!(%Swarm{goal: "Another", domain: :work})
+    row = %Member{swarm_id: other.id, handle: "web", role: :author, target_type: :worker}
+    web = Repo.insert!(%{row | target_id: "bw-7q2"})
+
+    assert {:error, "You are in no such swarm."} =
+             from_annex!("wake", id, %{wake | member: web.id})
+
+    assert {:ok, _} = from_annex!("wake", id, wake)
+    work!()
+    assert eventually(fn -> length(prompts(log, "bw-9k1")) == 2 end)
+    owner = Ontic.Identity.display_name()
+
+    assert List.last(prompts(log, "bw-9k1")) =~
+             "[Ontic: #{owner} on the swarm's board, as annex says]\n\nKeep the old format"
   end
 
   @tag spec: "ontic.swarms.follows"

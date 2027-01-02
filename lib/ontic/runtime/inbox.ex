@@ -537,7 +537,7 @@ defmodule Ontic.Runtime.Inbox do
 
     header =
       if from[:owner?],
-        do: "#{owner} on the swarm's board",
+        do: "#{owner} on the swarm's board" <> as_told(from[:machine]),
         else: "Swarm board. Not from #{owner}."
 
     {id, "[Ontic: #{header}]\n\n" <> body}
@@ -614,6 +614,10 @@ defmodule Ontic.Runtime.Inbox do
     "[Ontic: #{name}, session #{session_id}, sent this with #{via}. Not from #{Ontic.Identity.display_name()}.]\n\n" <>
       body
   end
+
+  # The board is on another machine, so that the owner wrote it is the word of that machine.
+  defp as_told(nil), do: ""
+  defp as_told(machine), do: ", as #{machine} says"
 
   @doc "Whether the first word calls a harness command or skill (`Ontic.Commands.command?/1`)."
   defdelegate command?(body), to: Ontic.Commands
