@@ -35,6 +35,7 @@ defmodule OnticWeb.LinkedTerminals do
       term_way: nil,
       term_asked?: false,
       term_busy?: false,
+      term_trying?: false,
       term_tried?: false,
       term_running: [],
       term_wanted: nil
@@ -55,24 +56,20 @@ defmodule OnticWeb.LinkedTerminals do
   """
   def read(%{assigns: %{open: false, terminals: nil}} = socket), do: socket
   def read(%{assigns: %{term_asked?: true, terminals: nil}} = socket), do: socket
-  def read(socket), do: ask(socket, fn -> false end)
 
-  defp ask(%{assigns: %{thread_key: {instance, slug} = place}} = socket, first) do
+  def read(%{assigns: %{thread_key: {instance, slug} = place}} = socket) do
     if connected?(socket) do
       socket
       |> assign(term_asked?: true)
-      |> start_async(:terminals_there, fn ->
-        tried? = first.()
-        {place, Linked.shown(instance, slug), tried?}
-      end)
+      |> start_async(:terminals_there, fn -> {place, Linked.shown(instance, slug)} end)
     else
       socket
     end
   end
 
   @doc "What that machine answered. An answer for the thread that was open before is none."
-  def there({:ok, {place, answer, tried?}}, %{assigns: %{thread_key: place}} = socket),
-    do: listed(answer, tried?, socket)
+  def there({:ok, {place, answer}}, %{assigns: %{thread_key: place}} = socket),
+    do: listed(answer, socket)
 
   def there({:ok, {place, act, id, answer}}, %{assigns: %{thread_key: place}} = socket),
     do: did(act, id, answer, socket)
@@ -84,8 +81,8 @@ defmodule OnticWeb.LinkedTerminals do
 
   def there(_left, socket), do: socket
 
-  defp listed(answer, tried?, %{assigns: %{term_wanted: {id, tapped}}} = socket) do
-    socket = listed(answer, tried?, assign(socket, term_wanted: nil))
+  defp listed(answer, %{assigns: %{term_wanted: {id, tapped}}} = socket) do
+    socket = listed(answer, assign(socket, term_wanted: nil))
 
     case {ThreadTerminals.one(socket, id), answer} do
       {%{}, _answer} -> ThreadTerminals.open(socket, id, tapped)
@@ -94,7 +91,7 @@ defmodule OnticWeb.LinkedTerminals do
     end
   end
 
-  defp listed({:ok, now}, _tried?, socket) do
+  defp listed({:ok, now}, socket) do
     ids = Enum.map(now, & &1.id)
 
     # One that left the list there ended. It stays with its last screen until they close it.
@@ -106,20 +103,25 @@ defmodule OnticWeb.LinkedTerminals do
     all = Enum.sort_by(now ++ ended, &{DateTime.to_unix(&1.inserted_at, :microsecond), &1.id})
 
     socket
-    |> assign(terminals: all, term_way: nil, term_tried?: false)
+    |> assign(terminals: all, term_way: nil, term_trying?: false, term_tried?: false)
     |> update(:term, fn at -> if Enum.any?(all, &(&1.id == at)), do: at end)
     |> update(:term_failed, fn failed ->
       if is_map_key(failed || %{}, :way), do: nil, else: failed
     end)
   end
 
-  defp listed({:error, why}, tried?, socket) when why in @ways do
-    socket |> no_way(why) |> update(:term_tried?, &((&1 or tried?) and why == :offline))
+  # A newer read takes the place of the one that the tap on Try began, so whichever answers first
+  # after the tap answers it.
+  defp listed({:error, why}, %{assigns: %{term_trying?: trying?}} = socket) when why in @ways do
+    socket
+    |> no_way(why)
+    |> assign(term_trying?: false)
+    |> update(:term_tried?, &((&1 or trying?) and why == :offline))
   end
 
   # The thread has no terminals there, as one without a record has none here.
-  defp listed({:error, :no_such_terminal}, _tried?, socket), do: socket
-  defp listed({:error, _why}, _tried?, socket), do: update(socket, :terminals, &(&1 || []))
+  defp listed({:error, :no_such_terminal}, socket), do: socket
+  defp listed({:error, _why}, socket), do: update(socket, :terminals, &(&1 || []))
 
   defp no_way(%{assigns: %{term_way: before, term: term}} = socket, why) do
     if why == :not_allowed and before != why and term != nil,
@@ -333,11 +335,8 @@ defmodule OnticWeb.LinkedTerminals do
   end
 
   def event("terminal_try", _params, %{assigns: %{thread_key: {instance, _slug}}} = socket) do
-    {:noreply,
-     ask(socket, fn ->
-       Fleet.Peer.retry(instance)
-       true
-     end)}
+    Fleet.Peer.retry(instance)
+    {:noreply, socket |> assign(term_trying?: true) |> read()}
   end
 
   def event(_event, _params, socket), do: {:noreply, socket}
