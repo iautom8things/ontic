@@ -88,7 +88,7 @@ defmodule OnticWeb.ThreadLive do
   alias Ontic.Runtime.{Inbox, Notices}
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Session, as: LiveSession
-  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Sessions.{Fill, Session, Turn}
   alias Ontic.Fleet.Peer
   alias Ontic.Fleet.Remote, as: Fleet
   alias Ontic.Fleet.Tickets
@@ -9863,6 +9863,10 @@ defmodule OnticWeb.ThreadLive do
 
   defp on_session(socket, {:mode, mode}), do: assign(socket, mode: mode)
 
+  # Each reply says how full the context is, and the row has it at the turn's end.
+  defp on_session(%{assigns: %{session: %Session{}}} = socket, {:fill, fill}),
+    do: update(socket, :session, &%{&1 | fill: fill})
+
   defp on_session(socket, {:command, %{name: name}}),
     do: assign(socket, state: Entries.command(socket.assigns.state, name))
 
@@ -9981,6 +9985,12 @@ defmodule OnticWeb.ThreadLive do
   # pointer it reads by.
   defp after_event(socket, %{event: {:session_started, _}}),
     do: assign(socket, ready: true, session: Thread.session(socket.assigns.session_id))
+
+  # The row has the compaction before the event comes.
+  defp after_event(%{assigns: %{session: %Session{id: id} = session}} = socket, %{
+         event: {:compacted, _}
+       }),
+       do: assign(socket, session: Thread.session(id) || session)
 
   defp after_event(socket, %{event: {:tool_started, %{call: %{detail_refs: _}}}}),
     do: scope_live_writes(socket)
@@ -10241,7 +10251,7 @@ defmodule OnticWeb.ThreadLive do
   # reads again when Session info opens and, while it is open, when the
   # session goes idle (ontic.web.threads.req.session_info_usage).
   defp fresh_usage(%{assigns: %{info_open: true, session: %Session{id: id} = session}} = socket),
-    do: assign(socket, session: Thread.session(id) || session)
+    do: assign(socket, session: id |> Thread.session() |> Fill.keep_newest(session) || session)
 
   defp fresh_usage(socket), do: socket
 
@@ -12349,6 +12359,8 @@ defmodule OnticWeb.ThreadLive do
           }
           thread={@thread}
           thread_key={lineage_key(@thread)}
+          fill={Fill.read(@session)}
+          harness={(@session && @session.harness) || (@thread.runs && @thread.runs[:harness])}
           threads={@threads}
           focus={@domain_focus}
           native={@own_agents}
@@ -12442,6 +12454,8 @@ defmodule OnticWeb.ThreadLive do
             guard={@guard}
             thread={@thread}
             session={@session}
+            fill={Fill.read(@session)}
+            usage={@session}
             live={@session_id != nil}
             mcp={@mcp}
             refreshing={@mcp_refreshing}

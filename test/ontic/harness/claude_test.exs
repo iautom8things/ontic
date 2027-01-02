@@ -1717,7 +1717,10 @@ defmodule Ontic.Harness.ClaudeTest do
       assert [{:commands, %{entries: entries}}, {:models, %{entries: [_ | _]}}] = events
       assert length(entries) == 119
 
-      assert [%{"request_id" => "ontic-2", "request" => %{"subtype" => "mcp_status"}}] = replies
+      assert [
+               %{"request_id" => "ontic-2", "request" => %{"subtype" => "mcp_status"}},
+               %{"request" => %{"subtype" => "get_context_usage", "detail" => "summary"}}
+             ] = replies
 
       [status] =
         for %{"dir" => "in", "msg" => %{"type" => "control_response"} = msg} <-

@@ -149,6 +149,7 @@ defmodule Ontic.Runtime.Session.Core do
   alias Ontic.Harness.{Event, Workflow}
   alias Ontic.Runtime.Notices
   alias Ontic.Runtime.Session.{Pace, Schedule}
+  alias Ontic.Sessions.Fill
 
   # Wakes an agent may read and leave without a word.
   # What every harness's words for a turn that failed hold.
@@ -217,6 +218,7 @@ defmodule Ontic.Runtime.Session.Core do
             seen: MapSet.new(),
             seen_order: :queue.new(),
             context: nil,
+            fill: nil,
             native?: false,
             mode: nil,
             mcp_wait: nil,
@@ -305,6 +307,8 @@ defmodule Ontic.Runtime.Session.Core do
           | {:pointer, map() | nil}
           | {:tools, map()}
           | {:last_seq, non_neg_integer()}
+          | {:fill, Fill.stored()}
+          | {:compacted, %{fill: Fill.stored(), row: map() | nil}}
           | {:mode, :run_free | :ask | :gate_answered}
           | {:foreign_servers, [String.t()]}
   @type effect ::
@@ -385,7 +389,8 @@ defmodule Ontic.Runtime.Session.Core do
   @doc """
   A fresh core. Options: `:id`, `:kind`, `:last_seq` and `:last_turn`
   (a resume continues from them), `:context` (the block for the first
-  prompt of a fresh session), `:queue` (waiting inbox messages), `:seen`
+  prompt of a fresh session), `:fill` (how full the window was when the
+  session was last here), `:queue` (waiting inbox messages), `:seen`
   (message ids already taken), `:limits`, `:mode` (the definition's
   permission, or the mode a session resumed in place had dropped to) and
   `:mcp_wait_ms` (how long the first prompt waits for the harness's MCP
@@ -411,6 +416,7 @@ defmodule Ontic.Runtime.Session.Core do
       seq_mark: Keyword.get(opts, :last_seq, 0),
       turn_seq: Keyword.get(opts, :last_turn, 0),
       context: Keyword.get(opts, :context),
+      fill: Keyword.get(opts, :fill),
       native?: Keyword.get(opts, :native?, false),
       mode: if(opts[:native?], do: opts[:native_mode] || :ask, else: Keyword.get(opts, :mode)),
       mcp_wait_ms: Keyword.get(opts, :mcp_wait_ms),
@@ -628,6 +634,25 @@ defmodule Ontic.Runtime.Session.Core do
 
   def handle(s, {:event, {:job_done, info}, now}),
     do: {s, []} |> finish_job(info, now) |> idle_after_work(now) |> done()
+
+  # A turn's end writes it, so only one that comes between turns is written here.
+  def handle(s, {:event, {:fill, info}, now}) do
+    s = %{s | fill: Fill.put(s.fill, info, now)}
+    acc = if s.turn, do: {s, []}, else: record({s, []}, {:fill, s.fill})
+    acc |> effect({:broadcast, {:fill, s.fill}}) |> done()
+  end
+
+  # Written before the pages hear of it, so one that reads the row then finds it.
+  def handle(s, {:event, {:compacted, info} = event, now}) do
+    s = %{s | fill: Fill.compacted(s.fill, info, now)}
+
+    {s, []}
+    |> record({:compacted, %{fill: s.fill, row: Fill.compaction(info, s.id, now)}})
+    |> stamp(event, now)
+    |> effect({:broadcast, {:fill, s.fill}})
+    |> on_event(event, now)
+    |> done()
+  end
 
   def handle(s, {:event, event, now}) do
     {s, event} = derive(s, event, now)
@@ -1506,6 +1531,7 @@ defmodule Ontic.Runtime.Session.Core do
          plan: last_plan(s),
          ended_at: now,
          usage: turn.usage,
+         fill: s.fill,
          tools: turn.counts
        }}
     )
@@ -1976,6 +2002,7 @@ defmodule Ontic.Runtime.Session.Core do
              plan: last_plan(s),
              ended_at: now,
              usage: s.turn.usage,
+             fill: s.fill,
              tools: s.turn.counts
            }}
         )

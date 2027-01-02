@@ -17,7 +17,7 @@ defmodule OnticWeb.Peer.SessionController do
 
   alias Ontic.{Agents, Domains, Repo}
   alias Ontic.Projects.Shared
-  alias Ontic.Sessions.{Session, Turn}
+  alias Ontic.Sessions.{Fill, Session, Turn}
   alias OnticWeb.Peer.{ReadController, Scope}
   alias OnticWeb.{LinkedSessions, SessionComponents, SessionLive}
   alias OnticWeb.SessionLive.Linked
@@ -86,7 +86,8 @@ defmodule OnticWeb.Peer.SessionController do
       "effort" => session.effort,
       "profile" => session.profile,
       "domain" => session.domain,
-      "usage" => session.usage
+      "usage" => session.usage,
+      "context" => Fill.json(session)
     }
   end
 

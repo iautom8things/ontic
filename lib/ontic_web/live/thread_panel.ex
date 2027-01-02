@@ -38,7 +38,7 @@ defmodule OnticWeb.ThreadPanel do
   alias Ontic.Attention.Row
   alias Ontic.Fleet.Copies.Archive
   alias Ontic.Holds.Hold
-  alias OnticWeb.Components.CardChat
+  alias OnticWeb.Components.{CardChat, ContextFill}
 
   alias OnticWeb.{HostMeters, LinkedTerminals, PartComponents, TerminalComponents}
   alias OnticWeb.{ThreadComponents, ThreadInfo, ThreadLineage, ThreadTerminals}
@@ -231,6 +231,9 @@ defmodule OnticWeb.ThreadPanel do
        native: [],
        transcript: nil,
        info: nil,
+       fill: nil,
+       harness: nil,
+       context?: false,
        away: nil,
        scope: nil
      )
@@ -596,6 +599,7 @@ defmodule OnticWeb.ThreadPanel do
   end
 
   def handle_event("earlier", _params, socket), do: {:noreply, update(socket, :earlier?, &(!&1))}
+  def handle_event("context", _params, socket), do: {:noreply, update(socket, :context?, &(!&1))}
 
   def handle_event("reset", _params, %{assigns: %{known: known}} = socket) do
     here = for {_key, brief} <- known, not is_map_key(brief, :gone?), do: brief
@@ -1028,6 +1032,14 @@ defmodule OnticWeb.ThreadPanel do
               at={@at}
               target={@myself}
             />
+            <ContextFill.workbench
+              :if={@fill && @work? && @list?}
+              fill={@fill}
+              harness={@harness}
+              open={@context?}
+              first={@order == [] and @earlier == []}
+              target={@myself}
+            />
             <TerminalComponents.section
               :if={@work? and @list? and @terminals not in [nil, []]}
               terminals={@terminals}
@@ -1063,6 +1075,7 @@ defmodule OnticWeb.ThreadPanel do
                 id={@id <> "-lineage"}
                 open={@open and @seen? and !@under and @list? and @work?}
                 alone={@order == [] and @earlier == [] and @shows == []}
+                ruled={@fill != nil}
                 below?={HostMeters.any?(machine(@thread_key))}
                 place={@thread_key}
                 threads={@threads}
@@ -1074,7 +1087,7 @@ defmodule OnticWeb.ThreadPanel do
                 :if={@info}
                 module={ThreadInfo}
                 id={@id <> "-info"}
-                alone={@order == [] and @earlier == [] and @shows == []}
+                alone={@fill == nil and @order == [] and @earlier == [] and @shows == []}
                 open={@open and @seen? and !@under and @list? and @work?}
                 place={@thread_key}
                 thread={@info.thread}
@@ -1094,7 +1107,7 @@ defmodule OnticWeb.ThreadPanel do
                 away?={@away != nil}
                 class={[
                   "border-line pb-2",
-                  if(@order == [] and @earlier == [] and @shows == [],
+                  if(@fill == nil and @order == [] and @earlier == [] and @shows == [],
                     do: "pt-3 peer-data-any:mt-2 peer-data-any:border-t peer-data-any:pt-1",
                     else: "mt-2 border-t pt-1"
                   )

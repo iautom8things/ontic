@@ -21,10 +21,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
       who_name: 1
     ]
 
-  alias Ontic.{Diagnose, Holds, Paths, Stamp}
+  alias Ontic.{Diagnose, Holds, Paths, Stamp, Tokens}
   alias Ontic.Agents.{Icon, Presence}
   alias Ontic.Fleet.Remote
   alias Ontic.Holds.{About, Hold}
+  alias Ontic.Sessions.Fill
   alias OnticWeb.{PrWatchView, ThreadComponents, ThreadGuard, WorkerComponents}
   alias OnticWeb.Components.{PrComponents, ScheduleComponents, WatchPrSheet}
 
@@ -1286,10 +1287,8 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
   attr :live, :boolean, default: false
 
   def context_headroom(assigns) do
-    info = context_usage(assigns.session)
-    show? = info != nil and info.percent >= 65
-
-    assigns = assign(assigns, info: info, show?: show?)
+    fill = Fill.read(assigns.session)
+    assigns = assign(assigns, fill: fill, show?: fill.percent != nil and fill.percent >= 65)
 
     ~H"""
     <div
@@ -1303,7 +1302,7 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
         aria-haspopup="dialog"
         aria-controls="context-headroom-sheet"
         aria-expanded="false"
-        aria-label={"Context #{@info.percent}% full. Show details"}
+        aria-label={"Context #{@fill.percent}% full. Show details"}
         phx-click={open_sheet("context-headroom-sheet")}
         class="inline-flex min-h-(--o-control-sm) cursor-pointer items-center gap-1.5 rounded-md px-2 text-caption font-semibold text-ink-2 tabular-nums hover:bg-hover hover:text-ink max-desk:min-h-(--o-hit)"
       >
@@ -1317,11 +1316,11 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           <.meter
             id="context-headroom-meter"
             label="Context used"
-            value={@info.percent}
-            tone={if @info.percent >= 85, do: :stuck, else: :quiet}
+            value={@fill.percent}
+            tone={@fill.tone}
           />
         </span>
-        <span>{@info.short} · {@info.percent}%</span>
+        <span>{Tokens.short(@fill.used)} · {@fill.percent}%</span>
       </button>
       <.sheet
         id="context-headroom-sheet"
@@ -1336,9 +1335,9 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
           <p class="font-semibold text-ink">Context window</p>
           <dl class="grid grid-cols-rows gap-x-4 gap-y-1.5 tabular-nums">
             <dt class="text-graphite">Used</dt>
-            <dd class="text-ink">{@info.short} ({@info.percent}%)</dd>
+            <dd class="text-ink">{Tokens.short(@fill.used)} ({@fill.percent}%)</dd>
             <dt class="text-graphite">Limit</dt>
-            <dd class="text-ink">{@info.window_short}</dd>
+            <dd class="text-ink">{Tokens.short(@fill.window)}</dd>
           </dl>
           <div :if={@live} class="flex flex-wrap items-center gap-2">
             <.button
@@ -1366,45 +1365,6 @@ defmodule OnticWeb.Components.ThreadTrustComponents do
     </div>
     """
   end
-
-  @doc "How much of its context window `session` uses, in tokens and percent, or nil before it says so."
-  @spec context_usage(map() | nil) :: map() | nil
-  def context_usage(%{usage: %{} = usage} = session) do
-    used =
-      Map.get(usage, "context_tokens") ||
-        Map.get(usage, :context_tokens) ||
-        Map.get(usage, "input_tokens") ||
-        Map.get(usage, :input_tokens)
-
-    window =
-      Map.get(usage, "context_window") ||
-        Map.get(usage, :context_window) ||
-        default_window(Map.get(session, :model))
-
-    if is_integer(used) and used > 0 and is_integer(window) and window > 0 do
-      pct = min(round(used * 100 / window), 100)
-
-      %{
-        used: used,
-        window: window,
-        percent: pct,
-        short: Ontic.Tokens.short(used),
-        window_short: Ontic.Tokens.short(window)
-      }
-    end
-  end
-
-  def context_usage(_), do: nil
-
-  defp default_window(model) when is_binary(model) do
-    cond do
-      String.contains?(model, "1m") -> 1_000_000
-      String.contains?(model, "gpt-5") -> 400_000
-      true -> 200_000
-    end
-  end
-
-  defp default_window(_), do: 200_000
 
   ## 7. Inspector: Work Tab (Active & Recent Flows, Delegated Workers, Helpers, Councils, Plan, Evidence link)
 

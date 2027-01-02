@@ -220,6 +220,7 @@ defmodule Ontic.Harness.ACP do
     left: %{},
     jobs: %{},
     tokens?: false,
+    turn_usage: %{},
     cancelling: false,
     configuring: 0,
     servers: %{},
@@ -696,6 +697,7 @@ defmodule Ontic.Harness.ACP do
       | prompt: nil,
         cancelling: false,
         tokens?: false,
+        turn_usage: %{},
         thinking: nil,
         answered: MapSet.new(),
         tools: %{},
@@ -985,10 +987,10 @@ defmodule Ontic.Harness.ACP do
   end
 
   defp update("usage_update", update, state) do
-    case tokens(update) do
-      usage when map_size(usage) == 0 -> {[usage(usage, nil, state)], [], state}
-      usage -> {[usage(usage, nil, state)], [], %{state | tokens?: true}}
-    end
+    usage = tokens(update)
+    {fill, state} = fill(update, state)
+    state = if usage == %{}, do: state, else: %{state | tokens?: true}
+    {[usage(usage, nil, state) | fill], [], state}
   end
 
   defp update("available_commands_update", %{"availableCommands" => commands}, state)
@@ -1871,6 +1873,41 @@ defmodule Ontic.Harness.ACP do
   defp message(error), do: Ontic.Reason.wordless(error, "An ACP harness")
 
   defp label(state), do: Ontic.Harness.label(state.harness)
+
+  # How full the context is. A session that opens or resumes says 0 before its first request,
+  # which is no reading. Antigravity adds up the turn beside it, so what that grew by is the last
+  # request, told only where it makes up what is used.
+  defp fill(update, state) do
+    turn = get_in(update, ["_meta", "antigravity", "turnUsage"]) || %{}
+
+    window =
+      case update["size"] do
+        size when is_integer(size) and size > 0 -> %{window: size}
+        _none -> %{}
+      end
+
+    fill =
+      case update["used"] do
+        used when is_integer(used) and used > 0 ->
+          window |> Map.put(:used, used) |> Map.merge(request(turn, state.turn_usage, used))
+
+        _none ->
+          window
+      end
+
+    {if(fill == %{}, do: [], else: [{:fill, fill}]), %{state | turn_usage: turn}}
+  end
+
+  defp request(turn, before, used) do
+    grew = fn key -> (turn[key] || 0) - (before[key] || 0) end
+    input = grew.("inputTokens") + grew.("cachedWriteTokens")
+    parts = %{input: input, cached: grew.("cachedReadTokens"), output: grew.("outputTokens")}
+    counts = Map.values(parts)
+
+    if Enum.all?(counts, &(&1 >= 0)) and Enum.sum(counts) == used,
+      do: parts,
+      else: %{input: nil, cached: nil, output: nil}
+  end
 
   # `used` is a result's usage per model, which Grok alone reports. Without
   # it the model is the one Ontic asked for, unconfirmed.

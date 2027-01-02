@@ -59,7 +59,7 @@ defmodule Ontic.Harness.ClaudeOwnServersTest do
     {[hello], state} = id |> launch(own, mode) |> Claude.handshake()
     initialize = Jason.decode!(IO.iodata_to_binary(hello))
 
-    {_, [ask], state} =
+    {_, [ask, _context], state} =
       feed(
         %{
           "type" => "control_response",

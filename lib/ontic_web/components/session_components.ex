@@ -17,10 +17,11 @@ defmodule OnticWeb.SessionComponents do
   alias Ontic.Agents.Icon
   alias Ontic.Harness
   alias Ontic.Ontology.Source
-  alias Ontic.Sessions.Session
+  alias Ontic.Sessions.{Fill, Session}
   alias Ontic.Stamp
   alias Ontic.Threads.Asked
   alias Ontic.Tokens
+  alias OnticWeb.Components.ContextFill
   alias OnticWeb.{Glyphs, ThreadComponents}
 
   @reasons [
@@ -416,7 +417,10 @@ defmodule OnticWeb.SessionComponents do
             />
           </span>
         </.kv>
-        <.kv label="Usage" id="record-usage">
+        <.kv label="Context" id="record-context">
+          <span class="tabular-nums">{ContextFill.line(Fill.read(@s))}</span>
+        </.kv>
+        <.kv label="Session total" id="record-usage">
           {usage(@s)}<span :if={cost(@s.usage)} class="text-graphite">, {cost(@s.usage)}</span>
         </.kv>
         <.kv :if={@live} label="MCP servers" id="record-mcp">

@@ -23,8 +23,11 @@ defmodule Ontic.Harness.Event do
   `work_id`.
 
   `compacted` marks where the harness compacted the context, keyed by its
-  own id for the compaction, with what caused it and the tokens before it
-  when the harness says.
+  own id for the compaction, with what caused it and the tokens before and
+  after it when the harness says.
+
+  `fill` is apart from `usage`: usage adds up over a turn, and a newer fill takes the place of
+  the one before. A subagent's requests give none.
   """
 
   @type stop ::
@@ -104,6 +107,17 @@ defmodule Ontic.Harness.Event do
                optional(:parts) => [map()],
                optional(atom()) => number() | nil
              }}
+          # How full the context window is after the last request of the main conversation. A key
+          # left out stands as it was (`Ontic.Sessions.Fill`).
+          | {:fill,
+             %{
+               optional(:used) => pos_integer() | nil,
+               optional(:window) => pos_integer(),
+               optional(:input) => non_neg_integer() | nil,
+               optional(:cached) => non_neg_integer() | nil,
+               optional(:output) => non_neg_integer() | nil,
+               optional(:auto_compact_at) => pos_integer() | nil
+             }}
           | {:steer_result, %{message_id: String.t(), accepted: boolean()}}
           | {:next_step, %{open: boolean()}}
           | {:turn_done,
@@ -163,7 +177,10 @@ defmodule Ontic.Harness.Event do
              %{
                required(:message_id) => String.t(),
                optional(:trigger) => :auto | :manual,
-               optional(:pre_tokens) => non_neg_integer()
+               optional(:pre_tokens) => non_neg_integer(),
+               optional(:post_tokens) => non_neg_integer(),
+               # Its harness gave no id, so no later read knows this one.
+               optional(:made_up_id?) => true
              }}
           | {:job_started,
              %{

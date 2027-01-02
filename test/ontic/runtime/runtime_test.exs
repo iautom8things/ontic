@@ -430,12 +430,27 @@ defmodule Ontic.Runtime.RuntimeTest do
       ended = Repo.get!(Session, s1)
       assert ended.end_reason == :crashed
 
+      kept = %{
+        fill: %{"used" => 108_400, "window" => 200_000},
+        compactions: [%{"id" => "c-1", "trigger" => "auto"}],
+        compactions_total: 3,
+        compactions_backfilled_at: ~U[2027-01-02 11:00:00.000000Z]
+      }
+
+      ended |> Ecto.Changeset.change(kept) |> Repo.update!()
+
+      # A worker that it started names it as its parent and has a context of its own.
+      started = [kind: :worker, ticket_ref: "TRI-43", parent_session_id: s1]
+      child = start!(s.worker, [worktree: Ontic.TestTmp.dir!("wt")] ++ started)
+      assert %{fill: nil, compactions: nil, parent_session_id: ^s1} = Repo.get!(Session, child)
+
       assert Runtime.whereis(worker) == worker_pid
       assert Runtime.lookup({:worker, "TRI-42"}) == worker
       assert Repo.get!(Session, worker).status != :ended
 
       s2 = start!(s.pm)
       assert s2 != s1
+      assert Repo.get!(Session, s2) |> Map.take(Map.keys(kept)) == kept
       say!(s2, "m-20", "are you there")
       await_status(s2, :idle)
 

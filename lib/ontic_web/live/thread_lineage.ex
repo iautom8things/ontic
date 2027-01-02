@@ -41,6 +41,7 @@ defmodule OnticWeb.ThreadLineage do
        turned: MapSet.new(),
        timer: nil,
        quiet?: false,
+       ruled: false,
        below?: false
      )}
   end
@@ -186,7 +187,7 @@ defmodule OnticWeb.ThreadLineage do
         :if={@any?}
         id="workbench-lineage"
         aria-labelledby="workbench-lineage-title"
-        class={["@container pb-2", !@alone && "mt-2 border-t border-line pt-1"]}
+        class={["@container pb-2", (@ruled || !@alone) && "mt-2 border-t border-line pt-1"]}
       >
         <div class="flex min-h-(--o-hit) items-center justify-between gap-2 desk:min-h-(--o-row)">
           <h3 id="workbench-lineage-title" class="text-meta font-semibold text-ink-2">Lineage</h3>

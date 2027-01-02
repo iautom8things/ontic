@@ -337,6 +337,9 @@ defmodule Ontic.Harness.Codex do
       child_totals: %{},
       owed: [],
       context: 0,
+      # The tokens of the last request, and of a compaction under way before and after.
+      used: nil,
+      compacted: %{},
       answers: nil,
       tier: nil,
       untold_tier: nil,
@@ -1480,10 +1483,11 @@ defmodule Ontic.Harness.Codex do
 
   defp item_completed(%{"type" => "subAgentActivity"} = item, state), do: activity(item, state)
 
-  # Codex compacted the thread's context; it keeps no summary to read
+  # Codex compacted the thread's context; it keeps no summary to read, and its sizes came in the
+  # usage before
   # (ontic.harness.codex.req.compaction).
   defp item_completed(%{"id" => id, "type" => "contextCompaction"}, state),
-    do: {[{:compacted, %{message_id: id}}], [], state}
+    do: {[{:compacted, Map.put(state.compacted, :message_id, id)}], [], %{state | compacted: %{}}}
 
   defp item_completed(%{"id" => id, "type" => "agentMessage"} = item, state) do
     text =
@@ -1755,10 +1759,44 @@ defmodule Ontic.Harness.Codex do
          binary_version: state.version
        })}
 
-    {[event], [], %{state | total: total, context: context}}
+    {fill, state} = fill(usage, state)
+    {[event, {:fill, fill}], [], %{state | total: total, context: context}}
   end
 
   defp usage(_usage, state), do: {[], [], state}
+
+  # How full the context is after the last request. A compaction tells its new size before it is
+  # done: the update names a total and no request.
+  defp fill(%{"last" => %{} = last} = usage, state) do
+    input = tokens(last, "inputTokens")
+    cached = tokens(last, "cachedInputTokens")
+    output = tokens(last, "outputTokens")
+    left = tokens(last, "totalTokens")
+
+    {fill, state} =
+      cond do
+        input + output > 0 ->
+          used = input + output
+          fill = %{used: used, input: input - cached, cached: cached, output: output}
+          {fill, %{state | used: used, compacted: %{}}}
+
+        left > 0 ->
+          sizes = Map.reject(%{pre_tokens: state.used, post_tokens: left}, &(elem(&1, 1) == nil))
+          {%{used: left, input: nil, cached: nil, output: nil}, %{state | compacted: sizes}}
+
+        true ->
+          {%{}, state}
+      end
+
+    {Map.merge(fill, window(usage)), state}
+  end
+
+  defp fill(usage, state), do: {window(usage), state}
+
+  defp window(%{"modelContextWindow" => window}) when is_integer(window) and window > 0,
+    do: %{window: window}
+
+  defp window(_usage), do: %{}
 
   defp spent(%{"total" => total} = usage, before) do
     before = before || subtract(total, usage["last"] || %{})

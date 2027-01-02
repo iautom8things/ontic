@@ -13,8 +13,7 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   alias Ontic.Projects.Shared
   alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Launch
-  alias Ontic.Sessions.Session
-  alias OnticWeb.Components.ThreadTrustComponents
+  alias Ontic.Sessions.{Fill, Session}
   alias OnticWeb.{DiffDrawer, ThreadComponents}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ThreadLive.Thread
@@ -26,7 +25,7 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   @usage ~w(input cache_read cache_write output thinking)
 
   @type health :: %{
-          usage: map() | nil,
+          fill: Fill.stored() | nil,
           running: pos_integer() | nil,
           saved: pos_integer() | nil,
           mcp: map() | nil,
@@ -55,15 +54,15 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   defp one({:opened, only}), do: only
   defp one(only), do: only
 
-  defp session_json(_thread, nil, _reach), do: %{}
+  # An empty fill says that this Ontic knows of fills, which an older one does not.
+  defp session_json(_thread, nil, _reach), do: %{"context" => Fill.json(nil)}
 
   defp session_json(thread, %Session{} = session, reach) do
-    context = ThreadTrustComponents.context_usage(session)
     version = saved(thread)
     mcp = if session.status != :ended, do: Rows.mcp_status(session.id)
 
     %{
-      "context" => context && Map.take(context, [:used, :window]),
+      "context" => Fill.json(session),
       "running" => running_version(session, version),
       "saved" => version && version.n,
       "mcp" => mcp && mcp_json(mcp, one(reach)),
@@ -191,7 +190,7 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
   @spec decode(term()) :: health() | nil
   def decode(%{} = json) do
     %{
-      usage: usage(json["context"]),
+      fill: Fill.decode(json["context"]),
       running: count(json["running"]),
       saved: count(json["saved"]),
       mcp: mcp(json["mcp"]),
@@ -234,11 +233,6 @@ defmodule OnticWeb.ThreadLive.RemoteHealth do
       for({key, n} <- usage, key in ["cost_usd" | @usage], is_number(n), into: %{}, do: {key, n})
 
   defp numbers(_none), do: %{}
-
-  defp usage(%{"used" => used, "window" => window}) when is_integer(used) and is_integer(window),
-    do: %{"context_tokens" => used, "context_window" => window}
-
-  defp usage(_none), do: nil
 
   defp mcp(%{"servers" => servers} = json) when is_list(servers) do
     servers =

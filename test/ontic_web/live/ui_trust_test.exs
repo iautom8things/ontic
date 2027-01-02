@@ -872,7 +872,7 @@ defmodule OnticWeb.UITrustTest do
         live: true,
         session: %{
           model: "claude-sonnet",
-          usage: %{"context_tokens" => 164_000, "context_window" => 200_000}
+          fill: %{"used" => 164_000, "window" => 200_000}
         }
       })
 

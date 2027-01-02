@@ -579,7 +579,7 @@ defmodule OnticWeb.ThreadContinuityTest do
     # Headroom sheet anchors to #context-headroom-anchor without narrow relative wrapper and takes a phone row.
     headroom_html =
       render_component(&OnticWeb.Components.ThreadTrustComponents.context_headroom/1, %{
-        session: %{usage: %{"context_tokens" => 154_000, "context_window" => 200_000}},
+        session: %{fill: %{"used" => 154_000, "window" => 200_000}},
         live: true
       })
 

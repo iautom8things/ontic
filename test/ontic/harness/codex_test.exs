@@ -1828,10 +1828,10 @@ defmodule Ontic.Harness.CodexTest do
     {[], [], state} = Codex.handle_line(spent.(@child, 950, 50), running.(state))
     {[], [], state} = Codex.handle_line(spent.(@child, 957, 7), %{state | turn: nil})
 
-    {[{:usage, %{input: 67}}], [], state} =
+    {[{:usage, %{input: 67}}, {:fill, _}], [], state} =
       Codex.handle_line(spent.(@own, 10, 10), running.(state))
 
-    assert {[{:usage, %{input: 5}}], [], _state} =
+    assert {[{:usage, %{input: 5}}, {:fill, _}], [], _state} =
              Codex.handle_line(spent.(@own, 15, 5), state)
   end
 

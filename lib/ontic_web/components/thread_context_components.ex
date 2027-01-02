@@ -19,6 +19,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
   alias Ontic.{Autonomy, Paths, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.Remote
+  alias OnticWeb.Components.ContextFill
   alias OnticWeb.SessionComponents
 
   @initial_fact_limit 10
@@ -36,6 +37,12 @@ defmodule OnticWeb.Components.ThreadContextComponents do
   attr :servers?, :boolean,
     default: nil,
     doc: "whether the MCP servers are drawn, when `session` does not say it"
+
+  attr :fill, :map,
+    default: nil,
+    doc: "`Ontic.Sessions.Fill.read/1`, or nil from a machine that does not say it"
+
+  attr :usage, :any, default: nil, doc: "the session or its usage"
 
   attr :linked, :string,
     default: nil,
@@ -80,6 +87,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
         watches: watches,
         workers: workers,
         checkpoint: checkpoint,
+        harness: harness(assigns),
         empty?: empty?,
         can_rotate?: can_rotate?,
         settings_link: settings_link,
@@ -154,6 +162,9 @@ defmodule OnticWeb.Components.ThreadContextComponents do
           Starts a clean session and keeps memory, watches and pull requests.
         </p>
       </section>
+
+      <ContextFill.window :if={@fill} fill={@fill} harness={@harness} now={@now} />
+      <ContextFill.total :if={@fill && @usage} usage={@usage} />
 
       <%!-- Effective external-write autonomy strip --%>
       <section
@@ -470,7 +481,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
           id="context-mcp-servers"
           status={@mcp}
           session_id={@session && @session.id}
-          harness={if @linked, do: @thread.runs[:harness], else: @thread.version.harness}
+          harness={@harness}
           refresh="refresh_mcp"
           refreshing={@refreshing}
           linked={@linked != nil}
@@ -479,6 +490,11 @@ defmodule OnticWeb.Components.ThreadContextComponents do
     </div>
     """
   end
+
+  defp harness(%{session: %{harness: harness}}), do: harness
+  defp harness(%{thread: %{runs: %{harness: harness}}}), do: harness
+  defp harness(%{thread: %{version: %{harness: harness}}}), do: harness
+  defp harness(_none), do: nil
 
   attr :row, :map, required: true
 

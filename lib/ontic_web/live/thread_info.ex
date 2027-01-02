@@ -237,7 +237,7 @@ defmodule OnticWeb.ThreadInfo do
       </.part>
 
       <.part :if={@about != [] or @usage} id="workbench-about" label="About" target={@myself}>
-        <dl class="grid grid-cols-1 gap-1 pb-1">
+        <dl class="grid min-w-0 grid-cols-1 gap-1 pb-1">
           <div :for={{label, value} <- @about} class="flex min-w-0 items-baseline gap-3 text-meta">
             <dt class="w-18 shrink-0 text-graphite">{label}</dt>
             <dd class="flex min-w-0 flex-1 items-center gap-1.5 text-ink-2">
@@ -336,8 +336,7 @@ defmodule OnticWeb.ThreadInfo do
       {"Login", about.profile},
       {"Folder", about.folder},
       {"Branch", about.branch},
-      {"Began", about.began && Ontic.Stamp.stamp(about.began)},
-      {"Context", about.context && context(about.context)}
+      {"Began", about.began && Ontic.Stamp.stamp(about.began)}
     ]
     |> Enum.filter(&elem(&1, 1))
   end
@@ -346,10 +345,5 @@ defmodule OnticWeb.ThreadInfo do
     month = if usage.month?, do: " this month"
     started = if usage.with, do: ", with #{usage.with}"
     "API price#{month}#{started}"
-  end
-
-  defp context(%{used: used, window: window}) do
-    percent = min(round(used * 100 / window), 100)
-    "#{percent} percent of #{Ontic.Tokens.short(window)} in use"
   end
 end

@@ -27,6 +27,7 @@ defmodule Ontic.Fleet.Copies.ArchiveTest do
   alias Ontic.Harness.Antigravity
   alias Ontic.Jobs.KeptThreads
   alias Ontic.Projects.Instance
+  alias Ontic.Sessions.Session
   alias Ontic.Threads.{Away, Place}
   alias OnticWeb.ThreadLive.Thread, as: Page
 
@@ -142,6 +143,33 @@ defmodule Ontic.Fleet.Copies.ArchiveTest do
     assert {:error, "This thread is kept from annex" <> _} = Place.go(thread, nil, :own)
     to = %{move: uuid(), instance: "studio", project: nil}
     assert {:error, "This thread is kept from annex" <> _} = Away.leave(thread, to)
+  end
+
+  test "how full its context was and when it was compacted come with it, and again when that changed" do
+    thread = thread!()
+    told = %{"fill" => %{"used" => 5, "window" => 9}, "compactions_total" => 1}
+    id = session!(thread, told)
+    Archive.put("annex")
+
+    assert %{fill: %{"used" => 5}, compactions: nil, compactions_total: 1} =
+             Repo.get!(Session, id)
+
+    %{body: body} = Repo.get_by!(Kept, kind: "session", key: id)
+
+    newer = %{
+      "fill" => %{"used" => 7},
+      "compactions" => [%{"id" => "c-2"}],
+      "compactions_total" => 2,
+      "compactions_backfilled_at" => @at
+    }
+
+    keep!("session", id, body |> Jason.decode!() |> Map.merge(newer))
+    Archive.put("annex")
+
+    assert %{fill: %{"used" => 7}, compactions: [%{"id" => "c-2"}], compactions_total: 2} =
+             session = Repo.get!(Session, id)
+
+    assert %DateTime{} = session.compactions_backfilled_at
   end
 
   test "it stands in the same project here, unless it is of another domain" do

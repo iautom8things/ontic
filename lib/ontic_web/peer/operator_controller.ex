@@ -810,6 +810,8 @@ defmodule OnticWeb.Peer.OperatorController do
             holds: holds,
             counts: nil,
             health: page["health"],
+            # How full the context is, as the session last said, before its row has it.
+            fill: nil,
             commands: page["commands"],
             unread: Map.new(RemoteActivity.unread(page["entries"]), &{&1["id"], &1}),
             # The cards of swarms this stream sent, by swarm, and whether they are read again soon.
@@ -1005,6 +1007,10 @@ defmodule OnticWeb.Peer.OperatorController do
         with {:ok, conn, s} <- council_moved(conn, s, id),
              {:ok, conn, s} <- maybe_live(conn, put_waits(conn, s)),
              do: follow(conn, s)
+
+      # Its row has this at the turn's end.
+      {:session, ^id, {:fill, fill}} when is_binary(id) ->
+        with {:ok, conn, s} <- maybe_health(conn, %{s | fill: {id, fill}}), do: follow(conn, s)
 
       # Its servers were asked again, or the program offers other commands.
       {:session, ^id, {what, _new}} when is_binary(id) and what in [:mcp_status, :commands] ->
@@ -1402,17 +1408,19 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   # What an opened thread does not say (`RemoteThread.opened_json/3`).
-  defp how_it_does(conn, thread, id) do
-    health =
-      if steps?(conn),
-        do: RemoteHealth.json(thread, RemoteThread.session(thread, id), Scope.reach(conn))
+  defp how_it_does(conn, thread, id, said \\ nil) do
+    session = if steps?(conn), do: thread |> RemoteThread.session(id) |> just_said(said)
+    health = if steps?(conn), do: RemoteHealth.json(thread, session, Scope.reach(conn))
 
     commands = if not opened?(conn), do: RemoteHealth.commands_json(thread, id)
     %{"health" => health, "commands" => commands}
   end
 
+  defp just_said(%{id: id} = session, {id, fill}), do: %{session | fill: fill}
+  defp just_said(session, _none), do: session
+
   defp maybe_health(conn, s) do
-    now = how_it_does(conn, s.thread, s.id)
+    now = how_it_does(conn, s.thread, s.id, s.fill)
 
     Enum.reduce_while(["health", "commands"], {:ok, conn, s}, fn name, {:ok, conn, s} ->
       key = String.to_existing_atom(name)
