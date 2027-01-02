@@ -53,6 +53,19 @@ defmodule Ontic.Runtime.HookPlan do
       "features.apps=false",
       "-c",
       "check_for_update_on_startup=false"
+    ] ++ workspace(permission)
+  end
+
+  # Codex adds the user's own [sandbox_workspace_write] to the sandbox of every
+  # thread, and sandbox?/3 refuses extra folders and network access in Ask.
+  defp workspace(:run_free), do: []
+
+  defp workspace(_ask) do
+    [
+      "-c",
+      "sandbox_workspace_write.writable_roots=[]",
+      "-c",
+      "sandbox_workspace_write.network_access=false"
     ]
   end
 

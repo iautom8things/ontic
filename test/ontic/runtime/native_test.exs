@@ -89,6 +89,12 @@ defmodule Ontic.Runtime.NativeTest do
       assert Enum.any?(argv, &(&1 =~ "ONTIC_MCP_TOKEN" and &1 =~ "ONTIC_GATE_TOKEN"))
     end
 
+    # Ask overrides the user's own [sandbox_workspace_write]; Run free leaves it alone.
+    for flag <- ~w(writable_roots=[] network_access=false) do
+      assert "sandbox_workspace_write.#{flag}" in HookPlan.argv(:ask)
+      refute "sandbox_workspace_write.#{flag}" in HookPlan.argv(:run_free)
+    end
+
     run_free_policy = %{
       "cwd" => cwd,
       "approvalPolicy" => "untrusted",
