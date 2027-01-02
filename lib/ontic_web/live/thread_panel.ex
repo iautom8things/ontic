@@ -229,6 +229,7 @@ defmodule OnticWeb.ThreadPanel do
        threads: %{},
        focus: :all,
        native: [],
+       transcript: nil,
        info: nil,
        away: nil,
        scope: nil
@@ -1067,6 +1068,7 @@ defmodule OnticWeb.ThreadPanel do
                 threads={@threads}
                 focus={@focus}
                 native={@native}
+                transcript={@transcript}
               />
               <.live_component
                 :if={@info}

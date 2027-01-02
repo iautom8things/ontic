@@ -589,3 +589,9 @@ Each entry records one nit from the owner: the date, what went wrong, the rule, 
 - Rule: a map beside the text shows what the owner did, near the place they read, and gets coarser with distance. It has one small size for every length, says in a number how much more there is, and opens under the pointer (Threads and prose).
 - Component: `ThreadComponents.thread_rail/1` with the `.ThreadRail` hook (`ruler()`, `place()`, `draw()`), app.css's `.o-rail` and `OnticWeb.ThreadLive.Thread.earlier_turns/3`.
 - Check: test/ontic_web/live/thread_rail_test.exs holds what the server sends and what the hook may read; test/ontic_web/live/thread_rail.browser.js counts the marks of 5, 80 and 500 turns, opens turns by the pointer and reads that the thread keeps its place.
+
+### 2027-01-02. What runs stood twice beside an open thread
+- What went wrong: the thread drew a row for each running helper and subagent under its last message, and the workbench's Lineage listed the same ones.
+- Rule: what a thread started and still runs stands in Lineage, never in a row under the messages. A subagent's transcript opens from its unfolded row there. On the phone the workbench waits under the transcript. This replaces the waiting row of 2026-12-07.
+- Component: `OnticWeb.ThreadLineage` and `ThreadComponents.subagent_drawer/1`.
+- Check: test/ontic_web/live/thread_subagents_test.exs, thread_helpers_test.exs and remote_thread_live_test.exs find no row in the thread; test/browser/phone/wave39_lineage.js opens the transcript at three widths.

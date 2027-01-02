@@ -79,7 +79,11 @@ defmodule OnticWeb.ThreadLive.Panel do
 
   @doc "Whether the workbench is open and waits under what has its place."
   @spec under?(map()) :: boolean()
-  def under?(a), do: workbench(a) != nil and covers?(a)
+  def under?(a), do: workbench(a) != nil and (covers?(a) or transcript?(a))
+
+  # A subagent's transcript, opened from Lineage. On the phone both are sheets of one layer.
+  defp transcript?(%{phone?: true, subagent_drawer: %{}}), do: true
+  defp transcript?(_assigns), do: false
 
   @doc "Whether Logs is open: the Inspector or, as one of its tabs, the diff."
   @spec logs?(map()) :: boolean()

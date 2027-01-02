@@ -3057,12 +3057,33 @@ defmodule Ontic.PhoneProbes do
 
     summary = "Both rotas name the same crew. Only the third week differs."
 
-    play!("Compare the rotas.", n, [
-      %{"event" => "work_started", "work_id" => "rota-#{n}", "name" => "Compare both rotas"},
-      Map.merge(done, %{"work_id" => "rota-#{n}", "summary" => summary}),
-      %{"event" => "text_delta", "message_id" => "rota-#{n}", "text" => "The rotas agree."},
-      %{"event" => "message_done", "message_id" => "rota-#{n}"}
-    ])
+    before = if n > 1, do: [Map.put(done, "work_id", "crew-#{n - 1}")], else: []
+
+    play!(
+      "Compare the rotas.",
+      n,
+      before ++
+        [
+          %{"event" => "work_started", "work_id" => "rota-#{n}", "name" => "Compare both rotas"},
+          Map.merge(done, %{"work_id" => "rota-#{n}", "summary" => summary}),
+          # This one goes on after the turn.
+          %{
+            "event" => "work_started",
+            "work_id" => "crew-#{n}",
+            "name" => "Read the crew lists of all three quays and note who is missing",
+            "agent_type" => "Explore"
+          },
+          %{
+            "event" => "work_updated",
+            "work_id" => "crew-#{n}",
+            "tool_uses" => 3,
+            "tokens" => 17_187,
+            "last_action" => "Read"
+          },
+          %{"event" => "text_delta", "message_id" => "rota-#{n}", "text" => "The rotas agree."},
+          %{"event" => "message_done", "message_id" => "rota-#{n}"}
+        ]
+    )
   end
 
   # Other probes read the lists after it.

@@ -74,8 +74,8 @@ defmodule OnticWeb.ThreadLive.Entries do
   workflow (`work_started` to `work_done`), or a background command,
   monitor, timer or loop (`job_started` to `job_done`), which a run lists
   under `jobs` and `live_jobs/1` gives while it goes on. Both never add an
-  entry while they run: `live_work/1` lists them for the strip the page
-  draws outside the entries, and they stay there after their turn ends
+  entry while they run: `live_work/1` lists them for the
+  workbench's Lineage, and they stay there after their turn ends
   until each finishes. A turn's run carries its `subagents`. One that
   finishes after its turn ended queues `{run id, subagent}` in `settled`,
   which the page takes with `take_settled/1` and folds into the run with
@@ -140,7 +140,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   @type t :: %__MODULE__{}
 
   @typedoc """
-  A harness subagent as the page shows it, live in the strip and settled
+  A harness subagent as the page shows it, live in Lineage and settled
   in its turn's run (`run.subagents`).
   """
   @type subagent :: %{
@@ -684,7 +684,7 @@ defmodule OnticWeb.ThreadLive.Entries do
 
   @doc """
   The session ended or died: every subagent still running stops at `at`,
-  in its turn's run or queued in `settled`, and the strip empties.
+  in its turn's run or queued in `settled`, and none is live.
   """
   @spec stop_work(t(), DateTime.t()) :: t()
   def stop_work(%__MODULE__{} = state, at) do
@@ -807,7 +807,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   stands as its object right where its call ran. `work_snapshot` is the
   session's subagents (`live` and `finished`, as `Ontic.Runtime.info/1`
   gives them): a stored turn's subagents take their latest state from it,
-  and the live ones seed the strip, each settling into its turn's run
+  and the live ones are kept, each settling into its turn's run
   when it finishes. Its `began` is when the running turn did: where storage
   names no message as the ring does (agy numbers its steps), an answer
   stored since then is the ring's own.
@@ -962,7 +962,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   end
 
   # The stored runs' subagents take what the session knows of them, and
-  # its live subagents seed the strip, each tied to the run it settles in.
+  # its live subagents are kept, each tied to the run it settles in.
   defp rework(entries, open, snapshot, running?) do
     live = Enum.map(Map.get(snapshot, :live, []), &work_item(&1, :running))
     finished = Enum.map(Map.get(snapshot, :finished, []), &work_item(&1, &1[:status]))
@@ -2097,7 +2097,7 @@ defmodule OnticWeb.ThreadLive.Entries do
   defp on(state, {:job_done, %{job_id: id} = info}, at),
     do: on(state, {:work_done, Map.put(info, :work_id, id)}, at)
 
-  # A subagent shows in the strip, never in the entries, while it runs. The
+  # A subagent shows in Lineage, never in the entries, while it runs. The
   # program's other work shows in its turn's Activity alone.
   defp on(state, {:work_started, %{work_id: id} = info}, at) do
     item = work_item(Map.put_new(info, :started_at, at), :running)
@@ -2140,7 +2140,7 @@ defmodule OnticWeb.ThreadLive.Entries do
     end
   end
 
-  # A subagent that finishes leaves the strip and settles in its turn's
+  # A subagent that finishes is live no more and settles in its turn's
   # run: the open turn's, or, after that turn ended, the queued settle.
   defp on(state, {:work_done, %{work_id: id} = info}, at) do
     case Map.pop(state.work, id) do

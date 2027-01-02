@@ -202,48 +202,30 @@ defmodule OnticWeb.ThreadHelpersTest do
   end
 
   @tag spec: ["ontic.web.threads.req.helper_lines", "ontic.helpers.parent_waits"]
-  test "while a helper runs, the parent's work row waits on it and opens its thread, and leaves when it ends",
+  test "a running helper stands in the parent's Lineage and never in its thread, also while the parent's turn runs",
        %{conn: conn, s: s} do
     pm = start!(s.pm)
     await_event(pm, {:session_started, _})
     {:ok, %{session_id: hid}} = ask(pm, %{"brief" => "!hang", "harness" => "claude"})
 
     {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
-
     render_async(view, 5_000)
-    assert has_element?(view, ~s(#waiting-#{hid}[href="/chat/#{hid}"]), "Waiting on Claude Opus")
     assert has_element?(view, "#thread-state[data-presence=working]")
 
-    :ok = Runtime.end_session(hid)
-    assert eventually(fn -> not has_element?(view, "#waiting-" <> hid) end, 5_000)
-    assert has_element?(view, ~s([data-helper="ended"] a[href="/chat/#{hid}"]))
-  end
-
-  @tag spec: "ontic.web.threads.req.helper_lines"
-  test "a helper's row stays under the work row while the parent's own turn runs",
-       %{conn: conn, s: s} do
-    pm = start!(s.pm)
-    await_event(pm, {:session_started, _})
-    {:ok, %{session_id: hid}} = ask(pm, %{"brief" => "!hang", "harness" => "claude"})
-
-    {:ok, view, _html} = live(conn, ~p"/chat/triage-pm")
-    render_async(view, 5_000)
-    row = "#helper-waits #waiting-" <> hid
-    assert has_element?(view, row)
+    view |> element("#workbench-toggle") |> render_click()
+    row = ~s(#lineage-running [data-lineage="helper:#{hid}"][href^="/chat/#{hid}"])
+    assert eventually(fn -> has_element?(view, row) end, 5_000)
+    refute has_element?(view, "#helper-waits")
+    refute has_element?(view, "#thread-col", "Waiting on Claude")
 
     :ok = Runtime.send_message(pm, "m-busy", "!hang")
     assert eventually(fn -> has_element?(view, "#work-row") end, 5_000)
-    assert has_element?(view, "#work-row ~ " <> row, "Waiting on Claude Opus")
+    assert has_element?(view, row)
+    refute has_element?(view, "#thread-col", "Waiting on Claude")
 
-    # A page opened in the middle of the turn has it too.
-    {:ok, reloaded, _html} = live(conn, ~p"/chat/triage-pm")
-    render_async(reloaded, 5_000)
-    assert has_element?(reloaded, "#work-row ~ " <> row)
-
-    # It leaves with the helper, not with the turn.
     :ok = Runtime.end_session(hid)
-    assert eventually(fn -> not has_element?(view, "#helper-waits") end, 5_000)
-    assert has_element?(view, "#work-row")
+    assert eventually(fn -> not has_element?(view, row) end, 10_000)
+    assert has_element?(view, ~s([data-helper="ended"] a[href="/chat/#{hid}"]))
   end
 
   @tag spec: ["ontic.helpers.helper_holds_in_parent", "ontic.helpers.parent_permission"]
