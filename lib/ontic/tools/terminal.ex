@@ -231,6 +231,7 @@ defmodule Ontic.Tools.Terminal do
     row = %{
       id: terminal.id,
       title: terminal.title,
+      backend: terminal.backend,
       you_may:
         if(terminal.access == :type and not terminal.tainted_after_auth,
           do: "type",

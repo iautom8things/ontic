@@ -311,6 +311,8 @@ defmodule Ontic.Terminals.Backend.Rex do
   end
 
   # Rex starts no app. It asks one that is connected to this server, here or on another machine.
+  # Rex.app refuses while Remote Control is off in its settings, which is the default. It can open a
+  # window, but not on a session that we name, and Rex does not tell which sessions a window shows.
   @impl true
   def open_native(%{"session" => session, "block" => block} = ref) do
     with {:ok, %{"blocks" => blocks}} <-
