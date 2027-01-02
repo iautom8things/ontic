@@ -141,7 +141,9 @@ defmodule Ontic.Terminals.RexTest do
   end
 
   test "the sink gets the output without Rex's own words, and the code at the end" do
-    %{conn: conn, stream: stream} = open!()
+    %{ref: ref, conn: conn, stream: stream} = open!()
+    # So a crash report names the terminal.
+    assert :proc_lib.get_label(conn) == {:terminal, ref["block"]}
     down = Process.monitor(conn)
     RexReplay.play(stream, "output")
     assert_receive {:terminal_bytes, "echo hi\r\nhi\r\n$ "}

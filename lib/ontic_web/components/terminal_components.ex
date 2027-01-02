@@ -1824,7 +1824,7 @@ defmodule OnticWeb.TerminalComponents do
   # Any program can ask as sudo does, and nobody here can tell which one is honest.
   defp says(%{access: :type}, %{hidden_input: true} = now, agent),
     do:
-      {"password", "#{agent} started what asks here",
+      {"password", "#{agent} opened this terminal",
        "#{now.foreground || "It"} gets what you type"}
 
   defp says(_terminal, %{hidden_input: true}, _agent),

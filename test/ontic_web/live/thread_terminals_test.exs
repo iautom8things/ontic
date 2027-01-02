@@ -247,12 +247,12 @@ defmodule OnticWeb.ThreadTerminalsTest do
   end
 
   @tag spec: "ontic.terminals.page_foot"
-  test "where an agent types, the foot says who started what asks for a password", c do
+  test "where an agent types, the foot says who opened what asks for a password", c do
     terminal = open!(c, %{origin: :agent})
     view = page!(c)
     view |> element("#terminal-row-#{terminal.id}") |> render_click()
     now(view, terminal.id, %{hidden_input: true, foreground: "python3"})
-    assert has_element?(view, "#terminal-says[data-says=password]", "started what asks here")
+    assert has_element?(view, "#terminal-says[data-says=password]", "opened this terminal")
     assert has_element?(view, "#terminal-says", "python3 gets what you type")
     refute has_element?(view, "#terminal-says", "Nobody sees")
     now(view, terminal.id, %{hidden_input: true, foreground: nil})

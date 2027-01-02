@@ -31,6 +31,21 @@ defmodule Ontic.SignInsTest do
     assert SignIns.current() == done
   end
 
+  test "the log of a crash has nothing of the call it broke on", %{tmp_dir: dir} do
+    SignInsHelpers.put!(dir)
+    server = Ontic.Env.get(SignIns, [])[:server]
+    held = Ecto.UUID.generate()
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {{:function_clause, _stack}, _call} =
+                 catch_exit(GenServer.call(server, {:no_such_call, held}))
+      end)
+
+    assert log =~ "handle_call/3"
+    refute log =~ held
+  end
+
   test "Cancel ends the program, and one that fails says what to do", %{tmp_dir: dir} do
     program = SignInsHelpers.put!(dir)
     {:ok, %{id: id}} = SignIns.start(:github)

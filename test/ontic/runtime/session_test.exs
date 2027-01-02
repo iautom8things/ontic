@@ -191,4 +191,24 @@ defmodule Ontic.Runtime.SessionTest do
     assert Presence.own_work?(id)
     assert Ontic.Ops.Quiet.report().quiet
   end
+
+  @tag spec: "ontic.visibility.launch_secrets_unlogged"
+  test "the log of a crash names the session, and has nothing of the call it broke on", %{
+    seeded: s
+  } do
+    id = start!(s.pm)
+    {pid, down} = monitor!(id)
+    held = Ecto.UUID.generate()
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {{:function_clause, _stack}, _call} =
+                 catch_exit(GenServer.call(pid, {:no_such_call, held}))
+      end)
+
+    assert log =~ "handle_call/3"
+    refute log =~ held
+    assert log =~ id
+    assert_receive {:DOWN, ^down, _, _, _}, 5_000
+  end
 end

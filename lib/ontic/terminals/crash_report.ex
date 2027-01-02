@@ -6,7 +6,8 @@ defmodule Ontic.Terminals.CrashReport do
 
   The reason counts too. An error can quote the term it broke on, and a stack trace can have the
   arguments of its last call. OTP adds that trace after `c:GenServer.format_status/1`, so a
-  translator of Logger takes the arguments out of it.
+  translator of Logger takes the arguments out of it. It does so for every process whose
+  `format_status/1` puts `:left_out` in the place of the message, as sessions and sign-ins do.
   """
 
   @doc "Registers `translate/4`, which Logger then asks before its own one."
