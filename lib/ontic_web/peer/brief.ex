@@ -2,8 +2,8 @@ defmodule OnticWeb.Peer.Brief do
   @moduledoc """
   What this machine says of itself to a linked one that it only connects to and that reads no
   snapshot here (`Ontic.Fleet.Line`, kind `machine`). It has the names and values of the
-  snapshot, and only what a card there needs to offer an update or a move to this machine
-  (`Ontic.Fleet.Asked`).
+  snapshot, and only what a card there needs to offer an update or a move to this machine, and the
+  page of the chief of staff to offer the one here (`Ontic.Fleet.Asked`).
   """
   alias Ontic.{Instances, Projects}
   alias Ontic.Fleet.Protocol
@@ -17,7 +17,8 @@ defmodule OnticWeb.Peer.Brief do
       "instance_id" => Instances.local!().id,
       "protocol_version" => Protocol.version(),
       "updates" => ReadController.updates_json(domains),
-      "leads" => projects(domain)
+      "leads" => projects(domain),
+      "capabilities" => %{"chief_here" => Ontic.Agents.Rest.here?()}
     }
   end
 

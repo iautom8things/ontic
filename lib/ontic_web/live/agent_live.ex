@@ -263,6 +263,15 @@ defmodule OnticWeb.AgentLive do
     end
   end
 
+  def handle_async(:chiefs, {:ok, {agent, said}}, socket) do
+    if socket.assigns.agent == agent and not socket.assigns.show_loading?,
+      do: {:noreply, assign(socket, said)},
+      else: {:noreply, socket}
+  end
+
+  # The next change asks again.
+  def handle_async(:chiefs, {:exit, _reason}, socket), do: {:noreply, socket}
+
   def handle_async(:load_agent, {:exit, :shutdown}, socket), do: {:noreply, socket}
   def handle_async(:load_agent, {:exit, {:shutdown, _reason}}, socket), do: {:noreply, socket}
 
@@ -318,7 +327,8 @@ defmodule OnticWeb.AgentLive do
       watches: watches,
       sent: sent,
       chiefs: chiefs(agent),
-      paused: if(Rest.machine(agent), do: Rest.paused(agent))
+      paused: if(Rest.machine(agent), do: Rest.paused(agent)),
+      chief_gone?: chief_gone?(agent)
     }
   end
 
@@ -335,7 +345,14 @@ defmodule OnticWeb.AgentLive do
   end
 
   # The linked machines whose chief of staff the owner can use in place of this one.
-  defp chiefs(agent), do: if(Rest.chief?(agent), do: Rest.machines(), else: [])
+  defp chiefs(agent),
+    do: if(Rest.chief?(agent) and is_nil(agent.archived_at), do: Rest.machines(), else: [])
+
+  # Whether the chief used in place of one that rests is gone too.
+  defp chief_gone?(agent) do
+    machine = Rest.machine(agent)
+    machine != nil and Rest.gone?(machine)
+  end
 
   defp load(socket, agent) do
     assign(socket, fetch_agent_detail(agent, socket.assigns.host))
@@ -1248,6 +1265,20 @@ defmodule OnticWeb.AgentLive do
     {:noreply, assign(socket, watches: Loops.watches(agent))}
   end
 
+  # A linked machine came or went, and it may have a chief of staff.
+  def handle_info(
+        :fleet_refreshed,
+        %{assigns: %{live_action: :show, show_loading?: false, agent: agent}} = socket
+      ) do
+    if Rest.chief?(agent),
+      do:
+        {:noreply,
+         start_async(socket, :chiefs, fn ->
+           {agent, chiefs: chiefs(agent), chief_gone?: chief_gone?(agent)}
+         end)},
+      else: {:noreply, socket}
+  end
+
   def handle_info({:new_linked_agent, why, machine}, socket),
     do: {:noreply, Linked.new_closed(socket, why, machine)}
 
@@ -1834,7 +1865,7 @@ defmodule OnticWeb.AgentLive do
             :if={@paused}
             agent={@agent}
             paused={@paused}
-            gone?={Rest.machine(@agent) not in Enum.map(@chiefs, & &1.name)}
+            gone?={@chief_gone?}
           />
 
           <div class="grid grid-cols-1 items-start gap-4 xl:grid-cols-3">

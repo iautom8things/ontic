@@ -18,7 +18,7 @@ defmodule Ontic.Agents.Rest do
   alias Ontic.Agents.Agent
   alias Ontic.CommandRoutines.Routine
   alias Ontic.Events.Subscription
-  alias Ontic.Fleet.Store
+  alias Ontic.Fleet.{Asked, Served, Store}
   alias Ontic.Holds.{Hold, Notify}
   alias Ontic.Jobs.PromiseWake
   alias Ontic.Schedules.Schedule
@@ -40,13 +40,47 @@ defmodule Ontic.Agents.Rest do
           questions: non_neg_integer()
         }
 
-  @doc "The linked machines that say they have a chief of staff, also one that is off now."
+  @doc """
+  The linked machines that say they have a chief of staff, also one that is off now. One that only
+  connects here and lets no snapshot be read is asked (`Ontic.Fleet.Asked`), all at once, so this
+  can wait 5 seconds.
+  """
   @spec machines() :: [%{name: String.t(), online?: boolean()}]
   def machines do
-    for %{enabled: true, snapshot: %{"capabilities" => %{"chief_here" => true}}} = peer <-
-          Store.list(),
-        do: %{name: peer.name, online?: peer.status == :online}
+    Store.list()
+    |> Task.async_stream(&asked/1, timeout: :infinity)
+    |> Enum.flat_map(fn {:ok, peer} ->
+      if says(peer) == true,
+        do: [%{name: peer.name, online?: peer.status == :online}],
+        else: []
+    end)
   end
+
+  @doc """
+  Whether the machine `name` has no chief of staff at work. One that only connects here and says
+  nothing now, as while it sleeps, is not taken for one without.
+  """
+  @spec gone?(String.t()) :: boolean()
+  def gone?(name) do
+    case Store.get(name) do
+      nil ->
+        true
+
+      peer ->
+        says = peer |> asked() |> says()
+        says == false or (says == nil and not Instances.connects?(peer))
+    end
+  end
+
+  defp asked(peer) do
+    case Served.for_agents(peer).allowed_domains do
+      [domain | _] -> Asked.peer(peer, domain)
+      [] -> peer
+    end
+  end
+
+  defp says(%{enabled: true, snapshot: %{"capabilities" => %{"chief_here" => here?}}}), do: here?
+  defp says(_peer), do: nil
 
   @doc "Whether this machine has a chief of staff that works, which linked machines are told."
   @spec here?() :: boolean()

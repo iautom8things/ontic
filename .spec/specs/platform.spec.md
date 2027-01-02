@@ -1621,7 +1621,8 @@ decisions:
     (ontic.web.shell.req.palette_linked_messages), and no agent's call does. A card that offers an
     update or a move to a machine whose snapshot is not read, since that one has may_call_here
     false, asks it for its id, its protocol number, its updates and its projects of one domain
-    (Ontic.Fleet.Asked, OnticWeb.Peer.Brief), and keeps none of it. A start, a stop and a message have no
+    (Ontic.Fleet.Asked, OnticWeb.Peer.Brief), and keeps none of it. The same answer says whether a
+    chief of staff works there (ontic.agents.chief_rest). A start, a stop and a message have no
     kind and are never asked. The peer process there reads in a process of its own, at
     most 8 at a time and 30 s each, refuses in words past either limit,
     and sends the answer to POST /peer/v1/answers/:id, which takes
