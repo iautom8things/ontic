@@ -6,7 +6,7 @@ defmodule Ontic.Context.BriefTest do
 
   @moduletag :context
 
-  import Ontic.ToolsHelpers, only: [clean_secrets: 1, seed!: 0]
+  import Ontic.ToolsHelpers, only: [clean_secrets: 1, ctx: 1, seed!: 0, session!: 1]
 
   alias Ontic.{Context, Ontology, Projects}
 
@@ -77,5 +77,32 @@ defmodule Ontic.Context.BriefTest do
              "\nFacts listed above are ready to cite as [[f-...]]; use ontology_get only to drill into an unlisted id or full history."
 
     refute block =~ "left out to fit"
+  end
+
+  @tag spec: "ontic.runtime.session.req.context_block"
+  test "a line names who wrote it and reads unconfirmed until the owner confirms it", %{seeded: s} do
+    project = project!("Brief authors #{System.unique_integer([:positive])}")
+    agent = (s.pm |> session!() |> ctx()).actor
+
+    {:ok, %{fact: rule}} =
+      Ontic.Memory.remember(agent, %{text: "Ship on Fridays.", type: "rule", project: project})
+
+    {:ok, %{fact: collected}} =
+      Ontology.assert({:backfill, "run"}, %{
+        subject_id: project.node_id,
+        predicate: "note",
+        value: "The queue is long.",
+        project_id: project.id
+      })
+
+    block = fn -> Context.block(s.pm, project, DateTime.add(DateTime.utc_now(), 60, :second)) end
+
+    assert block.() =~ "note Ship on Fridays. (#{s.pm.name}, unconfirmed) [[#{rule.ref}]]"
+
+    assert block.() =~
+             "note The queue is long. (collected by Ontic, unconfirmed) [[#{collected.ref}]]"
+
+    {:ok, _} = Ontology.confirm(:owner, rule.id)
+    assert block.() =~ "note Ship on Fridays. [[#{rule.ref}]]"
   end
 end

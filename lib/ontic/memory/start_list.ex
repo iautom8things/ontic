@@ -33,6 +33,10 @@ defmodule Ontic.Memory.StartList do
   @spec on?() :: boolean()
   def on?, do: Ontic.Env.get(Memory, [])[:start_list] == :in_order
 
+  @doc "Whether a predicate only records who decided or made something, why, or where it belongs."
+  @spec record?(String.t()) :: boolean()
+  def record?(predicate), do: predicate in @record
+
   @doc "The tokens the list may take."
   def tokens, do: @tokens
 
@@ -49,7 +53,7 @@ defmodule Ontic.Memory.StartList do
       rows
       |> Enum.reject(fn row ->
         row.predicate in @record or row.subject_id in replaced or
-          (row.kind in @live and not owners?(row)) or Resolver.quiet?(row.fact) or
+          (row.kind in @live and not reviewed?(row)) or Resolver.quiet?(row.fact) or
           (row.kind == "project" and row.predicate == "status" and row.value_text == "active")
       end)
       |> one_per_decision()
@@ -116,8 +120,10 @@ defmodule Ontic.Memory.StartList do
   # fact. Among decisions, one kept on purpose comes before a collected one.
   defp sentence_first(row), do: if(Memory.type(row.fact) == "fact", do: 1, else: 0)
 
-  defp owners?(row),
-    do: row.review in [:confirmed, :corrected] or row.fact.qualifiers["role"] == "owner"
+  # Their review and the ledger say what is the owner's, never the fact's own text.
+  defp owners?(row), do: reviewed?(row) or row.by_owner?
+
+  defp reviewed?(row), do: row.review in [:confirmed, :corrected]
 
   defp worded(candidates, scope, opts) do
     candidates = Enum.take(candidates, @worded)

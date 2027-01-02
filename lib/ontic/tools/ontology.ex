@@ -458,6 +458,7 @@ defmodule Ontic.Tools.Ontology do
 
   defp assert(args, ctx) do
     with {:ok, predicate} <- required(args, "predicate"),
+         {:ok, _qualifiers} <- Ontology.qualifiers(ctx.actor, args["qualifiers"]),
          {:ok, derived_from} <- derived_from(args),
          {:ok, link_kind} <- approved_link_kind(predicate),
          {:ok, project_id} <- project_id(ctx, args),
@@ -509,6 +510,7 @@ defmodule Ontic.Tools.Ontology do
 
   defp replace(args, ctx) do
     with {:ok, ref} <- required(args, "fact"),
+         {:ok, _qualifiers} <- Ontology.qualifiers(ctx.actor, args["qualifiers"]),
          {:ok, derived_from} <- derived_from(args),
          {:ok, old} <- visible_fact(ctx, ref),
          {:ok, link_kind} <- approved_link_kind(old.predicate),

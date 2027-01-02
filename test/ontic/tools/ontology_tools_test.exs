@@ -675,4 +675,49 @@ defmodule Ontic.Tools.OntologyToolsTest do
 
     assert err =~ "unknown source_id"
   end
+
+  @tag spec: "ontic.ontology.req.statement_qualifiers"
+  test "only the owner writes the role owner, and a refused call leaves nothing behind", ctx do
+    bearer = ctx.pm |> session!() |> bearer!()
+    name = "Shelf #{System.unique_integer([:positive])}"
+
+    args = %{
+      "subject_kind" => "repo",
+      "subject_name" => name,
+      "predicate" => "note",
+      "value" => "The gate is off."
+    }
+
+    for role <- ["owner", " Owner "] do
+      assert {:tool_error, message} =
+               call_tool(
+                 bearer,
+                 "ontology.assert",
+                 Map.put(args, "qualifiers", %{"role" => role})
+               )
+
+      assert message =~ "only they can write it"
+    end
+
+    refute Repo.exists?(from n in Node, where: n.name == ^name)
+
+    assert {:ok, %{"fact" => %{"ref" => ref}}} = call_tool(bearer, "ontology.assert", args)
+
+    assert {:tool_error, message} =
+             call_tool(bearer, "ontology.replace", %{
+               "fact" => ref,
+               "value" => "The gate is gone.",
+               "qualifiers" => %{"role" => "owner"}
+             })
+
+    assert message =~ "only they can write it"
+    fact = Repo.get_by!(Fact, ref: ref)
+    assert fact.status == :current
+
+    new = %{value: "The gate is gone.", qualifiers: %{"role" => "owner"}}
+    assert {:error, :owners_role} = Ontology.replace({:backfill, "run"}, fact.id, new, nil)
+
+    assert {:ok, %{fact: %{qualifiers: %{"role" => "owner"}}}} =
+             Ontology.replace(:owner, fact.id, new, nil)
+  end
 end

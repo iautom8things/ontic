@@ -627,6 +627,20 @@ defmodule Ontic.Ontology do
     end
   end
 
+  @doc """
+  The qualifiers `actor` may write, cast (`Ontic.Ontology.Qualifiers.cast/1`).
+  The role owner marks the owner's own words, so from anyone else it is
+  `{:error, :owners_role}`.
+  """
+  @spec qualifiers(actor(), term()) :: {:ok, Qualifiers.t()} | {:error, term()}
+  def qualifiers(actor, given) do
+    with {:ok, qualifiers} <- Qualifiers.cast(given) do
+      if String.downcase(qualifiers["role"] || "") == "owner" and not owner?(actor),
+        do: {:error, :owners_role},
+        else: {:ok, qualifiers}
+    end
+  end
+
   @doc "Checks the kinds a link allows, starting with its subject."
   @spec check_kinds(LinkKind.t(), String.t(), String.t() | nil) :: :ok | {:error, tuple()}
   def check_kinds(%LinkKind{} = link_kind, subject_kind, object_kind) do
@@ -860,7 +874,7 @@ defmodule Ontic.Ontology do
   @doc "Whether the owner wrote or confirmed a fact, so no agent may end it by itself."
   @spec owners_words?(Fact.t()) :: boolean()
   def owners_words?(%Fact{} = fact) do
-    protected?(fact) or fact.qualifiers["role"] == "owner" or
+    protected?(fact) or
       Repo.exists?(
         from r in "change_rows",
           join: c in Ledger.Change,
@@ -1029,7 +1043,7 @@ defmodule Ontic.Ontology do
     with {:ok, link_kind} <- approved_link_kind(attrs[:predicate]),
          {:ok, subject} <- standing_node(attrs[:subject_id]),
          {:ok, object} <- object(link_kind, attrs),
-         {:ok, qualifiers} <- Qualifiers.cast(attrs[:qualifiers]),
+         {:ok, qualifiers} <- qualifiers(actor, attrs[:qualifiers]),
          :ok <- check_kinds(link_kind, subject.kind_key, object_kind(object)),
          {:ok, premises} <- premises(actor, attrs[:derived_from], opts) do
       sources = Map.get(attrs, :sources, [])
@@ -1379,7 +1393,7 @@ defmodule Ontic.Ontology do
          :ok <- editable_predicate(old),
          {:ok, link_kind} <- approved_link_kind(old.predicate),
          {:ok, object} <- object(link_kind, new),
-         {:ok, qualifiers} <- Qualifiers.cast(new[:qualifiers]),
+         {:ok, qualifiers} <- qualifiers(actor, new[:qualifiers]),
          :ok <- evidence_ok(actor, olds, evidence),
          {:ok, premises} <- premises(actor, new[:derived_from], opts) do
       sources = evidence ++ Map.get(new, :sources, [])

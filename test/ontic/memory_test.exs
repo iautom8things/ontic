@@ -120,6 +120,24 @@ defmodule Ontic.MemoryTest do
     assert line =~ old.ref
   end
 
+  @tag spec: "ontic.ontology.req.confirmed_fact_change_needs_evidence"
+  test "a fact an agent put in place of a confirmed one says so when it is read", s do
+    {:ok, %{ref: ref}} = remember(s.ctx, %{"sentence" => "Crates rotate at noon."})
+    fact = Repo.get_by!(Fact, ref: ref)
+    {:ok, _} = Ontology.confirm(:owner, fact.id)
+
+    {:ok, %{fact: new}} =
+      Ontology.replace(
+        s.ctx.actor,
+        fact.id,
+        %{value: "Crates rotate at midnight.", project_id: s.triage.id},
+        %{kind: :artifact, locator: %{"path" => "/repo/crates.md"}}
+      )
+
+    line = Enum.find(recall(s.ctx, "When do crates rotate?"), &(&1 =~ new.ref))
+    assert line =~ "#{s.pm.name}, replacing what Owner confirmed"
+  end
+
   @tag spec: ["ontic.ontology.req.remember", "ontic.tools.memory"]
   test "an agent cannot replace what the owner wrote or confirmed, and is told to say so", s do
     %{fact: rule} = owner!(s, "rule", "Deploys wait for the night window.")
