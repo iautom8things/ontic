@@ -3,7 +3,8 @@ defmodule OnticWeb.SafetyLive do
   /settings/safety (ontic.web.shell.req.safety_page): every switch that decides what agents and
   linked machines may do on this machine, with what it means now (`Ontic.Safety`).
 
-  Terminals changes in place. What the owner allowed by name opens a list, and each line leads to
+  Terminals, and the two switches of `Ontic.Safety.Switches` for linked machines, change in place.
+  What the owner allowed by name opens a list, and each line leads to
   the page where its switch is. In the frame of a linked machine the page is there to read, and it
   names no other link (ontic.decision.peer_ui_embed).
   """
@@ -12,6 +13,7 @@ defmodule OnticWeb.SafetyLive do
   import OnticWeb.ShellComponents, only: [page_head: 1, settings_page: 1, settings_section: 1]
 
   alias Ontic.{Instances, Safety, Terminals}
+  alias Ontic.Safety.Switches
   alias OnticWeb.{InstancesComponents, Paths, SafetyWords}
 
   require Logger
@@ -30,6 +32,7 @@ defmodule OnticWeb.SafetyLive do
   def mount(_params, _session, socket) do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Ontic.PubSub, Terminals.topic())
+      Switches.subscribe()
       again()
     end
 
@@ -51,22 +54,36 @@ defmodule OnticWeb.SafetyLive do
   end
 
   def handle_info({:terminals_switched, _on?}, socket), do: {:noreply, read(socket)}
+  def handle_info({:safety_switched, _name, _on?}, socket), do: {:noreply, read(socket)}
   def handle_info(_message, socket), do: {:noreply, socket}
 
-  # Only this machine's own page has the switch (ontic.terminals.switch).
+  # Only this machine's own page has the switches (ontic.terminals.switch).
   @impl Phoenix.LiveView
-  def handle_event("switch-terminals", _params, %{assigns: %{framed?: false}} = socket) do
-    case Terminals.switch(:owner, not socket.assigns.state.terminals?) do
-      :ok ->
-        {:noreply, read(socket)}
+  def handle_event(event, _params, %{assigns: %{framed?: false, state: state}} = socket) do
+    case event do
+      "switch-terminals" ->
+        switched(socket, "terminals", Terminals.switch(:owner, not state.terminals?))
 
-      {:error, reason} ->
-        Logger.warning("Could not switch terminals: #{inspect(reason)}")
-        {:noreply, put_flash(socket, :error, "Could not switch terminals. Try again.")}
+      "switch-new-links" ->
+        switched(socket, "new links", Switches.switch(:owner, :new_links, not state.new_links?))
+
+      "switch-setup-pages" ->
+        on? = not state.setup_pages?
+        switched(socket, "setup pages", Switches.switch(:owner, :setup_pages, on?))
+
+      _other ->
+        {:noreply, socket}
     end
   end
 
   def handle_event(_event, _params, socket), do: {:noreply, socket}
+
+  defp switched(socket, _what, :ok), do: {:noreply, read(socket)}
+
+  defp switched(socket, what, {:error, reason}) do
+    Logger.warning("Could not switch #{what}: #{inspect(reason)}")
+    {:noreply, put_flash(socket, :error, "Could not switch #{what}. Try again.")}
+  end
 
   @impl Phoenix.LiveView
   def render(assigns) do
@@ -142,30 +159,19 @@ defmodule OnticWeb.SafetyLive do
                   thread, worker or helper in its Session info.
                 </:none>
               </.list_row>
-              <.state_row
+              <.switch_row
                 id="safety-terminals"
                 title="Terminals"
+                label="Terminals on this machine"
                 says={SafetyWords.terminals(@state.terminals?)}
-              >
-                <%= if @framed? do %>
-                  {SafetyWords.on(@state.terminals?)}
-                <% else %>
-                  <.switch
-                    id="safety-terminals-switch"
-                    on={@state.terminals?}
-                    label="Terminals on this machine"
-                    phx-click="switch-terminals"
-                  />
-                <% end %>
-              </.state_row>
+                on={@state.terminals?}
+                event="switch-terminals"
+                framed?={@framed?}
+              />
             </div>
           </.settings_section>
 
-          <.settings_section
-            :if={@state.links != [] or @state.shared != [] or @state.links_error}
-            id="safety-links"
-            title="Linked machines"
-          >
+          <.settings_section id="safety-links" title="Linked machines">
             <:help :if={@state.links != []}>{SafetyWords.whose(@state.links)}</:help>
             <p
               :if={@state.links_error}
@@ -198,6 +204,7 @@ defmodule OnticWeb.SafetyLive do
                 />
               </.list_row>
               <.list_row
+                :if={@state.links != [] or @state.shared != [] or @state.links_error}
                 id="safety-shared"
                 title="Projects shared over a link"
                 says={SafetyWords.shared(@state)}
@@ -217,6 +224,22 @@ defmodule OnticWeb.SafetyLive do
                 />
                 <:none>You share a project on its own page, under Autonomy.</:none>
               </.list_row>
+              <.switch_row
+                id="safety-new-links"
+                title="New links start with every right"
+                says={SafetyWords.new_links(@state.new_links?)}
+                on={@state.new_links?}
+                event="switch-new-links"
+                framed?={@framed?}
+              />
+              <.switch_row
+                id="safety-setup-pages"
+                title="Linked setup pages open in here"
+                says={SafetyWords.setup_pages(@state.setup_pages?)}
+                on={@state.setup_pages?}
+                event="switch-setup-pages"
+                framed?={@framed?}
+              />
             </div>
           </.settings_section>
         </div>
@@ -236,6 +259,27 @@ defmodule OnticWeb.SafetyLive do
       <.words title={@title} says={@says} />
       <div class="shrink-0 text-meta text-ink">{render_slot(@inner_block)}</div>
     </div>
+    """
+  end
+
+  # A row that changes in place, and is there to read in a frame.
+  attr :id, :string, required: true
+  attr :title, :string, required: true
+  attr :label, :string, default: nil, doc: "what the switch is called, when not the title"
+  attr :says, :string, required: true
+  attr :on, :boolean, required: true
+  attr :event, :string, required: true
+  attr :framed?, :boolean, required: true
+
+  defp switch_row(assigns) do
+    ~H"""
+    <.state_row id={@id} title={@title} says={@says}>
+      <%= if @framed? do %>
+        {SafetyWords.on(@on)}
+      <% else %>
+        <.switch id={@id <> "-switch"} on={@on} label={@label || @title} phx-click={@event} />
+      <% end %>
+    </.state_row>
     """
   end
 

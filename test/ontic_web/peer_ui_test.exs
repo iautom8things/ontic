@@ -130,6 +130,26 @@ defmodule OnticWeb.PeerUiTest do
     assert get_resp_header(conn, "x-ontic-serves") == []
   end
 
+  @tag :capture_log
+  test "while setup pages open only there, nothing is carried and the page around it says so",
+       context do
+    :ok = Ontic.Safety.Switches.switch(:owner, :setup_pages, false)
+    conn = context |> signed_in() |> host()
+
+    assert conn |> get("/peer-ui/annex/settings") |> response(403) =~ "do not open in here"
+    assert conn |> get("/peer-ui/annex/assets/app.js") |> response(403)
+
+    for path <- @sockets, dest <- ~w(websocket document) do
+      conn = put_req_header(conn, "sec-fetch-dest", dest)
+      assert conn |> upgrade(path, [{"origin", "http://localhost"}]) |> response(403)
+    end
+
+    refute_received {:asked, "/peer/v1/page" <> _, _headers}
+
+    alone = conn |> put_req_header("sec-fetch-dest", "document") |> get("/peer-ui/annex/settings")
+    assert redirected_to(alone) == "/instances/annex/setup/settings"
+  end
+
   test "opened by itself it is the page around the frame, and no page of this Ontic stands in one",
        context do
     conn = signed_in(context)

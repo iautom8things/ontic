@@ -1356,7 +1356,12 @@ decisions:
     ontic.access.req.linked_socket), with words that a terminal reaches all
     that the account can. Until the owner ticks or unticks it, it is on while
     that machine may start work here or manages this one. It goes off with the
-    right to connect, and one the owner unticked does not come back with it. The box stands in the setup frame of a machine that
+    right to connect, and one the owner unticked does not come back with it. While New links
+    start with every right is off on /settings/safety, the form for a new link has nothing ticked
+    that the machine may do or see here, and no tick brings another right with it, on a link that
+    is there already too: letting it connect ticks nothing for its agents, a second domain does
+    not let it manage this machine, and terminals that are not on are saved as a no until the
+    owner ticks them. What a link may do already stays. The box stands in the setup frame of a machine that
     manages this one too, since that one can run commands here already. An agent
     sets it only with machine.switches (ontic.tools.machine_switches).
     Ontic.Fleet.Links writes
@@ -2208,7 +2213,8 @@ decisions:
     Store other explicit limits in private.limits so release 7074a0bac can still edit
     settings after rollback. That release ignores these limits and preserves them
     for the next upgrade. Changed keyboard shortcuts lie there too, and any map of them is
-    accepted, since the shell reads past a key it does not know. Carry unknown stored keys through edits but reject new unknown inputs.
+    accepted, since the shell reads past a key it does not know. So do the two switches for linked
+    machines on /settings/safety. Carry unknown stored keys through edits but reject new unknown inputs.
     A permanent approval commits the decision and any increase together.
     It preserves a higher limit and all unrelated settings.
     Settings shall validate typed workspace and project edits, serialize writes

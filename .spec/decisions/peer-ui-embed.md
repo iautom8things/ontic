@@ -129,6 +129,10 @@ The page around the frame says what happened, since it still runs. The frame tel
 
 It does not work there. What annex holds open to this machine carries single reads, and a page needs a socket in both directions. The page says "annex only connects to this machine, so its setup pages do not open here. Open them on annex."
 
+### When the owner wants none in here
+
+Settings, Safety has a switch, Linked setup pages open in here. It is on until the owner turns it off. Off, this Ontic carries nothing below `/peer-ui`, an open frame goes at once, and its sockets close. The page around it then offers the page on annex in a new tab, when annex said an address, and says to open it there when it did not. What has a copy here opens as that copy.
+
 ### Order
 
 1. Settings. A copy of it exists here to compare with.
@@ -156,6 +160,6 @@ The page looks as in the release of annex, and not as in the one here.
 
 The Mac app was not part of the trial. WebKit is its engine, but the app itself still has to show such a page.
 
-The script of annex runs with the address of this Ontic, so it could do here what the owner can. The owner's machines trust each other. This record adds no wall between them.
+The script of annex runs with the address of this Ontic, so it could do here what the owner can. The owner's machines trust each other. This record adds no wall between them, and the owner can turn the frames off.
 
 Confirmed 2027-01-02: the owner ruled again that all their machines trust each other, so the frame stays as it is.

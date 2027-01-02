@@ -108,6 +108,18 @@ defmodule OnticWeb.Peer.SettingsControllerTest do
     assert %{"capabilities" => %{"settings" => true}} = snapshot(:all)
   end
 
+  @tag spec: "ontic.web.shell.req.setup_page_frame"
+  test "the snapshot says the address of this machine, when it has one, to a link that gets its setup pages" do
+    assert %{"address" => nil, "capabilities" => %{"setup_pages" => true}} = snapshot(:all)
+
+    Ontic.TestEnv.put(OnticWeb.Endpoint,
+      check_origin: ["http://127.0.0.1:4848", "https://maple.example"]
+    )
+
+    assert snapshot(:all)["address"] == "https://maple.example"
+    for link <- [:work, :personal, :none], do: assert(snapshot(link)["address"] == nil)
+  end
+
   defp snapshot(link), do: ReadController.build_snapshot(DateTime.utc_now(), :all, link)
 
   test "each switch does what it says, and refuses a page that saw another value" do

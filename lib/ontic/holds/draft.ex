@@ -1148,15 +1148,8 @@ defmodule Ontic.Holds.Draft do
   """
   @spec item_url(String.t()) :: String.t()
   def item_url(ref) do
-    config = Ontic.Env.get(OnticWeb.Endpoint, [])
-
-    base =
-      config[:check_origin]
-      |> List.wrap()
-      |> Enum.filter(&(is_binary(&1) and String.starts_with?(&1, "https://")))
-      |> List.last()
-
-    String.trim_trailing(base || browser_origin(config), "/") <> "/holds/" <> ref
+    base = Ontic.Instances.web_address() || browser_origin(Ontic.Env.get(OnticWeb.Endpoint, []))
+    String.trim_trailing(base, "/") <> "/holds/" <> ref
   end
 
   # Delivery reconciles before Phoenix caches the endpoint URL.

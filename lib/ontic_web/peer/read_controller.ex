@@ -412,6 +412,8 @@ defmodule OnticWeb.Peer.ReadController do
       "truncated" => %{"workers" => 0, "agents" => 0, "pr_watches" => 0, "flows" => 0},
       "follower" => follower(),
       "updates" => updates(not whole?),
+      # Where the owner opens its setup pages when they open in no frame.
+      "address" => if(whole?, do: Instances.web_address()),
       "capabilities" => %{
         # Whether the owner sees and approves its kinds of fact from the reading machine.
         "memory_kinds" => whole?,

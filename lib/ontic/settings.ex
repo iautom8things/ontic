@@ -83,6 +83,23 @@ defmodule Ontic.Settings do
     end
   end
 
+  @doc """
+  Saves one workspace setting whatever its version is, for a switch, and makes it count at once.
+  """
+  @spec put_now(Ledger.actor(), String.t(), term()) :: :ok | {:error, term()}
+  def put_now(actor, key, value), do: put_now(actor, key, value, 2)
+
+  # Another change of the settings can land between the read and the write.
+  defp put_now(actor, key, value, tries) do
+    head = current(:workspace)
+
+    case put(actor, :workspace, key, value, (head && head.version) || 0) do
+      {:error, {:stale, _}} when tries > 1 -> put_now(actor, key, value, tries - 1)
+      {:error, why} -> {:error, why}
+      _saved -> Resolve.catch_up()
+    end
+  end
+
   def put_limits(_actor, changes, _expected_version) when changes == %{}, do: {:ok, :unchanged}
 
   def put_limits(actor, changes, expected_version) do

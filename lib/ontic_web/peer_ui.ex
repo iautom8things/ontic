@@ -7,6 +7,9 @@ defmodule OnticWeb.PeerUi do
   their sign-in, and a socket needs an `Origin` of this Ontic. No cookie of this Ontic goes there
   but the choice of the theme, and only the pass of the page comes back.
 
+  While the owner has setup pages open only on their own machine (`OnticWeb.SetupPages.here?/0`),
+  nothing is carried.
+
   `OnticWeb.Endpoint` calls it after the check of the address, before its own sockets.
   """
   import Plug.Conn
@@ -30,13 +33,27 @@ defmodule OnticWeb.PeerUi do
     conn = read(conn, session)
 
     cond do
-      sign_in(conn) == nil -> refuse(conn, 401, "Sign in first.")
-      upgrade?(conn) and not own_origin?(conn) -> refuse(conn, 403, "Forbidden")
-      upgrade?(conn) -> socket(conn, name, path)
-      conn.method not in ~w(GET HEAD) -> refuse(conn, 405, "Not allowed")
+      sign_in(conn) == nil ->
+        refuse(conn, 401, "Sign in first.")
+
+      upgrade?(conn) and not own_origin?(conn) ->
+        refuse(conn, 403, "Forbidden")
+
+      turned_off?(conn) ->
+        refuse(conn, 403, "Setup pages of linked machines do not open in here.")
+
+      upgrade?(conn) ->
+        socket(conn, name, path)
+
+      conn.method not in ~w(GET HEAD) ->
+        refuse(conn, 405, "Not allowed")
+
       # Opened by itself, it is the page around the frame.
-      dest(conn) == "document" -> around(conn, name, path)
-      true -> page(conn, name, path)
+      dest(conn) == "document" ->
+        around(conn, name, path)
+
+      true ->
+        page(conn, name, path)
     end
   end
 
@@ -60,6 +77,10 @@ defmodule OnticWeb.PeerUi do
          {_user, row} <- Accounts.get_user_by_session_token(token),
          do: row
   end
+
+  # The page around the frame says so in its own words.
+  defp turned_off?(conn),
+    do: not SetupPages.here?() and (upgrade?(conn) or dest(conn) != "document")
 
   defp upgrade?(conn), do: get_req_header(conn, "upgrade") != []
 
@@ -127,7 +148,11 @@ defmodule OnticWeb.PeerUi do
       device =
         with %{device_id: "" <> id} <- sign_in(conn), do: Devices.topic(id), else: (_ -> nil)
 
-      state = Map.put(there, :signed_in, [get_session(conn, "live_socket_id"), device])
+      state =
+        Map.merge(there, %{
+          signed_in: [get_session(conn, "live_socket_id"), device],
+          setup_page?: true
+        })
 
       conn
       |> WebSockAdapter.upgrade(OnticWeb.Peer.Relay, state,

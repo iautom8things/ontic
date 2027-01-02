@@ -5,13 +5,15 @@ defmodule OnticWeb.SetupPageLive do
 
   The frame tells when its socket goes and comes, where it stands, and which link leads out of it
   (assets/js/frame.js). This page says what is wrong, and keeps the frame with what was typed in it
-  while the other machine is away.
+  while the other machine is away. It takes the frame away at once when the owner has setup pages
+  open in here no longer, and then leads to the page on that machine.
   """
   use OnticWeb, :live_view
 
   import OnticWeb.ShellComponents, only: [page_bar: 1]
 
   alias Ontic.Fleet.{Remote, Store}
+  alias Ontic.Safety.Switches
   alias OnticWeb.{LinkedEvals, LinkedSettings, LinkedSettingsLive, SetupPages}
   alias OnticWeb.ProjectLive.{Linked, Tabs}
 
@@ -20,6 +22,8 @@ defmodule OnticWeb.SetupPageLive do
 
   @impl Phoenix.LiveView
   def mount(%{"instance" => name}, _session, socket) do
+    if connected?(socket), do: Switches.subscribe()
+
     {:ok,
      socket
      |> assign(
@@ -34,10 +38,11 @@ defmodule OnticWeb.SetupPageLive do
   # `shown?` is whether there is a frame, `why` what stands in the way, and `known` what this
   # machine knew when it looked. A machine that is away gets its frame too: after a sleep of the
   # laptop this page starts anew, and what was typed in the frame must stay. With nothing to show
-  # the frame says so.
+  # the frame says so. `off?` is whether the owner has them open only there.
   defp look(%{assigns: %{machine: name}} = socket) do
+    off? = not SetupPages.here?()
     why = SetupPages.why_not(name)
-    assign(socket, known: why, why: why, shown?: why in [nil, :away])
+    assign(socket, off?: off?, known: why, why: why, shown?: why in [nil, :away])
   end
 
   @impl Phoenix.LiveView
@@ -136,6 +141,9 @@ defmodule OnticWeb.SetupPageLive do
 
   def handle_event("retry", _params, socket), do: {:noreply, retry(socket)}
 
+  # A frame that is gone can still have said something.
+  def handle_event("frame", _late, %{assigns: %{shown?: false}} = socket), do: {:noreply, socket}
+
   def handle_event("frame", %{"live" => true}, socket), do: {:noreply, assign(socket, why: nil)}
 
   # It connects again by itself. Only when that machine refuses is there nothing to wait for.
@@ -187,6 +195,10 @@ defmodule OnticWeb.SetupPageLive do
 
   def handle_async(:project, _none, socket), do: {:noreply, socket}
 
+  # What was asked before the owner turned them off opens nothing.
+  def handle_async(what, _late, %{assigns: %{off?: true}} = socket) when what in [:ask, :retry],
+    do: {:noreply, socket}
+
   def handle_async(:ask, {:ok, {:refused, why}}, socket),
     do: {:noreply, socket |> assign(why: why) |> turned_away()}
 
@@ -222,6 +234,12 @@ defmodule OnticWeb.SetupPageLive do
     end
   end
 
+  def handle_info({:safety_switched, :setup_pages, false}, socket),
+    do: {:noreply, socket |> look() |> turned_away()}
+
+  def handle_info({:safety_switched, :setup_pages, true}, socket),
+    do: {:noreply, socket |> assign(off?: false) |> retry()}
+
   def handle_info(:retry, %{assigns: %{shown?: false}} = socket), do: {:noreply, retry(socket)}
   def handle_info(_message, socket), do: {:noreply, socket}
 
@@ -241,6 +259,9 @@ defmodule OnticWeb.SetupPageLive do
 
   @impl Phoenix.LiveView
   def render(assigns) do
+    assigns =
+      assign(assigns, :there, assigns.off? && SetupPages.there(assigns.machine, assigns.path))
+
     ~H"""
     <Layouts.app
       chords={@chords}
@@ -315,10 +336,16 @@ defmodule OnticWeb.SetupPageLive do
             <.spinner size="sm" /> {@machine} does not answer. It opens again by itself.
           </p>
         </div>
-        <.empty_state :if={!@shown?} id="setup-page-none" icon="hero-server-stack">
+        <.empty_state :if={!@shown?} id="setup-page-none" icon="hero-server-stack" class="grid-cols-1">
           {if @why == :away, do: "#{@machine} does not answer.", else: @why}
-          <:action>
+          <span :if={@off? and !@there}>Open it on {@machine}.</span>
+          <:action :if={!@off?}>
             <.button id="setup-page-retry" phx-click="retry">Try again</.button>
+          </:action>
+          <:action :if={@there}>
+            <.button id="setup-page-there" href={@there} target="_blank" rel="noopener noreferrer">
+              Open in a new tab
+            </.button>
           </:action>
         </.empty_state>
         <div

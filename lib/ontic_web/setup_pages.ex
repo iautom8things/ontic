@@ -7,6 +7,7 @@ defmodule OnticWeb.SetupPages do
 
   alias Ontic.Fleet.{Peer, Protocol, Store, Tickets}
   alias Ontic.Instances
+  alias Ontic.Safety.Switches
   alias OnticWeb.PageLinks
 
   @doc """
@@ -16,6 +17,25 @@ defmodule OnticWeb.SetupPages do
   @spec path(String.t(), String.t()) :: String.t() | nil
   def path(name, path \\ "/settings"),
     do: if(why_not(name) in [nil, :away], do: PageLinks.there(name, "/setup" <> path))
+
+  @doc "Whether setup pages of linked machines open in here at all, as the owner has it."
+  @spec here?() :: boolean()
+  def here?, do: Switches.on?(:setup_pages)
+
+  @doc """
+  Where the page `path` of `name` opens on that machine itself, for a new tab. Nil when it did not
+  say an address, as one that is reached over a tunnel alone.
+  """
+  @spec there(String.t(), String.t()) :: String.t() | nil
+  def there(name, path) do
+    with %{snapshot: %{"address" => "https://" <> _ = address}} <- Store.get(name),
+         {:ok, %URI{userinfo: nil, query: nil, fragment: nil} = uri} <- URI.new(address),
+         true <- uri.host not in [nil, ""] and uri.path in [nil, "/"] do
+      to_string(%{uri | path: nil}) <> path
+    else
+      _none -> nil
+    end
+  end
 
   @doc """
   Why no setup page of `name` opens here, in words for the owner. It is nil when one does, and
@@ -27,6 +47,7 @@ defmodule OnticWeb.SetupPages do
 
     cond do
       peer == nil -> "#{name} is not linked to this machine."
+      not here?() -> turned_off()
       Store.reads_only?(peer) or not peer.enabled -> only_connects(name)
       # What it said last counts while it is away.
       peer[:snapshot] != nil and not Protocol.knows?(peer, :setup_pages) -> older(name)
@@ -37,6 +58,10 @@ defmodule OnticWeb.SetupPages do
   end
 
   defp setup_pages?(snapshot), do: get_in(snapshot, ["capabilities", "setup_pages"]) == true
+
+  defp turned_off,
+    do:
+      "Setup pages of linked machines do not open in here. You turned that off in Settings, Safety."
 
   defp older(name), do: "Update #{name} to open its settings here."
 

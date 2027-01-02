@@ -20,6 +20,7 @@ defmodule OnticWeb.SafetyWordsTest do
         new_agents: :ask,
         shared: [],
         links: [],
+        setup_pages?: true,
         only: nil
       },
       more
@@ -49,6 +50,16 @@ defmodule OnticWeb.SafetyWordsTest do
     assert SafetyWords.free(state) ==
              {true,
               "Most tools run without asking you. Some MCP actions still ask. This goes for all 14 agents."}
+  end
+
+  test "with setup pages open only there, the card says nothing of them" do
+    off = %{setup_pages?: false}
+
+    for state <- [state(14, 14, [], off), state(0, 14, [], off)],
+        do: refute(Enum.any?(SafetyWords.summary(state), &(&1 =~ "Setup pages")))
+
+    assert Enum.at(SafetyWords.summary(state(14, 14, [], off)), 1) ==
+             "Some MCP actions still ask. An agent can do what your account on this computer can do."
   end
 
   test "some agents run free" do
