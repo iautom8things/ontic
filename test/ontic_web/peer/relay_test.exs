@@ -49,7 +49,7 @@ defmodule OnticWeb.Peer.RelayTest do
 
     port =
       SecondInstall.serve!(fn conn ->
-        case Dial.open("annex", "/echo") do
+        case dial() do
           {:ok, way} ->
             WebSockAdapter.upgrade(conn, Relay, Map.put(way, :signed_in, [signed_in, nil]), [])
 
@@ -59,6 +59,14 @@ defmodule OnticWeb.Peer.RelayTest do
       end)
 
     %{there: there, port: port, signed_in: signed_in}
+  end
+
+  # A changed link ends the event stream too, and there is no way until the next one is open.
+  defp dial(tries \\ 50) do
+    case Dial.open("annex", "/echo") do
+      :offline when tries > 0 -> receive(after: (50 -> dial(tries - 1)))
+      answer -> answer
+    end
   end
 
   defp echo(%{halted: true} = conn, _test), do: conn
