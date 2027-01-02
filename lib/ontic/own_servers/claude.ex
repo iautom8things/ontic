@@ -136,11 +136,10 @@ defmodule Ontic.OwnServers.Claude do
   end
 
   defp shown(path, cwd, user_home) do
-    Enum.find_value([{cwd, ""}, {user_home, "~/"}, {real(user_home), "~/"}], path, fn
-      {folder, prefix} ->
-        below = Path.relative_to(path, folder)
-        if below != path, do: prefix <> below
-    end)
+    case Path.relative_to(path, cwd) do
+      ^path -> Ontic.Paths.tilde(path, real(user_home))
+      below -> below
+    end
   end
 
   # Claude sees its folder with every link resolved. One that is not made yet has a

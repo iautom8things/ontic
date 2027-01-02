@@ -307,9 +307,11 @@ defmodule Ontic.Paths do
   @spec names_only(String.t()) :: String.t()
   def names_only(text), do: Regex.replace(@in_text, text, "\\1")
 
-  defp tilde(home, home), do: "~"
+  @doc "`path` in full, with its home as `~`, whoever's home it is."
+  @spec tilde(Path.t(), Path.t()) :: String.t()
+  def tilde(home, home), do: "~"
 
-  defp tilde(path, home) do
+  def tilde(path, home) do
     if String.starts_with?(path, home <> "/"),
       do: "~" <> String.replace_prefix(path, home, ""),
       else: Regex.replace(@any_home, path, "~")
