@@ -148,18 +148,16 @@ defmodule Ontic.Workers.CommitmentsAndWorkspaceTest do
 
     assert %{id: promise_id, status: "open", wake_trigger: "pr_event"} = tracked
 
-    # list_open_for_thread and list_open_for_project return BOTH the ticket commitment (past 15s!) AND the promise.
-    thread_open = Commitment.list_open_for_thread(thread.id)
+    # The thread has its own promise alone. The project has the ticket commitment (past 15s!) too.
+    assert [%{kind: :promise, id: ^promise_id}] = Commitment.list_open_for_thread(thread.id)
+
+    project_open = Commitment.list_open_for_project(project.id)
 
     assert Enum.any?(
-             thread_open,
+             project_open,
              &(&1.kind == :ticket and &1.ticket == "prm-1" and not &1.undoable?)
            )
 
-    assert Enum.any?(thread_open, &(&1.kind == :promise and &1.id == promise_id))
-
-    project_open = Commitment.list_open_for_project(project.id)
-    assert Enum.any?(project_open, &(&1.kind == :ticket and &1.ticket == "prm-1"))
     assert Enum.any?(project_open, &(&1.kind == :promise and &1.id == promise_id))
 
     # Mark blocked -> retry_commitment reopens and wakes session.
