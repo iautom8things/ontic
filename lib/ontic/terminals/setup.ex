@@ -88,6 +88,24 @@ defmodule Ontic.Terminals.Setup do
     end
   end
 
+  @doc "What to tell the owner of `machine` when Rex is installed there and did not start."
+  @spec stopped(String.t(), String.t() | :app) :: card()
+  def stopped(machine, why) do
+    {body, command} =
+      if why == :app,
+        do: {"Open Rex on #{machine}, then check again.", nil},
+        else: {"Start it on #{machine}, then check again.", "rex server start"}
+
+    %{title: "Rex is not running", body: body, command: command, install?: false}
+  end
+
+  @doc "The same as a sentence, for an agent and for a linked machine."
+  @spec stopped_words(String.t(), String.t() | :app) :: String.t()
+  def stopped_words(machine, :app),
+    do: "Rex is not running on #{machine}, and only its app can start it there."
+
+  def stopped_words(machine, said), do: "Rex did not start on #{machine}. #{why(said)}"
+
   @doc """
   Installs tmux with Homebrew and answers once it is through. It goes on when the caller ends, as
   with a closed page, and a second call waits for the first. The error is a sentence for the card.
@@ -126,7 +144,7 @@ defmodule Ontic.Terminals.Setup do
   defp brew(_facts), do: :ok
 
   defp why(said) do
-    case Regex.run(~r/^Error: (.+)$/m, said) do
+    case Regex.run(~r/^Error: (.+)$/mi, said) do
       [_line, why] -> "It says: " <> String.slice(why, 0, 200)
       nil -> "Run the command in a terminal to see why."
     end
