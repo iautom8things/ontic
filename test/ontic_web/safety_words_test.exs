@@ -9,6 +9,7 @@ defmodule OnticWeb.SafetyWordsTest do
 
   @asks "before they change a file or run a command that does more than read. " <>
           "Ontic's own tools, and what you allowed before, run without asking."
+  @claude " A repo you trusted in Claude can still allow its own calls."
   @pages "Setup pages of linked machines that open in here run with your rights."
 
   defp state(free, total, others, more \\ %{}) do
@@ -198,18 +199,18 @@ defmodule OnticWeb.SafetyWordsTest do
     state = state(12, 14, thread: 4, worker: 3, helper: 2)
     count = "12 of 14 agents run free, and so do 9 threads, workers and helpers."
     assert hd(SafetyWords.summary(state)) == count <> " Existing links keep what they may do."
-    assert SafetyWords.free(state) == {true, count <> " 2 agents ask first."}
+    assert SafetyWords.free(state) == {true, count <> " 2 agents ask first." <> @claude}
 
     one = state(1, 2, [helper: 1], %{asks_on_grok?: true})
     assert SafetyWords.heading(one) == "Closest to Standard"
 
     assert SafetyWords.free(one) ==
              {true,
-              "1 of 2 agents runs free, and so does 1 helper. 1 agent asks first. " <>
-                "Grok does not ask when its own profile approves every tool."}
+              "1 of 2 agents runs free, and so does 1 helper. 1 agent asks first." <>
+                @claude <> " Grok does not ask when its own profile approves every tool."}
 
-    assert {true, "3 of 4 agents run free. 1 agent asks first."} =
-             SafetyWords.free(state(3, 4, []))
+    assert SafetyWords.free(state(3, 4, [])) ==
+             {true, "3 of 4 agents run free. 1 agent asks first." <> @claude}
   end
 
   test "all agents ask" do
@@ -222,7 +223,7 @@ defmodule OnticWeb.SafetyWordsTest do
              @pages
            ]
 
-    assert SafetyWords.free(state) == {false, "All 14 agents ask " <> @asks}
+    assert SafetyWords.free(state) == {false, "All 14 agents ask " <> @asks <> @claude}
 
     fresh = state(0, 14, [], %{codex_sandbox?: true, asks_on_grok?: true})
     codex = " Codex works in its own folder without asking."
@@ -231,10 +232,11 @@ defmodule OnticWeb.SafetyWordsTest do
     assert SafetyWords.free(fresh) ==
              {false,
               "All 14 agents ask " <>
-                @asks <> codex <> " Grok does not ask when its own profile approves every tool."}
+                @asks <>
+                codex <> @claude <> " Grok does not ask when its own profile approves every tool."}
 
     assert SafetyWords.free(state(0, 14, thread: 1)) ==
-             {true, "All 14 agents ask first, but 1 thread runs free."}
+             {true, "All 14 agents ask first, but 1 thread runs free." <> @claude}
 
     assert SafetyWords.free(state(0, 0, [])) ==
              {false, "No agents yet. New ones ask first."}

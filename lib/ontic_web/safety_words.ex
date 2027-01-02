@@ -31,6 +31,7 @@ defmodule OnticWeb.SafetyWords do
   @asking "Agents ask before they change a file or run a command that does more than read."
   @unasked "Ontic's own tools, and what you allowed before, run without asking."
   @codex "Codex works in its own folder without asking."
+  @claude "A repo you trusted in Claude can still allow its own calls."
   @grok "Grok does not ask when its own profile approves every tool."
   @some_ask "Some MCP actions still ask."
   @links_keep "Existing links keep what they may do."
@@ -247,17 +248,18 @@ defmodule OnticWeb.SafetyWords do
 
   def free(%{free: %{agents: 0, total: n, others: []}} = state) when n > 0 do
     asks = String.replace_prefix(@asking, "Agents", "All #{n} agents")
-    {false, grok("#{asks} #{unasked(state)}", state)}
+    {false, exceptions("#{asks} #{unasked(state)}", state)}
   end
 
   def free(%{free: %{agents: 0, total: total, others: others}} = state),
     do:
-      {others != [] or (total == 0 and state.new_agents == :run_free), grok(count(state), state)}
+      {others != [] or (total == 0 and state.new_agents == :run_free),
+       exceptions(count(state), state)}
 
   def free(%{free: %{agents: free, total: total}} = state) do
     asking = total - free
     ask = if asking == 1, do: "1 agent asks first.", else: "#{asking} agents ask first."
-    {true, grok("#{count(state)} #{ask}", state)}
+    {true, exceptions("#{count(state)} #{ask}", state)}
   end
 
   @doc "What an agent that asks can start, and turn on."
@@ -268,8 +270,12 @@ defmodule OnticWeb.SafetyWords do
   def ask_first(false),
     do: "What they start asks too. They cannot turn on Run free or terminals."
 
-  defp grok(words, %{asks_on_grok?: true}), do: "#{words} #{@grok}"
-  defp grok(words, _state), do: words
+  # Where an agent that asks may not ask.
+  defp exceptions(words, state) do
+    claude = if state.free.agents < state.free.total, do: @claude
+    grok = if state.asks_on_grok?, do: @grok
+    [words, claude, grok] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
+  end
 
   @doc "What the owner allowed by name to `things`, and what it means when that is nothing."
   @spec grant(:post | :routines | :domains | :programs, [Safety.thing()]) :: String.t()

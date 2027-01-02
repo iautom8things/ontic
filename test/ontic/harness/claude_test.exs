@@ -693,6 +693,33 @@ defmodule Ontic.Harness.ClaudeTest do
       |> String.split("\n", trim: true)
       |> Enum.map(&Jason.decode!/1)
 
+  @tag spec: "ontic.harness.claude.req.project_settings"
+  test "a stranger's repo starts without its settings in Ask first alone, and the thread says so" do
+    turn = records("turn_text_tool.jsonl") |> Enum.drop(3)
+
+    start = fn permission ->
+      log = fake_claude!(script!(init_exchange() ++ turn))
+      env = Ontic.ToolsHelpers.env_project!()
+      folder = Ontic.Paths.workdir(Ontic.Projects.Project.folder(env))
+      File.mkdir_p!(Path.join(folder, ".claude"))
+
+      id = start!(agent!(%{project_id: env.id, permission: permission}))
+      say!(id, "m-1", "Hello.")
+      await_event(id, {:turn_done, _})
+      [%{"argv" => argv}] = starts(log)
+      {argv, for(%{event: {:notice, %{text: text}}} <- Runtime.info(id).recent_events, do: text)}
+    end
+
+    {argv, notices} = start.(:ask)
+    at = Enum.find_index(argv, &(&1 == "--setting-sources"))
+    assert Enum.at(argv, at + 1) == "user"
+    assert Enum.count(notices, &(&1 =~ "until you trust the folder in Claude.")) == 1
+
+    {argv, notices} = start.(:run_free)
+    refute "--setting-sources" in argv
+    refute Enum.any?(notices, &(&1 =~ "trust the folder"))
+  end
+
   ## Stop
 
   @tag spec: "ontic.harness.claude.req.interrupt"

@@ -248,8 +248,9 @@ defmodule Ontic.OwnServers.Claude do
 
   defp names(file, key), do: for("" <> name <- List.wrap(file[key]), do: name)
 
-  # Claude keeps its state beside its default home, or in a home that was named.
-  defp state_files(home),
+  @doc "Where Claude keeps its state: beside its default home, or in a home that was named."
+  @spec state_files(Path.t()) :: [Path.t()]
+  def state_files(home),
     do: for(folder <- [Path.dirname(home), home], do: Path.join(folder, ".claude.json"))
 
   defp states(home), do: for(path <- state_files(home), {:ok, state} <- [state(path)], do: state)

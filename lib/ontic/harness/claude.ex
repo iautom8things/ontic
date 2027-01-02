@@ -266,7 +266,7 @@ defmodule Ontic.Harness.Claude do
       foreign: [],
       own?: match?(%{on?: true}, launch.own_servers),
       plan_tool?: launch.plan_tool?,
-      note: launch.own_servers && launch.own_servers.note,
+      notes: for("" <> note <- [launch.own_servers[:note], launch.notice], do: note),
       gate: gate(),
       claude_id: nil,
       pending: %{},
@@ -520,8 +520,8 @@ defmodule Ontic.Harness.Claude do
            mcp: %{servers: servers, foreign: state.foreign}
          }}
 
-      note = if state.note, do: [{:notice, %{text: state.note, severity: :info}}], else: []
-      {[started | note ++ notices] ++ status, ask, %{state | claude_id: id, note: nil}}
+      notes = for text <- state.notes, do: {:notice, %{text: text, severity: :info}}
+      {[started | notes ++ notices] ++ status, ask, %{state | claude_id: id, notes: []}}
     end
   end
 
