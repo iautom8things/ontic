@@ -29,7 +29,8 @@ defmodule Ontic.Safety.PresetsTest do
   setup do
     FleetStub.use_stub!()
     Ontic.TestEnv.put(Terminals, backends: [])
-    :ok
+    # Tests before this one allow sessions that never ran, and only a session's end clears that.
+    :ok = Rows.take_allowed_back()
   end
 
   defp saved, do: Map.take(Settings.Resolve.export(), ~w(permission safety_preset))
