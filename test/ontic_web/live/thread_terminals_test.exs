@@ -214,6 +214,7 @@ defmodule OnticWeb.ThreadTerminalsTest do
     assert has_element?(view, "#terminal-says[data-says=read]")
     now(view, terminal.id, %{hidden_input: true})
     assert has_element?(view, "#terminal-says[data-says=password]", "Needs your password")
+    assert has_element?(view, "#terminal-says", "Nobody sees what you type")
     now(view, terminal.id, %{line: false, tired: false})
     assert has_element?(view, "#terminal-says[data-says=away]", "Keys do nothing")
     refute has_element?(view, "#terminal-retry")
@@ -221,6 +222,19 @@ defmodule OnticWeb.ThreadTerminalsTest do
     assert has_element?(view, "#terminal-retry", "Try again")
     now(view, terminal.id, %{line: true, tired: false})
     refute has_element?(view, "#terminal-retry")
+  end
+
+  @tag spec: "ontic.terminals.page_foot"
+  test "where an agent types, the foot says who started what asks for a password", c do
+    terminal = open!(c, %{origin: :agent})
+    view = page!(c)
+    view |> element("#terminal-row-#{terminal.id}") |> render_click()
+    now(view, terminal.id, %{hidden_input: true, foreground: "python3"})
+    assert has_element?(view, "#terminal-says[data-says=password]", "started what asks here")
+    assert has_element?(view, "#terminal-says", "python3 gets what you type")
+    refute has_element?(view, "#terminal-says", "Nobody sees")
+    now(view, terminal.id, %{hidden_input: true, foreground: nil})
+    assert has_element?(view, "#terminal-says", "It gets what you type")
   end
 
   @tag spec: "ontic.terminals.page_native"
@@ -367,6 +381,7 @@ defmodule OnticWeb.ThreadTerminalsTest do
     now(view, terminal.id, %{staged: staged})
     assert has_element?(view, "#terminal-tray[data-own]", "Nothing runs before you say so")
     assert has_element?(view, "#terminal-tray-command", "make <all>")
+    assert has_element?(view, "#terminal-tray-lines[hidden]", "2 lines")
     assert has_element?(view, "#terminal-says[data-says=staged]", "Enter runs it")
 
     now(view, terminal.id, %{staged: %{staged | by: "Tide clerk", why: "A program runs."}})

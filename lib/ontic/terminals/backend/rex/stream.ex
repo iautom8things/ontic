@@ -12,6 +12,7 @@ defmodule Ontic.Terminals.Backend.Rex.Stream do
 
   alias Ontic.Terminals.Backend.Rex
   alias Ontic.Terminals.Backend.Rex.{Framing, Link, Wire}
+  alias Ontic.Terminals.CrashReport
 
   @wait_ms 5_000
   @tries 5
@@ -128,6 +129,10 @@ defmodule Ontic.Terminals.Backend.Rex.Stream do
       state -> {:noreply, state}
     end
   end
+
+  # What they type can be a password, and agents read the log.
+  @impl true
+  def format_status(status), do: CrashReport.format(status, [:ref])
 
   defp answered(_message, nil, _then), do: :no
 

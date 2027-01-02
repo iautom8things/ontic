@@ -191,6 +191,14 @@ defmodule Ontic.PhoneProbes do
           "git add -A\ngit commit -m \"Tide tables for March, read at all fourteen piers\""
         )
       end,
+      "terminal-stages-long" => fn ->
+        stage_wave76("git status\n" <> String.duplicate("\n", 20) <> "git push")
+      end,
+      "terminal-asks" => fn ->
+        facts = [canonical?: true, echo?: false, foreground: "python3"]
+        Ontic.FakeTerminals.put_facts(ref_wave73("tide server"), facts)
+        Ontic.FakeTerminals.print(ref_wave73("tide server"), "Your answer? ")
+      end,
       "terminal-busy" => fn -> busy_wave76(false) end,
       "terminal-idle" => fn -> busy_wave76(true) end,
       "terminal-marks" => fn ->

@@ -51,7 +51,7 @@ defmodule Ontic.Terminals.Hub do
 
   alias Ontic.Jobs.ProposalEnded
   alias Ontic.Terminals
-  alias Ontic.Terminals.{Backend, InputChunker, Policy, QueryFilter, ShellMarks}
+  alias Ontic.Terminals.{Backend, CrashReport, InputChunker, Policy, QueryFilter, ShellMarks}
 
   @type state :: %{
           access: :private | :read | :type,
@@ -483,6 +483,10 @@ defmodule Ontic.Terminals.Hub do
     do: {:stop, :normal, state}
 
   def handle_info(:idle, state), do: {:noreply, state}
+
+  # What they type can be a password, and agents read the log.
+  @impl true
+  def format_status(status), do: CrashReport.format(status, [:id])
 
   ## Typing
 

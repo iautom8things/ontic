@@ -12,6 +12,7 @@ defmodule Ontic.Terminals.Backend.Tmux.Conn do
 
   alias Ontic.Terminals.Backend.Tmux
   alias Ontic.Terminals.Backend.Tmux.{Screen, Server, Stream}
+  alias Ontic.Terminals.CrashReport
 
   @look_ms 500
   # So many bytes of input in one command.
@@ -123,6 +124,10 @@ defmodule Ontic.Terminals.Backend.Tmux.Conn do
   def handle_info({port, {:exit_status, _code}}, %{port: port} = state), do: lost(state, "")
   def handle_info(:look, state), do: {:noreply, ask(state, :look, [look(state.pane)])}
   def handle_info({:DOWN, _monitor, :process, _sink, _why}, state), do: {:stop, :normal, state}
+
+  # What they type can be a password, and agents read the log.
+  @impl true
+  def format_status(status), do: CrashReport.format(status, [:session, :pane])
 
   ## Events
 
