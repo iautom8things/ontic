@@ -100,12 +100,14 @@ defmodule Ontic.Safety.AskFirst do
 
     {:ok, _} =
       Ledger.transact(:owner, "Made all threads and workers #{words}", fn _change ->
-        set = [permission: permission, updated_at: DateTime.utc_now()]
-        Repo.update_all(from(t in Thread, where: t.permission != ^permission), set: set)
+        Repo.update_all(from(t in Thread, where: t.permission != ^permission),
+          set: [permission: permission, updated_at: DateTime.utc_now()]
+        )
 
+        # Their `updated_at` says when one failed and since when one waits, so it stays.
         Repo.update_all(
           from(w in Worker, where: is_nil(w.permission) or w.permission != ^permission),
-          set: set
+          set: [permission: permission]
         )
 
         {:ok, nil}
@@ -139,13 +141,13 @@ defmodule Ontic.Safety.AskFirst do
   end
 
   # An ended helper that is opened again runs in the mode of its row. An ended chat or worker
-  # starts a new one.
+  # starts a new one. A machine can have thousands of ended helpers, so they change in one go.
   defp sessions(permission) do
+    _ = ended_helpers(permission)
+
     sessions =
       Repo.all(
-        from s in Session,
-          where: s.kind in [:chat, :worker, :helper] and s.status != :ended,
-          or_where: s.kind == :helper
+        from s in Session, where: s.kind in [:chat, :worker, :helper] and s.status != :ended
       )
 
     for session <- sessions,
@@ -153,5 +155,25 @@ defmodule Ontic.Safety.AskFirst do
         do: Helpers.set_permission(session.id, permission)
 
     :ok
+  end
+
+  defp ended_helpers(:ask) do
+    Repo.update_all(
+      from(s in Session,
+        where: s.kind == :helper and s.status == :ended,
+        where: is_nil(s.mode) or s.mode != :ask
+      ),
+      set: [mode: :ask]
+    )
+  end
+
+  defp ended_helpers(:run_free) do
+    Repo.update_all(
+      from(s in Session,
+        where: s.kind == :helper and s.status == :ended,
+        where: is_nil(s.mode) or s.mode == :ask
+      ),
+      set: [mode: :gate_answered]
+    )
   end
 end

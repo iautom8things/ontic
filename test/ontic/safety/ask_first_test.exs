@@ -84,6 +84,8 @@ defmodule Ontic.Safety.AskFirstTest do
     assert Runtime.info(live).mode == :ask
     for w <- [over, there], do: assert(Workers.permission(w.ticket_ref) == :ask)
     for row <- [helper, idle], do: assert(Repo.reload!(row).mode == :ask)
+    # An old failure does not look new, and one that waits keeps its place.
+    for w <- [over, there], do: assert(Repo.reload!(w).updated_at == w.updated_at)
 
     assert :ok = AskFirst.switch(:owner, true)
     assert saved() == %{"permission" => "run_free", "safety_preset" => "by_hand"}
@@ -94,6 +96,20 @@ defmodule Ontic.Safety.AskFirstTest do
     assert Runtime.info(live).mode == :gate_answered
     assert Workers.permission(over.ticket_ref) == :run_free
     assert Helpers.permission(Repo.reload!(idle)) == :run_free
+    assert Repo.reload!(helper).mode == :gate_answered
+  end
+
+  @tag spec: "ontic.workers.keeps_ask"
+  test "an idle chat that was made to ask still asks when it can only go on in a new session" do
+    Ontic.TestEnv.put(Ontic.FakeHarness, resumable: false)
+    agent = agent!(:run_free)
+    idle = ToolsHelpers.session!(agent, %{status: :idle, mode: :run_free, turn: 0})
+    :ok = AskFirst.switch(:owner, false)
+
+    assert {:ok, id} = Runtime.wake_for_message(Repo.reload!(idle))
+    assert id != idle.id
+    assert Repo.reload!(idle).status == :ended
+    assert Runtime.info(id).mode == :ask
   end
 
   test "it keeps a preset that was picked, and only the owner has it" do

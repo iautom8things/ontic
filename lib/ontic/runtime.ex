@@ -1643,6 +1643,12 @@ defmodule Ontic.Runtime do
        when mode in [:run_free, :gate_answered],
        do: :run_free
 
+  # An agent's own chat that was made to ask still asks when its conversation cannot be resumed
+  # and a new session starts from the version it ran on.
+  defp permission(%Session{kind: :chat, status: status, mode: :ask}, _version)
+       when status != :ended,
+       do: :ask
+
   defp permission(_resume, version), do: version.permission
 
   # A trial tries a text that is not saved (ontic.evals.trial_runs_once).
