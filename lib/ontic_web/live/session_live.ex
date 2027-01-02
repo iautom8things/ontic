@@ -1192,7 +1192,7 @@ defmodule OnticWeb.SessionLive do
     case Inbox.stamped(text) do
       {sender, body} ->
         {actor, body} = stamped_prompt(remote || sender, body)
-        {asker || actor, body, false}
+        {asker || actor, body, is_nil(sender.via) and !asker}
 
       nil ->
         command? = Inbox.command?(text)

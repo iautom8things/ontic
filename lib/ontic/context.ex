@@ -123,13 +123,17 @@ defmodule Ontic.Context do
     sections =
       sections
       |> Enum.reject(&(&1 in [nil, []]))
-      |> Enum.map(&Enum.join(&1, "\n"))
+      |> Enum.map(&(&1 |> Enum.join("\n") |> escape_tags()))
 
     ["<ontic-context>" | sections]
     |> Kernel.++(["</ontic-context>"])
     |> Enum.join("\n\n")
     |> Ontic.Runtime.Inbox.escape_headers()
   end
+
+  # A fact that holds the block's own end tag must not end it.
+  defp escape_tags(text),
+    do: String.replace(text, ~r/<(?=\s*\/?\s*ontic-context)/iu, "<\u2060")
 
   @doc false
   def add(nil, lines), do: wrap([lines])

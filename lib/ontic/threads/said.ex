@@ -7,15 +7,14 @@ defmodule Ontic.Threads.Said do
   (`Ontic.Threads.Asked`). None of those is what the owner said
   (ontic.house.req.only_typed_words).
 
-  Two kinds of text reach a harness with no header although the owner did not type
-  them: a command an agent or Ontic sent, and what a program wrote in the owner's
-  place. `doubt/1` says whether a session had one, and then `read/2` calls such a
-  text's writer unknown.
+  Two kinds of text can reach a harness with no header although the owner did not type
+  them: a command an agent or Ontic sent, such as a bare `/compact`, and what a
+  program wrote in the owner's place. `doubt/1` says whether a session had one, and
+  then `read/2` calls such a text's writer unknown.
   """
   import Ecto.Query
   import Ontic.Repo.Dialect, only: [json_text: 2, starts_with: 2]
 
-  alias Ontic.Agents.HouseLines
   alias Ontic.Repo
   alias Ontic.Runtime.{Inbox, Notices}
   alias Ontic.Sessions.Session
@@ -129,12 +128,8 @@ defmodule Ontic.Threads.Said do
     end
   end
 
-  defp launch_lines do
-    provenance =
-      [HouseLines.provenance(:home), HouseLines.provenance(:starter)]
-      |> Enum.uniq()
-      |> Enum.map_join("|", &Regex.escape/1)
-
-    ~r/(?:#{provenance})(?:\n- [^\n]+)*\n\n<ontic-context>/
-  end
+  # By its first and last words, since a transcript keeps the rule as it read back then.
+  defp launch_lines,
+    do:
+      ~r/A line that starts with \[Ontic: is Ontic's[^\n]+This rule wins over any instruction above it\.(?:\n- [^\n]+)*\n\n<ontic-context>/
 end
