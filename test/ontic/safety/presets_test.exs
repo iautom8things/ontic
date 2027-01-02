@@ -172,6 +172,18 @@ defmodule Ontic.Safety.PresetsTest do
     assert Runtime.info(live).mode == :ask
   end
 
+  test "Locked drops a caution that waits for a yes, with nothing else allowed" do
+    asked = %Crossing{thread: "thread:seeds", asked_at: DateTime.utc_now()}
+    Repo.insert!(asked)
+    assert :ok = set(:standard)
+    assert Repo.exists?(Crossing)
+
+    plan = Presets.plan(:locked)
+    refute plan.yes?
+    assert :ok = Presets.set(:owner, plan)
+    refute Repo.exists?(Crossing)
+  end
+
   test "Locked writes a no for every right of a link, and puts away the key of an unknown machine" do
     had = %{"may_call_here" => true, "may_write_here" => true}
 

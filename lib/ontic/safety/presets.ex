@@ -289,7 +289,8 @@ defmodule Ontic.Safety.Presets do
     if Enum.any?(steps, &changed?/1) do
       :changed
     else
-      if plan.yes?, do: take_yes_back()
+      # Also with no yes in the plan: a caution that waits would let an older message count as one.
+      if plan.preset == :locked, do: take_yes_back()
       :ok
     end
   end
