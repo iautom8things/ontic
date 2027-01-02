@@ -39,7 +39,8 @@ defmodule Ontic.Fleet.Protocol do
     {20, :terminal_code, "It puts the code of a message beside a terminal of the thread."},
     {21, :terminal_run,
      "It runs that code at once where it may, and a thread's stream says how it ended."},
-    {22, :teardown, "It says whether it can be torn down, and prepares for it."}
+    {22, :teardown, "It says whether it can be torn down, and prepares for it."},
+    {23, :folders, "It shows its folders to the owner who picks one there, and makes a new one."}
   ]
 
   @version @steps |> List.last() |> elem(0)

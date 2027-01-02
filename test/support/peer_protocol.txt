@@ -126,6 +126,8 @@
 1 POST /peer/v1/operator/projects/:slug/worktrees
 7 DELETE /peer/v1/operator/projects/clones/:id
 1 POST /peer/v1/operator/projects/lead
+23 GET /peer/v1/operator/folders
+23 POST /peer/v1/operator/folders
 1 GET /peer/v1/operator/repos
 1 POST /peer/v1/operator/repos
 1 GET /peer/v1/operator/repos/:id

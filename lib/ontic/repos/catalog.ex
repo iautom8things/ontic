@@ -309,7 +309,9 @@ defmodule Ontic.Repos.Catalog do
     end
   end
 
-  defp blocked_roots do
+  @doc "The folders that Ontic never looks into for repos."
+  @spec blocked_roots() :: [Path.t()]
+  def blocked_roots do
     [
       Path.join(Paths.home(), "Documents"),
       Paths.vault_dir(),
@@ -346,8 +348,9 @@ defmodule Ontic.Repos.Catalog do
     end
   end
 
-  # Refuse symlinked roots and children without listing their targets.
-  defp directory_path(path) do
+  @doc "Whether `path` is a folder with no link on the way. It lists none of their targets."
+  @spec directory_path(Path.t()) :: :ok | {:error, Disk.error()}
+  def directory_path(path) do
     path
     |> Path.split()
     |> Enum.scan(&Path.join(&2, &1))
