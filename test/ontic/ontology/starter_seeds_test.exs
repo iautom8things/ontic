@@ -451,6 +451,49 @@ defmodule Ontic.Ontology.StarterSeedsTest do
     assert %{archived_at: nil} = Agents.get("operator")
   end
 
+  @tag spec: "ontic.agents.starter_activation"
+  @tag spec: "ontic.workers.prompt_workers"
+  test "a worker started over a link before the first thread makes the first agents" do
+    Ontic.FleetStub.use_stub!()
+    Ontic.FleetStub.link!("annex")
+    ready_starter!()
+    # No free slot, so the start ends as a queued row without a worktree.
+    Ontic.TestEnv.put(Ontic.Workers, cap: 0)
+    repo = Path.join(Ontic.TestTmp.dir!("first-worker"), "api")
+    File.mkdir_p!(Path.join(repo, ".git"))
+    on_exit(&Ontic.Repos.Catalog.reset!/0)
+
+    :ok =
+      Ontic.Repos.Catalog.put_for_test(%{
+        repo_key: "octocat/api",
+        remote_owner: "octocat",
+        basename: "api",
+        display_name: "api",
+        path: repo,
+        alternate_paths: [],
+        domain: :personal,
+        domain_source: :domain_rule,
+        bw_listed?: false,
+        last_activity_at: DateTime.utc_now()
+      })
+
+    caller =
+      Ontic.Workers.remote_caller({:remote_agent, "annex", "pm", Ecto.UUID.generate(), :personal})
+
+    start = fn -> Ontic.Workers.start_brief(caller, "Fix the retry.", repo: "octocat/api") end
+    login = Ontic.HostCatalog.snapshot()
+
+    Ontic.HostCatalog.put_for_test(%{readiness: %{harnesses: %{codex: %{ready: false}}}})
+    assert {:error, "starter-mac has no Worker agent yet." <> _} = start.()
+    assert Agents.list() == []
+
+    Ontic.HostCatalog.put_for_test(login)
+    assert {:ok, %{status: "queued", ticket: ref}} = start.()
+    assert %{status: :queued} = Ontic.Workers.get(ref)
+    assert %{harness: :codex, profile: "default"} = Agents.current_version(Agents.get("worker"))
+    assert Agents.get("plain")
+  end
+
   @tag spec: "ontic.attention.no_agent"
   test "the reason no agent can run names what to install or sign in to" do
     configure_starter!()

@@ -1048,7 +1048,13 @@ defmodule Ontic.Runtime.Session do
             {:halt, s}
           else
             event = store_images(event, s)
-            s = s |> cross_check(event) |> input({:event, event, DateTime.utc_now()})
+
+            s =
+              s
+              |> cross_check(event)
+              |> keep_refusal(event)
+              |> input({:event, event, DateTime.utc_now()})
+
             opened(s, event)
             {:cont, woken(s, event)}
           end
@@ -2307,6 +2313,13 @@ defmodule Ontic.Runtime.Session do
     skip = max(byte_size(tail) - @stderr_tail, 0)
     %{s | stderr: binary_part(tail, skip, byte_size(tail) - skip)}
   end
+
+  # A harness that refuses a session outside a turn writes nothing to stderr, so its
+  # reason is kept there, and the log and workers.read show why the session ended.
+  defp keep_refusal(%{core: %{turn: nil}} = s, {:turn_failed, %{detail: "" <> detail}}),
+    do: append_stderr(s, "\n" <> detail)
+
+  defp keep_refusal(s, _event), do: s
 
   defp maybe_persist_stderr(s, {:status, :ended, %{end_reason: reason}})
        when reason in @stderr_end_reasons do
