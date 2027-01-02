@@ -348,7 +348,7 @@ defmodule Ontic.Tools.TerminalTest do
     private = owned!(c, :private)
     shared = owned!(c, :read)
 
-    assert {:ok, %{terminals: [%{id: id, you_may: "read and propose"}]}} =
+    assert {:ok, %{terminals: [%{id: id, backend: "fake", you_may: "read and propose"}]}} =
              Tool.call("terminal.list", %{}, c.ctx)
 
     assert id == shared.id
