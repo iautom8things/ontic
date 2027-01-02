@@ -395,6 +395,46 @@ defmodule Ontic.Harness.History.Claude do
     end
   end
 
+  @doc """
+  Every compaction of the session, the oldest first: its uuid, its time, its trigger and the
+  tokens before and after it, those the next reply started with.
+  """
+  @spec compactions(map() | nil) :: {:ok, [map()]} | {:error, term()}
+  def compactions(pointer) do
+    with {:ok, path} <- locate(pointer) do
+      found = path |> File.stream!() |> Enum.reduce([], &compacted/2)
+      {:ok, found |> Enum.reverse() |> Enum.uniq_by(& &1.message_id)}
+    end
+  rescue
+    error in File.Error -> {:error, error.reason}
+  end
+
+  defp compacted(line, found) do
+    waits? = match?([%{post_tokens: nil} | _], found)
+
+    if Backward.matches?(line, ~s("compact_boundary")) or
+         (waits? and Backward.matches?(line, ~s("usage"))),
+       do: compacted(decode(line), found, waits?),
+       else: found
+  end
+
+  defp compacted(%{"subtype" => "compact_boundary", "uuid" => id} = record, found, _waits?)
+       when is_binary(id) do
+    meta = %{message_id: id, at: record["timestamp"], post_tokens: nil}
+    [Map.merge(boundary(record), meta) | found]
+  end
+
+  defp compacted(%{"isSidechain" => true}, found, _waits?), do: found
+
+  defp compacted(
+         %{"type" => "assistant", "message" => %{"usage" => %{} = usage}},
+         [newest | older],
+         true
+       ),
+       do: [%{newest | post_tokens: context_tokens(usage)} | older]
+
+  defp compacted(_record, found, _waits?), do: found
+
   defp boundary(record) do
     meta = record["compactMetadata"] || record["compact_metadata"] || %{}
 

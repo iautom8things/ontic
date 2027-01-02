@@ -27,6 +27,10 @@ defmodule Ontic.Harness.ACP.AgyStore do
       and 132 a tool call. A try agy stopped itself (status 7, failed)
       gives no text. One stopped halfway (6, canceled) gives what it said, as
       `stopped`, and one from before a compaction (5) is a reply as any other;
+    * a compaction (23), which agy calls a checkpoint: its summary at 30.5, between `<summary>`
+      tags. agy does not say what caused it. Steps of 1.5.28 were read for it;
+    * 5.9: the tokens of a reply's request: input at 2, output at 3 and cached at 5. The reply
+      before a compaction and the one after it tell its size before and after;
     * 5.1: when the step started (seconds at 1, nanoseconds at 2);
     * 5.4: the tool call: its id at 1, name at 2 and arguments as JSON at 3;
     * 140.2.1: the tool's result text, and for a failed step (status 7)
@@ -48,6 +52,8 @@ defmodule Ontic.Harness.ACP.AgyStore do
   @prompt 14
   @reply 15
   @tool 132
+  @checkpoint 23
+  @done 3
   # A reply stopped halfway, whose text the owner has read.
   @canceled 6
   # A try agy stopped itself. Its next try is the reply, so this one's text is none.
@@ -66,7 +72,7 @@ defmodule Ontic.Harness.ACP.AgyStore do
   @prose_search_query "SELECT idx, step_type, hex(step_payload) AS payload FROM steps WHERE step_type = #{@prompt} OR (step_type = #{@reply} AND status != #{@failed}) ORDER BY idx DESC"
 
   @additional_meta ~r/\s*<ADDITIONAL_METADATA>.*?<\/ADDITIONAL_METADATA>\s*\z/s
-  @agy_jsonl_steps ~w(USER_INPUT PLANNER_RESPONSE GENERIC TOOL_RESULT)
+  @agy_jsonl_steps ~w(USER_INPUT PLANNER_RESPONSE GENERIC TOOL_RESULT CHECKPOINT)
   @agy_jsonl_bytes Enum.map(@agy_jsonl_steps, &<<34, &1::binary, 34>>)
   @forbidden_external_segments [
     "/.config/ontic/",
@@ -256,7 +262,7 @@ defmodule Ontic.Harness.ACP.AgyStore do
     )
     SELECT #{@columns}, (SELECT idx FROM older) AS older_idx
     FROM steps
-    WHERE step_type IN (#{@prompt}, #{@reply}, #{@tool})
+    WHERE step_type IN (#{@prompt}, #{@reply}, #{@tool}, #{@checkpoint})
       AND idx >= coalesce(
         (SELECT min(idx) FROM prompts WHERE idx > (SELECT idx FROM older)),
         (SELECT min(idx) FROM steps)
@@ -314,7 +320,7 @@ defmodule Ontic.Harness.ACP.AgyStore do
         query = """
         SELECT #{@columns}
         FROM steps
-        WHERE step_type IN (#{@prompt}, #{@reply}, #{@tool})
+        WHERE step_type IN (#{@prompt}, #{@reply}, #{@tool}, #{@checkpoint})
           AND idx >= #{from_step}
           #{before_sql}
         ORDER BY idx
@@ -526,6 +532,133 @@ defmodule Ontic.Harness.ACP.AgyStore do
     end
   end
 
+  @doc """
+  Every compaction of the conversation, the oldest first: its id, its time and the tokens before
+  and after it. `after` leaves out those up to that step, and `timeout` is how long it may read.
+  """
+  @spec compactions(map() | nil, keyword()) :: {:ok, [map()]} | {:error, term()}
+  def compactions(pointer, opts \\ []) do
+    from = Keyword.get(opts, :after, -1)
+    timeout = Keyword.get(opts, :timeout, sqlite3_timeout())
+
+    # A reply beside each one, found from its step on, so no long conversation is read whole.
+    query = """
+    WITH marks AS (
+      SELECT idx FROM steps
+      WHERE step_type = #{@checkpoint} AND status = #{@done} AND idx > #{from}
+    )
+    SELECT #{@columns} FROM steps WHERE idx IN (
+      SELECT idx FROM marks
+      UNION SELECT (SELECT idx FROM steps WHERE step_type = #{@reply} AND status = #{@done}
+        AND idx < marks.idx ORDER BY idx DESC LIMIT 1) FROM marks
+      UNION SELECT (SELECT idx FROM steps WHERE step_type = #{@reply} AND status = #{@done}
+        AND idx > marks.idx ORDER BY idx LIMIT 1) FROM marks
+    ) ORDER BY idx
+    """
+
+    messages =
+      from_store(
+        pointer,
+        &with({:ok, rows} <- rows(&1, query, timeout), do: {:ok, messages(rows, &2)}),
+        &read_jsonl/2
+      )
+
+    with {:ok, messages} <- messages,
+         do:
+           {:ok,
+            Enum.filter(messages, &(&1.role == :compaction and step_of(&1.message_id) > from))}
+  end
+
+  @doc "The step that a message's id names."
+  @spec step_of(String.t()) :: integer()
+  def step_of(id), do: id |> String.split(":") |> List.last() |> String.to_integer()
+
+  @doc """
+  The summary of the compaction `id`, one that `compactions/1` names:
+  `{:ok, %{trigger:, pre_tokens:, post_tokens:, at:, summary:}}`, or `{:error, :gone}` when this
+  conversation has no such one.
+  """
+  @spec compaction(map() | nil, String.t()) :: {:ok, map()} | {:error, term()}
+  def compaction(pointer, id) when is_binary(id) do
+    with {:ok, found} <- compactions(pointer),
+         %{} = one <- Enum.find(found, {:error, :gone}, &(&1.message_id == id)),
+         {:ok, "" <> _ = text} when text != "" <- summary(pointer, step_of(one.message_id)) do
+      {:ok,
+       one
+       |> Map.take([:pre_tokens, :post_tokens, :at])
+       |> Map.merge(%{trigger: nil, summary: text})}
+    else
+      {:ok, _none} -> {:error, :gone}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  def compaction(_pointer, _id), do: {:error, :gone}
+
+  defp summary(pointer, step) do
+    query = "SELECT #{@columns} FROM steps WHERE idx = #{step} AND step_type = #{@checkpoint}"
+
+    from_store(
+      pointer,
+      fn file, _id ->
+        with {:ok, rows} <- rows(file, query) do
+          {:ok,
+           Enum.find_value(rows, fn row ->
+             with {:ok, fields} <- Protobuf.decode(Base.decode16!(row["payload"] || "")),
+                  text when is_binary(text) <-
+                    fields |> Protobuf.message(30) |> Protobuf.string(5),
+                  do: untagged(text),
+                  else: (_none -> nil)
+           end)}
+        end
+      end,
+      fn file, _id ->
+        {:ok,
+         file
+         |> File.stream!()
+         |> Stream.filter(&Backward.matches?(&1, ~s("CHECKPOINT")))
+         |> Enum.find_value(fn line ->
+           case decode_jsonl_line(line) do
+             %{"type" => "CHECKPOINT", "step_index" => ^step} = map ->
+               map["content"] |> plain_jsonl() |> untagged()
+
+             _other ->
+               nil
+           end
+         end)}
+      end
+    )
+  end
+
+  # Beside the summary the transcript has what agy tells itself about going on.
+  defp untagged(text) do
+    case Regex.run(~r/<summary>(.*?)<\/summary>/s, text, capture: :all_but_first) do
+      [summary] -> String.trim(summary)
+      nil -> String.trim(text)
+    end
+  end
+
+  # `sqlite` with the store file and the conversation's id, else `jsonl` with the transcript.
+  defp from_store(pointer, sqlite, jsonl) do
+    with {:ok, file} <- locate(pointer) do
+      id = pointer_id(pointer)
+
+      if jsonl?(file) do
+        jsonl.(file, id)
+      else
+        case sqlite.(file, id) do
+          {:error, {:store, _why}} = error ->
+            with_jsonl_fallback(pointer, error, &jsonl.(&1, id))
+
+          result ->
+            result
+        end
+      end
+    end
+  rescue
+    error in File.Error -> {:error, error.reason}
+  end
+
   defp reply_text(row) do
     with {:ok, bytes} <- Base.decode16(row["payload"] || ""),
          {:ok, fields} <- Protobuf.decode(bytes),
@@ -730,17 +863,30 @@ defmodule Ontic.Harness.ACP.AgyStore do
           else
             message =
               %{message_id: message_id, role: :assistant, text: text, tools: tools, at: at}
+              |> Map.merge(sent(map))
 
             message = made_up(message, made_up)
             [stopped(message, map["status"] == @canceled_jsonl) | acc]
           end
+
+        "CHECKPOINT" when is_integer(step_id) ->
+          message = %{message_id: message_id, role: :compaction, text: "", tools: [], at: at}
+          if map["status"] == "DONE", do: [compacted(message) | acc], else: acc
 
         _ ->
           acc
       end
     end)
     |> Enum.reverse()
+    |> sized()
   end
+
+  defp sent(%{"input_tokens" => input} = map) when is_integer(input) do
+    asked = input + (map["cache_read_tokens"] || 0)
+    %{sent: {asked, asked + (map["output_tokens"] || 0)}}
+  end
+
+  defp sent(_untold), do: %{}
 
   defp jsonl_call_id(%{} = call), do: call["id"] || call["call_id"] || call["tool_call_id"] || ""
 
@@ -832,6 +978,7 @@ defmodule Ontic.Harness.ACP.AgyStore do
     rows
     |> Enum.reduce([], fn row, acc -> step(row, id, acc) end)
     |> Enum.reverse()
+    |> sized()
     |> Enum.reject(
       &(&1.role == :assistant and &1.text == "" and &1.tools == [] and
           not is_map_key(&1, :made_up))
@@ -853,7 +1000,7 @@ defmodule Ontic.Harness.ACP.AgyStore do
 
   # A stopped try keeps its place, so the calls it made do not join another reply.
   defp step(@reply, %{"status" => @failed}, fields, message_id, acc),
-    do: [message(message_id, :assistant, "", fields) | acc]
+    do: [message_id |> message(:assistant, "", fields) |> Map.delete(:sent) | acc]
 
   defp step(@reply, row, fields, message_id, acc) do
     text = fields |> Protobuf.message(20) |> Protobuf.string(1)
@@ -861,6 +1008,9 @@ defmodule Ontic.Harness.ACP.AgyStore do
     message = message_id |> message(:assistant, text, fields) |> made_up(made_up)
     [stopped(message, row["status"] == @canceled) | acc]
   end
+
+  defp step(@checkpoint, %{"status" => @done}, fields, message_id, acc),
+    do: [compacted(message(message_id, :compaction, "", fields)) | acc]
 
   defp step(@tool, row, fields, message_id, acc) do
     case Protobuf.path(fields, [5, 4]) do
@@ -875,10 +1025,51 @@ defmodule Ontic.Harness.ACP.AgyStore do
     do: [%{last | tools: [tool | last.tools]} | rest]
 
   defp add_tool(acc, tool, message_id, fields),
-    do: [%{message(message_id, :assistant, "", fields) | tools: [tool]} | acc]
+    do: [
+      message_id
+      |> message(:assistant, "", fields)
+      |> Map.delete(:sent)
+      |> Map.put(:tools, [tool])
+      | acc
+    ]
 
-  defp message(message_id, role, text, fields),
-    do: %{message_id: message_id, role: role, text: text, tools: [], at: at(fields)}
+  defp message(message_id, role, text, fields) do
+    message = %{message_id: message_id, role: role, text: text, tools: [], at: at(fields)}
+    usage = Protobuf.path(fields, [5, 9])
+
+    with :assistant <- role,
+         input when is_integer(input) <- Protobuf.integer(usage, 2) do
+      asked = input + (Protobuf.integer(usage, 5) || 0)
+      Map.put(message, :sent, {asked, asked + (Protobuf.integer(usage, 3) || 0)})
+    else
+      _untold -> message
+    end
+  end
+
+  defp compacted(message),
+    do: Map.merge(message, %{pre_tokens: nil, post_tokens: nil, summary?: true})
+
+  # The reply before a compaction tells how full the context was, and the one after it how much
+  # was left.
+  defp sized(messages) do
+    {messages, _before} =
+      Enum.map_reduce(messages, nil, fn
+        %{role: :compaction} = message, before -> {%{message | pre_tokens: before}, before}
+        %{sent: {_asked, full}} = message, _before -> {message, full}
+        message, before -> {message, before}
+      end)
+
+    {messages, _next} =
+      messages
+      |> Enum.reverse()
+      |> Enum.map_reduce(nil, fn
+        %{role: :compaction} = message, next -> {%{message | post_tokens: next}, nil}
+        %{sent: {asked, _full}} = message, _next -> {Map.delete(message, :sent), asked}
+        message, next -> {message, next}
+      end)
+
+    Enum.reverse(messages)
+  end
 
   defp stopped(%{text: text} = message, true) when text != "",
     do: Map.put(message, :stopped, true)

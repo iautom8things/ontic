@@ -19,7 +19,7 @@ defmodule OnticWeb.Components.ThreadContextComponents do
   alias Ontic.{Autonomy, Paths, Stamp}
   alias Ontic.Agents.Presence
   alias Ontic.Fleet.Remote
-  alias OnticWeb.Components.ContextFill
+  alias OnticWeb.Components.{Compactions, ContextFill}
   alias OnticWeb.SessionComponents
 
   @initial_fact_limit 10
@@ -43,6 +43,13 @@ defmodule OnticWeb.Components.ThreadContextComponents do
     doc: "`Ontic.Sessions.Fill.read/1`, or nil from a machine that does not say it"
 
   attr :usage, :any, default: nil, doc: "the session or its usage"
+
+  attr :compactions, :map,
+    default: nil,
+    doc: "`Ontic.Sessions.Compactions.shown/1`, or nil from a machine that does not say it"
+
+  attr :compaction_href, :any, default: nil, doc: "a compaction's id to the path of its summary"
+  attr :reveal, :any, default: nil, doc: "what `Compactions.list/1` brings into view"
 
   attr :linked, :string,
     default: nil,
@@ -165,6 +172,13 @@ defmodule OnticWeb.Components.ThreadContextComponents do
 
       <ContextFill.window :if={@fill} fill={@fill} harness={@harness} now={@now} />
       <ContextFill.total :if={@fill && @usage} usage={@usage} />
+      <Compactions.list
+        :if={@compactions}
+        compactions={@compactions}
+        href={@compaction_href}
+        reveal={@reveal}
+        now={@now}
+      />
 
       <%!-- Effective external-write autonomy strip --%>
       <section

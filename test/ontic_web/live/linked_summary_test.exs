@@ -108,10 +108,14 @@ defmodule OnticWeb.LinkedSummaryTest do
     render_async(view)
     assert_received {:read, "/compactions/cb-1"}
     assert has_element?(view, "#compact-summary strong", "slots")
-    assert has_element?(view, "#compact-drawer-cause", "182k")
+    assert has_element?(view, "#compact-title", "Compacted on its own")
+    assert has_element?(view, "#compact-before", "182,400")
+    assert has_element?(view, "#compact-after", "Not reported")
 
-    render_patch(view, @path)
-    refute has_element?(view, "#compact-drawer")
+    view |> element("#compact-back") |> render_click()
+    assert_patch(view, @path)
+    refute has_element?(view, "#compact-view")
+    assert has_element?(view, "#inspector-tabs [aria-checked=true]", "Context")
 
     # One the thread does not keep says so.
     render_patch(view, @path <> "?compact=cb-9")

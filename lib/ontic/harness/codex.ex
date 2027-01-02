@@ -1487,7 +1487,10 @@ defmodule Ontic.Harness.Codex do
   # usage before
   # (ontic.harness.codex.req.compaction).
   defp item_completed(%{"id" => id, "type" => "contextCompaction"}, state),
-    do: {[{:compacted, Map.put(state.compacted, :message_id, id)}], [], %{state | compacted: %{}}}
+    do:
+      {[
+         {:compacted, Map.merge(state.compacted, %{message_id: id, conversation: state.thread})}
+       ], [], %{state | compacted: %{}}}
 
   defp item_completed(%{"id" => id, "type" => "agentMessage"} = item, state) do
     text =

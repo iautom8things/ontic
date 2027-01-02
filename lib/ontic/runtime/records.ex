@@ -231,8 +231,60 @@ defmodule Ontic.Runtime.Records do
     result
   end
 
+  # What its transcript says, read after the session began. It waits for the lock as each live
+  # compaction does, so none of them takes the place of another.
+  def apply!(session, {:compactions_read, rows}) do
+    {:ok, :ok} =
+      Repo.transaction(fn ->
+        kept =
+          Repo.one!(
+            from s in Session,
+              where: s.id == ^session.id,
+              select: s.compactions,
+              lock: "FOR UPDATE"
+          )
+
+        merge_compactions!(session, kept, rows)
+      end)
+
+    :ok
+  end
+
   def apply!(session, {:foreign_servers, foreign}),
     do: update!(session.id, foreign_servers: foreign)
+
+  @doc """
+  The compactions `rows` of its whole transcript on the row of an ended session. `:live` for one
+  that runs, whose own process writes them.
+  """
+  @spec compactions_read(String.t(), [map()]) :: :ok | :live
+  def compactions_read(id, rows) do
+    {:ok, result} =
+      Repo.transaction(fn ->
+        case Repo.one(from s in Session, where: s.id == ^id, lock: "FOR UPDATE") do
+          %{status: :ended, compactions_backfilled_at: nil} = session ->
+            merge_compactions!(session, session.compactions, rows)
+
+          %{status: :ended} ->
+            :ok
+
+          _live ->
+            :live
+        end
+      end)
+
+    result
+  end
+
+  defp merge_compactions!(session, kept, rows) do
+    {rows, total} = Fill.merge(kept, rows, twins: session.harness == :codex)
+
+    update!(session.id,
+      compactions: rows,
+      compactions_total: total,
+      compactions_backfilled_at: DateTime.utc_now()
+    )
+  end
 
   # Screened first, then cut, so no cut leaves half a secret the scan cannot see.
   defp stop_detail(%{stop_detail: text}) when is_binary(text) do

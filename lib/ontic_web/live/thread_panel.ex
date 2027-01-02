@@ -232,6 +232,7 @@ defmodule OnticWeb.ThreadPanel do
        transcript: nil,
        info: nil,
        fill: nil,
+       compactions: nil,
        harness: nil,
        context?: false,
        away: nil,
@@ -1035,6 +1036,7 @@ defmodule OnticWeb.ThreadPanel do
             <ContextFill.workbench
               :if={@fill && @work? && @list?}
               fill={@fill}
+              compactions={@compactions}
               harness={@harness}
               open={@context?}
               first={@order == [] and @earlier == []}

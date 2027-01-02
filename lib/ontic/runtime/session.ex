@@ -504,6 +504,9 @@ defmodule Ontic.Runtime.Session do
   def handle_call({:job_output, job_id}, _from, s),
     do: reply(s, Core.job_output(s.core, job_id))
 
+  def handle_call({:compactions_read, rows}, _from, s),
+    do: reply(s, Records.apply!(s.session, {:compactions_read, rows}))
+
   def handle_call({:running_call, tool, match?}, _from, s),
     do: reply(s, Core.running_call(s.core, tool, match?))
 

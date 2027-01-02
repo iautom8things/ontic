@@ -17,7 +17,10 @@ defmodule Ontic.Harness.Grok.Store do
   Thoughts' text and Grok's own notices are left out. A message opens on
   its first thought or text and ends where a tool call starts, and the call
   joins it, as the live client (`Ontic.Harness.Grok`) opens and ends
-  messages. Grok's chunks carry no message id, but each names its model
+  messages. An `auto_compact_completed`, which also `/compact` ends with, comes back as
+  `%{role: :compaction}` named `<session id>:<n>`, where n counts them from 0.
+  `compaction/2` reads its summary from `compaction/segment_<n>.md` beside the file, which Grok
+  numbers the same way. Grok's chunks carry no message id, but each names its model
   stream, so a message is named after the stream it opens in
   (`message_id/1`), the name the live client gives it, and a page that
   reattaches mid-turn matches the two. A message that opens on a line
@@ -27,8 +30,20 @@ defmodule Ontic.Harness.Grok.Store do
   alias Ontic.Attachments
   alias Ontic.Harness.Grok
   alias Ontic.Harness.History.Backward
+  alias Ontic.Harness.Subagent
+  alias Ontic.Ops.Disk
 
   @window_limit 16 * 1024 * 1024
+  # A segment holds its summary before the turns it was made from, which can be megabytes.
+  @summary_bytes 1024 * 1024
+  @summary_head "## Summary (curated by compaction step)"
+  @summary_ends [
+    "\n## Verbatim turns\n",
+    "\n## Turns (balanced detail)\n",
+    "\n## Turn signatures\n"
+  ]
+  # Its time is in whole seconds, and the compaction is told a moment after it is written.
+  @segment_slack_s 5
   @forbidden_external_segments [
     "/.config/ontic/",
     "/.config/mcpd/",
@@ -169,7 +184,7 @@ defmodule Ontic.Harness.Grok.Store do
         |> Stream.map(fn {line, offset} -> decode(line, offset) end)
         |> Stream.reject(&is_nil/1)
 
-      {:ok, records |> messages(pointer["id"]) |> restore_images(pointer)}
+      {:ok, records |> messages(pointer["id"]) |> numbered(file) |> restore_images(pointer)}
     end
   rescue
     File.Error -> {:error, :gone}
@@ -199,7 +214,11 @@ defmodule Ontic.Harness.Grok.Store do
          {:ok, records, page} <-
            Backward.window(path, before, from, &window_record/2, @window_limit) do
       {:ok,
-       Map.put(page, :messages, records |> messages(pointer["id"]) |> restore_images(pointer))}
+       Map.put(
+         page,
+         :messages,
+         records |> messages(pointer["id"]) |> numbered(path) |> restore_images(pointer)
+       )}
     end
   end
 
@@ -220,7 +239,12 @@ defmodule Ontic.Harness.Grok.Store do
           end
         end)
 
-      {:ok, records |> Enum.reverse() |> messages(pointer["id"]) |> restore_images(pointer)}
+      {:ok,
+       records
+       |> Enum.reverse()
+       |> messages(pointer["id"])
+       |> numbered(path)
+       |> restore_images(pointer)}
     end
   end
 
@@ -259,7 +283,10 @@ defmodule Ontic.Harness.Grok.Store do
     end
   end
 
-  @variants ~w(user_message_chunk agent_message_chunk agent_thought_chunk tool_call tool_call_update turn_completed)
+  @compactions ~w(auto_compact_started auto_compact_completed auto_compact_failed auto_compact_cancelled)
+  @compaction_bytes Enum.map(@compactions, &<<34, &1::binary, 34>>)
+  @variants ~w(user_message_chunk agent_message_chunk agent_thought_chunk tool_call tool_call_update turn_completed) ++
+              @compactions
   @variant_bytes Enum.map(@variants, &<<34, &1::binary, 34>>)
 
   defp decode(line, offset) do
@@ -285,15 +312,180 @@ defmodule Ontic.Harness.Grok.Store do
   @spec decode_line(String.t(), non_neg_integer()) :: tuple() | nil
   def decode_line(line, offset), do: decode(line, offset)
 
-  @doc "The messages of session `id`'s decoded lines (`decode_line/2`), in order."
+  @doc """
+  The messages of session `id`'s decoded lines (`decode_line/2`), in order, without its
+  compactions, whose number only the whole file tells.
+  """
   @spec fold(Enumerable.t(), String.t()) :: [map()]
-  def fold(records, id), do: messages(records, id)
+  def fold(records, id), do: records |> messages(id) |> Enum.reject(&(&1.role == :compaction))
+
+  @doc """
+  Every compaction of the session, the oldest first: its id, its time, its trigger and the tokens
+  before and after it. Grok tells of a start only when it compacts on its own.
+  """
+  @spec compactions(map() | nil) :: {:ok, [map()]} | {:error, term()}
+  def compactions(pointer) do
+    with {:ok, path} <- locate(pointer) do
+      {:ok, for(one <- compacted(path), do: Map.put(named(one, path), :summary?, true))}
+    end
+  rescue
+    File.Error -> {:error, :gone}
+  end
+
+  @doc "How many compactions the store at `path` tells of from before the time `at`."
+  @spec compactions_before(Path.t() | nil, DateTime.t()) :: non_neg_integer() | nil
+  def compactions_before(nil, _at), do: nil
+
+  def compactions_before(path, at) do
+    # The one at that time can be in the file already.
+    before = DateTime.add(at, -1)
+    path |> compacted() |> Enum.count(&(&1.at != nil and DateTime.before?(moment(&1.at), before)))
+  rescue
+    File.Error -> nil
+  end
+
+  @doc """
+  The summary of the compaction `id`, one that `compactions/1` names:
+  `{:ok, %{trigger:, pre_tokens:, post_tokens:, at:, summary:}}`, or `{:error, :gone}` when this
+  session told of no such compaction or keeps no summary of it. The path comes from the session's
+  own file alone, and a link that leads out of its folder is no summary.
+  """
+  @spec compaction(map() | nil, String.t()) :: {:ok, map()} | {:error, term()}
+  def compaction(pointer, id) when is_binary(id) do
+    with {:ok, path} <- locate(pointer) do
+      found = compacted(path)
+
+      case Enum.find(found, &(named(&1, path).message_id == id)) do
+        nil ->
+          {:error, :gone}
+
+        %{n: n} = one ->
+          previous = if n > 0, do: Enum.at(found, n - 1).at
+
+          with {:ok, text} <- segment(path, one, previous) do
+            {:ok,
+             one
+             |> Map.take([:trigger, :pre_tokens, :post_tokens, :at])
+             |> Map.put(:summary, text)}
+          end
+      end
+    end
+  rescue
+    File.Error -> {:error, :gone}
+  end
+
+  def compaction(_pointer, _id), do: {:error, :gone}
+
+  defp named(%{n: n} = one, path) do
+    conversation = path |> Path.dirname() |> Path.basename()
+    one |> Map.drop([:n, :offset]) |> Map.put(:message_id, "#{conversation}:#{n}")
+  end
+
+  defp compacted(path) do
+    {found, _started, _offset} =
+      path
+      |> File.stream!()
+      |> Enum.reduce({[], nil, 0}, fn line, {found, started, offset} ->
+        next = offset + byte_size(line)
+        record = if Backward.matches?(line, @compaction_bytes), do: decode(line, offset)
+
+        case record do
+          {"auto_compact_started", update, _id, _at, _offset} ->
+            {found, update, next}
+
+          {"auto_compact_completed", update, _id, at, _offset} ->
+            one = Map.merge(sizes(update, started), %{n: length(found), at: at, offset: offset})
+            {[one | found], nil, next}
+
+          {ended, _update, _id, _at, _offset} when ended in @compactions ->
+            {found, nil, next}
+
+          _other ->
+            {found, started, next}
+        end
+      end)
+
+    Enum.reverse(found)
+  end
+
+  @doc "What an `auto_compact_completed` says, `started` being the update of its start, or nil."
+  @spec sizes(map(), map() | nil) :: map()
+  def sizes(update, started) do
+    %{
+      trigger: if(started, do: :auto, else: :manual),
+      pre_tokens: count(update["tokens_before"]) || count(started["tokens_used"]),
+      post_tokens: count(update["tokens_after"])
+    }
+  end
+
+  defp count(n), do: if(is_integer(n) and n >= 0, do: n)
+
+  # A page of the file does not say how many came before it.
+  defp numbered(messages, path) do
+    if Enum.any?(messages, &(&1.role == :compaction)) do
+      found = Map.new(compacted(path), &{&1.offset, named(&1, path)})
+
+      Enum.flat_map(messages, fn
+        %{role: :compaction, offset: offset} = message ->
+          for one <- List.wrap(found[offset]),
+              do: message |> Map.delete(:offset) |> Map.merge(one) |> Map.put(:summary?, true)
+
+        message ->
+          [message]
+      end)
+    else
+      messages
+    end
+  end
+
+  defp segment(path, one, previous) do
+    dir = Path.dirname(path)
+    name = "segment_#{one.n |> Integer.to_string() |> String.pad_leading(3, "0")}.md"
+    segment = Path.join("compaction", name)
+
+    with {:ok, file} <- Subagent.contained_file(Path.join(dir, segment), [dir]),
+         # A link inside the folder is none that Grok made.
+         {:ok, own} <- Disk.realpath(dir),
+         true <- file == Path.join(own, segment),
+         {:ok, text} <- Subagent.read_head(file, @summary_bytes),
+         true <- written?(text, one.at, previous),
+         [_head, rest] <- String.split(text, @summary_head, parts: 2),
+         [summary | _turns] <- String.split(rest, @summary_ends, parts: 2),
+         summary when summary not in ["", "(empty)"] <- String.trim(summary) do
+      {:ok, summary}
+    else
+      _none -> {:error, :gone}
+    end
+  end
+
+  # Grok can skip a segment, and then the numbers after it are those of other compactions.
+  defp written?(text, at, previous) do
+    with [_, time] <- Regex.run(~r/^- Timestamp: (\S+)$/m, text),
+         %DateTime{} = written <- moment(time),
+         %DateTime{} = told <- moment(at) do
+      not DateTime.after?(written, DateTime.add(told, @segment_slack_s)) and
+        (previous == nil or
+           DateTime.after?(written, DateTime.add(moment(previous), -@segment_slack_s)))
+    else
+      _untold -> true
+    end
+  end
+
+  defp moment(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, at, _offset} -> at
+      _error -> nil
+    end
+  end
+
+  defp moment(_none), do: nil
 
   defp messages(records, id) do
     records
     |> Enum.reduce(
       %{messages: [], open?: false, tools: %{}, prompt: nil},
       fn {variant, update, message_id, at, offset}, acc ->
+        variant = if variant == "auto_compact_completed", do: {variant, offset}, else: variant
         step(variant, update, message_id || "#{id}:b#{offset}", at, acc)
       end
     )
@@ -399,6 +591,12 @@ defmodule Ontic.Harness.Grok.Store do
        do: %{acc | tools: Map.update!(acc.tools, call_id, &tool(update, &1))}
 
   defp step("turn_completed", _update, _id, _at, acc), do: %{acc | open?: false}
+
+  defp step({"auto_compact_completed", offset}, _update, id, at, acc) do
+    message = id |> message(:compaction, "", at) |> Map.put(:offset, offset)
+    %{acc | messages: [message | acc.messages], open?: false}
+  end
+
   defp step(_variant, _update, _id, _at, acc), do: acc
 
   defp user_chunk(update, id, at, acc, text) do

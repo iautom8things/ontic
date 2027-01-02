@@ -320,6 +320,61 @@ defmodule Ontic.Harness.History.Codex do
     end
   end
 
+  @doc """
+  Every compaction of the thread, the oldest first: its id, its time and the tokens before and
+  after it. Codex tells those in the token counts around it, as it does live, and never why.
+  """
+  @spec compactions(map() | nil) :: {:ok, [map()]} | {:error, term()}
+  def compactions(pointer) do
+    with {:ok, path} <- locate(pointer) do
+      {found, _used, _left} = path |> File.stream!() |> Enum.reduce({[], nil, nil}, &compacted/2)
+      {:ok, Enum.reverse(found)}
+    end
+  rescue
+    error in File.Error -> {:error, error.reason}
+  end
+
+  defp compacted(line, {found, used, left} = acc) do
+    cond do
+      Backward.matches?(line, ~s("token_count")) ->
+        case Jason.decode(line) do
+          {:ok, %{"payload" => %{"type" => "token_count", "info" => %{} = info}}} ->
+            counted(info["last_token_usage"], acc)
+
+          _ ->
+            acc
+        end
+
+      Backward.matches?(line, ["ContextCompaction", "contextCompaction"]) ->
+        case items(line, 0) do
+          [{:event, %{"type" => type, "id" => id}, _turn, at}]
+          when type in ["ContextCompaction", "contextCompaction"] ->
+            {[%{message_id: id, at: at, pre_tokens: used, post_tokens: left} | found], left, nil}
+
+          _ ->
+            acc
+        end
+
+      true ->
+        acc
+    end
+  end
+
+  # A request, or the size that a compaction left, which names no request.
+  defp counted(%{"input_tokens" => input, "output_tokens" => output}, {found, _used, _left})
+       when is_integer(input) and is_integer(output) and input + output > 0,
+       do: {found, input + output, nil}
+
+  defp counted(%{"total_tokens" => left}, {found, used, _left})
+       when is_integer(left) and left > 0,
+       do: {found, used, left}
+
+  defp counted(_none, acc), do: acc
+
+  @doc "Codex encrypts its summaries, so none can be read."
+  @spec compaction(map() | nil, String.t()) :: {:error, :encrypted}
+  def compaction(_pointer, _id), do: {:error, :encrypted}
+
   @doc "Fold the conversation's lines from latest to earliest."
   def backward(path, before, acc, reduce), do: Backward.fold(path, before, acc, reduce)
 

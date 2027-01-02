@@ -1281,6 +1281,18 @@ defmodule Ontic.Runtime do
           {String.t(), boolean()} | nil | {:error, :not_live | term()}
   def job_output(session_id, job_id), do: call(session_id, {:job_output, job_id})
 
+  @doc """
+  Keeps the compactions `rows` of a session's whole transcript. Its own process writes them
+  while it runs, and the row of an ended one takes them here.
+  """
+  @spec compactions_read(String.t(), [map()]) :: :ok | {:error, term()}
+  def compactions_read(session_id, rows) do
+    with {:error, :not_live} <- call(session_id, {:compactions_read, rows}),
+         # It can wake between the two, and then its process takes them after all.
+         :live <- Records.compactions_read(session_id, rows),
+         do: call(session_id, {:compactions_read, rows})
+  end
+
   defp call(session_id, message, before_dispatch \\ nil) do
     case whereis(session_id) do
       nil -> {:error, :not_live}

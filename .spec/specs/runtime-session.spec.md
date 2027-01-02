@@ -29,6 +29,7 @@ surface:
   - lib/ontic/runtime/records.ex
   - lib/ontic/sessions/turn.ex
   - lib/ontic/sessions/fill.ex
+  - lib/ontic/sessions/compactions.ex
   - lib/ontic/runtime/session.ex
   - lib/ontic/runtime/session/core.ex
   - lib/ontic/commands.ex
@@ -255,6 +256,9 @@ decisions:
 - id: ontic.runtime.session.req.context_fill
   priority: must
   statement: "The `sessions` row keeps how full the context window is (`fill`, `Ontic.Sessions.Fill`), apart from the usage, which adds up every request. It is the last request of the main conversation alone: `input`, `cached` and `output`, which make up `used`, then `window`, `auto_compact_at` and the time. A harness says it in a `fill` event, a newer one takes the place of the older, a key left out stands, and a subagent's requests never count. What a program does not say is absent and no window is guessed. Claude gives a reply's usage in the stream, the window in the result for the model that answered, and its own compaction threshold once, in the answer to `get_context_usage`. Codex gives the last request and the window with its token usage. Antigravity gives the total and the window, and the parts are what its turn's counts grew by, kept only where they make up the total. Its 0 before a first request is no reading, so a resumed session keeps the one it had. Grok has the total and the window in `signals.json` beside its store, read at a turn's end. The pages of a session hear each reading at once; the row has it at the turn's end, in the write of the usage, and at a compaction. A compaction sets `used` to what it left, or to nothing until the next reply, and adds a row to `compactions`: its id, time, trigger, tokens before and after and session, never its summary. The newest 50 stay, one id counts once in `compactions_total`, and nil and [] both say that no row is kept. One whose program gave no id is not kept and clears `compactions_backfilled_at`, which says whether the transcript was read for earlier ones. A session that resumes another takes all four columns over. A helper, a worker and a session that starts with a handoff begin with none. The copies of a retired machine bring them and take them again when they changed."
+- id: ontic.runtime.session.req.compactions_backfill
+  priority: must
+  statement: "A compaction has one id in the live stream and in the program's files: Claude's own uuid, and for Codex, Grok and Antigravity the conversation's id and the item, the segment or the step in it. So a compaction that is said again counts once, and an old one that a resume says again, no longer among the newest 50, does not count either. What ran before Ontic kept them is read from the program's files once, the first time somebody opens Context while `compactions_backfilled_at` is nil (`Ontic.Sessions.Compactions.look/2`), in a task of its own, one for a session however many look. No page load starts it, and it never runs in the session's process. A live session writes what was found through its own process, and an ended one in a write that holds only while it is ended. The write merges by id, keeps the newest 50, and counts every compaction of the transcript once in `compactions_total`. Codex names a stored one and a live one differently, so two within 10 seconds with the same tokens before are one. Each row names the session of the conversation that ran then. `compactions_backfilled_at` is set only after a read that worked, so one that failed is read again the next time Context opens."
 - id: ontic.runtime.session.req.turn_model
   priority: must
   statement: "A turn's usage names what answered beside its numbers. `model` is one name: the session's own when it answered, else the one with the most output tokens, and the last one when Codex moves the turn. `models` lists every name when more than one answered. `model_confirmed` is true only when the program named the model: Claude and Grok in the turn's result, Codex for its thread, a switch or a reroute. Otherwise the name is the one Ontic asked for and it is false, as always for Antigravity. A confirmed name takes the place of an asked one, never the reverse. `binary_version` is the program's version in that turn. The session's usage and every total add up the numbers alone, and an earlier turn without these keys reads as before."
@@ -1096,6 +1100,7 @@ decisions:
     - ontic.runtime.session.req.recovery
     - ontic.runtime.session.req.session_records
     - ontic.runtime.session.req.context_fill
+    - ontic.runtime.session.req.compactions_backfill
     - ontic.runtime.session.req.turn_tools
     - ontic.runtime.session.req.turn_model
     - ontic.runtime.session.req.records_hold_no_text
