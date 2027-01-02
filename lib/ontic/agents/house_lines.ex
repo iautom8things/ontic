@@ -75,6 +75,12 @@ defmodule Ontic.Agents.HouseLines do
 
   @tmp "`$TMPDIR` is this session's own folder and is deleted when the session ends, also when it ends because it was idle. Keep what you need later in your working folder."
 
+  # A program that looks its tools up only when it needs them never reads what `terminal.open` says.
+  # copy: agent
+  defp terminal_copy(who),
+    do:
+      "When #{who} asks for a terminal, call `terminal_open`. It shows beside this chat at once, also when they read it from another machine, and they can type there. If it does not open, say why. Never open a window of a terminal app in its place."
+
   defp desktop_copy(driver),
     do:
       "To see or use a desktop app, use cua-driver: its tools, or `#{driver}` in a shell (`list-tools`, `describe NAME`, `call NAME JSON`). Never use screencapture, cliclick, osascript with System Events or a script of your own: macOS would ask #{Ontic.Identity.display_name()} in Ontic's name. If it lacks a permission, stop and say so, on a card if you can. For a web page, browser tools come first."
@@ -163,7 +169,8 @@ defmodule Ontic.Agents.HouseLines do
 
   @doc """
   `desktop:` is the path of the desktop driver on this machine (`Ontic.Desktop`), for a session
-  with a shell, which then reads to use it for desktop apps.
+  with a shell, which then reads to use it for desktop apps. `terminals?: true` is for a session
+  that has `terminal.open`.
 
   The lines for a version whose grants are `grants`. `code_mode?: true`
   adds the batching line for a Claude session in Code Mode, and `harness:`
@@ -209,6 +216,10 @@ defmodule Ontic.Agents.HouseLines do
           links?(grants) && if(starter?, do: starter_links_copy(), else: links_copy()),
           pages(opts[:harness], Keyword.get(opts, :exoterm?, false), starter?),
           opts[:harness] && @tmp,
+          opts[:terminals?] &&
+            terminal_copy(
+              if(starter?, do: Ontic.Identity.reference(), else: Ontic.Identity.display_name())
+            ),
           opts[:desktop] && desktop_copy(opts[:desktop])
         ],
         &is_binary/1

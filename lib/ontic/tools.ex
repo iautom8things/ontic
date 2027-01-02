@@ -149,11 +149,13 @@ defmodule Ontic.Tools do
 
   @doc """
   What a session of `kind` on `version` holds: its grants, and for an agent the
-  tools that start others, less those switched off (`Ontic.Agents.tools_off/1`).
+  tools that start others, less those switched off (`Ontic.Agents.tools_off/1`). A worker has the
+  terminals beside it, whatever its template names: it has a shell, and the owner can ask for one.
   """
   @spec held(map(), atom()) :: [String.t()]
   def held(version, kind \\ :chat) do
     grants = Map.get(version, :tools) || []
+    grants = if kind == :worker, do: grants ++ ["terminal.*"], else: grants
 
     if kind in @agents,
       do: Enum.uniq(grants ++ (@starts -- Ontic.Agents.tools_off(version))),
@@ -313,11 +315,20 @@ defmodule Ontic.Tools do
     |> Enum.reject(&(barred?(&1.name, kind) or no_shell?(&1, version, kind)))
   end
 
-  # A terminal is a shell, so only who has one of its own gets it, and no one who just reads.
-  defp no_shell?(%{family: Ontic.Tools.Terminal}, version, kind),
-    do: kind not in [:chat, :worker] or Map.get(version, :builtin_tools) == false
+  defp no_shell?(%{family: Ontic.Tools.Terminal}, version, kind), do: not shell?(version, kind)
 
   defp no_shell?(_spec, _version, _kind), do: false
+
+  # A terminal is a shell, so only who has one of its own gets it, and no one who just reads.
+  defp shell?(version, kind),
+    do: kind in [:chat, :worker] and Map.get(version, :builtin_tools) != false
+
+  @doc "Whether a session of `kind` on `version` can open a terminal beside it."
+  @spec terminals?(map(), atom()) :: boolean()
+  def terminals?(version, kind),
+    do:
+      shell?(version, kind) and version |> held(kind) |> grants?("terminal.open") and
+        Ontic.Terminals.on?()
 
   defp barred?("remember", kind), do: kind in @no_remember
   defp barred?("recall", kind), do: kind == :extractor

@@ -4,8 +4,9 @@ defmodule Ontic.Tools.Terminal do
   (ontic.terminals.tools).
 
   They are a family of `Ontic.Tools` only while `Ontic.Terminals.on?/0`. Before that no agent is
-  given one and none can call one. They ride with `thread.show_file`, for a chat or a worker that
-  has a shell of its own (`Ontic.Agents.Version`, `builtin_tools`).
+  given one and none can call one. They ride with `thread.show_file` for a chat, and every
+  worker has them (`Ontic.Tools.held/2`), while it has a shell of its own
+  (`Ontic.Agents.Version`, `builtin_tools`).
 
   Ontic's own tools pass the gate unasked, so every call here asks for itself: first the walls
   (`Ontic.Terminals.Policy`), then for a command the gate (`Ontic.Runtime.Gate.terminal/4`), and the
