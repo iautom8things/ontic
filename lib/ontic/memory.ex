@@ -512,7 +512,8 @@ defmodule Ontic.Memory do
       {id, :owner, _} -> {id, {:owner, owner()}}
       {id, :agent, agent} -> {id, {:agent, names[agent] || "an agent"}}
       {id, :backfill, _} -> {id, {:backfill, "collected by Ontic"}}
-      {id, kind, _} -> {id, {kind, "Ontic"}}
+      {id, :remote_agent, agent} -> {id, {:remote_agent, Ledger.Change.remote_agent(agent)}}
+      {id, :system, _} -> {id, {:system, "Ontic"}}
     end)
   end
 

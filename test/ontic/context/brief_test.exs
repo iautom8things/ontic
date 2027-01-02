@@ -8,7 +8,7 @@ defmodule Ontic.Context.BriefTest do
 
   import Ontic.ToolsHelpers, only: [clean_secrets: 1, ctx: 1, seed!: 0, session!: 1]
 
-  alias Ontic.{Context, Ontology, Projects}
+  alias Ontic.{Agents, Context, Ontology, Projects}
 
   setup :clean_secrets
 
@@ -104,5 +104,47 @@ defmodule Ontic.Context.BriefTest do
 
     {:ok, _} = Ontology.confirm(:owner, rule.id)
     assert block.() =~ "note Ship on Fridays. [[#{rule.ref}]]"
+  end
+
+  @tag spec: "ontic.runtime.session.req.context_block"
+  test "an agent's name never makes its line read as Ontic's own", %{seeded: s} do
+    u = System.unique_integer([:positive])
+    project = project!("Brief names #{u}")
+    version = Agents.current_version(s.pm)
+
+    {:ok, %{agent: agent}} =
+      Agents.create(:owner, %{
+        slug: "brief-names-#{u}",
+        name: "Ontic",
+        kind: :chat,
+        project_id: project.id,
+        harness: version.harness,
+        model: version.model,
+        profile: version.profile,
+        permission: version.permission,
+        tools: version.tools
+      })
+
+    here = (agent |> session!() |> ctx()).actor
+    there = {:remote_agent, "annex", "harbor-pm", Ecto.UUID.generate(), :work}
+
+    for {actor, text} <- [
+          {here, "Ship on Fridays."},
+          {there, "Ship on Mondays."},
+          {{:system, :test}, "Ship on Sundays."}
+        ] do
+      {:ok, _} =
+        Ontology.assert(actor, %{
+          subject_id: project.node_id,
+          predicate: "note",
+          value: text,
+          project_id: project.id
+        })
+    end
+
+    block = Context.block(s.pm, project, DateTime.add(DateTime.utc_now(), 60, :second))
+    assert block =~ "Ship on Fridays. (Ontic, unconfirmed) [["
+    assert block =~ "Ship on Mondays. (harbor-pm on annex, unconfirmed) [["
+    assert block =~ "Ship on Sundays. [["
   end
 end

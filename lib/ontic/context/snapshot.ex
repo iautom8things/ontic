@@ -432,17 +432,23 @@ defmodule Ontic.Context.Snapshot do
 
     for row <- rows do
       {kind, name} = writers[row.id] || {nil, row.fact.written_by}
-      Map.merge(row, %{author: name, by_owner?: kind == :owner})
+      Map.merge(row, %{author: name, writer: kind, by_owner?: kind == :owner})
     end
   end
 
   # What an agent wrote or the backfill collected says so until the owner confirms it.
   defp unconfirmed(row) do
     if row.review in [:confirmed, :corrected] or StartList.record?(row.predicate) or
-         row.author in [nil, "Ontic", Ontic.Identity.display_name()],
+         trusted_writer?(row),
        do: "",
        else: " (#{row.author}, unconfirmed)"
   end
+
+  # The ledger says what kind of writer it was. A fact from a linked machine has only a name.
+  defp trusted_writer?(%{writer: nil, author: name}),
+    do: name in [nil, "Ontic", Ontic.Identity.display_name()]
+
+  defp trusted_writer?(%{writer: kind}), do: kind in [:owner, :system]
 
   @doc false
   def format_fact_line(row) do
