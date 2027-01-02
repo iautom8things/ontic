@@ -252,6 +252,10 @@ defmodule Ontic.PhoneProbes do
       "seed-context-fill" => &seed_wave85/0,
       "seed-compactions" => fn -> seed_compactions(tmp) end,
       "seed-agent-traffic" => &seed_wave87/0,
+      "seed-thread-switch" => fn ->
+        seed_wave26("herb-garden")
+        seed_wave21("potting-shed")
+      end,
       "tide-desk-works" => &work_wave69/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())

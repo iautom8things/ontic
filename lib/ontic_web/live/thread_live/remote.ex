@@ -8270,6 +8270,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               <div
                 id="entries"
                 phx-update="stream"
+                data-stream={@entries_ref}
                 data-no-menu
                 data-thread-ready={if(!@remote.loaded && !@remote.offline, do: "false", else: "true")}
                 class="grid grid-cols-1"

@@ -271,6 +271,9 @@ decisions:
 - id: ontic.web.threads.req.one_socket
   priority: must
   statement: "A chat opens by agent slug or hyphenated UUID. A 16-byte slug opens the same chat from its URL and from a message link. `ThreadLive :home` at / and `:show` at /chat/:slug share one LiveView process with zero-flash navigation, long-history continuity (`Ontic.Harness.History.OffsetIndex.pread/3`, `prompts/2`, `Ontic.Harness.History.Search.centered_window/3`, `window_after/3`, `window_until/2`, `OnticWeb.ThreadLive.Thread.window_offset/2`), external CLI session import (`OnticWeb.Components.ExternalSessionSheet`), and streamed `/threads` pagination (`OnticWeb.ThreadsLive`). Moving between / and a /chat/:slug thread, or between two /chat/:slug threads, through a thread row, the back link or a deep link, keeps the same process and does not remount it. A thread of another machine (/instances/:instance/chat/:slug) draws inside the same root, so a move between it and / or a local thread sends no sidebar again. After the move the page shows only the new thread's entries, and an event broadcast on the thread it left adds nothing to the page."
+- id: ontic.web.threads.req.entries_stay_theirs
+  priority: must
+  statement: "No row of a thread stays in #entries once the page shows another one, here, on a linked thread and between the two, also while the connection drops and comes back. Opening a thread resets the stream, and only the thread whose connection came back keeps its rows until its messages are read again. LiveView resets by the mark on each row (data-phx-stream), so before every patch the `ThreadScroll` hook gives a row without the mark, or with another one, the stream's own (#entries data-stream). When a patch brings another thread, `leaveThread` (assets/js/thread_scroll.js) takes out what is still left. A thread whose connection came back keeps its rows, its last message and the place they read."
 - id: ontic.web.threads.req.entries_and_chips
   priority: must
   statement: "The session reader filters fact chips by focus on initial load and on every focus change. Corrected chips show the visible replacement value when available. When project acceptance uses the thread chip reader, it filters facts and sources by project domain before choosing a label. A thread shows its entries in order: the owner's bubbles, the agent's messages, system lines, objects, each finished turn's run under its last message, a day divider where the date changes, in a linked machine's thread too, and while a turn runs one work row after the open message (req.one_line_tool_rows). A bubble that holds the Operator's brief (Ontic.Diagnose.fold/1 reads its lead line) draws folded to what failed and the error, and Show brief opens its whole text. Text of the running turn appears in the agent's message as each paced release arrives (req.paced_page), before the turn ends. Every `[[f-...]]` marker in an agent's message renders as a citation chip linking to the fact's panel at `/projects/<slug>?fact=<ref>`, and the marker's raw text never shows. A chip for an unreviewed fact is dashed and a chip for a confirmed fact is solid. `OnticWeb.Markdown.parts/2` splits a rendered message into HTML and the refs drawn as chips, and `OnticWeb.ThreadLive.Entries.refs/1` lists the refs it cites from the raw text."
@@ -853,6 +856,15 @@ decisions:
     - "they follow `#thread-row-triage-pm`, then the fake harness emits the text delta \"Morning\" on s-chief-0730"
   then:
     - "the LiveView pid is the same before and after the move, the page shows the Triage PM's entries, and no entry containing \"Morning\" appears"
+- id: ontic.web.threads.scenario.entries_stay_theirs
+  covers:
+    - ontic.web.threads.req.entries_stay_theirs
+  given:
+    - "a thread here and one on a linked machine, each with messages (test/browser/phone/wave88_thread_switch.js)"
+  when:
+    - "the owner opens another thread, at once, after a lost connection, with rows that lost their mark or have another one, and as the connection comes back, then sends a message"
+  then:
+    - "no patch shows a row of the thread they left, every row has its mark, and no older message stands under the new one"
 - id: ontic.web.threads.scenario.streamed_answer_with_chips
   covers:
     - ontic.web.threads.req.entries_and_chips
@@ -1913,6 +1925,7 @@ decisions:
     - ontic.web.threads.req.stop_what_it_started
     - ontic.web.threads.req.home_placeholder
     - ontic.web.threads.req.one_socket
+    - ontic.web.threads.req.entries_stay_theirs
     - ontic.web.threads.req.quiet_answers
     - ontic.web.threads.req.entries_and_chips
     - ontic.web.threads.req.one_line_tool_rows
