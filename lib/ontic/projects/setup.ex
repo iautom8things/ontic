@@ -11,7 +11,7 @@ defmodule Ontic.Projects.Setup do
   """
   alias Ontic.{Agents, Bw, Instances, Projects, Repo, Repos}
   alias Ontic.Bw.{Boards, Provision}
-  alias Ontic.Projects.{BoardLinks, Clones, Lead, LeadPin, Project, Repository}
+  alias Ontic.Projects.{BoardLinks, Clones, Lead, LeadPin, Project, Repository, VaultFolder}
   alias Ontic.Safety.AskFirst
   alias Ontic.Repos.{Browser, Catalog, Domain, GitMeta}
 
@@ -241,10 +241,11 @@ defmodule Ontic.Projects.Setup do
     do: Projects.create(actor, Map.take(wanted, [:slug, :name, :domain]))
 
   defp create(actor, %{repo: nil, folder: folder, domain: domain} = wanted, domains) do
-    seen = if Enum.sort(domains) == [:personal, :work], do: :all, else: domains
+    seen = if both?(domains), do: :all, else: domains
 
     with {:ok, %{folder: %{domain: of, path: path}}} when of in [nil, domain] <-
-           Browser.list(folder, domains: seen) do
+           Browser.list(folder, domains: seen),
+         :ok <- clear_of_vault(path, domains) do
       Projects.create(
         actor,
         wanted |> Map.take([:slug, :name, :domain]) |> Map.put(:workdir, path)
@@ -255,20 +256,36 @@ defmodule Ontic.Projects.Setup do
 
       {:error, why} ->
         {:cannot, why}
+
+      near_vault ->
+        near_vault
     end
   end
 
   # The very checkout that was looked at, so a new scan cannot change its domain.
-  defp create(actor, %{repo: repo, domain: domain} = wanted, _domains) do
+  defp create(actor, %{repo: repo, domain: domain} = wanted, domains) do
     with %{domain: ^domain} = entry <- checkout(repo),
+         :ok <- clear_of_vault(entry.path, domains),
          opts = [entry: entry, as: Map.take(wanted, [:slug, :name])],
          {:ok, %Project{domain: ^domain, archived_at: nil} = project} <-
            Repos.ensure_project(actor, repo, opts) do
       {:ok, project}
     else
+      {:cannot, _why} = near_vault -> near_vault
       _changed_or_refused -> {:error, :not_made}
     end
   end
+
+  # A folder on the way to one that the link serves can have the vault inside.
+  defp clear_of_vault(path, domains) do
+    if both?(domains) or not VaultFolder.near?(path),
+      do: :ok,
+      else:
+        {:cannot,
+         "That folder on #{Instances.name()} cannot be used for this project. Pick another one."}
+  end
+
+  defp both?(domains), do: Enum.sort(domains) == [:personal, :work]
 
   defp finish(project, wanted, actor) do
     notes = [lead(project, wanted, actor), board(project, wanted, actor)]

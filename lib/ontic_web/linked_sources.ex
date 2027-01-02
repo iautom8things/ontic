@@ -79,6 +79,9 @@ defmodule OnticWeb.LinkedSources do
       (only == nil or not Files.allowed?(path, [Paths.vault_dir()]))
   end
 
+  defp offered?(%Source{kind: :upload, title: title}, _only) when is_binary(title),
+    do: not Thread.secret_name?(title)
+
   defp offered?(_source, _only), do: true
 
   # The name alone, never the folder.

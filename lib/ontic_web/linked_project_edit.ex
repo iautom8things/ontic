@@ -11,7 +11,7 @@ defmodule OnticWeb.LinkedProjectEdit do
   """
   alias Ontic.Fleet.{Protocol, Reach, Store}
   alias Ontic.{Handover, Projects}
-  alias Ontic.Projects.Project
+  alias Ontic.Projects.{Project, VaultFolder}
   alias OnticWeb.{LinkedAsk, LinkedProjects}
   alias OnticWeb.Peer.Scope
   alias OnticWeb.ProjectLive.Form
@@ -171,7 +171,9 @@ defmodule OnticWeb.LinkedProjectEdit do
       (now[:domain] || hd(seen.domains)) not in seen.domains ->
         "Your machine's link does not serve that domain."
 
-      now[:workdir] not in [nil, ""] and not Scope.folder?(seen.only, now.workdir) ->
+      now[:workdir] not in [nil, ""] and
+          (not Scope.folder?(seen.only, now.workdir) or
+             (seen.only != nil and VaultFolder.near?(now.workdir))) ->
         "This folder cannot be used for this project. Pick another folder."
 
       true ->
