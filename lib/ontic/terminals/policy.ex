@@ -10,6 +10,9 @@ defmodule Ontic.Terminals.Policy do
     * At a hidden prompt nothing is read and nothing is typed. While a program that asks for
       secrets is in front, nothing is typed, also when its output can be read.
     * Where a secret was typed, the agent reads and never types again.
+
+  The one rule that Run free does not have is for keys: at a prompt they can write, complete or
+  bring back a command that no gate has read, so Ask first sends only ctrl_c there.
   """
 
   alias Ontic.Terminals.{Backend, Terminal}
@@ -31,7 +34,7 @@ defmodule Ontic.Terminals.Policy do
   @tainted "A password was typed in this terminal, so you can only read it. Open one of your own with terminal_open."
   @read_only "You can read this terminal and propose a command with terminal_run, and not type there."
   @busy "A program runs in the terminal, or its shell is not at its prompt. Read it, or wait until the program ends."
-  @recall "Up and down bring back a command that nobody has checked. Send the command itself with terminal_run."
+  @unchecked "These keys could write a command at the shell's prompt that nobody has checked. There only ctrl_c goes through, and nothing else after ctrl_c, ctrl_d or ctrl_z. A program that reads whole lines gets y, n and enter. Send a command with terminal_run."
 
   @doc "The answer to `act` in the terminal of `row`, which runs free or asks first as `run_free?` says."
   @spec decide(act(), Terminal.t(), Backend.facts(), boolean()) :: verdict()
@@ -58,10 +61,21 @@ defmodule Ontic.Terminals.Policy do
     do: if(facts.idle_shell? == true, do: :allow, else: {:deny, @busy})
 
   defp type({:send, keys}, :type, facts, run_free?) do
-    if run_free? or facts.idle_shell? == false or not Enum.any?(keys, &(&1 in [:up, :down])),
+    if run_free? or Enum.all?(keys, &(&1 == :ctrl_c)) or for_program?(keys, facts),
       do: :allow,
-      else: {:deny, @recall}
+      else: {:deny, @unchecked}
   end
+
+  # A key that the program does not take waits for the shell. So nothing follows one that can end
+  # or stop the program, and one that reads whole lines gets only what answers a question.
+  defp for_program?(keys, %{idle_shell?: false} = facts) do
+    {typed, ends} = Enum.split_while(keys, &(&1 not in [:ctrl_c, :ctrl_d, :ctrl_z]))
+
+    Enum.all?(Enum.drop(ends, 1), &(&1 == :ctrl_c)) and
+      (facts.canonical? == false or Enum.all?(typed, &(&1 in [:y, :n, :enter])))
+  end
+
+  defp for_program?(_keys, _facts), do: false
 
   @doc """
   Whether what is typed now may be a secret: by the line mode, or because a program that asks

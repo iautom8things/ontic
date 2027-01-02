@@ -8,7 +8,8 @@ defmodule Ontic.Runtime.Gate.Shell do
   env given, and `$(...)` and backtick substitutions are kept as text for the
   caller to read as commands of their own. A word that holds a substitution
   or a variable the env lacks is dynamic: its value is unknown until the
-  shell runs. A heredoc's body, or a here-string, becomes its command's
+  shell runs. So is one with an unquoted brace, which can become several words,
+  and one with a $'...' or $"..." quote. A heredoc's body, or a here-string, becomes its command's
   stdin text.
 
   The answer is `{:ok, [command]}` in the order the commands appear, or
@@ -84,6 +85,30 @@ defmodule Ontic.Runtime.Gate.Shell do
 
   defp lex(<<"\"", rest::binary>>, st) do
     case double(rest, add(st, "")) do
+      {:ok, rest, st} -> lex(rest, st)
+      :error -> :error
+    end
+  end
+
+  # A shell leaves {} alone, and a { on its own opens a group.
+  defp lex(<<"{}", rest::binary>>, st), do: lex(rest, add(st, "{}"))
+
+  defp lex(<<"{", rest::binary>>, st) do
+    if st.word == nil and rest =~ ~r/\A(?:\s|\z)/,
+      do: lex(rest, add(st, "{")),
+      else: lex(rest, dynamic(st, "{"))
+  end
+
+  # Escapes in $'...' can spell any character, and \' does not end it.
+  defp lex(<<"$'", rest::binary>>, st) do
+    case Regex.run(~r/\A((?:[^'\\]++|\\.)*+)'/s, rest) do
+      [whole, quoted] -> lex(String.replace_prefix(rest, whole, ""), dynamic(st, quoted))
+      nil -> :error
+    end
+  end
+
+  defp lex(<<"$\"", rest::binary>>, st) do
+    case double(rest, dynamic(st, "")) do
       {:ok, rest, st} -> lex(rest, st)
       :error -> :error
     end

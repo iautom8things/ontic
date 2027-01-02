@@ -11,7 +11,9 @@ defmodule Ontic.Terminals.Fence do
   @shells ~w(sh bash zsh shell console)
   # What takes work away for good, and what runs text that nobody here has read.
   @careful ~w(rm dd eval source . --force --hard)
-  @interpreters ~w(sh bash zsh fish python python3 perl ruby node)
+  @interpreters ~w(sh bash zsh dash ksh mksh csh tcsh fish python perl ruby node deno bun php lua
+                   osascript pwsh)
+  @fetchers ~w(curl wget)
   @most 8_000
 
   @doc "Whom the Hub names for a command that comes from a message."
@@ -50,17 +52,28 @@ defmodule Ontic.Terminals.Fence do
   """
   @spec now?(String.t()) :: boolean()
   def now?(command) do
-    with false <- command =~ "\n",
+    # <(...) and =(...) hand a program the output of another as a file.
+    with false <- command =~ ~r/\n|[<>=]\(/,
          true <- Policy.literal?(command),
          {:ok, [_ | _] = commands} <- Shell.parse(command) do
-      piped = commands |> tl() |> Enum.map(&List.first(&1.words))
-
-      not Enum.any?(piped, &(&1 == nil or Path.basename(&1.text) in @interpreters)) and
-        commands |> Enum.flat_map(& &1.words) |> Enum.all?(&plain?/1)
+      commands |> Enum.flat_map(& &1.words) |> Enum.all?(&plain?/1) and
+        not Enum.any?(tl(commands), &interprets?/1) and
+        not (Enum.any?(commands, & &1.piped?) and Enum.any?(commands, &fetches?/1))
     else
       _other -> false
     end
   end
+
+  # In a pipe the interpreter can stand behind another program, as in env bash.
+  defp interprets?(%{words: []}), do: true
+  defp interprets?(%{piped?: true, words: words}), do: Enum.any?(words, &interpreter?/1)
+  defp interprets?(%{words: [first | _]}), do: interpreter?(first)
+
+  # python3.12 is python.
+  defp interpreter?(%{text: text}),
+    do: text |> Path.basename() |> String.replace(~r/[\d.]+\z/, "") |> Kernel.in(@interpreters)
+
+  defp fetches?(%{words: words}), do: Enum.any?(words, &(Path.basename(&1.text) in @fetchers))
 
   defp plain?(%{text: text, dynamic?: dynamic?}),
     do: not (dynamic? or text in @careful or Policy.asks_secret?(text))
