@@ -7,8 +7,10 @@ defmodule OnticWeb.ChiefRestTest do
 
   import Phoenix.LiveViewTest
 
-  alias Ontic.{Agents, Repo, Schedules, ToolsHelpers}
-  alias Ontic.Fleet.Store
+  import Ontic.RuntimeCase, only: [eventually: 1]
+
+  alias Ontic.{Agents, FleetStub, Instances, Repo, Schedules, ToolsHelpers}
+  alias Ontic.Fleet.{Line, Store}
 
   setup :register_and_log_in_owner
 
@@ -88,5 +90,89 @@ defmodule OnticWeb.ChiefRestTest do
     refute has_element?(view, "#chief-rests")
     assert Repo.reload!(routine).enabled
     assert has_element?(page(conn, "/"), "#home-ask-chief")
+  end
+
+  # annex only connects here, and with "May connect here" off for this machine no snapshot of it is
+  # read. Both ends are here: its stream answers with what this machine says of itself.
+  defp connects! do
+    FleetStub.use_stub!()
+    path = Instances.peers_path()
+    File.mkdir_p!(Path.dirname(path))
+
+    entry = %{
+      name: "annex",
+      ssh_target: "me@annex",
+      ssh_key_path: "/k",
+      allowed_domains: [:work],
+      may_call_here: false,
+      may_ask_here: true
+    }
+
+    File.write!(path, Jason.encode!([entry]))
+    File.chmod!(path, 0o600)
+
+    FleetStub.peer!("annex", %{
+      they_connect: true,
+      enabled: false,
+      status: :offline,
+      allowed_domains: [:work]
+    })
+  end
+
+  defp stream!(kinds \\ Line.kinds()) do
+    test = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         :ok = Line.open("annex", kinds)
+         send(test, :open)
+         serve()
+       end}
+    )
+
+    assert_receive :open
+  end
+
+  defp serve do
+    receive do
+      {:line_question, text} ->
+        question = Jason.decode!(text)
+        {status, body} = Line.answer("annex", question)
+        Line.take("annex", question["id"], status, Jason.decode!(body))
+        serve()
+    end
+  end
+
+  @tag spec: ["ontic.agents.chief_rest", "ontic.platform.open_line"]
+  test "a machine that only connects here and shows no snapshot is offered too", %{conn: conn} do
+    connects!()
+    view = page(conn, "/agents/chief-of-staff")
+    refute has_element?(view, "[id^=use-chief-]")
+
+    # The page that is open gets the button when that machine connects.
+    stream!()
+    send(view.pid, {:fleet_changed, "annex", :status})
+    assert eventually(fn -> has_element?(view, "#use-chief-annex") end)
+
+    view |> element("#use-chief-annex") |> render_click()
+    refute has_element?(view, "#chief-rest-offline")
+    view |> element("#chief-rest-confirm") |> render_click()
+    assert has_element?(view, "#chief-rests", "You use the one on annex")
+
+    # Both ends are one machine, so the chief of annex rests now as well.
+    assert has_element?(view, "#chief-rests-alone")
+
+    # While it is away nobody can say that it has none.
+    stop_supervised!(Task)
+    assert eventually(fn -> not Line.open?("annex") end)
+    refute has_element?(page(conn, "/agents/chief-of-staff"), "#chief-rests-alone")
+  end
+
+  @tag spec: "ontic.platform.open_line"
+  test "an older Ontic there, which cannot say it, is not offered", %{conn: conn} do
+    connects!()
+    stream!(Line.kinds() -- ["machine"])
+    refute has_element?(page(conn, "/agents/chief-of-staff"), "[id^=use-chief-]")
   end
 end
