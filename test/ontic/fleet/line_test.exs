@@ -251,7 +251,7 @@ defmodule Ontic.Fleet.LineTest do
   end
 
   @tag spec: ["ontic.platform.open_line", "ontic.workers.remote_callers"]
-  test "workers.status is read over it, and a worker that the asking machine started always is",
+  test "workers.status and workers.read go over it, and a worker that the asking machine started always is",
        %{s: s} do
     worker! = fn ref, fields ->
       row = %{
@@ -275,32 +275,46 @@ defmodule Ontic.Fleet.LineTest do
     assert {:ok, %{"workers" => [%{"ticket" => "adhoc-other", "title" => "Trim"}]}} =
              one.("adhoc-other")
 
-    refute_received {:called, "GET", "/peer/v1/agent/workers/status"}
+    output = &ask(:get, "/workers/read", %{"ticket_ref" => &1, "lines" => 5})
+    assert {:ok, %{"ticket" => "adhoc-other", "tool_calls" => []}} = output.("adhoc-other")
+    assert output.("adhoc-none") == {:error, "adhoc-none has no worker."}
+    assert ask(:get, "/workers/read") == {:error, "ticket_ref is required."}
+
+    refute_received {:called, "GET", "/peer/v1/agent/workers/" <> _}
     assert Line.question(:get, "/workers/status", %{"start_id" => Ecto.UUID.generate()}) == nil
-    assert Line.question(:get, "/workers/read", %{"ticket_ref" => "adhoc-own"}) == nil
 
     entry!(%{"may_ask_here" => false, "may_write_here" => true})
     assert {:ok, %{"workers" => [%{"ticket" => "adhoc-own"}]}} = one.("adhoc-own")
+    assert {:ok, %{"ticket" => "adhoc-own"}} = output.("adhoc-own")
     assert one.("adhoc-other") == {:error, Instances.refusal("annex", :ask)}
+    assert output.("adhoc-other") == {:error, Instances.refusal("annex", :ask)}
     assert ask(:get, "/workers/status") == {:error, Instances.refusal("annex", :ask)}
 
     # A link that may do nothing here hears of no worker at all.
     entry!(%{"may_call_here" => false})
     params = %{"ticket_ref" => "adhoc-own"}
-    question = %{"kind" => "worker-status", "domain" => "work", "params" => params}
-    assert {422, body} = Line.answer("annex", question)
-    assert Jason.decode!(body)["error"] == Instances.refusal("annex", :ask)
+
+    for kind <- ["worker-status", "worker-read"] do
+      question = %{"kind" => kind, "domain" => "work", "params" => params}
+      assert {422, body} = Line.answer("annex", question)
+      assert Jason.decode!(body)["error"] == Instances.refusal("annex", :ask)
+    end
   end
 
   @tag spec: ["ontic.platform.open_line", "ontic.tools.remote_workers"]
-  test "workers.status of a machine that is too old for it says to update that one", %{s: s} do
+  test "a machine that is too old for a read of its workers is named as the one to update",
+       %{s: s} do
     ctx = s.pm |> ToolsHelpers.session!(domain: :work) |> Context.for_session()
     connects!()
     stream!(["threads", "worker-sessions"])
 
-    assert {:error, why} = WorkerTools.call("workers.status", %{"instance" => "annex"}, ctx)
-    assert why =~ "annex runs an Ontic that cannot answer over the connection it opened."
-    assert why =~ "Update it there."
+    for tool <- ["workers.status", "workers.read"] do
+      args = %{"instance" => "annex", "ticket_ref" => "adhoc-own"}
+      assert {:error, why} = WorkerTools.call(tool, args, ctx)
+      assert why =~ "annex runs an Ontic that cannot answer over the connection it opened."
+      assert why =~ "Update it there."
+    end
+
     refute_received {:asked, _}
   end
 

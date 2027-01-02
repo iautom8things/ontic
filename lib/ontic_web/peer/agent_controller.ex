@@ -148,7 +148,7 @@ defmodule OnticWeb.Peer.AgentController do
     id = start_id(params)
     only = Scope.one(conn)
 
-    case id && Workers.start_status(id, DateTime.utc_now(), sees(conn)) do
+    case id && Workers.start_status(id, DateTime.utc_now(), WorkerStatus.sees(reader(conn))) do
       {start, worker, run} ->
         json(conn, %{
           start_id: id,
@@ -168,8 +168,7 @@ defmodule OnticWeb.Peer.AgentController do
   end
 
   def status(conn, params) do
-    reader = %{domain: domain(conn), only: Scope.one(conn), whole?: whole?(conn)}
-    json(conn, WorkerStatus.answer(params, reader))
+    json(conn, WorkerStatus.answer(params, reader(conn)))
   end
 
   defp start_id(params) do
@@ -179,16 +178,8 @@ defmodule OnticWeb.Peer.AgentController do
     end
   end
 
-  def read(conn, params) do
-    with {:ok, ref, _session} <- visible(conn, params) do
-      opts = [
-        lines: Ontic.Tools.Schema.integer(params, "lines"),
-        work_only: domain(conn) == :work and not Scope.opened_worker?(conn, ref)
-      ]
-
-      reply(conn, Workers.read(caller_of(conn, ref), ref, opts))
-    end
-  end
+  def read(conn, params),
+    do: reply(conn, WorkerStatus.read(params, actor(conn), reader(conn)))
 
   def stop(conn, params) do
     with {:ok, ref, session} <- visible(conn, params) do
@@ -196,10 +187,8 @@ defmodule OnticWeb.Peer.AgentController do
     end
   end
 
-  defp caller_of(conn, ref) do
-    caller = conn |> actor() |> Workers.remote_caller()
-    if Scope.opened_worker?(conn, ref), do: Map.put(caller, :whole?, true), else: caller
-  end
+  defp caller_of(conn, ref),
+    do: WorkerStatus.caller(actor(conn), WorkerStatus.opened?(ref, reader(conn)))
 
   def message(conn, params) do
     {ref, session} = run(params["ticket_ref"])
@@ -236,24 +225,12 @@ defmodule OnticWeb.Peer.AgentController do
       OneDomain.reach_worker(ref, only) == :opened
   end
 
-  defp sees(conn), do: WorkerStatus.sees(%{domain: domain(conn), only: Scope.one(conn)})
+  defp reader(conn), do: %{domain: domain(conn), only: Scope.one(conn), whole?: whole?(conn)}
 
-  # A worker this caller cannot see reads as missing, as workers.status leaves it out. The
-  # answer says the name that was asked, so a session id tells nobody its ticket.
+  # Answers the refusal itself.
   defp visible(conn, params) do
-    case text(params["ticket_ref"]) do
-      nil ->
-        reply(conn, {:error, "ticket_ref is required."})
-
-      named ->
-        {ref, session} = run(named)
-
-        if sees(conn) == [work_only: false, personal_only: false] or
-             Scope.opened_worker?(conn, ref) or
-             Workers.status(ref, DateTime.utc_now(), [{:git, false} | sees(conn)]) != [],
-           do: {:ok, ref, session},
-           else: reply(conn, {:error, "#{named} has no worker."})
-    end
+    with {:error, _why} = refused <- WorkerStatus.visible(params, reader(conn)),
+         do: reply(conn, refused)
   end
 
   # A worker's session id names its ticket and one run of it.
