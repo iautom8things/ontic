@@ -259,11 +259,19 @@ defmodule Ontic.Tools.Terminal do
 
   defp command(args) do
     with {:ok, command} <- required(args, "command") do
-      if String.length(command) <= @max_command,
-        do: {:ok, command},
-        else:
+      cond do
+        String.length(command) > @max_command ->
           {:error,
            "A command has at most #{@max_command} characters. Put a longer one in a script."}
+
+        # The owner approves what they see.
+        command =~ ~r/[^\P{Cc}\n\t]|[\p{Cf}\p{Zl}\p{Zp}]/u ->
+          {:error,
+           "The command has a character that no screen shows, such as a zero-width one. Nothing ran. Send it without."}
+
+        true ->
+          {:ok, command}
+      end
     end
   end
 

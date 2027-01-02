@@ -1541,6 +1541,10 @@ defmodule OnticWeb.TerminalComponents do
       <h3 id="terminal-tray-title" class="text-meta font-semibold text-ink">
         {render_slot(@title)}
       </h3>
+      <%!-- The hook shows it while the box scrolls, since a Mac draws no scrollbar. --%>
+      <p id="terminal-tray-lines" hidden class="text-meta text-ink-2">
+        {lines(@command)} Scroll to read all of it.
+      </p>
       <pre
         id="terminal-tray-command"
         tabindex="0"
@@ -1566,18 +1570,33 @@ defmodule OnticWeb.TerminalComponents do
       export default {
         mounted() {
           this.key = this.el.dataset.key
+          this.watch = new ResizeObserver(() => this.count())
+          this.watch.observe(this.el.querySelector("pre"))
           this.el.addEventListener("click", e => {
             if (performance.now() < this.until) { e.preventDefault(); e.stopPropagation() }
           }, true)
         },
         updated() {
+          this.count()
           if (this.key === this.el.dataset.key) return
           this.key = this.el.dataset.key
           this.until = performance.now() + 500
         },
+        destroyed() { this.watch.disconnect() },
+        count() {
+          const box = this.el.querySelector("pre")
+          document.getElementById("terminal-tray-lines").hidden = box.scrollHeight <= box.clientHeight + 1
+        },
       }
     </script>
     """
+  end
+
+  defp lines(command) do
+    case length(String.split(command, "\n")) do
+      1 -> "1 long line."
+      count -> "#{count} lines."
+    end
   end
 
   defp answer(act, %{id: id}, %{id: staged}, to),
@@ -1801,6 +1820,12 @@ defmodule OnticWeb.TerminalComponents do
 
   defp says(_terminal, %{line: line?, way: way}, _agent) when not line? or way != nil,
     do: {"away", "Keys do nothing until it is back", nil}
+
+  # Any program can ask as sudo does, and nobody here can tell which one is honest.
+  defp says(%{access: :type}, %{hidden_input: true} = now, agent),
+    do:
+      {"password", "#{agent} started what asks here",
+       "#{now.foreground || "It"} gets what you type"}
 
   defp says(_terminal, %{hidden_input: true}, _agent),
     do:

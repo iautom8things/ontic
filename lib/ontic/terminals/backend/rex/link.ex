@@ -7,6 +7,7 @@ defmodule Ontic.Terminals.Backend.Rex.Link do
   use GenServer
 
   alias Ontic.Terminals.Backend.Rex.Wire
+  alias Ontic.Terminals.CrashReport
 
   @revision 31
   @wait_ms 10_000
@@ -68,6 +69,10 @@ defmodule Ontic.Terminals.Backend.Rex.Link do
       :unknown -> {:noreply, state}
     end
   end
+
+  # What they type can be a password, and agents read the log.
+  @impl true
+  def format_status(status), do: CrashReport.format(status, [:client])
 
   ## The connection
 

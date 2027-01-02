@@ -26,7 +26,7 @@ async (page, {act}) => {
     const tab = await context.newPage()
     tab.setDefaultTimeout(10000)
     tab.on("pageerror", e => e.message.startsWith("ResizeObserver loop") || misses.push(at + " page error: " + e.message.slice(0, 200)))
-    const el = selector => tab.locator(selector)
+    const el = (selector, options) => tab.locator(selector, options)
     const shot = name => tab.screenshot({path: proof + "/tray-" + name + "-" + at + ".png"})
     const press = selector => phone ? el(selector).tap() : el(selector).click()
     const said = type => tab.evaluate(type => window.sent.filter(m => m.type === type).map(m => m.answer || "yes").join(), type)
@@ -129,7 +129,12 @@ async (page, {act}) => {
       await el("#terminal-tray:not([data-own])").waitFor()
       await tab.waitForTimeout(300)
       want(await tab.evaluate(() => document.activeElement?.id !== "terminal-run"), "an agent's command took the keyboard")
+      want(!(await el("#terminal-tray-lines").isVisible()), "a short command says that it scrolls")
       await shot("staged")
+      await act("terminal-stages-long")
+      await el("#terminal-tray-lines", {hasText: "22 lines"}).waitFor()
+      await shot("long")
+      await tab.waitForTimeout(600)
       await press("#terminal-dismiss")
       await el("#terminal-tray").waitFor({state: "detached"})
 
@@ -153,6 +158,14 @@ async (page, {act}) => {
       await shot("paused")
       await press("#terminal-hand-back")
       await el("#terminal-says[data-says=typing]").waitFor()
+      await act("terminal-asks")
+      await el("#terminal-says", {hasText: "started what asks here"}).waitFor()
+      const asks = await tab.evaluate(() => {
+        const foot = document.getElementById("terminal-foot").getBoundingClientRect(), says = document.getElementById("terminal-says").getBoundingClientRect()
+        return says.right <= foot.right + 1 && document.documentElement.scrollWidth <= innerWidth
+      })
+      want(asks, "what asks leaves the foot")
+      await shot("asks")
 
       if (phone) {
         await press("#workbench-back")

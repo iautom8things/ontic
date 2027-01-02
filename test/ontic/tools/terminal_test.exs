@@ -326,6 +326,24 @@ defmodule Ontic.Tools.TerminalTest do
   end
 
   @tag spec: "ontic.terminals.tools"
+  test "a command with a character that no screen shows is refused", c do
+    for terminal <- [owned!(c, :read), open!(c.ctx)] do
+      {:ok, _hub} = Hub.join(terminal.id)
+
+      for hidden <- ["\u202E", "\u200B", "\u2028", "\e", "\r"] do
+        assert {:error, why} = run(terminal, "echo a#{hidden}b", c.ctx)
+        assert why =~ "no screen shows"
+      end
+
+      assert Fake.inputs(terminal.backend_ref) == []
+      refute_received {:terminal, {:staged, %{}}}
+    end
+
+    shared = owned!(c, :read)
+    assert {:ok, %{proposed: "echo é\n\tls"}} = run(shared, "echo é\n\tls", c.ctx)
+  end
+
+  @tag spec: "ontic.terminals.tools"
   test "a terminal of the owner's own is not there, and a shared one takes only proposals", c do
     private = owned!(c, :private)
     shared = owned!(c, :read)
