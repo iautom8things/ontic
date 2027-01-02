@@ -30,6 +30,7 @@ defmodule OnticWeb.ThreadComponents do
   alias OnticWeb.Components.ContextFill
 
   alias OnticWeb.{
+    AgentTraffic,
     CardLinks,
     Entities,
     EvidenceSource,
@@ -3705,7 +3706,25 @@ defmodule OnticWeb.ThreadComponents do
   def row_kind(%{type: type}) when type in [:day, :new], do: "divider"
   def row_kind(%{type: :switch}), do: "switch-divider"
   def row_kind(%{type: :thought}), do: "thought"
+
+  # What agents tell each other, and a link to an agent's thread, form one quiet rail. A run with
+  # a head is an answer of its own.
+  def row_kind(%{type: type}) when type in [:sent, :helper], do: "traffic"
+
+  def row_kind(%{type: :run, head?: false} = run),
+    do: if(sent_calls(run) == [], do: "other", else: "traffic")
+
+  def row_kind(%{type: :remote_run, head?: false, sent: [_ | _]}), do: "traffic"
+
+  # Lines of a linked machine with an older Ontic. A worker's has its card in the line's place.
+  def row_kind(%{type: :system, worker: %{}}), do: "other"
+  def row_kind(%{type: :system, failure: %{}}), do: "other"
+  def row_kind(%{type: :system, hand_off?: true}), do: "other"
+  def row_kind(%{type: :system, open: "" <> _}), do: "traffic"
   def row_kind(_entry), do: "other"
+
+  defp sent_calls(run),
+    do: run |> Entries.visible_calls() |> Enum.filter(&Map.has_key?(&1, :recipient_id))
 
   @doc """
   One entry of the thread's stream, by its type. `href` turns a call id
@@ -3993,8 +4012,21 @@ defmodule OnticWeb.ThreadComponents do
       if is_nil(sender.via) and Ontic.Runtime.Inbox.command?(text),
         do: List.first(String.split(text))
 
-    preview = if sender.by == :system, do: text |> String.split("\n", parts: 2) |> hd()
-    assigns = assign(assigns, command: command, preview: preview)
+    line = if sender.by == :system, do: text |> String.split("\n", parts: 2) |> hd(), else: text
+    line = if command, do: String.replace_prefix(line, command, ""), else: line
+
+    agent = List.first(AgentTraffic.agents(assigns.entry))
+    shared = assigns.entry[:shared] || MapSet.new()
+
+    assigns =
+      assign(assigns,
+        command: command,
+        preview: AgentTraffic.preview(line),
+        agent: agent,
+        named?: agent && AgentTraffic.named?(agent, shared),
+        machine?: agent && AgentTraffic.machine?(agent, shared),
+        jump?: sender.by == :peer and is_binary(sender[:session_id])
+      )
 
     ~H"""
     <details
@@ -4009,45 +4041,55 @@ defmodule OnticWeb.ThreadComponents do
     >
       <summary
         title={@entry.at && Stamp.stamp(@entry.at)}
-        class="flex min-h-(--o-hit) cursor-pointer list-none items-center gap-2 rounded-md text-meta text-graphite hover:bg-hover desk:min-h-(--o-control-sm) [&::-webkit-details-marker]:hidden"
+        class="o-traffic-line cursor-pointer list-none hover:bg-hover [&::-webkit-details-marker]:hidden"
       >
-        <.who actor={@entry.mark}>
-          <%= if @entry.sender.by == :peer do %>
-            <span class="min-w-0 wrap-anywhere" phx-no-format>From <span class="font-semibold text-ink">{@entry.sender.name}</span><span :if={@entry.sender[:instance]}> on <.instance_tag id={@entry.id <> "-instance"} name={@entry.sender.instance} class="align-middle" /></span><span :if={@command}>: <code>{@command}</code></span></span>
-          <% else %>
-            <span class="font-semibold text-ink">Ontic</span>
-            <span :if={@preview != ""} class="line-clamp-1 min-w-0 wrap-anywhere">{@preview}</span>
-          <% end %>
-        </.who>
-        <span :if={@entry.at} class="sr-only">{Stamp.stamp(@entry.at)}</span>
+        <.icon name="hero-arrow-down-left-micro" class="size-3.5 shrink-0 text-icon" />
+        <.agent_mark mark={@entry.mark} size={14} />
+        <span class="sr-only">{sent_words(@entry)}:</span>
+        <AgentTraffic.short_name
+          :if={@agent}
+          agent={@agent}
+          named?={@named?}
+          machine?={@machine?}
+          reveal={:grow}
+        />
+        <span class="min-w-0 flex-1 truncate group-open/sent:hidden" phx-no-format><code :if={@command}>{@command}</code> {if @preview == "" and !@command and !@agent, do: "Ontic", else: @preview}</span>
+        <span aria-hidden="true" class="o-traffic-opened">
+          <span :if={@agent} class="min-w-0 wrap-anywhere">
+            From <span class="font-semibold text-ink">{@agent.name}</span>
+          </span>
+          <span :if={!@agent} class="font-semibold text-ink">Ontic</span>
+          <.instance_tag
+            :if={@entry.sender[:instance]}
+            id={@entry.id <> "-instance"}
+            name={@entry.sender.instance}
+            variant={:pill}
+          />
+          <time :if={@entry.at} class="tabular-nums">{Stamp.stamp(@entry.at)}</time>
+        </span>
+        <span :if={@jump?} aria-hidden="true" class="o-traffic-room"></span>
         <.icon
           name="hero-chevron-right-micro"
-          class="ml-auto size-4 shrink-0 text-icon group-open/sent:rotate-90"
+          class="size-3.5 shrink-0 text-icon group-open/sent:rotate-90"
         />
       </summary>
-      <div class="grid justify-items-start gap-(--o-gap-item) pt-(--o-gap-item)">
-        <.button
-          :if={@entry.sender.by == :peer and is_binary(@entry.sender[:session_id])}
-          class="-ml-2.5"
-          size="xs"
-          intent={:tertiary}
-          {sender_link(@entry.sender)}
-        >
-          Open thread
-        </.button>
-        <time :if={@entry.at} class="text-meta text-graphite tabular-nums">
-          {Stamp.stamp(@entry.at)}
-        </time>
-        <p
-          data-sent-body
-          phx-no-format
-          class={[
-            "max-w-(--o-measure) whitespace-pre-wrap text-ink wrap-anywhere",
-            if(@command, do: "font-mono text-code", else: "text-body")
-          ]}
-        >{@entry.text}</p>
-      </div>
+      <p
+        data-sent-body
+        phx-no-format
+        class={[
+          "o-traffic-body max-w-(--o-measure) whitespace-pre-wrap text-ink wrap-anywhere",
+          if(@command, do: "font-mono text-code", else: "text-body")
+        ]}
+      >{@entry.text}</p>
     </details>
+    <%!-- Beside the fold and never in its summary, where a link has no role of its own. --%>
+    <.thread_jump
+      :if={@jump?}
+      class="o-traffic-jump"
+      name={@entry.sender.name}
+      instance={@entry.sender[:instance]}
+      {sender_link(@entry.sender)}
+    />
     <OnticWeb.Components.PrComponents.inline_receipt
       :if={@entry[:pr_receipt] && (!@thread || @thread.kind != :worker)}
       id={@entry.id <> "-pr-receipt"}
@@ -4162,7 +4204,7 @@ defmodule OnticWeb.ThreadComponents do
         diff_stats: turn_diff_stats(run),
         tests: turn_tests(run),
         questions: run[:questions] || 0,
-        sent: Enum.filter(folded, &Map.has_key?(&1, :recipient_id)),
+        sent: sent_calls(run),
         pinned: run.pinned && Enum.find(folded, &(&1.call_id == run.pinned)),
         open: assigns.drawer == run.id
       )
@@ -4179,7 +4221,7 @@ defmodule OnticWeb.ThreadComponents do
       class="grid min-w-0 grid-cols-1"
     >
       <.agent_head :if={@entry.head?} thread={@thread} at={@entry.at} answer={@entry[:answer]} />
-      <.call_line :for={call <- @sent} call={call} />
+      <.sent_lines calls={@sent} shared={@entry[:shared]} />
       <.call_line :if={@pinned} call={@pinned} href={@href} selected={@selected} pinned />
       <div
         :if={(@tally && @evidence) || @diff_stats || @tests || @questions > 0}
@@ -4316,6 +4358,19 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
+  # A line with a thread behind it, from a linked machine with an older Ontic.
+  def entry(%{entry: %{type: :system, open: "" <> _}} = assigns) do
+    ~H"""
+    <.traffic_link
+      href={@entry.open}
+      text={@entry.text}
+      icon={@entry[:icon] || "hero-information-circle-micro"}
+      council?={@entry[:council_id] != nil}
+      data-entry="system"
+    />
+    """
+  end
+
   def entry(%{entry: %{type: :system}} = assigns) do
     ~H"""
     <p
@@ -4329,13 +4384,6 @@ defmodule OnticWeb.ThreadComponents do
       />
       <span data-system-body class="min-w-0 wrap-anywhere">
         {@entry.text}
-        <.link
-          :if={@entry[:open]}
-          patch={@entry.open}
-          class="font-semibold text-ink underline underline-offset-2"
-        >
-          {if @entry[:council_id], do: "Open Council Room", else: "Open its thread"}
-        </.link>
       </span>
     </p>
     """
@@ -4365,8 +4413,13 @@ defmodule OnticWeb.ThreadComponents do
 
   def helper_line(assigns) do
     ~H"""
-    <p
+    <.traffic_link
       id={"line-" <> @entry.id}
+      href={@entry.href}
+      text={@entry.text}
+      mark={@entry.mark}
+      harness={@entry[:harness]}
+      council?={@entry.outcome == :council}
       data-entry="system"
       data-helper={@entry.outcome}
       data-author={if @entry.outcome == :council, do: "Council", else: "Helper"}
@@ -4376,21 +4429,120 @@ defmodule OnticWeb.ThreadComponents do
           do: String.replace_prefix(@entry.text, "Council on ", ""),
           else: @entry.text
       }
-      class="flex items-start gap-2 text-meta text-graphite"
-    >
-      <.who actor={@entry.mark} />
-      <span class="min-w-0 wrap-anywhere">
-        <.harness_mark :if={@entry[:harness]} harness={@entry.harness} class="mr-1 inline size-3.5" />
-        {@entry.text}
-        <.link
-          :if={@entry.href}
-          patch={@entry.href}
-          class="font-semibold text-ink underline underline-offset-2"
-        >
-          {if @entry.outcome == :council, do: "Open Council Room", else: "Open its thread"}
-        </.link>
-      </span>
-    </p>
+    />
+    """
+  end
+
+  attr :href, :string, default: nil
+  attr :text, :string, required: true
+  attr :mark, :any, default: nil
+  attr :icon, :string, default: "hero-arrow-down-left-micro"
+  attr :harness, :atom, default: nil
+  attr :council?, :boolean, default: false, doc: "keeps its words, as they lead to another place"
+  attr :rest, :global
+
+  # A line that leads to a thread is one link. A council's names its room.
+  defp traffic_link(assigns) do
+    ~H"""
+    <div class="min-w-0" {@rest}>
+      <.link
+        :if={@href && !@council?}
+        patch={@href}
+        title={"Open thread: " <> String.trim_trailing(@text, ".")}
+        class="o-traffic-line hover:bg-hover hover:text-ink"
+      >
+        <.traffic_words text={@text} mark={@mark} icon={@icon} harness={@harness} />
+        <span class="sr-only">Open thread</span>
+        <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0 text-icon" />
+        <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 text-icon" />
+      </.link>
+      <p :if={!@href || @council?} class="o-traffic-line">
+        <.traffic_words text={@text} mark={@mark} icon={@icon} harness={@harness}>
+          <.link :if={@href} patch={@href} class="o-traffic-words-link">Open Council Room</.link>
+        </.traffic_words>
+      </p>
+    </div>
+    """
+  end
+
+  attr :text, :string, required: true
+  attr :mark, :any, required: true
+  attr :icon, :string, required: true
+  attr :harness, :atom, required: true
+  slot :inner_block
+
+  defp traffic_words(assigns) do
+    ~H"""
+    <.icon name={@icon} class="size-3.5 shrink-0 text-icon" />
+    <.agent_mark :if={@mark} mark={@mark} size={14} />
+    <.harness_mark :if={@harness} harness={@harness} class="size-3.5" />
+    <span data-system-body class="min-w-0 flex-1 wrap-anywhere">
+      {@text} {render_slot(@inner_block)}
+    </span>
+    """
+  end
+
+  attr :name, :string, required: true
+  attr :instance, :string, default: nil
+  attr :class, :any, default: nil
+  attr :rest, :global, include: ~w(navigate patch)
+
+  @doc "The way from a message to its agent's thread."
+  def thread_jump(assigns) do
+    assigns = assign(assigns, :label, AgentTraffic.open_label(assigns.name, assigns.instance))
+
+    ~H"""
+    <.icon_button
+      icon="hero-chat-bubble-left-right-mini"
+      size="sm"
+      label={@label}
+      title={@label}
+      class={["desk:size-6 touch:size-(--o-hit)!", @class]}
+      {@rest}
+    />
+    """
+  end
+
+  # Who wrote a folded message and when, for a screen reader.
+  defp sent_words(%{sender: sender, at: at}) do
+    who = if sender.by == :peer, do: "From #{sender.name}", else: "Ontic"
+    who = if sender[:instance], do: "#{who} on #{sender.instance}", else: who
+    if at, do: "#{who}, #{Stamp.stamp(at)}", else: who
+  end
+
+  attr :calls, :list, required: true
+  attr :shared, :any, default: nil, doc: "what its agents share with others on the page"
+  attr :there, :map, default: nil
+
+  @doc """
+  The messages a turn sent, in their order. Those that arrived stand together as chips. One that
+  waits, was denied or failed keeps a line of its own with its words.
+  """
+  def sent_lines(assigns) do
+    shared =
+      assigns.shared ||
+        %{type: :remote_run, sent: assigns.calls}
+        |> then(&AgentTraffic.meet(%{}, &1))
+        |> AgentTraffic.shared()
+
+    assigns =
+      assign(assigns,
+        shared: shared,
+        groups: Enum.chunk_by(assigns.calls, &(&1[:recipient_state] == nil))
+      )
+
+    ~H"""
+    <%= for [first | _] = calls <- @groups do %>
+      <div :if={first[:recipient_state] == nil} data-chips class="o-sent-chips">
+        <.call_line :for={call <- calls} call={call} there={@there} shared={@shared} chip />
+      </div>
+      <.call_line
+        :for={call <- calls}
+        :if={first[:recipient_state] != nil}
+        call={call}
+        there={@there}
+      />
+    <% end %>
     """
   end
 
@@ -7775,6 +7927,12 @@ defmodule OnticWeb.ThreadComponents do
     default: false,
     doc: "a routine call folds under Quiet and Zen while its list is closed (`activity_fold/1`)"
 
+  attr :chip, :boolean,
+    default: false,
+    doc: "a message that arrived, as a chip among those of its turn (`sent_lines/1`)"
+
+  attr :shared, :any, default: nil, doc: "for a chip: what its agent shares with others"
+
   # A message to an agent on another machine names the machine and, until
   # it arrives, where it stands as a lamp: quiet while it waits on that
   # machine or after the owner denied it, turn while it waits on them, stuck
@@ -7793,14 +7951,26 @@ defmodule OnticWeb.ThreadComponents do
       end
 
     id = if assigns.href, do: "evidence-sent-" <> call.call_id, else: "sent-" <> call.call_id
-    assigns = assign(assigns, id: id, path: path, instance: instance)
+    agent = AgentTraffic.recipient(call)
+    shared = assigns.shared || MapSet.new()
+
+    assigns =
+      assign(assigns,
+        id: id,
+        path: path,
+        instance: instance,
+        agent: agent,
+        # A linked machine does not say whose mark an agent there wears.
+        named?: assigns.there != nil or AgentTraffic.named?(agent, shared),
+        machine?: AgentTraffic.machine?(agent, shared)
+      )
 
     ~H"""
     <div
       id={@id}
       data-instance={@instance}
       data-outbox={@call[:recipient_state] && @call.recipient_state.kind}
-      class="min-w-0 break-words"
+      class={if @chip, do: "contents", else: "o-sent-line min-w-0 break-words"}
     >
       <.live_component
         module={OnticWeb.SentMessage}
@@ -7808,18 +7978,33 @@ defmodule OnticWeb.ThreadComponents do
         call={@call}
         path={@path}
         there={@there}
+        chip={@chip}
+        tip={@chip && (!@named? || @instance != nil) && @agent}
       >
-        <%= if @instance || @call[:recipient_state] do %>
-          <.remote_sent call={@call} instance={@instance} />
-        <% else %>
-          <.icon name={@call.icon} class="size-4 shrink-0 text-icon" />
-          <span class="min-w-0 flex-1 truncate">
-            {@call.verb}
-            <span class="inline-flex align-middle">
-              <.agent_mark mark={@call.recipient_mark} size={20} />
+        <%= cond do %>
+          <% @chip -> %>
+            <.icon name="hero-arrow-up-right-micro" class="size-3.5 shrink-0 text-icon" />
+            <.agent_mark mark={@call.recipient_mark} size={14} />
+            <span class="sr-only">
+              {@call.verb} {@call.target}{if @instance, do: " on " <> @instance}
             </span>
-            {@call.target}
-          </span>
+            <AgentTraffic.short_name
+              agent={@agent}
+              named?={@named?}
+              machine?={@machine?}
+              reveal={:tip}
+            />
+          <% @instance || @call[:recipient_state] -> %>
+            <.remote_sent call={@call} instance={@instance} />
+          <% true -> %>
+            <.icon name={@call.icon} class="size-4 shrink-0 text-icon" />
+            <span class="min-w-0 flex-1 truncate">
+              {@call.verb}
+              <span class="inline-flex align-middle">
+                <.agent_mark mark={@call.recipient_mark} size={20} />
+              </span>
+              {@call.target}
+            </span>
         <% end %>
       </.live_component>
       <.diagnose
@@ -7828,6 +8013,7 @@ defmodule OnticWeb.ThreadComponents do
             !is_map_key(@call, :recipient_path)
         }
         id={@id <> "-diagnose"}
+        class="o-sent-ask"
         failure={remote_failure(@call, @instance)}
       />
     </div>
@@ -12211,14 +12397,16 @@ defmodule OnticWeb.ThreadComponents do
 
   defp remote_sent(assigns) do
     ~H"""
-    <.icon name={remote_icon(@call.recipient_state)} class="o-row-glyph size-4 shrink-0 text-icon" />
-    <span class="min-w-0 flex-1 break-words py-1">
+    <.icon name={remote_icon(@call.recipient_state)} class="size-3.5 shrink-0 text-icon" />
+    <span class="o-sent-words min-w-0 flex-1 break-words py-1">
       {@call.verb}
       <span class="inline-flex align-middle">
-        <.agent_mark mark={@call.recipient_mark} size={20} />
+        <.agent_mark mark={@call.recipient_mark} size={14} />
       </span>
-      {@call.target}
-      <span :if={@instance}>on <.instance_tag name={@instance} class="align-middle" /></span>
+      <span class="font-semibold text-ink">{@call.target}</span>
+      <span :if={@instance}>
+        on <.instance_tag name={@instance} variant={:pill} class="align-middle" />
+      </span>
       <ShellComponents.lamp
         :if={@call.recipient_state}
         kind={remote_lamp(@call.recipient_state.kind)}

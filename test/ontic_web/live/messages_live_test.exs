@@ -82,6 +82,31 @@ defmodule OnticWeb.MessagesLiveTest do
            end)
   end
 
+  @tag spec: "ontic.web.threads.req.agent_traffic"
+  test "a second thread with the same mark gives the first message its name", %{
+    conn: conn,
+    seeded: s
+  } do
+    receiver = start!(s.pm)
+    await_event(receiver, {:session_started, _})
+    {:ok, view, _html} = live(conn, ~p"/chat/#{s.pm.slug}")
+    render_async(view, 5_000)
+
+    write = fn title ->
+      {:ok, thread} = Ontic.Threads.create(s.triage, %{title: title}, by: :owner)
+      from = ToolsHelpers.session!(s.pm, thread_id: thread.id) |> Context.for_session()
+      {:ok, _} = Ontic.Messages.send(from, receiver, "About " <> title, "messages.send")
+    end
+
+    row = "[data-row=traffic] > [data-author='Seed bench'] "
+    write.("Seed bench")
+    assert eventually(fn -> has_element?(view, row <> "[data-name=hover]", "Seed bench") end)
+
+    write.("Pump login")
+    assert eventually(fn -> has_element?(view, row <> "[data-name=rest]", "Seed bench") end)
+    assert has_element?(view, "[data-author='Pump login'] [data-name=rest]", "Pump login")
+  end
+
   @tag spec: ["ontic.web.threads.req.agent_message_link", "ontic.web.threads.req.sent_messages"]
   test "the sender's live thread links the call to the recipient, and Grok strips launch instructions",
        %{conn: conn, seeded: s} do
@@ -127,9 +152,11 @@ defmodule OnticWeb.MessagesLiveTest do
     assert has_element?(view, "#sent-#{call_id} [data-mark=pick]")
     refute has_element?(view, selector <> " a")
     view |> element(selector <> " button[phx-click=toggle]") |> render_click()
-    assert has_element?(view, selector <> " [data-opened] > a:first-child", "Open thread")
+    jump = ~s(#{selector} [data-opened] a[href="/sessions/#{receiver}"])
+    assert has_element?(view, ~s(#{jump}[aria-label="Open thread: #{s.chief.name}"]))
     assert has_element?(view, selector <> " [data-opened]", "The text cannot be read from here.")
-    assert has_element?(view, ~s(#sent-#{call_id} a[href="/sessions/#{receiver}"]), "Open thread")
+    assert has_element?(view, "[data-chips] " <> selector <> " [data-name=hover]", s.chief.name)
+    assert has_element?(view, selector <> " [data-tip-name]", s.chief.name)
 
     header =
       "[Ontic: Triage PM, session #{Ecto.UUID.generate()}, sent this with messages.send. Not from Owner.]"
@@ -474,7 +501,7 @@ defmodule OnticWeb.MessagesLiveTest do
     view |> element("#sent-private button") |> render_click()
     refute has_element?(view, "#sent-private", "private body")
     refute has_element?(view, "#sent-private", "Private destination")
-    assert has_element?(view, "#sent-private a", "Open thread")
+    assert has_element?(view, "#sent-private a[aria-label^='Open thread: ']")
     view |> element("#sent-command button") |> render_click()
     assert has_element?(view, "#sent-command", "/compact")
     assert has_element?(view, "#sent-short", "Audit retries")
@@ -485,8 +512,7 @@ defmodule OnticWeb.MessagesLiveTest do
 
     assert has_element?(
              view,
-             "#sent-short [data-opened] > a:first-child[href='/sessions/#{receiver}']",
-             "Open thread"
+             "#sent-short [data-opened] a[href='/sessions/#{receiver}'][title='Open thread: Audit retries']"
            )
 
     view |> element("#sent-long button") |> render_click()
@@ -495,7 +521,8 @@ defmodule OnticWeb.MessagesLiveTest do
     assert has_element?(view, "#sent-long", "last line")
     view |> element("#sent-long button", "Show less") |> render_click()
     refute has_element?(view, "#sent-long", "last line")
-    assert has_element?(view, "#sent-short a[href='/sessions/#{receiver}']", "Open thread")
+    # A worker wears the mark of the agent that started it, so its name stands beside it.
+    assert has_element?(view, "#sent-short [data-name=rest]", "Audit retries")
 
     replay = Path.join(Ontic.TestTmp.dir!("live-sends"), "calls.jsonl")
 
@@ -519,7 +546,7 @@ defmodule OnticWeb.MessagesLiveTest do
     assert has_element?(view, "#sent-live-capped", "The text cannot be read from here.")
     refute has_element?(view, "#sent-live-capped", "Show full message")
     view |> element("#sent-live-private button") |> render_click()
-    assert has_element?(view, "#sent-live-private a", "Open thread")
+    assert has_element?(view, "#sent-live-private a[aria-label^='Open thread: ']")
     refute has_element?(view, "#sent-live-private", "Private destination")
   end
 
@@ -600,7 +627,7 @@ defmodule OnticWeb.MessagesLiveTest do
     send(reader, :continue)
     render_async(view, 10_000)
     view |> element("#sent-notes button") |> render_click()
-    assert has_element?(view, "#sent-notes a", "Open thread")
+    assert has_element?(view, "#sent-notes a[aria-label^='Open thread: ']")
     refute has_element?(view, "#sent-notes", "Read the notebook")
     refute has_element?(view, "#sent-notes", "Private notes")
     OnticWeb.DomainFocus.set(:all)

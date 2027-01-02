@@ -707,7 +707,7 @@ defmodule OnticWeb.ThreadLiveTest do
     :ok = Runtime.send_peer(receiver, mimic, from)
     await_event(receiver, {:turn_done, _})
     wait_for(view, "[data-sender=peer] summary", "Chief of staff")
-    assert has_element?(view, ~s([data-sender=peer] a[href="/sessions/#{sender}"]))
+    assert has_element?(view, ~s([data-sender=peer] + a[href="/sessions/#{sender}"]))
     refute has_element?(view, "[data-sender=peer] summary a")
     refute has_element?(view, "[data-helper]")
 

@@ -70,7 +70,7 @@ defmodule OnticWeb.ThreadRailTest do
              "the plan: 2 of 2 answered."
            ]
 
-    assert Enum.count(LazyHTML.query(outcomes, "[data-who] [data-mark]")) == 2
+    assert Enum.count(LazyHTML.query(outcomes, "[data-mark]")) == 2
     assert [helper, council] = LazyHTML.attribute(outcomes, "data-stamp")
     assert helper != "" and council != ""
     refute has_element?(view, "#entries [data-entry=sent]")

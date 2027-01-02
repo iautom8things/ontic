@@ -264,7 +264,8 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     emit(stream, "dropped", %{"ids" => ["msg-try-1", "made-up-try-1"]})
     refute has_element?(view, "#entry-msg-try-1")
 
-    assert has_element?(view, "#entry-w-1 a[href='/instances/annex/chat/crane-1']", "Open its")
+    line = "#entry-w-1[data-row=traffic] a[href='/instances/annex/chat/crane-1']"
+    assert has_element?(view, line, "Open thread")
     assert has_element?(view, "#entry-s-1", "A swarm.")
     refute has_element?(view, "#entry-s-1 a")
     assert has_element?(view, "#entry-compact-1", "182k → 24k")
@@ -3029,8 +3030,11 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert has_element?(view, "#sent-c-1", "Not read yet")
     refute has_element?(view, "#sent-c-1 a")
     view |> element("#sent-c-1 button") |> render_click()
-    first = "#sent-c-1 [data-opened] > a:first-child"
-    assert has_element?(view, first <> "[href='/instances/annex/chat/#{reader}']", "Open thread")
+    jump = "#sent-c-1 [data-opened] a[href='/instances/annex/chat/#{reader}']"
+    assert has_element?(view, jump <> "[aria-label='Open thread: Garden PM']")
+    assert has_element?(view, "[data-chips] #sent-c-1 [data-name=rest]", "Garden PM")
+    refute has_element?(view, "[data-chips] #sent-c-2, [data-chips] #sent-c-5")
+    refute has_element?(view, "#sent-c-4 [data-read]")
     # What went on to a third machine says where it stands. Its failure is looked into there.
     assert has_element?(view, "#sent-c-2", "Offline 24h")
     assert has_element?(view, "#sent-c-2", "shed")

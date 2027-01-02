@@ -487,10 +487,13 @@ defmodule OnticWeb.SessionLive do
   def sender_mark(id) do
     case Thread.session(id) do
       %Session{kind: :helper, parent_session_id: parent_id} when is_binary(parent_id) ->
-        sender_mark(parent_id)
+        parent_id |> sender_mark() |> Agents.Icon.inherited()
+
+      %Session{kind: :worker} = session ->
+        session |> mark(nil, worker(session)) |> Agents.Icon.inherited()
 
       %Session{} = session ->
-        mark(session, session.agent_id && Agents.get(session.agent_id), worker(session))
+        mark(session, session.agent_id && Agents.get(session.agent_id), nil)
 
       nil ->
         :unknown

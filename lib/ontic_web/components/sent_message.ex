@@ -1,14 +1,18 @@
 defmodule OnticWeb.SentMessage do
   @moduledoc """
-  The line of one outgoing message. Closed it says to whom, and whether it was read. A tap opens
-  it: Open thread first, then when it was read, then the text, which is read from the sender's
-  call only now. The line of a linked thread asks that machine for the one call, over a link
-  that may see the calls of the thread.
+  One outgoing message, as a chip among those of its turn or as a line of its own. Closed it says
+  to whom, and whether it was read. A tap opens it: whom it went to, when it was read, a link to
+  that thread, then the text, which is read from the sender's call only now. One of a linked
+  thread asks that machine for the one call, over a link that may see the calls of the thread.
+
+  A chip and its opened text draw no box around both (`display: contents`), so each chip keeps
+  its own state and the text opens under the whole group.
   """
   use OnticWeb, :live_component
 
   alias Ontic.{Messages, Repo}
   alias Ontic.Stamp
+  alias OnticWeb.{AgentTraffic, ThreadComponents}
   alias OnticWeb.ThreadLive.{Remote, Thread}
 
   @unread "The text cannot be read from here."
@@ -139,8 +143,14 @@ defmodule OnticWeb.SentMessage do
       )
 
     ~H"""
-    <div id={@id} class="min-w-0">
-      <div :if={!@opens?} class="flex min-w-0 items-center gap-2 text-meta text-graphite">
+    <div id={@id} class={if @chip, do: "contents", else: "min-w-0"}>
+      <span :if={!@opens? && @chip} class="o-sent-chip" data-still>
+        <span class="o-sent-chip-face">{render_slot(@inner_block)}</span>
+      </span>
+      <div
+        :if={!@opens? && !@chip}
+        class="flex min-h-(--o-control-sm) min-w-0 items-center gap-1.5 text-meta text-graphite"
+      >
         {render_slot(@inner_block)}
       </div>
       <button
@@ -149,48 +159,84 @@ defmodule OnticWeb.SentMessage do
         phx-click="toggle"
         phx-target={@myself}
         aria-expanded={to_string(@open)}
-        title={@read}
-        class="flex min-h-(--o-hit) w-full min-w-0 cursor-pointer items-center gap-2 rounded-md text-left text-meta text-graphite hover:bg-hover desk:min-h-(--o-control-sm)"
+        title={!@chip && @read}
+        class={
+          if @chip,
+            do: "o-sent-chip",
+            else:
+              "flex min-h-(--o-hit) w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md pr-1 text-left text-meta text-graphite hover:bg-hover desk:min-h-(--o-control-sm) touch:min-h-(--o-hit)!"
+        }
       >
-        {render_slot(@inner_block)}
-        <span :if={@read} data-read={to_string(@call.read_at != nil)} class="flex shrink-0">
+        <%= if @chip do %>
+          <span class="o-sent-chip-face">
+            {render_slot(@inner_block)}
+            <.receipt :if={@read} read={@read} read?={@call.read_at != nil} />
+          </span>
+          <AgentTraffic.tip :if={@tip} agent={@tip} />
+        <% else %>
+          {render_slot(@inner_block)}
+          <.receipt :if={@read} read={@read} read?={@call.read_at != nil} />
           <.icon
-            name={if @call.read_at, do: "hero-check-micro", else: "hero-envelope-micro"}
-            class="size-3.5 text-icon"
+            name="hero-chevron-right-micro"
+            class={["size-3.5 shrink-0 text-icon", @open && "rotate-90"]}
           />
-          <span class="sr-only">{@read}</span>
-        </span>
-        <.icon
-          name="hero-chevron-right-micro"
-          class={["size-4 shrink-0 text-icon", @open && "rotate-90"]}
-        />
+        <% end %>
       </button>
-      <div
-        :if={@open}
-        data-opened
-        class="ml-2 grid justify-items-start gap-1 border-l border-line pl-4 text-meta text-ink"
-      >
-        <.button :if={@path} class="-ml-2.5" size="xs" intent={:tertiary} navigate={@path}>
-          Open thread
-        </.button>
-        <p :if={@read} class="text-graphite">{@read}</p>
-        <p :if={@body == :reading} role="status" class="flex items-center gap-2 text-graphite">
-          <.spinner size="sm" /> Reading the text from {@there.instance}
-        </p>
-        <p :if={@words} class="text-graphite">{@words}</p>
-        <p :if={@text} class="whitespace-pre-wrap wrap-anywhere" phx-no-format>{@text.preview}{if @full, do: @text.rest, else: if(@text.rest != "", do: "…")}</p>
-        <.button
-          :if={@text && @text.rest != ""}
-          size="xs"
-          intent={:tertiary}
-          phx-click="more"
-          phx-target={@myself}
-          aria-expanded={to_string(@full)}
-        >
-          {if @full, do: "Show less", else: "Show full message"}
-        </.button>
+      <div :if={@open} data-opened class="o-sent-opened">
+        <div class="o-sent-box">
+          <div class="flex min-w-0 items-start gap-1.5">
+            <p class="o-sent-head">
+              <span :if={@chip} class="min-w-0 wrap-anywhere">
+                {@call.verb} <span class="font-semibold text-ink">{@call.target}</span>
+              </span>
+              <.instance_tag
+                :if={@chip && @call[:recipient_instance]}
+                name={@call.recipient_instance}
+                variant={:pill}
+              />
+              <span :if={@read}>{@read}</span>
+            </p>
+            <ThreadComponents.thread_jump
+              :if={@path}
+              name={@call.target}
+              instance={@call[:recipient_instance]}
+              navigate={@path}
+            />
+          </div>
+          <p :if={@body == :reading} role="status" class="flex items-center gap-2 text-graphite">
+            <.spinner size="sm" /> Reading the text from {@there.instance}
+          </p>
+          <p :if={@words} class="text-graphite">{@words}</p>
+          <p :if={@text} class="whitespace-pre-wrap wrap-anywhere" phx-no-format>{@text.preview}{if @full, do: @text.rest, else: if(@text.rest != "", do: "…")}</p>
+          <.button
+            :if={@text && @text.rest != ""}
+            class="-ml-2.5"
+            size="xs"
+            intent={:tertiary}
+            phx-click="more"
+            phx-target={@myself}
+            aria-expanded={to_string(@full)}
+          >
+            {if @full, do: "Show less", else: "Show full message"}
+          </.button>
+        </div>
       </div>
     </div>
+    """
+  end
+
+  attr :read, :string, required: true
+  attr :read?, :boolean, required: true
+
+  defp receipt(assigns) do
+    ~H"""
+    <span data-read={to_string(@read?)} class="flex shrink-0">
+      <.icon
+        name={if @read?, do: "hero-check-micro", else: "hero-envelope-micro"}
+        class="size-3.5 text-icon"
+      />
+      <span class="sr-only">{@read}</span>
+    </span>
     """
   end
 end
