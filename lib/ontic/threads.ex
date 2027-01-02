@@ -35,7 +35,7 @@ defmodule Ontic.Threads do
   alias Ontic.Threads.Thread
   alias Ontic.Worktrees.Inventory
 
-  @picks ~w(title description harness profile model effort service_tier permission)a
+  @picks ~w(title description harness profile model effort service_tier access_program permission)a
   @unscreened "Ontic could not check the title for secrets, so nothing changed. Try again."
 
   # The plain chat agent's slug: a New thread with no project talks to it.
@@ -1047,13 +1047,14 @@ defmodule Ontic.Threads do
           model: String.t() | nil,
           effort: atom() | nil,
           service_tier: String.t() | nil,
+          access_program: String.t() | nil,
           at: DateTime.t()
         }
 
   @doc """
   The switches a thread's history shows (ontic.web.threads.req.switch_dividers),
   oldest first: each session that runs on another harness, profile, model,
-  effort or service tier than the one before it. `session` is the newest session the
+  effort, service tier or access program than the one before it. `session` is the newest session the
   thread reads and `chain` its resume chain, newest first. With `top?`,
   the page that reaches the thread's start, the session a chat or worker
   thread ran just before the oldest of them joins in, so a move to a fresh
@@ -1151,13 +1152,13 @@ defmodule Ontic.Threads do
         do: switch(next)
   end
 
-  @doc "Whether two runs differ in harness, profile, model, effort or service tier."
+  @doc "Whether two runs differ in harness, profile, model, effort, service tier or access program."
   @spec switched?(map(), map()) :: boolean()
   def switched?(a, b), do: runs(a) != runs(b)
 
   defp runs(run) do
     {run.harness, Map.get(run, :profile), run.model, effort(run.effort),
-     Map.get(run, :service_tier)}
+     Map.get(run, :service_tier), Map.get(run, :access_program)}
   end
 
   defp switch(session) do
@@ -1168,6 +1169,7 @@ defmodule Ontic.Threads do
       model: session.model,
       effort: effort(session.effort),
       service_tier: session.service_tier,
+      access_program: session.access_program,
       at: session.started_at
     }
   end
@@ -1342,6 +1344,7 @@ defmodule Ontic.Threads do
       model: attrs[:model] || if(switched?, do: nil, else: current.model),
       effort: string(effort),
       service_tier: Map.get(attrs, :service_tier, Map.get(current, :service_tier)),
+      access_program: Map.get(attrs, :access_program, Map.get(current, :access_program)),
       permission: attrs[:permission] || current.permission
     }
   end
@@ -1373,6 +1376,12 @@ defmodule Ontic.Threads do
     if Enum.any?(tiers, &(&1.id == picks.service_tier)), do: picks.service_tier
   end
 
+  # Kept only where the login has that program for the picked model.
+  defp access_program(%{access_program: nil}, _model), do: nil
+
+  defp access_program(%{access_program: program} = picks, model),
+    do: if(Models.daybreak(picks.harness, picks.profile, model) == program, do: program)
+
   defp string(nil), do: nil
   defp string(value), do: to_string(value)
 
@@ -1388,7 +1397,11 @@ defmodule Ontic.Threads do
       picks = %{picks | model: model, effort: effort, title: title, description: description}
 
       thread
-      |> Thread.changeset(%{picks | service_tier: tier(picks, model)})
+      |> Thread.changeset(%{
+        picks
+        | service_tier: tier(picks, model),
+          access_program: access_program(picks, model)
+      })
       |> put_domain()
       |> sources(opts[:by])
       |> persist(opts[:by])

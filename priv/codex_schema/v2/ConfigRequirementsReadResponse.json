@@ -474,6 +474,15 @@
             "null"
           ]
         },
+        "allowedApprovalsReviewers": {
+          "items": {
+            "$ref": "#/definitions/ApprovalsReviewer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "allowedLoginMethods": {
           "description": "Effective login methods after managed, forced-login, and workspace restrictions. An empty list permits no login method. Older servers may omit this field.",
           "items": {
@@ -518,6 +527,16 @@
           "type": [
             "array",
             "null"
+          ]
+        },
+        "application": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ApplicationRequirements"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "autoReview": {
@@ -607,6 +626,16 @@
             }
           ]
         },
+        "hooks": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ManagedHooksRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "inAppBrowser": {
           "anyOf": [
             {
@@ -648,6 +677,16 @@
           "anyOf": [
             {
               "$ref": "#/definitions/ModelsRequirements"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "network": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/NetworkRequirements"
             },
             {
               "type": "null"

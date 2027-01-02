@@ -301,6 +301,7 @@ defmodule Ontic.Harness.Codex do
       model: launch.model,
       effort: launch.effort && to_string(launch.effort),
       service_tier: launch.service_tier,
+      access_program: launch.access_program,
       instructions: launch.instructions,
       resume_id: launch.resume_id,
       mode: mode(launch.permission),
@@ -380,7 +381,8 @@ defmodule Ontic.Harness.Codex do
   state: the cwd, the service tier the thread picked (`serviceTier`, as
   `turn_params/2` sends it too), `approvalPolicy: untrusted`,
   `approvalsReviewer: user` and sandbox `danger-full-access`, with the
-  instructions only on a new thread.
+  instructions only on a new thread. `daybreakEnabled` saves the thread's
+  Daybreak choice at Codex. What a turn runs with is `turn_params/2`'s.
   """
   @spec thread_params(map()) :: map()
   def thread_params(%{resume_id: id} = state) when is_binary(id) do
@@ -395,6 +397,7 @@ defmodule Ontic.Harness.Codex do
     |> Map.merge(policy(state))
     |> put_present("model", state.model)
     |> put_present("serviceTier", Map.get(state, :service_tier))
+    |> put_present("daybreakEnabled", if(Map.get(state, :access_program), do: true))
     |> put_present("developerInstructions", state.instructions)
   end
 
@@ -658,8 +661,28 @@ defmodule Ontic.Harness.Codex do
     {status, state} = first_status(state)
     {skills, state} = skills_request(state)
     {models, state} = models_request(nil, [], MapSet.new(), 0, state)
-    {[], status ++ [skills, models], state}
+    {saved, state} = save_daybreak(thread, state)
+    {[], status ++ [skills, models] ++ saved, state}
   end
+
+  # A thread Daybreak was turned on or off for since keeps the choice at Codex too.
+  defp save_daybreak(thread, state) do
+    on? = state.access_program != nil
+
+    if state.resume_id && thread["daybreakEnabled"] == true != on? do
+      {line, state} =
+        request("thread/metadata/update", daybreak_params(state), :daybreak, state)
+
+      {[line], state}
+    else
+      {[], state}
+    end
+  end
+
+  @doc "The params of the `thread/metadata/update` that saves the thread's Daybreak choice."
+  @spec daybreak_params(map()) :: map()
+  def daybreak_params(state),
+    do: %{"threadId" => state.thread, "daybreakEnabled" => state.access_program != nil}
 
   defp first_status(%{calls: nil} = state) do
     {line, state} =
@@ -840,7 +863,8 @@ defmodule Ontic.Harness.Codex do
   `Ontic.Harness.Models.label/1` as every surface reads it ("GPT-6.2 Sol"),
   the `reasoningEffort` of each `supportedReasoningEfforts` entry, its
   `defaultReasoningEffort`, its `serviceTiers` as `%{id, name}` tiers and
-  its `defaultServiceTier`. The catalog lists the default model first
+  its `defaultServiceTier`, and the program Daybreak asks for where
+  `availableAccessPrograms` says it is available. The catalog lists the default model first
   and folds versioned models strictly older than that default.
   """
   @spec model_entries(list()) :: [Ontic.Harness.Models.entry()]
@@ -874,6 +898,7 @@ defmodule Ontic.Harness.Codex do
             do: %{id: id, name: name}
           ),
         default_tier: model["defaultServiceTier"],
+        daybreak: daybreak(model["availableAccessPrograms"]),
         older?:
           model["isDefault"] != true and version != nil and default_version != nil and
             version < default_version,
@@ -881,6 +906,13 @@ defmodule Ontic.Harness.Codex do
       })
     end)
   end
+
+  # A login granted daybreakRed has daybreakBlue too, and takes the wider one.
+  defp daybreak(%{"daybreakAvailability" => "available", "cyber" => programs})
+       when is_list(programs),
+       do: Enum.find(~w(daybreakRed daybreakBlue), &(&1 in programs))
+
+  defp daybreak(_none), do: nil
 
   defp model_version(id) do
     case Regex.run(~r/\Agpt-(\d+)(?:\.(\d+))?(?:-|\z)/, id, capture: :all_but_first) do
@@ -2592,7 +2624,8 @@ defmodule Ontic.Harness.Codex do
   The params of the `turn/start` Ontic sends for `prompt` on the session's
   thread: its text, a skill input item when it names one of the session's
   skills, each raster image as a `localImage` at high detail, and the
-  reasoning effort when the session picked one.
+  reasoning effort, service tier and access program when the session picked one.
+  Codex counts `cyberAccessProgram` for the one turn.
   """
   @spec turn_params(Command.prompt(), map()) :: map()
   def turn_params(prompt, state) do
@@ -2603,6 +2636,7 @@ defmodule Ontic.Harness.Codex do
     }
     |> put_present("effort", Map.get(state, :effort))
     |> put_present("serviceTier", Map.get(state, :service_tier))
+    |> put_present("cyberAccessProgram", Map.get(state, :access_program))
     |> Map.merge(turn_policy(state))
   end
 

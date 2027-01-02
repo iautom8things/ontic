@@ -79,6 +79,10 @@ defmodule Ontic.PhoneProbes do
       "pr-reply" => fn -> live_reply!("PR watch: acme/shop#7 checks passed") end,
       "seed-artifact-versions" => fn -> seed_wave23(tmp) end,
       "seed-projects" => &seed_wave19/0,
+      "seed-daybreak" => &seed_daybreak/0,
+      "drop-daybreak" => fn ->
+        Ontic.HostCatalog.put_for_test(:persistent_term.get(:before_daybreak))
+      end,
       "start-new-threads" => &start_wave25/0,
       "drop-new-threads" => &drop_wave25/0,
       "seed-turns" => &seed_wave26/0,
@@ -2452,6 +2456,47 @@ defmodule Ontic.PhoneProbes do
           {:ok, Ontic.Repo.insert!(row)}
         end)
     end
+  end
+
+  # A Codex login that has Daybreak for its older models.
+  defp seed_daybreak do
+    data =
+      for line <- File.stream!("test/fixtures/codex/probe_models_work.jsonl"),
+          %{"dir" => "in", "msg" => %{"result" => %{"data" => [%{"model" => _} | _] = data}}} <-
+            [Jason.decode!(line)],
+          model <- data,
+          do: model
+
+    models = Ontic.Harness.Codex.model_entries(data)
+    :ok = Ontic.Harness.Models.Catalog.put(:codex, "work", models)
+
+    login = %{
+      signed_in?: true,
+      name: "Harbour Works",
+      key: "harbour",
+      since: nil,
+      at: DateTime.utc_now()
+    }
+
+    hosts = Ontic.HostCatalog.snapshot()
+    :persistent_term.put(:before_daybreak, :persistent_term.get(:before_daybreak, hosts))
+
+    Ontic.HostCatalog.put_for_test(%{
+      hosts
+      | profiles: Map.put(hosts.profiles, :codex, ["work"]),
+        accounts: Map.put(hosts.accounts, {:codex, "work"}, login)
+    })
+
+    {:ok, _thread} =
+      Ontic.Threads.create_standalone(
+        %{
+          title: "Check the harbour locks",
+          harness: :codex,
+          profile: "work",
+          model: "gpt-6.2-sol"
+        },
+        by: :owner
+      )
   end
 
   # Its next turn, which goes on, and a helper beside it.

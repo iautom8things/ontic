@@ -1781,6 +1781,31 @@ defmodule OnticWeb.Components.Controls do
     """
   end
 
+  @doc """
+  The Daybreak mark: a sun half over the horizon, beside each model the login can use
+  Codex's Daybreak with and on the composer's toggle. It is decoration beside words, so
+  it is aria-hidden and takes the color of its parent.
+  """
+  attr :class, :any, default: "size-3.5"
+
+  def daybreak_glyph(assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      stroke-linecap="round"
+      aria-hidden="true"
+      data-daybreak-glyph
+      class={["shrink-0", @class]}
+    >
+      <path d="M4.75 10.5a3.25 3.25 0 0 1 6.5 0Z" fill="currentColor" stroke="none" />
+      <path d="M8 2.75v1.75M3.4 5.1l1.2 1.2M12.6 5.1l-1.2 1.2M1.5 10.5h1M13.5 10.5h1M3 13.25h10" />
+    </svg>
+    """
+  end
+
   defp plates(level) do
     case to_string(level || "") do
       "low" -> 1

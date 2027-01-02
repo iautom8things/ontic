@@ -6,7 +6,7 @@ defmodule Ontic.Harness.Codex.Canary do
     1. it starts `codex app-server` through the agent shim, sends
        `initialize` and nothing else, so no thread starts and no model runs,
        and reads the version Codex reports;
-    2. it runs `codex app-server generate-json-schema` into a tmp directory
+    2. it runs `codex app-server generate-json-schema --experimental` into a tmp directory
        and holds the fresh bundle to the part of the protocol Ontic uses
        (`check_schema/1`, `Ontic.Harness.Codex.Schema.check_contract/1`).
 
@@ -231,7 +231,7 @@ defmodule Ontic.Harness.Codex.Canary do
 
   defp fresh_schema(exe, env, cwd, timeout) do
     out = Path.join(System.tmp_dir!(), "ontic-codex-schema-#{System.unique_integer([:positive])}")
-    argv = [exe, "app-server", "generate-json-schema", "--out", out]
+    argv = [exe, "app-server", "generate-json-schema", "--experimental", "--out", out]
 
     options = [
       :monitor,

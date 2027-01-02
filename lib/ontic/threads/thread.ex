@@ -67,6 +67,7 @@ defmodule Ontic.Threads.Thread do
     field :effort, Ecto.Enum, values: [:low, :medium, :high, :xhigh, :max, :ultra, :persistent]
     field :permission, Ecto.Enum, values: [:run_free, :ask]
     field :service_tier, :string
+    field :access_program, :string
     field :archived_at, :utc_datetime_usec
     field :worktree, :string
     field :worktree_branch, :string
@@ -143,7 +144,8 @@ defmodule Ontic.Threads.Thread do
       :model,
       :effort,
       :permission,
-      :service_tier
+      :service_tier,
+      :access_program
     ])
     |> Ontic.Domains.put_name_here()
     |> update_change(:title, &trim/1)

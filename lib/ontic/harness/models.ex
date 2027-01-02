@@ -150,8 +150,9 @@ defmodule Ontic.Harness.Models do
   keeps it: its id, its short label ("Opus 5.5"), the effort levels it
   takes (only those in `levels/0`), its default level, whether it runs
   fast (`fast?`), the service tiers Ontic can send for it beside the
-  default (`tiers`, each `%{id, name}`), its default tier, and whether it
-  is an older version (`older?`) or hidden from pickers (`hidden?`).
+  default (`tiers`, each `%{id, name}`), its default tier, the access
+  program Daybreak asks for on this login (`daybreak`, nil without one), and
+  whether it is an older version (`older?`) or hidden from pickers (`hidden?`).
   """
   @type entry :: %{
           id: String.t(),
@@ -161,6 +162,7 @@ defmodule Ontic.Harness.Models do
           fast?: boolean(),
           tiers: [%{id: String.t(), name: String.t()}],
           default_tier: String.t() | nil,
+          daybreak: String.t() | nil,
           older?: boolean(),
           hidden?: boolean()
         }
@@ -214,6 +216,18 @@ defmodule Ontic.Harness.Models do
     case entry(harness, profile, model) do
       %{tiers: tiers} -> tiers
       nil -> []
+    end
+  end
+
+  @doc """
+  The access program Daybreak asks Codex for with `model` on `profile`
+  ("daybreakBlue"), or nil where that login has none for it.
+  """
+  @spec daybreak(harness(), String.t() | nil, String.t() | nil) :: String.t() | nil
+  def daybreak(harness, profile, model) do
+    case entry(harness, profile, model) do
+      %{daybreak: program} -> program
+      nil -> nil
     end
   end
 
@@ -276,6 +290,7 @@ defmodule Ontic.Harness.Models do
         fast?: false,
         tiers: [],
         default_tier: nil,
+        daybreak: nil,
         older?: false,
         hidden?: false
       }
