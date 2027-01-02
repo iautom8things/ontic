@@ -4,8 +4,10 @@ defmodule Ontic.Terminals.Backend.Rex do
   there. Ontic speaks to the server that runs on this machine, over its Unix socket, and never
   starts one.
 
-  Each domain has a session in Rex, and each terminal a window of it. A ref holds the ids of the
-  session and the block. Nothing is ever found by its label but the session for a new terminal.
+  Ontic has one session in Rex, which the app shows as one window. Each conversation has a tab in
+  it, and each of its terminals a pane of the tab. The tab goes with its last pane. A ref holds the
+  ids of the session, the tab and the block. The session is found by the id in the last ref, and by
+  its name only when that one is gone.
 
   `config :ontic, Ontic.Terminals.Backend.Rex, socket: path` names another socket than Rex's own.
   """
@@ -17,6 +19,7 @@ defmodule Ontic.Terminals.Backend.Rex do
   @terminal "com.superlogical.terminal."
   # The most Rex answers at once.
   @most 983_040
+  @session "Ontic"
   @text_bytes 256 * 1024
   @app_ms 5_000
   @shells ~w(sh bash zsh fish dash ksh tcsh csh nu elvish xonsh pwsh)
@@ -77,35 +80,96 @@ defmodule Ontic.Terminals.Backend.Rex do
           Map.put(options, :command, command)
       end
 
-    with {:ok, session} <- session("ontic-#{spec.domain}"),
-         {:ok, %{"block_ids" => [block]}} <-
-           Link.request("session.new_window", %{
-             session_id: session,
-             idempotency_key: spec.idempotency_key,
-             window_label: String.slice(spec.title || "Ontic", 0, 128),
-             focus: false,
-             layout: %{block: %{flavor: @terminal <> "shell", options: options}}
-           }) do
-      {:ok, %{"session" => session, "block" => block}}
+    block = %{flavor: @terminal <> "shell", label: label(spec.title), options: options}
+    new = %{idempotency_key: spec.idempotency_key, layout: %{block: block}, focus: false}
+
+    # The tab can go while this looks at it, and then the terminal gets a new one.
+    with {:ok, pane} <- pane(spec[:beside] || []),
+         {:error, :gone} <- split(pane, new) do
+      tab(spec, new)
+    else
+      :none -> tab(spec, new)
+      answer -> answer
     end
   end
 
   defp with_marks(options, []), do: options
   defp with_marks(options, env), do: Map.put(options, :env, Map.new(env))
 
-  # The key makes one session of two that are asked for together.
-  defp session(label) do
+  # Rex takes 128 characters, and no line break.
+  defp label(text) do
+    case (text || "") |> String.replace(~r/[[:cntrl:]]+/u, " ") |> String.trim() do
+      "" -> "Ontic"
+      text -> String.slice(text, 0, 128)
+    end
+  end
+
+  defp tab(spec, new) do
+    new = Map.put(new, :window_label, label(spec[:tab] || spec.title))
+
+    with {:ok, session} <- session(spec[:last]),
+         {:ok, %{"block_ids" => [block], "window_id" => window}} <-
+           Link.request("session.new_window", Map.put(new, :session_id, session)),
+         do: {:ok, %{"session" => session, "window" => window, "block" => block}}
+  end
+
+  # The owner can give the session another name, so its id comes first. A ref without a window is
+  # from when each domain had a session and each terminal a window.
+  defp session(last) do
     with {:ok, %{"sessions" => sessions}} <- Link.request("session.list", %{}) do
-      case Enum.find(sessions || [], &(&1["label"] == label)) do
+      sessions = sessions || []
+      known = if last["window"], do: Enum.find(sessions, &(&1["session_id"] == last["session"]))
+
+      case known || Enum.find(sessions, &(&1["label"] == @session)) do
         %{"session_id" => id} ->
           {:ok, id}
 
         nil ->
-          new = %{label: label, idempotency_key: label}
-          with {:ok, %{"session_id" => id}} <- Link.request("session.create", new), do: {:ok, id}
+          with {:ok, %{"session_id" => id}} <- Link.request("session.create", %{label: @session}),
+               do: {:ok, id}
       end
     end
   end
+
+  defp split({session, window, %{"block_id" => anchor, "rect" => [_x, _y, wide, high]}}, new) do
+    # The shares of the tab, so the second pane goes beside the first and the next ones below.
+    direction = if wide >= high, do: "horizontal", else: "vertical"
+    place = %{session_id: session, anchor_id: anchor, direction: direction, side: "after"}
+
+    with {:ok, %{"block_ids" => [block]}} <-
+           Link.request("session.new_split", Map.merge(new, place)),
+         do: {:ok, %{"session" => session, "window" => window, "block" => block}}
+  end
+
+  # The largest pane of the tab in which the conversation has a terminal. The owner can have moved
+  # it to another tab, or closed it, so the tab is where the terminal is now.
+  defp pane(refs) do
+    refs = Enum.filter(refs, & &1["window"])
+
+    Enum.find_value(Enum.uniq_by(refs, & &1["session"]), :none, fn %{"session" => session} ->
+      with {:ok, %{"windows" => windows}} <-
+             Link.request("session.view", %{session_id: session}) do
+        ours = for %{"session" => ^session, "block" => block} <- refs, do: block
+
+        Enum.find_value(windows || [], fn %{"window_id" => window} = tab ->
+          panes = Enum.flat_map(tab["layers"] || [], &panes(&1["layout"]))
+
+          if Enum.any?(panes, &(&1["block_id"] in ours)),
+            do: {:ok, {session, window, Enum.max_by(panes, &area/1)}}
+        end)
+      else
+        _no_answer -> nil
+      end
+    end)
+  end
+
+  defp panes(%{"split" => %{"before" => before, "after" => next}}),
+    do: panes(before) ++ panes(next)
+
+  defp panes(%{"block_id" => _, "rect" => [_, _, _, _]} = pane), do: [pane]
+  defp panes(_floating), do: []
+
+  defp area(%{"rect" => [_x, _y, wide, high]}), do: wide * high
 
   @impl true
   def open(ref, sink) do

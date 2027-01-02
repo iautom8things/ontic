@@ -16,8 +16,10 @@ defmodule Ontic.Terminals do
 
   import Ecto.Query
 
-  alias Ontic.{Repo, Settings}
+  alias Ontic.Agents.Agent
+  alias Ontic.{Repo, Settings, Threads, Workers}
   alias Ontic.Terminals.Terminal
+  alias Ontic.Threads.Thread
 
   @size {80, 24}
   @most 4
@@ -149,10 +151,17 @@ defmodule Ontic.Terminals do
     changed(key(terminal))
   end
 
-  @doc "What the backend knows of a terminal now."
+  @doc """
+  What the backend knows of a terminal now. One that is gone while no Hub follows it, such as one
+  that the owner closed in the app of its backend, gets its row closed, since nobody else tells.
+  """
   @spec facts(Terminal.t()) :: {:ok, Ontic.Terminals.Backend.facts()} | {:error, term()}
   def facts(%Terminal{} = terminal) do
-    with {:ok, backend} <- backend(terminal), do: backend.facts(terminal.backend_ref)
+    with {:ok, backend} <- backend(terminal),
+         {:error, :gone} = gone <- backend.facts(terminal.backend_ref) do
+      if Ontic.Terminals.Supervisor.whereis(terminal.id) == nil, do: closed(terminal.id, nil)
+      gone
+    end
   end
 
   @doc "Says that a terminal of the conversation came, ended or was shared, or what waits beside one."
@@ -171,6 +180,11 @@ defmodule Ontic.Terminals do
   @spec create(key(), :work | :personal, attrs()) ::
           {:ok, Terminal.t()} | {:error, :unavailable | :full | term()}
   def create(key, domain, attrs) do
+    # Two at once would each make a tab of their own, and one too many.
+    :global.trans({{__MODULE__, topic()}, self()}, fn -> open(key, domain, attrs) end, [node()])
+  end
+
+  defp open(key, domain, attrs) do
     id = Ecto.UUID.generate(version: 7)
 
     spec = %{
@@ -184,7 +198,7 @@ defmodule Ontic.Terminals do
 
     with :ok <- room(key),
          {:ok, name, backend} <- usable(),
-         {:ok, ref} <- backend.create(spec) do
+         {:ok, ref} <- backend.create(Map.merge(spec, place(key, domain, name))) do
       row = %{
         id: id,
         project_id: attrs[:project_id],
@@ -217,7 +231,41 @@ defmodule Ontic.Terminals do
   def size(cols, rows) when cols in 20..1_000 and rows in 4..1_000, do: {cols, rows}
   def size(_cols, _rows), do: nil
 
-  defp room(key), do: if(length(list(key)) < @most, do: :ok, else: {:error, :full})
+  # One that the owner ended in the app of its backend takes no place.
+  defp room(key) do
+    open = list(key)
+    if length(open) < @most or Enum.any?(open, &ended?/1), do: :ok, else: {:error, :full}
+  end
+
+  defp ended?(terminal), do: facts(terminal) == {:error, :gone}
+
+  # Where a backend with an app of its own shows the terminal there.
+  defp place(key, domain, backend) do
+    last =
+      from t in Terminal,
+        where: t.backend == ^backend,
+        order_by: [desc: t.inserted_at],
+        limit: 1,
+        select: t.backend_ref
+
+    %{
+      tab: tab(name(key), domain),
+      beside: for(%{backend: ^backend, backend_ref: ref} <- list(key), do: ref),
+      last: Repo.one(last)
+    }
+  end
+
+  defp tab(name, domain) do
+    if length(Ontic.Instances.local_domains()) > 1, do: "#{name} (#{domain})", else: name
+  end
+
+  defp name("chat:" <> id), do: Repo.get!(Agent, id).name
+  defp name("worker:" <> ref), do: with(%{title: title} <- Workers.get(ref), do: title) || ref
+
+  defp name("thread:" <> id) do
+    thread = Repo.get!(Thread, id)
+    Threads.label(thread, Repo.get!(Agent, thread.agent_id).name)
+  end
 
   @doc "Ends the program of a terminal and closes its row."
   @spec close(Terminal.t()) :: :ok | {:error, term()}

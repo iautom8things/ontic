@@ -61,9 +61,19 @@
   "session.list": {
    "sessions": [
     {
-     "label": "ontic-work",
+     "label": "Ontic",
      "session_id": "session:00000000-0000-7000-8000-000000000002"
     }
+   ]
+  },
+  "session.new_split": {
+   "anchor_id": "block:00000000-0000-7000-8000-000000000003",
+   "block_ids": [
+    "block:00000000-0000-7000-8000-000000000021"
+   ],
+   "revision": 4,
+   "split_ids": [
+    "split:00000000-0000-7000-8000-000000000022"
    ]
   },
   "session.new_window": {
@@ -142,6 +152,126 @@
     "op": "binary"
    }
   ]
+ },
+ "views": {
+  "one": {
+   "active_window_id": "window:00000000-0000-7000-8000-000000000004",
+   "label": "Ontic",
+   "revision": 1,
+   "session_id": "session:00000000-0000-7000-8000-000000000002",
+   "windows": [
+    {
+     "focused_block_id": "block:00000000-0000-7000-8000-000000000003",
+     "label": "Plan the harbour tour",
+     "layers": [
+      {
+       "blocks": [
+        {
+         "block_id": "block:00000000-0000-7000-8000-000000000003",
+         "creator_name": "com.superlogical.terminal",
+         "flavor": "com.superlogical.terminal.shell",
+         "host_id": "00000000-0000-4000-8000-000000000000",
+         "label": "shell",
+         "owner": "client:00000000-0000-7000-8000-000000000001"
+        }
+       ],
+       "bounds": [
+        0,
+        0,
+        1,
+        1
+       ],
+       "kind": "tiled",
+       "layer_id": "layer:00000000-0000-7000-8000-000000000023",
+       "layout": {
+        "block_id": "block:00000000-0000-7000-8000-000000000003",
+        "rect": [
+         0,
+         0,
+         1,
+         1
+        ]
+       }
+      }
+     ],
+     "window_id": "window:00000000-0000-7000-8000-000000000004"
+    }
+   ]
+  },
+  "two": {
+   "active_window_id": "window:00000000-0000-7000-8000-000000000004",
+   "label": "Ontic",
+   "revision": 2,
+   "session_id": "session:00000000-0000-7000-8000-000000000002",
+   "windows": [
+    {
+     "focused_block_id": "block:00000000-0000-7000-8000-000000000003",
+     "label": "Plan the harbour tour",
+     "layers": [
+      {
+       "blocks": [
+        {
+         "block_id": "block:00000000-0000-7000-8000-000000000003",
+         "creator_name": "com.superlogical.terminal",
+         "flavor": "com.superlogical.terminal.shell",
+         "host_id": "00000000-0000-4000-8000-000000000000",
+         "label": "shell",
+         "owner": "client:00000000-0000-7000-8000-000000000001"
+        },
+        {
+         "block_id": "block:00000000-0000-7000-8000-000000000005",
+         "creator_name": "com.superlogical.terminal",
+         "flavor": "com.superlogical.terminal.shell",
+         "host_id": "00000000-0000-4000-8000-000000000000",
+         "label": "tests",
+         "owner": "client:00000000-0000-7000-8000-000000000001"
+        }
+       ],
+       "bounds": [
+        0,
+        0,
+        1,
+        1
+       ],
+       "kind": "tiled",
+       "layer_id": "layer:00000000-0000-7000-8000-000000000023",
+       "layout": {
+        "rect": [
+         0,
+         0,
+         1,
+         1
+        ],
+        "split": {
+         "after": {
+          "block_id": "block:00000000-0000-7000-8000-000000000005",
+          "rect": [
+           0.5,
+           0,
+           0.5,
+           1
+          ]
+         },
+         "before": {
+          "block_id": "block:00000000-0000-7000-8000-000000000003",
+          "rect": [
+           0,
+           0,
+           0.5,
+           1
+          ]
+         },
+         "direction": "horizontal",
+         "ratio": 0.5,
+         "split_id": "split:00000000-0000-7000-8000-000000000024"
+        }
+       }
+      }
+     ],
+     "window_id": "window:00000000-0000-7000-8000-000000000004"
+    }
+   ]
+  }
  },
  "welcome": {
   "api_revision": 31,

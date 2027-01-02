@@ -29,6 +29,8 @@ defmodule Ontic.FakeTerminals do
   @doc "`native:` is what `open_native/1` answers."
   def put_facts(ref, facts), do: call(ref, {:put_facts, Map.new(facts)})
   def inputs(ref), do: call(ref, :inputs)
+  @doc "What `create/1` got."
+  def spec(ref), do: call(ref, :spec)
   def exit_program(ref, code \\ 0), do: call(ref, {:stop, {:terminal_exit, code}})
   def lose(ref, reason \\ :lost), do: call(ref, {:stop, {:terminal_gone, reason}})
 
@@ -107,7 +109,7 @@ defmodule Ontic.FakeTerminals do
   def init({spec, test}) do
     Process.monitor(test)
     facts = %{@facts | cwd: spec.cwd, size: spec.size}
-    {:ok, %{screen: "", facts: facts, inputs: [], sink: nil}}
+    {:ok, %{spec: spec, screen: "", facts: facts, inputs: [], sink: nil}}
   end
 
   @impl GenServer
@@ -120,6 +122,8 @@ defmodule Ontic.FakeTerminals do
     do: {:reply, :ok, %{state | facts: Map.merge(state.facts, facts)}}
 
   def handle_call(:inputs, _from, state), do: {:reply, Enum.reverse(state.inputs), state}
+
+  def handle_call(:spec, _from, state), do: {:reply, state.spec, state}
 
   def handle_call({:stop, message}, _from, state) do
     tell(state, message)
