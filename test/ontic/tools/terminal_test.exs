@@ -100,6 +100,9 @@ defmodule Ontic.Tools.TerminalTest do
     end
 
     assert listed(%{ctx | session: %{ctx.session | kind: :worker}}) == six
+    # A worker has them without a word of its template.
+    worker = Ontic.Agents.current_version(Ontic.Agents.get("worker"))
+    assert listed(%{ctx | version: worker, session: %{ctx.session | kind: :worker}}) == six
     # An agent reads each of them on every turn.
     for spec <- Tool.tools(), do: assert(String.length(spec.description) < 280, spec.name)
   end

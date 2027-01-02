@@ -55,6 +55,32 @@ defmodule Ontic.Agents.HouseLinesTest do
   end
 
   @tag spec: "ontic.tools.house_lines"
+  test "who has terminal_open reads that it is the way when the owner asks for a terminal" do
+    version = %Ontic.Agents.Version{
+      harness: :claude,
+      profile: "work",
+      tools: ["thread.*"],
+      builtin_tools: true,
+      mcpd_mounts: []
+    }
+
+    reads? = fn version, kind ->
+      version
+      |> Ontic.Runtime.Launch.layers(kind, nil)
+      |> Enum.any?(&(&1.text =~ "asks for a terminal, call `terminal_open`"))
+    end
+
+    Ontic.TestEnv.put(Ontic.Terminals, on?: true)
+    assert reads?.(version, :chat)
+    assert reads?.(version, :worker)
+    refute reads?.(version, :helper)
+    refute reads?.(%{version | tools: ["ontology.*"]}, :chat)
+    refute reads?.(%{version | builtin_tools: false}, :chat)
+    Ontic.TestEnv.put(Ontic.Terminals, on?: false)
+    refute reads?.(version, :chat)
+  end
+
+  @tag spec: "ontic.tools.house_lines"
   test "a session with a shell reads where the desktop driver is, on a machine that has one" do
     Ontic.TestEnv.put(Ontic.Desktop, driver: "/opt/demo/cua-driver")
 
