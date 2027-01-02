@@ -175,6 +175,57 @@ defmodule Ontic.Runtime.Gate.ClassifyTest do
     end
   end
 
+  describe "a git config on the command line" do
+    @tag spec: "ontic.runtime.floor.wrapped_and_unreadable"
+    test "is held when it sets an alias or names a program" do
+      for command <- [
+            "git -c alias.hi='!echo hi' hi",
+            "git -c ALIAS.hi='!echo hi' hi",
+            "git -C /tmp -c user.name=Jo -c alias.hi='!echo hi' hi",
+            "git --config-env alias.hi=HI hi",
+            "git --config-env=alias.hi=HI hi",
+            "bash -c \"git -c alias.hi='!echo hi' hi\"",
+            "git -c core.sshCommand=./run.sh fetch",
+            "git -c core.pager=./run.sh log",
+            "git -c core.editor=./run.sh commit",
+            "git -c core.fsmonitor=./run.sh status",
+            "git -c core.hooksPath=./hooks commit -m x",
+            "git -c credential.helper='!./run.sh' fetch",
+            "git -c diff.external=./run.sh diff",
+            "git -c difftool.mine.cmd=./run.sh difftool",
+            "git -c diff.mine.command=./run.sh diff",
+            "git -c merge.mine.driver=./run.sh merge main",
+            "git --config-env=core.pager=HI log",
+            "git -c \"$CONFIG\" log",
+            "git -c \"$KEY=x\" log"
+          ] do
+        assert bash(command, worker()) == {:hold, :unreadable}, command
+        assert bash(command, %{worker() | mode: :run_free}) == :allow, command
+      end
+    end
+
+    @tag spec: "ontic.runtime.floor.wrapped_and_unreadable"
+    test "and any other git runs as before" do
+      for command <- [
+            "git -c user.name=Jo commit -m x",
+            "git -c user.name=\"$NAME\" commit -m alias.hi=x",
+            "git -c color.ui=never log",
+            "git --config-env=http.extraHeader=HEADER fetch",
+            "git -c core.hooksPath=/dev/null commit -m x",
+            "git -c core.editor=true rebase --continue",
+            "git -c core.pager=cat log",
+            "git -c core.fsmonitor=false status",
+            "git -c credential.helper= fetch",
+            "git status",
+            "git log -c",
+            "git lfs ls-files",
+            "git hi there"
+          ] do
+        assert bash(command, worker()) == :allow, command
+      end
+    end
+  end
+
   describe "agents outside Ontic" do
     @tag spec: "ontic.runtime.floor.outside_agent_held"
     test "a terminal or headless agent launch is held, and reading or closing one is not" do

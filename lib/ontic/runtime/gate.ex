@@ -72,7 +72,8 @@ defmodule Ontic.Runtime.Gate do
     * `:unreadable`: a command the parser cannot read, any of PowerShell, or an inline
       interpreter program (`python -c`, `node -e`, a heredoc fed to one),
       that carries a floor token as a word (`floor_token?/1`). Without one it
-      is allowed.
+      is allowed. So is a git whose `-c` or `--config-env` sets an alias or names
+      a program to run, with a floor token or not.
 
   Commands inside `bash -c`, `sh -c`, `eval`, `xargs`, `find -exec`,
   pipelines, lists and substitutions classify as if run directly, and the
@@ -559,6 +560,11 @@ defmodule Ontic.Runtime.Gate do
   end
 
   defp git(args, cmd, context) do
+    verdict = git_act(args, cmd, context)
+    if verdict == :allow and git_program?(args), do: {:hold, :unreadable}, else: verdict
+  end
+
+  defp git_act(args, cmd, context) do
     case git_subcommand(args) do
       [%{text: "clean"} | rest] -> git_clean(rest, cmd, context)
       [%{text: "branch"} | rest] -> git_branch(rest, context)
@@ -578,6 +584,56 @@ defmodule Ontic.Runtime.Gate do
 
   defp git_subcommand([%{text: "-" <> _} | rest]), do: git_subcommand(rest)
   defp git_subcommand(rest), do: rest
+
+  # A config on git's own command line can name a program to run, which no rule here reads. These
+  # values run none, and git knows them or agents often give them.
+  @git_programs %{
+    "core.sshcommand" => [],
+    "core.pager" => ["", "cat"],
+    "core.editor" => [":", "true"],
+    "core.fsmonitor" => ["", "true", "false"],
+    "core.hookspath" => ["/dev/null"],
+    "credential.helper" => [""],
+    "diff.external" => [""]
+  }
+
+  defp git_program?([%{text: "-c"}, word | rest]), do: config?(word) or git_program?(rest)
+
+  defp git_program?([%{text: "--config-env"}, word | rest]),
+    do: config_env?(word) or git_program?(rest)
+
+  defp git_program?([%{text: "--config-env=" <> text} = word | rest]),
+    do: config_env?(%{word | text: text}) or git_program?(rest)
+
+  defp git_program?([%{text: flag}, _value | rest]) when flag in @git_values,
+    do: git_program?(rest)
+
+  defp git_program?([%{text: "-" <> _} | rest]), do: git_program?(rest)
+  defp git_program?(_subcommand), do: false
+
+  # Without a value a key is true.
+  defp config?(word) do
+    {key, value} = config(word, "true")
+    program_key?(key, word) and value not in Map.get(@git_programs, key, [])
+  end
+
+  # The value stands in a variable, so nobody knows it.
+  defp config_env?(word), do: word |> config(nil) |> elem(0) |> program_key?(word)
+
+  # The value can hold an = too. Git reads a key in any case, and the name in its middle does not
+  # matter here.
+  defp config(%{text: text}, default) do
+    case String.split(text, "=", parts: 2) do
+      [key, value] -> {String.downcase(key), value}
+      [key] -> {String.downcase(key), default}
+    end
+  end
+
+  defp program_key?(key, word) do
+    is_map_key(@git_programs, key) or String.starts_with?(key, "alias.") or
+      String.ends_with?(key, [".cmd", ".command", ".driver"]) or
+      (word.dynamic? and not (key =~ ~r/\A[\w.-]+\z/ and String.contains?(word.text, "=")))
+  end
 
   defp git_clean(args, cmd, context) do
     if Enum.any?(args, &(&1.text == "--force" or &1.text =~ ~r/^-[a-zA-Z]*f/)) do
