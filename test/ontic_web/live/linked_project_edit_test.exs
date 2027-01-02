@@ -469,6 +469,7 @@ defmodule OnticWeb.LinkedProjectEditTest do
             {"own", :personal},
             {"plain/own", :personal},
             {"own/mixed/work", :work},
+            {"own/soon", :work},
             {"work", :work}
           ],
           do: {Path.join(root, dir), of}
@@ -481,15 +482,23 @@ defmodule OnticWeb.LinkedProjectEditTest do
       LinkedProjectEdit.run(c.project.slug, %{"changes" => changes}, domains)
     end
 
+    held = %{name: c.project.slug <> " held", slug: c.project.slug <> "-held", domain: :work}
+    {:ok, _} = Projects.create(:owner, Map.put(held, :workdir, Path.join(root, "own/held")))
+
     said =
-      for dir <- ~w(plain work/dock own/mixed own/link gone) do
-        assert {:error, why} = save.(Path.join(root, dir), [:personal])
-        assert Repo.reload!(c.project).workdir == c.project.workdir
+      for dir <-
+            ~w(plain work/dock own/mixed own/MIXED own/mixed/WORK own/link gone own/soon own/soon/er own/held/in own/link/gone own/.ssh) do
+        assert {dir, {:error, why}} = {dir, save.(Path.join(root, dir), [:personal])}
+        assert Repo.reload!(c.project).workdir == c.project.workdir, dir
         why
       end
 
     assert [words] = Enum.uniq(said)
     assert words =~ "on the machine itself"
+
+    # One that is not there yet, in a folder of its own.
+    later = Path.join(root, "own/later/on")
+    assert {:ok, %{"project" => %{"workdir" => ^later}}} = save.(later, [:personal])
 
     # By a rule, by a project of its own, and any folder over a link for both.
     quay = Path.join(root, "own/quay")

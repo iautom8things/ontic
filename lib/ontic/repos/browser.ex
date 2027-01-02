@@ -111,7 +111,29 @@ defmodule Ontic.Repos.Browser do
     end
   end
 
-  @doc "Whether a place of the other domain than `domain` lies in the folder `path`, by a rule, a board or a project."
+  @doc """
+  Whether the folder `path` is known to be of `domain`. One that is not there yet is when its nearest
+  parent is, and no rule and no project of the other domain has the path itself.
+  """
+  @spec of?(Path.t(), domain()) :: boolean()
+  def of?(path, domain) do
+    case list(path, domains: [domain], max: 0) do
+      {:ok, %{folder: folder}} -> folder.domain == domain
+      {:error, _why} -> to_come?(path, domain) and of?(Path.dirname(path), domain)
+    end
+  end
+
+  defp to_come?(path, domain) do
+    view = view(domains: [domain])
+
+    allowed(path) == :ok and match?({:error, :enoent}, Disk.lstat(path)) and
+      not others?(path, view) and domain(path, :none, view.boards) in [nil, domain]
+  end
+
+  @doc """
+  Whether a place of the other domain than `domain` lies in the folder `path`, by a rule, a board or
+  a project. True as well for such a place in other letters, since a Mac disk reads them as the same.
+  """
   @spec mixed?(Path.t(), domain()) :: boolean()
   def mixed?(path, domain) do
     path = Path.expand(path)
@@ -123,10 +145,18 @@ defmodule Ontic.Repos.Browser do
           do: {place[:path] || folder(place), of}
 
     Enum.any?(rules ++ places, fn {place, of} ->
-      of != domain and place != nil and Path.expand(place) != path and
-        Domain.inside?(Path.expand(place), path)
+      of != domain and place != nil and meets?(path, Path.expand(place))
     end)
   end
+
+  defp meets?(path, place) do
+    {low, low_place} = {plain(path), plain(place)}
+
+    (low != low_place and Domain.inside?(low_place, low)) or
+      (Domain.inside?(low, low_place) and not Domain.inside?(path, place))
+  end
+
+  defp plain(path), do: path |> String.normalize(:nfc) |> String.downcase()
 
   defp view(opts) do
     %{

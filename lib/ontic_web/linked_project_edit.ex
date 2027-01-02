@@ -183,13 +183,15 @@ defmodule OnticWeb.LinkedProjectEdit do
   end
 
   # Whether a link for `only` one domain may have a project work in `folder`: one that is known to
-  # be of that domain, by a repo, a project or what the folder picker says of it, and has nothing of the other domain inside.
+  # be of that domain, by a repo, a project or what the folder picker says of it, and has nothing of
+  # the other domain inside. This looks once, at the save. What comes to lie at the path of a folder
+  # that is not there yet, such as a link to another one, is not looked at again.
   defp its_own?(folder, only) do
     Scope.folder?(only, folder) and not VaultFolder.near?(folder) and
       not Browser.mixed?(folder, only) and
       (match?(%{domain: ^only}, Catalog.by_path(folder)) or
          Scope.folder?({:opened, only}, folder) or
-         match?({:ok, %{folder: %{domain: ^only}}}, Browser.list(folder, domains: [only], max: 0)))
+         Browser.of?(Path.expand(folder), only))
   end
 
   # The words for this machine's own form name the repo in the folder.
