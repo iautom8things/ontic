@@ -14,6 +14,7 @@ defmodule OnticWeb.SetupLiveTest do
   alias Ontic.Accounts
   alias Ontic.Accounts.{User, UserToken}
   alias Ontic.Repo
+  alias Ontic.Safety.Presets
   alias OnticWeb.{SetupController, SetupLive, UserAuth}
   alias OnticWeb.Plugs.LoopbackOnly
 
@@ -173,6 +174,46 @@ defmodule OnticWeb.SetupLiveTest do
       |> SetupController.create(%{})
 
     assert redirected_to(direct) == ~p"/setup"
+  end
+
+  @tag spec: "ontic.access.req.claim_preset"
+  test "offers Standard and Locked, keeps the pick when a claim is refused, and saves it" do
+    {:ok, %{code: code}} = Accounts.issue_setup_claim()
+
+    claim = fn code, preset ->
+      post(loopback_conn(), ~p"/setup",
+        setup: %{
+          code: code,
+          email: "friend@example.com",
+          password: "correct horse battery staple",
+          password_confirmation: "correct horse battery staple",
+          preset: preset
+        }
+      )
+    end
+
+    {:ok, lv, _html} = live(loopback_conn(), ~p"/setup")
+    assert has_element?(lv, "#setup-presets legend", "How agents work on this computer")
+    assert has_element?(lv, "#setup-preset-standard-input[checked]")
+    assert has_element?(lv, "#setup-preset-locked-input:not([checked])")
+    refute has_element?(lv, "#setup-presets input[value=open]")
+    assert has_element?(lv, "#setup-form", "You can change this at any time in Settings, Safety.")
+
+    open = claim.(code, "open")
+    assert redirected_to(open) == ~p"/setup"
+    assert Phoenix.Flash.get(open.assigns.flash, :error) == "Pick Standard or Locked."
+
+    refused = claim.("ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ", "locked")
+    {:ok, lv, _html} = refused |> recycle() |> loopback_conn() |> live(~p"/setup")
+    assert has_element?(lv, "#setup-error", "4 tries left")
+    assert has_element?(lv, "#setup-preset-locked-input[checked]")
+    assert has_element?(lv, "#setup-preset-standard-input:not([checked])")
+    assert Accounts.owner() == nil
+    assert Presets.picked() == nil
+
+    assert redirected_to(claim.(code, "locked")) == "/"
+    assert Presets.picked() == :locked
+    refute Ontic.Terminals.on?()
   end
 
   @tag spec: "ontic.access.req.loopback_owner_claim"

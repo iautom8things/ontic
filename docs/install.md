@@ -60,6 +60,7 @@ An install from before SQLite keeps its Postgres data until you
 1. Open the printed loopback address with /setup on the same computer.
    If the code expired or locked, run `ontic setup-code` while Ontic is running.
    Enter the single-use code within ten minutes. Set your email and password.
+   Pick Standard or Locked for how agents work. Settings, Safety changes it later.
 2. In Projects, enter the full path of a local Git checkout. Choose Review repo,
    then Add repo and local board. Ontic can create a beadwork branch without
    switching branches. A checkout without a Git identity can use a private board.

@@ -106,6 +106,26 @@ defmodule Ontic.Settings do
     end
   end
 
+  @doc """
+  The same in the transaction that the caller has open, so they are saved with its other writes or
+  not at all. They count once it commits. Nothing screens them, so they are never typed words.
+  """
+  @spec put_within!(Ledger.actor(), %{String.t() => term()}) :: :ok
+  def put_within!(_actor, changes) when changes == %{}, do: :ok
+
+  def put_within!(actor, changes) do
+    Repo.advisory_lock!("settings:workspace")
+    head = current(:workspace)
+    values = if head, do: head.values, else: %{}
+
+    {:ok, _saved} =
+      edit(actor, :workspace, (head && head.version) || 0, fn _previous ->
+        {:ok, Map.merge(values, changes)}
+      end)
+
+    Repo.after_commit(&Resolve.catch_up/0)
+  end
+
   def put_limits(_actor, changes, _expected_version) when changes == %{}, do: {:ok, :unchanged}
 
   def put_limits(actor, changes, expected_version) do

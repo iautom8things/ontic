@@ -15,7 +15,8 @@ defmodule Ontic.Accounts do
   import Ecto.Query, warn: false
 
   alias Ontic.Accounts.{Devices, SetupClaim, User, UserToken}
-  alias Ontic.Repo
+  alias Ontic.{Repo, Settings}
+  alias Ontic.Safety.Presets
 
   @owner_lock "accounts:owner"
 
@@ -156,6 +157,10 @@ defmodule Ontic.Accounts do
   Failed non-empty code guesses persist their attempt increment and lock the
   claim after `max_attempts`. Invalid email/password changesets roll back
   without consuming a valid claim code so the owner can fix a typo.
+
+  `:preset` is how agents work on this machine, "standard" or "locked". Its switches
+  are saved in the same transaction (`Ontic.Safety.Presets.at_claim/1`). Without it
+  no setting is saved, and the machine has what a fresh install has.
   """
   @spec claim_owner(String.t(), map(), keyword()) ::
           {:ok, User.t()}
@@ -165,9 +170,15 @@ defmodule Ontic.Accounts do
              | :claim_expired
              | :too_many_attempts
              | :empty_code
+             | :unknown_preset
              | {:invalid_code, non_neg_integer()}
              | Ecto.Changeset.t()}
   def claim_owner(code, user_attrs, opts \\ []) when is_map(user_attrs) do
+    with {:ok, settings} <- Presets.at_claim(opts[:preset]),
+         do: claim_owner(code, user_attrs, settings, opts)
+  end
+
+  defp claim_owner(code, user_attrs, settings, opts) do
     if SetupClaim.normalize_code(code) == "" do
       if Repo.exists?(User), do: {:error, :owner_exists}, else: {:error, :empty_code}
     else
@@ -180,7 +191,7 @@ defmodule Ontic.Accounts do
                  Repo.rollback(:owner_exists)
 
                true ->
-                 claim_locked(code, user_attrs, now)
+                 claim_locked(code, user_attrs, settings, now)
              end
            end) do
         {:ok, {:claimed, user}} ->
@@ -198,7 +209,7 @@ defmodule Ontic.Accounts do
     end
   end
 
-  defp claim_locked(code, user_attrs, now) do
+  defp claim_locked(code, user_attrs, settings, now) do
     case latest_open_claim_query() |> lock("FOR UPDATE") |> Repo.one() do
       nil ->
         Repo.rollback(:no_active_claim)
@@ -228,6 +239,7 @@ defmodule Ontic.Accounts do
             case user_attrs |> User.owner_changeset() |> Repo.insert() do
               {:ok, user} ->
                 consume_open_claims!(now)
+                Settings.put_within!(:owner, settings)
                 {:claimed, user}
 
               {:error, changeset} ->

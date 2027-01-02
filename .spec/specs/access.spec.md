@@ -94,6 +94,9 @@ decisions:
 - id: ontic.access.req.loopback_owner_claim
   priority: must
   statement: "For missing, expired or locked codes, setup notices and errors use the same runtime-specific command as sign-in. On a fresh install with no owner, `Ontic.Accounts.issue_setup_claim/1` stores only the SHA-256 digest of a single-use 10-minute setup claim code (invalidating any prior unconsumed claim), and `Ontic.Release.bootstrap_claim/0` prints the raw code once to local stdout without logging it or putting it in a URL. `/setup` (`OnticWeb.SetupLive` and `POST /setup` via `OnticWeb.SetupController`) accepts claims only over direct loopback (`OnticWeb.Plugs.LoopbackOnly`, refusing non-loopback IPs, non-loopback hosts or origins, and any forwarding, proxy, or Tailscale identity header with 403 before any form renders) with CSRF protection and LiveView WebSocket loopback checks. `Ontic.Accounts.claim_owner/3` atomically verifies the digest in constant time under a transaction advisory lock, creates the single owner, and consumes the claim in the same transaction; failed guesses persist attempt counts and lock after 5 tries, expired or replayed claims fail, and `/setup` returns 404 immediately once an owner exists."
+- id: ontic.access.req.claim_preset
+  priority: must
+  statement: "The Claim Ontic page asks how agents work on this computer, under the password fields, with Standard picked and Locked beside it. Open is not offered. It stands on /settings/safety. Each choice says what it means, and Standard says that Codex works in its own folder without asking only where Ontic starts Codex in its sandbox. `Ontic.Accounts.claim_owner/3` takes the pick as `:preset` and saves `safety_preset`, the workspace `permission` as ask and the preset's value for each switch of the machine (`Ontic.Safety.Presets.at_claim/1`) in the transaction that creates the owner. Agents made from then on ask first. A claim that is refused saves none of it, and the page comes back with the pick as it was. Any other value is refused before the setup code is looked at. A claim without the pick and `create_owner/1` save no setting, and a machine that has an owner is never asked."
 - id: ontic.access.req.password_sign_in
   priority: must
   statement: "POST /login with the owner's email and correct password creates a session token, sets the session cookie and redirects. A wrong or empty password creates no token, sets no session and shows the form again with an error. The users table holds only a bcrypt hash of the password, never the password."
@@ -472,6 +475,7 @@ decisions:
     - ontic.access.req.ops_bearer
     - ontic.access.req.single_owner
     - ontic.access.req.loopback_owner_claim
+    - ontic.access.req.claim_preset
     - ontic.access.req.password_sign_in
     - ontic.access.req.sixty_day_session
     - ontic.access.req.deep_link_returns

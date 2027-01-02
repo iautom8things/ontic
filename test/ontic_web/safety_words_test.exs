@@ -94,6 +94,23 @@ defmodule OnticWeb.SafetyWordsTest do
              "Agents run free. Some MCP actions still ask. Existing links keep what they may do."
   end
 
+  @tag spec: "ontic.access.req.claim_preset"
+  test "what the presets mean to somebody who claims Ontic" do
+    asks = "Agents ask before they change a file or run a command that does more than read."
+    codex = " Codex works in its own folder without asking."
+    link = " A new link starts with most rights ticked."
+
+    Ontic.TestEnv.mark_async()
+    Ontic.TestEnv.put(Ontic.Instances.Config, seed_set: :home)
+    assert SafetyWords.first_run(:standard) == asks <> link
+    Ontic.TestEnv.put(Ontic.Instances.Config, seed_set: :starter)
+    assert SafetyWords.first_run(:standard) == asks <> codex <> link
+
+    assert SafetyWords.first_run(:locked) ==
+             "Agents ask in the same way, and what they start asks too. Terminals are off. " <>
+               "Linked machines may do nothing until you allow it."
+  end
+
   @tag spec: "ontic.web.shell.req.safety_presets"
   test "a machine that differs says where, and nothing that the change made untrue" do
     here = Ontic.Instances.name()
