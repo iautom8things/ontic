@@ -273,7 +273,9 @@ defmodule OnticWeb.ThreadTerminalsTest do
 
     for {answer, words} <- [
           {{:error, :no_app}, "Open Rex and connect it to this machine first"},
-          {{:error, "no"}, "It did not open in Rex"}
+          {{:error, "Rex.app did not open."}, "Rex.app did not open."},
+          {{:error, {:refused, "Rex did not answer."}}, "Rex did not answer."},
+          {{:error, :unavailable}, "It did not open in Rex"}
         ] do
       Fake.put_facts(terminal.backend_ref, native: answer)
       view |> element("#terminal-more-native") |> render_click()

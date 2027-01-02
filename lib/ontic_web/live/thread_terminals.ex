@@ -181,7 +181,7 @@ defmodule OnticWeb.ThreadTerminals do
 
   def native({:ok, {id, {:error, why}}}, socket) do
     Logger.warning("A terminal did not open in its app: #{inspect(why)}")
-    went(socket, id, :failed)
+    went(socket, id, :failed, words(why))
   end
 
   def native({:exit, _reason}, %{assigns: %{term_native: %{id: id}}} = socket),
@@ -189,7 +189,13 @@ defmodule OnticWeb.ThreadTerminals do
 
   def native({:exit, _reason}, socket), do: socket
 
-  defp went(socket, id, went), do: assign(socket, term_native: %{id: id, went: went})
+  # A linked machine sends its reason as words too.
+  defp words({:refused, words}), do: words(words)
+  defp words("" <> _ = words), do: words
+  defp words(_why), do: nil
+
+  defp went(socket, id, went, words \\ nil),
+    do: assign(socket, term_native: %{id: id, went: went, words: words})
 
   @doc "An event of the panel whose name starts with terminal."
   def event(event, params, %{assigns: %{thread: nil, thread_key: {_, _}}} = socket)
