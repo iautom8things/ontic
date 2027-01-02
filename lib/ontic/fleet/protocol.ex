@@ -40,7 +40,9 @@ defmodule Ontic.Fleet.Protocol do
     {21, :terminal_run,
      "It runs that code at once where it may, and a thread's stream says how it ended."},
     {22, :teardown, "It says whether it can be torn down, and prepares for it."},
-    {23, :folders, "It shows its folders to the owner who picks one there, and makes a new one."}
+    {23, :folders, "It shows its folders to the owner who picks one there, and makes a new one."},
+    {24, :project_folder,
+     "It sets a project up in a folder that is no shared repo, or without a PM."}
   ]
 
   @version @steps |> List.last() |> elem(0)

@@ -1,7 +1,7 @@
 defmodule OnticWeb.ProjectLive do
   @moduledoc """
   The project pages (ontic.web.project): the list at /projects, the form at
-  /projects/new and /projects/:slug/edit, and the project at /projects/:slug.
+  /projects/:slug/edit, and the project at /projects/:slug. `OnticWeb.NewProjectLive` makes one.
 
   A project on another of the owner's machines stands at
   /instances/:instance/projects/:slug (`OnticWeb.ProjectLive.Linked`). The list at /projects names
@@ -116,10 +116,6 @@ defmodule OnticWeb.ProjectLive do
         boards_there: [],
         set_up_places: %{},
         set_up_online: [],
-        set_up_key: nil,
-        set_up_draft: nil,
-        set_up_ticked: [],
-        set_up_waits: [],
         starting: MapSet.new(),
         lead_pins: [],
         lead_away: %{},
@@ -180,8 +176,6 @@ defmodule OnticWeb.ProjectLive do
        )}
     end
   end
-
-  defp mount_action(:new, _params, socket), do: {:ok, form(socket, nil)}
 
   defp mount_action(:remote, params, socket), do: Linked.mount(params, socket)
 
@@ -1726,72 +1720,25 @@ defmodule OnticWeb.ProjectLive do
     |> assign(
       project: project,
       agents: Form.leads(project),
-      parents: parents,
-      slug_touched: false
+      parents: parents
     )
     |> assign(form_error: nil)
-    |> put_form(Form.changeset(project, %{}, follow: is_nil(project)))
-  end
-
-  # Create starts on a new PM, ahead of the chat agents. A project without one gets it from
-  # Chat with its PM on its page.
-  defp lead_options(nil, agents), do: [Form.new_pm_option() | lead_options(:edit, agents)]
-  defp lead_options(_project, agents), do: for(a <- agents, do: {a.name, a.id})
-
-  # The name Ontic.Projects.Lead gives the manager it makes.
-  defp new_pm_name(name) do
-    case String.trim(name || "") do
-      "" -> "a PM"
-      name -> String.slice(name, 0, 57) <> " PM"
-    end
+    |> put_form(Form.changeset(project, %{}))
   end
 
   defp put_form(socket, changeset) do
     workdir_refusal = Form.workdir_refusal(changeset)
 
-    socket
-    |> new_pm_machines(changeset)
-    |> assign(
+    assign(socket,
       form: to_form(changeset, as: :project),
       workdir_refusal: workdir_refusal,
-      new_pm: Form.create_pm?(changeset),
       ready:
         Form.ready?(socket.assigns.project, changeset, workdir_refusal) or
           (changeset.valid? and is_nil(workdir_refusal) and moves_pm?(socket.assigns))
     )
-    |> then(&if(is_nil(&1.assigns.project), do: SetUp.draft(&1, changeset), else: &1))
   end
-
-  # New project asks where its new PM runs, among the machines in reach for the picked domain.
-  defp new_pm_machines(%{assigns: %{project: nil, pm_on: on}} = socket, changeset) do
-    here = Ontic.Instances.name()
-
-    machines =
-      with true <- Form.create_pm?(changeset),
-           %{domain: domain} when domain in [:work, :personal] <- Form.create_attrs(changeset),
-           [_ | _] = linked <- Remote.thread_machines(domain),
-           do: [here | linked],
-           else: (_one_machine -> [])
-
-    assign(socket,
-      pm_machines: machines,
-      pm_today: here,
-      pm_on: if(on in machines, do: on, else: here)
-    )
-  end
-
-  defp new_pm_machines(socket, _changeset), do: socket
-
-  # The linked machine picked for a new project's PM. One that has a PM for it already keeps it.
-  defp new_pm_there(%{project: nil, pm_machines: [here | _], pm_on: machine} = assigns)
-       when machine != here,
-       do: if(SetUp.leads(assigns) == [], do: machine)
-
-  defp new_pm_there(_assigns), do: nil
 
   # Whether Edit project has a machine picked for the PM that does not run it by a pick yet.
-  defp moves_pm?(%{project: nil}), do: false
-
   defp moves_pm?(%{pm_on: machine, pm_today: today, pm_machines: machines}),
     do: machine in machines and machine != today
 
@@ -1903,7 +1850,7 @@ defmodule OnticWeb.ProjectLive do
       {:ok, project} ->
         {:noreply,
          socket
-         |> new_pm_flash(project, new_pm(project, true))
+         |> new_pm_flash(project, new_pm(project))
          |> push_navigate(to: ~p"/projects/#{project.slug}")}
 
       error ->
@@ -2068,33 +2015,15 @@ defmodule OnticWeb.ProjectLive do
   def handle_event("bf-" <> _rest = event, params, socket),
     do: BackfillTab.handle_event(event, params, socket)
 
-  # The project is made and a ticked machine still answers.
-  def handle_event(event, _params, %{assigns: %{set_up_waits: [_ | _]}} = socket)
-      when event in ["validate", "save"],
-      do: {:noreply, socket}
-
   def handle_event("validate", %{"project" => params} = event, socket) do
-    touched =
-      socket.assigns.slug_touched or
-        (event["_target"] == ["project", "slug"] and params["slug"] not in [nil, ""])
-
-    changeset =
-      socket.assigns.project
-      |> Form.changeset(params, follow: not touched)
-      |> Map.put(:action, :validate)
-
-    {:noreply,
-     socket
-     |> assign(slug_touched: touched, set_up_ticked: SetUp.ticked(event))
-     |> pick_machine(event)
-     |> put_form(changeset)}
+    changeset = socket.assigns.project |> Form.changeset(params) |> Map.put(:action, :validate)
+    {:noreply, socket |> pick_machine(event) |> put_form(changeset)}
   end
 
   def handle_event("save", %{"project" => params} = event, socket) do
     project = socket.assigns.project
-    socket = socket |> assign(set_up_ticked: SetUp.ticked(event)) |> pick_machine(event)
-    # A submitted short name stands as typed; a blank one follows the name.
-    changeset = Form.changeset(project, params, follow: params["slug"] in [nil, ""])
+    socket = pick_machine(socket, event)
+    changeset = Form.changeset(project, params)
 
     if Form.ready?(project, changeset) or
          (moves_pm?(socket.assigns) and changeset.valid? and
@@ -3134,36 +3063,6 @@ defmodule OnticWeb.ProjectLive do
   # The other machine took this one's pin, or gave a newer one, which the ledger's notice brings.
   def handle_async({:tell_lead, _instance}, _result, socket), do: {:noreply, socket}
 
-  def handle_async({:draft_offer, instance}, result, socket),
-    do: {:noreply, SetUp.draft_answered(socket, instance, result)}
-
-  # The other ticked machines come after the PM's own, so that none of them makes a second PM.
-  def handle_async({:new_pm_there, machine, project}, result, socket) do
-    case result do
-      {:ok, {:ok, project, note}} ->
-        said = ["Created #{project.name}. Its PM runs on #{machine}.", note]
-        socket = put_flash(socket, :info, said |> Enum.reject(&is_nil/1) |> Enum.join(" "))
-        {:noreply, set_up_ticked(socket, project)}
-
-      _not_there ->
-        reason = with {:ok, {:error, reason}} <- result, do: reason
-        why = Leading.failed(reason, machine)
-        text = "Created #{project.name}, but its PM did not start on #{machine}. #{why}"
-        {:noreply, saved(socket, project, :error, text)}
-    end
-  end
-
-  # The project here stands either way. Its page asks the machine again and has the button.
-  def handle_async({:set_up_new, instance, slug}, result, socket) do
-    {socket, say} = SetUp.new_answered(socket, instance, result)
-    said = Enum.reject([Phoenix.Flash.get(socket.assigns.flash, :error), say], &is_nil/1)
-    socket = if say, do: put_flash(socket, :error, Enum.join(said, " ")), else: socket
-
-    if socket.assigns.set_up_waits == [],
-      do: {:noreply, push_navigate(socket, to: "/projects/" <> slug)},
-      else: {:noreply, socket}
-  end
-
   def handle_async({:new_thread_there, _instance}, {:ok, {:ok, path}}, socket),
     do: {:noreply, push_navigate(socket, to: path)}
 
@@ -3378,9 +3277,6 @@ defmodule OnticWeb.ProjectLive do
       ),
       do: {:noreply, FactsLine.heard(socket, project, machine)}
 
-  def handle_info({:set_up_ask, key}, %{assigns: %{live_action: :new}} = socket),
-    do: {:noreply, SetUp.ask_draft(socket, key)}
-
   def handle_info({:pr_watch, target}, %{assigns: %{live_action: :show, tab: "work"}} = socket) do
     if project_pr_relevant?(socket.assigns, target),
       do: {:noreply, load_tab_with_stats(socket, :reload)},
@@ -3565,26 +3461,6 @@ defmodule OnticWeb.ProjectLive do
 
   ## Writes
 
-  defp save(socket, nil, changeset) do
-    lead = Ecto.Changeset.get_field(changeset, :lead_agent_id)
-
-    # Each write is its own change, in order: the project, then its new
-    # manager, then the Handover items. A manager that could not be made
-    # leaves the project standing and says why on its page.
-    with {:ok, project} <- Projects.create(:owner, Form.create_attrs(changeset)),
-         {:ok, project} <- set_lead(project, lead),
-         there = new_pm_there(socket.assigns),
-         pm = new_pm(project, is_nil(there) and Form.create_pm?(changeset)),
-         {:ok, _items} <- Handover.open_items(:owner, project) do
-      if there,
-        do: {:noreply, SetUp.run_pm(socket, project, there)},
-        else: {:noreply, socket |> new_pm_flash(project, pm) |> set_up_ticked(project)}
-    else
-      {:error, %Ecto.Changeset{} = error} -> {:noreply, refuse_form(socket, changeset, error)}
-      {:error, reason} -> {:noreply, assign(socket, form_error: message(reason))}
-    end
-  end
-
   defp save(%{assigns: %{lead_busy: true}} = socket, _project, _changeset), do: {:noreply, socket}
 
   defp save(socket, project, changeset) do
@@ -3597,14 +3473,6 @@ defmodule OnticWeb.ProjectLive do
 
       {:error, reason} ->
         {:noreply, assign(socket, form_error: message(reason))}
-    end
-  end
-
-  # The project's page opens once every ticked machine answered.
-  defp set_up_ticked(socket, project) do
-    case SetUp.run_ticked(socket, project) do
-      {true, socket} -> socket
-      {false, socket} -> push_navigate(socket, to: "/projects/" <> project.slug)
     end
   end
 
@@ -3640,14 +3508,10 @@ defmodule OnticWeb.ProjectLive do
   defp saved(socket, project, kind, text),
     do: socket |> put_flash(kind, text) |> push_navigate(to: "/projects/" <> project.slug)
 
-  defp new_pm(_project, false), do: :none
-
   # A project whose PM runs on a linked machine needs none here.
-  defp new_pm(project, true) do
+  defp new_pm(project) do
     with {:error, {:led_elsewhere, machine}} <- Lead.ensure(:owner, project), do: {:on, machine}
   end
-
-  defp new_pm_flash(socket, _project, :none), do: socket
 
   defp new_pm_flash(socket, project, {:ok, pm}),
     do: put_flash(socket, :info, "Created #{project.name} with #{pm.name} as its PM.")
@@ -3673,10 +3537,6 @@ defmodule OnticWeb.ProjectLive do
       "Created #{project.name}, but not its PM. #{why}"
     )
   end
-
-  defp set_lead(project, nil), do: {:ok, project}
-  defp set_lead(project, ""), do: {:ok, project}
-  defp set_lead(project, lead), do: Projects.update(:owner, project, %{lead_agent_id: lead})
 
   defp refuse_form(socket, changeset, %Ecto.Changeset{errors: errors}) do
     changeset =
@@ -4117,7 +3977,7 @@ defmodule OnticWeb.ProjectLive do
     """
   end
 
-  def render(%{live_action: action} = assigns) when action in [:new, :edit] do
+  def render(%{live_action: :edit} = assigns) do
     ~H"""
     <Layouts.app
       chords={@chords}
@@ -4130,7 +3990,7 @@ defmodule OnticWeb.ProjectLive do
       <.page>
         <.page_head
           crumbs={@crumbs}
-          title={if(@project, do: "Edit #{@project.name}", else: "New project")}
+          title={"Edit " <> @project.name}
         />
 
         <.form
@@ -4142,21 +4002,15 @@ defmodule OnticWeb.ProjectLive do
         >
           <Fields.fields
             form={@form}
-            leads={lead_options(@project, @agents)}
-            lead={if(@new_pm, do: elem(Form.new_pm_option(), 1), else: @form[:lead_agent_id].value)}
-            no_lead={if(@project, do: "No PM")}
+            leads={for(agent <- @agents, do: {agent.name, agent.id})}
+            lead={@form[:lead_agent_id].value}
+            no_lead="No PM"
             parents={@parents}
-            new?={is_nil(@project)}
             refusal={@workdir_refusal}
           >
             <:pm>
-              <p :if={@new_pm} id="project-new-pm-note" class="-mt-1 mb-2 text-meta text-graphite">
-                Creates {new_pm_name(@form[:name].value)}{if(new_pm_there(assigns),
-                  do: " on " <> @pm_on
-                )} with the project.
-              </p>
               <.picker
-                :if={@pm_machines != [] and (@project != nil or SetUp.leads(assigns) == [])}
+                :if={@pm_machines != []}
                 id="project-pm-machine"
                 name="pm_machine"
                 label="The PM runs on"
@@ -4165,10 +4019,7 @@ defmodule OnticWeb.ProjectLive do
                 options={for(machine <- @pm_machines, do: {machine, machine})}
               />
               <p
-                :if={
-                  @project != nil and @pm_machines != [] and
-                    (is_nil(@pm_today) or @pm_on != @pm_today)
-                }
+                :if={@pm_machines != [] and (is_nil(@pm_today) or @pm_on != @pm_today)}
                 id="project-pm-move"
                 class="-mt-1 mb-2 text-meta text-graphite"
               >
@@ -4183,12 +4034,6 @@ defmodule OnticWeb.ProjectLive do
               </p>
             </:pm>
           </Fields.fields>
-          <.new_project_places
-            :if={is_nil(@project)}
-            places={SetUp.rows(assigns, new_pm_there(assigns))}
-            leads={SetUp.leads(assigns)}
-            ticked={@set_up_ticked}
-          />
           <p :if={@form_error} id="form-error" role="alert" class="text-body-sm text-stuck-ink">
             {@form_error}
           </p>
@@ -4196,7 +4041,7 @@ defmodule OnticWeb.ProjectLive do
             <.button
               intent={:tertiary}
               id="project-cancel"
-              navigate={if(@project, do: "/projects/" <> @project.slug, else: ~p"/projects")}
+              navigate={"/projects/" <> @project.slug}
             >
               Cancel
             </.button>
@@ -4204,19 +4049,13 @@ defmodule OnticWeb.ProjectLive do
               intent={:primary}
               type="submit"
               id="project-submit"
-              disabled={not @ready or @lead_busy or @set_up_waits != []}
+              disabled={not @ready or @lead_busy}
             >
-              {cond do
-                @lead_busy -> "Moving the PM to " <> @pm_on
-                @project -> "Save changes"
-                @set_up_waits != [] -> "Setting up on " <> Enum.join(@set_up_waits, " and ")
-                true -> "Create project"
-              end}
+              {if @lead_busy, do: "Moving the PM to " <> @pm_on, else: "Save changes"}
             </.button>
           </div>
         </.form>
         <section
-          :if={@project}
           id="project-archive-card"
           aria-labelledby="project-archive-h"
           class="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-raised px-5 py-4 shadow-hairline"

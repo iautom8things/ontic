@@ -110,7 +110,7 @@ defmodule OnticWeb.Router do
       live "/look", LookLive, :index
       live "/domains", DomainsLive, :index
       live "/projects", ProjectLive, :index
-      live "/projects/new", ProjectLive, :new
+      live "/projects/new", NewProjectLive, :new
       live "/projects/:slug", ProjectLive, :show
       live "/projects/:slug/edit", ProjectLive, :edit
       live "/projects/:slug/archive", ArchiveLive, :show

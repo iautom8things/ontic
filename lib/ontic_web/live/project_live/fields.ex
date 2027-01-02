@@ -11,7 +11,6 @@ defmodule OnticWeb.ProjectLive.Fields do
   attr :no_lead, :string, default: nil, doc: "the first option when a project may have no PM"
   attr :parents, :list, required: true
   attr :domains, :list, default: ~w(work personal)
-  attr :new?, :boolean, default: false
   attr :instance, :string, default: nil, doc: "the linked machine that has the project"
   attr :refusal, :string, default: nil, doc: "why the working folder cannot be saved"
   attr :saved, :map, default: %{}, doc: "the saved values, for a form that LeaveGuard holds"
@@ -35,8 +34,7 @@ defmodule OnticWeb.ProjectLive.Fields do
     />
     <p class="-mt-1 mb-2 text-meta text-graphite">
       The project's address is /projects/{@form[:slug].value || "short-name"}{if @instance,
-        do: " on #{@instance}"}.{if !@new?,
-        do: " A new one breaks old links. Files stay where they are."}
+        do: " on #{@instance}"}. A new one breaks old links. Files stay where they are.
     </p>
     <.input
       field={@form[:description]}

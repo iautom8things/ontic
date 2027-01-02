@@ -12,7 +12,7 @@ defmodule Ontic.Projects.Setup do
   alias Ontic.{Agents, Bw, Instances, Projects, Repo, Repos}
   alias Ontic.Bw.{Boards, Provision}
   alias Ontic.Projects.{BoardLinks, Clones, Lead, LeadPin, Project, Repository}
-  alias Ontic.Repos.{Catalog, Domain, GitMeta}
+  alias Ontic.Repos.{Browser, Catalog, Domain, GitMeta}
 
   @typedoc "The project as the asking machine has it, as JSON gives it."
   @type request :: %{optional(String.t()) => term()}
@@ -80,7 +80,7 @@ defmodule Ontic.Projects.Setup do
 
   defp find_or_make(wanted, domains, actor) do
     with :can <- find(wanted, domains),
-         {:error, _reason} <- create(actor, wanted),
+         {:error, _reason} <- create(actor, wanted, domains),
          # Another call may have made it in between.
          :can <- find(wanted, domains) do
       {:cannot, "#{wanted.name} could not be made on #{Instances.name()}."}
@@ -114,7 +114,9 @@ defmodule Ontic.Projects.Setup do
             name: name,
             domain: String.to_existing_atom(domain),
             permission: request["permission"],
-            clone: clone(request)
+            clone: clone(request),
+            folder: folder(request),
+            no_pm?: request["no_pm"] == true
           }},
        else: unreadable()
   end
@@ -133,6 +135,10 @@ defmodule Ontic.Projects.Setup do
   end
 
   defp clone(_request), do: nil
+
+  # A project without a shared repository can say in which folder here it starts.
+  defp folder(%{"folder" => "/" <> _ = folder}), do: folder
+  defp folder(_request), do: nil
 
   defp unreadable, do: {:cannot, "#{Instances.name()} could not read which project this is."}
 
@@ -229,12 +235,30 @@ defmodule Ontic.Projects.Setup do
   defp no_checkout_here(%{repo: repo, domain: domain}),
     do: {:cannot, "#{Instances.name()} has no checkout of #{repo} for #{domain} projects."}
 
-  # With no repository it gets no folder, or the two would stop matching.
-  defp create(actor, %{repo: nil} = wanted),
+  # With no repository it gets a folder only when the owner picked one here.
+  defp create(actor, %{repo: nil, folder: nil} = wanted, _domains),
     do: Projects.create(actor, Map.take(wanted, [:slug, :name, :domain]))
 
+  defp create(actor, %{repo: nil, folder: folder, domain: domain} = wanted, domains) do
+    seen = if Enum.sort(domains) == [:personal, :work], do: :all, else: domains
+
+    with {:ok, %{folder: %{domain: of, path: path}}} when of in [nil, domain] <-
+           Browser.list(folder, domains: seen) do
+      Projects.create(
+        actor,
+        wanted |> Map.take([:slug, :name, :domain]) |> Map.put(:workdir, path)
+      )
+    else
+      {:ok, _other_domain} ->
+        {:cannot, "That folder on #{Instances.name()} is not for #{domain} projects."}
+
+      {:error, why} ->
+        {:cannot, why}
+    end
+  end
+
   # The very checkout that was looked at, so a new scan cannot change its domain.
-  defp create(actor, %{repo: repo, domain: domain} = wanted) do
+  defp create(actor, %{repo: repo, domain: domain} = wanted, _domains) do
     with %{domain: ^domain} = entry <- checkout(repo),
          opts = [entry: entry, as: Map.take(wanted, [:slug, :name])],
          {:ok, %Project{domain: ^domain, archived_at: nil} = project} <-
@@ -258,6 +282,8 @@ defmodule Ontic.Projects.Setup do
 
     {:ok, Projects.get(project.id, as: :owner), note}
   end
+
+  defp lead(_project, %{no_pm?: true}, _actor), do: nil
 
   defp lead(project, wanted, actor) do
     if match?(%{here?: false}, LeadPin.read(project)),

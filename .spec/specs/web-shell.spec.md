@@ -993,7 +993,7 @@ decisions:
   when:
     - "the sweep renders /, /chat/triage-pm, /projects/support-triage, /projects/new, /agents/new, /workers, /sessions, /look, /instances and /login at 1440 x 900 and 390 x 844, then the test page"
   then:
-    - "each real page has at most one ink button (Chat with Triage PM on /projects/support-triage, Create project on /projects/new, Sign in on /login); every turn button is an Approve, Allow once or Thumbs up control; Deny, Stop and Retry are quiet; the test page fails the sweep"
+    - "each real page has at most one ink button (Chat with Triage PM on /projects/support-triage, Continue on /projects/new, Sign in on /login); every turn button is an Approve, Allow once or Thumbs up control; Deny, Stop and Retry are quiet; the test page fails the sweep"
 - id: ontic.web.shell.scn.merged_not_done
   covers:
     - ontic.web.shell.req.merged_wording

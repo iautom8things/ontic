@@ -118,6 +118,7 @@ defmodule OnticWeb.Live.Shell do
   @fleet_pages [ThreadLive, ThreadsLive, WorkersLive, ProjectLive, PrsLive, TicketsLive] ++
                  [
                    SchedulesLive,
+                   OnticWeb.NewProjectLive,
                    OnticWeb.AgentLive,
                    OnticWeb.SessionLive,
                    OnticWeb.SetupPageLive,

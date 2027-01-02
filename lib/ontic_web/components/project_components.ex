@@ -1204,44 +1204,6 @@ defmodule OnticWeb.ProjectComponents do
   defp lead_mark(lead, nil), do: Ontic.Agents.Icon.mark_for(lead)
   defp lead_mark(lead, _instance), do: lead[:mark]
 
-  @doc """
-  What each linked machine has of the project the form would make: a tick that sets it up
-  there too, or one line with its lead or the reason.
-  """
-  attr :places, :list, required: true, doc: "from `OnticWeb.ProjectLive.SetUp.rows/1`"
-  attr :leads, :list, required: true, doc: "from `OnticWeb.ProjectLive.SetUp.leads/1`"
-  attr :ticked, :list, required: true
-
-  def new_project_places(assigns) do
-    ~H"""
-    <ul
-      :if={@places != [] or @leads != []}
-      id="new-project-places"
-      class="mt-2 grid gap-2 text-body-sm text-graphite"
-    >
-      <li :for={lead <- @leads} id={"new-project-lead-" <> lead.instance}>
-        {machines([lead])} a PM for this project too.
-      </li>
-      <li :for={place <- @places} id={"new-project-place-" <> place.instance}>
-        <p class="text-pretty wrap-anywhere">{place.say}</p>
-        <.input
-          :if={place.button?}
-          type="checkbox"
-          id={"new-project-set-up-" <> place.instance}
-          name={"set_up[" <> place.instance <> "]"}
-          label={"Set up on " <> place.instance}
-          value={place.instance in @ticked}
-        />
-      </li>
-    </ul>
-    """
-  end
-
-  defp machines([lead]), do: lead.instance <> " has"
-
-  defp machines(leads),
-    do: Enum.map_join(leads, " and ", & &1.instance) <> " have"
-
   @doc "The stats row: one link per review bucket with a count above zero."
   attr :stats, :map, required: true
   attr :base, :string, required: true
