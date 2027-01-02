@@ -90,6 +90,33 @@ defmodule OnticWeb.HouseLiveTest do
     assert [%{saved: nil}, %{saved: nil}] = House.settings()
   end
 
+  @tag spec: ["ontic.house.req.settings_card", "ontic.house.req.starter_defaults"]
+  test "a starter's small jobs say what Automatic is, and can be off", %{conn: conn} do
+    Ontic.TestEnv.put(Ontic.Instances.Config,
+      domains: [:personal],
+      seed_set: :starter,
+      enabled_harnesses: [:claude, :codex]
+    )
+
+    view = profiles(conn)
+    assert has_element?(view, "#job-small-personal", "Automatic")
+    assert has_element?(view, "#job-small-personal", "Haiku on")
+
+    press(view, "#job-small-personal-change")
+    press(view, "#house-off-input")
+    press(view, "#house-save")
+    assert has_element?(view, "#job-small-personal", "No model names or describes anything")
+
+    view = profiles(conn)
+    assert has_element?(view, "#job-small-personal", "Off")
+    assert House.pick(:personal) == nil
+
+    press(view, "#job-small-personal-change")
+    press(view, "#house-automatic-input")
+    press(view, "#house-save")
+    assert has_element?(view, "#job-small-personal", "Haiku on")
+  end
+
   @tag spec: "ontic.attention.card_ask_model"
   test "questions on a card take a model of their own", %{conn: conn} do
     view = profiles(conn)

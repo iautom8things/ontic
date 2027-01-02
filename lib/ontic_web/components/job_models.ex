@@ -6,7 +6,7 @@ defmodule OnticWeb.JobModels do
   """
   use OnticWeb, :html
 
-  alias Ontic.{House, ImageGen, Instances, Logins}
+  alias Ontic.{House, ImageGen, Logins}
   alias Ontic.Harness.Models
 
   @type pick :: %{
@@ -23,7 +23,6 @@ defmodule OnticWeb.JobModels do
           saved: pick() | nil,
           why: String.t() | nil,
           automatic: pick() | nil,
-          off?: boolean(),
           turned_off?: boolean(),
           from_before?: boolean(),
           agents: %{follow: non_neg_integer(), own: non_neg_integer()} | nil
@@ -38,8 +37,7 @@ defmodule OnticWeb.JobModels do
       job: job,
       agents: agents,
       saved: shown(job, setting.saved),
-      automatic: shown(job, setting.automatic),
-      off?: Instances.starter?()
+      automatic: shown(job, setting.automatic)
     })
   end
 
@@ -115,8 +113,12 @@ defmodule OnticWeb.JobModels do
   def automatic(%{job: :ask}), do: "The model of the card's agent"
   def automatic(%{automatic: %{} = pick}), do: "#{pick.label} on #{pick.account || pick.profile}"
   def automatic(%{job: :pictures}), do: "No login can make pictures yet"
-  def automatic(%{off?: true}), do: "Off until you pick a model"
   def automatic(%{domain: domain}), do: "No Claude login for #{domain}"
+
+  # The jobs that can be Off, with what that means.
+  defp off(:small), do: "No model names or describes anything"
+  defp off(:pictures), do: "Agents cannot make pictures"
+  defp off(_job), do: nil
 
   attr :id, :string, required: true
   attr :part, :map, required: true
@@ -136,7 +138,7 @@ defmodule OnticWeb.JobModels do
         <%= cond do %>
           <% @part.turned_off? -> %>
             <span class="font-semibold text-ink">Off</span>
-            <span class="min-w-0 text-graphite">Agents cannot make pictures</span>
+            <span class="min-w-0 text-graphite">{off(@part.job)}</span>
           <% @part.saved && !@part.why -> %>
             <.saved_pick part={@part} />
           <% true -> %>
@@ -162,7 +164,7 @@ defmodule OnticWeb.JobModels do
         {agents(@part)}
       </p>
       <p
-        :if={@work_names? and !@part.automatic and (!@part.saved or @part.why)}
+        :if={@work_names? and !@part.turned_off? and !@part.automatic and (!@part.saved or @part.why)}
         id={@id <> "-none"}
         class="text-meta text-pretty text-graphite"
       >
@@ -192,7 +194,9 @@ defmodule OnticWeb.JobModels do
   end
 
   defp runs_work?(part),
-    do: part.domain == :work and ((part.saved != nil and !part.why) or part.automatic != nil)
+    do:
+      part.domain == :work and !part.turned_off? and
+        ((part.saved != nil and !part.why) or part.automatic != nil)
 
   @doc "What became of the pick for both domains, or nil."
   @spec from_before([part()]) :: String.t() | nil
@@ -260,7 +264,7 @@ defmodule OnticWeb.JobModels do
   def change(edit, small, %{"effort" => effort}),
     do: %{edit | effort: Enum.find(efforts(small, edit), &(&1 == effort))}
 
-  def change(%{job: :pictures} = edit, _small, %{"off" => true}),
+  def change(%{job: job} = edit, _small, %{"off" => true}) when job in [:small, :pictures],
     do: Map.merge(edit, %{@automatic | off: true})
 
   def change(edit, _small, _automatic), do: Map.merge(edit, @automatic)
@@ -596,12 +600,12 @@ defmodule OnticWeb.JobModels do
             />
           </.radio_card>
           <.radio_card
-            :if={@editing.job == :pictures}
+            :if={off(@editing.job)}
             id="house-off"
             name="house-runs-on"
             value="off"
             label="Off"
-            description="Agents cannot make pictures"
+            description={off(@editing.job)}
             checked={@editing.off}
             in_list
             phx-click={JS.push("house-off", value: %{off: true})}

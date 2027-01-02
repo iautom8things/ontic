@@ -260,22 +260,40 @@ defmodule Ontic.HouseDomainsTest do
     assert why_unread(:work, {:claude, work}) == "it is switched off"
   end
 
-  @tag spec: "ontic.house.req.reads_reply"
-  test "the log says that a starter has no model until its owner picks one that runs", %{
-    root: root
-  } do
-    %{home: home} = two_sides!(root)
+  @tag spec: ["ontic.house.req.reads_reply", "ontic.house.req.starter_defaults"]
+  test "the log says why a starter has no model, as on any install", %{root: root} do
+    home = "home-#{Ecto.UUID.generate()}"
+    registry!(root, codex: [home])
     reads_replies!()
-    Ontic.TestEnv.put(Ontic.Instances.Config, domains: [:personal], seed_set: :starter)
 
-    assert why_unread(:personal, {:claude, home}) ==
-             "no model is picked, and a starter install has no automatic one"
+    Ontic.TestEnv.put(Ontic.Instances.Config,
+      domains: [:personal],
+      seed_set: :starter,
+      enabled_harnesses: [:codex]
+    )
+
+    assert why_unread(:personal, {:codex, home}) ==
+             "no model is picked, and no Claude login can run it"
 
     assert :ok = House.save_pick(:personal, :codex, home, "gpt-6-luna")
     {:ok, _} = Domains.set_profile_disabled(:owner, {:codex, home}, true)
 
-    assert why_unread(:personal, {:claude, home}) ==
-             "the picked login cannot run now, and a starter install has no automatic one"
+    assert why_unread(:personal, {:codex, home}) ==
+             "the picked login cannot run now, and no Claude login can run it"
+  end
+
+  @tag spec: [
+         "ontic.house.req.reads_reply",
+         "ontic.house.req.pick",
+         "ontic.house.req.domain_guard"
+       ]
+  test "Off reads nothing, and the work model does not stand in for it", %{root: root} do
+    %{work: work} = two_sides!(root)
+    reads_replies!()
+    assert :ok = House.save_picks(personal: :off)
+
+    assert why_unread(:personal, {:claude, work}) == "the small jobs are off for personal text"
+    assert %{profile: ^work} = House.pick(:work)
   end
 
   @tag spec: "ontic.house.req.reads_reply"
