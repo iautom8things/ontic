@@ -2055,22 +2055,6 @@ a:has(> .md-url-icon):focus-visible::before {
   }
 }
 
-/* The subagent strip takes the block gap under the last entry once its
-   turn ends, and sits right under the work row while the turn runs. */
-#subagent-strip {
-  margin-top: var(--o-gap-block);
-}
-
-@media (width < 47.5625rem) {
-  #subagent-strip {
-    margin-top: var(--o-gap-block-phone);
-  }
-}
-
-#work-row + #subagent-strip {
-  margin-top: 0;
-}
-
 /* A run that ends a turn while the page shows it (data-fresh) fades in under
    the reply, opacity only, once, as it is inserted (Layout C). */
 @media (prefers-reduced-motion: no-preference) {

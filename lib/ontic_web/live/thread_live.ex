@@ -3254,7 +3254,7 @@ defmodule OnticWeb.ThreadLive do
   ## The subagent drawer
 
   # ?subagent=<work id> opens one subagent's transcript
-  # (ontic.web.threads.req.subagent_transcript): from the strip on its own,
+  # (ontic.web.threads.req.subagent_transcript): from Lineage on its own,
   # with ?evidence= inside the turn's drawer. The read is lazy, from the
   # harness's storage only, and its result stays only while the drawer is
   # open.
@@ -3361,7 +3361,7 @@ defmodule OnticWeb.ThreadLive do
 
   defp subagent_error(_reason), do: "Could not read this transcript."
 
-  # What the drawer's head shows of the subagent: the strip's record while
+  # What the drawer's head shows of the subagent: the live record while
   # it runs, else the record its turn's run settled.
   @doc false
   def subagent_meta(state, runs, id), do: Entries.find_work(state, runs, id)
@@ -4156,8 +4156,7 @@ defmodule OnticWeb.ThreadLive do
   end
 
   # The helpers the attached session asked for that still owe it their
-  # answer, each with its thread: a row under the thread reads "Waiting on
-  # <label>" while any does, also while the thread's own turn runs.
+  # answer, each with its thread, for Activity and its count.
   defp put_helpers(socket, ended \\ nil)
 
   defp put_helpers(%{assigns: %{session_id: id}} = socket, ended) when is_binary(id) do
@@ -12239,7 +12238,8 @@ defmodule OnticWeb.ThreadLive do
       |> derive([:attention, :slug, :delegated_workers], &%{asked_elsewhere: asked_elsewhere(&1)})
       |> derive([:attention, :live_action], &%{home_attention: home_attention(&1)})
       |> derive(
-        ~w(inspector info_open evidence runs progress workbench both? diff_available diff_beside?)a,
+        ~w(inspector info_open evidence runs progress workbench both? diff_available diff_beside?
+           phone? subagent_drawer)a,
         &Panel.shown/1
       )
       |> derive([:thread_ledger, :guard, :held_here], &%{ledger: Panel.ledger(&1)})
@@ -12250,8 +12250,7 @@ defmodule OnticWeb.ThreadLive do
         [:state],
         &%{
           turn_now: Entries.live(&1.state),
-          turn_plan: &1.state.plan,
-          working_agents: Entries.live_work(&1.state)
+          turn_plan: &1.state.plan
         }
       )
       |> derive(
@@ -12353,6 +12352,7 @@ defmodule OnticWeb.ThreadLive do
           threads={@threads}
           focus={@domain_focus}
           native={@own_agents}
+          transcript={&subagent_path(@path, @call_query, &1)}
           info={
             %{
               thread: @thread,
@@ -12911,18 +12911,6 @@ defmodule OnticWeb.ThreadLive do
                   since={@turn_at}
                 />
               <% end %>
-              <.subagent_strip
-                subagents={@working_agents}
-                href={&subagent_path(@path, @call_query, &1)}
-                selected={@subagent_drawer && @subagent_drawer.work_id}
-              />
-              <div
-                :if={@helpers != []}
-                id="helper-waits"
-                class="grid grid-cols-1"
-              >
-                <.helper_wait :for={helper <- @helpers} helper={helper} />
-              </div>
               <div id="thread-end" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
             </div>
             <ChiefRest.resting_line

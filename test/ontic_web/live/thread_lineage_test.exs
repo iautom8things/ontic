@@ -345,6 +345,8 @@ defmodule OnticWeb.ThreadLineageTest do
       refute has_element?(view, "#lineage-native", "Nine rows.")
       view |> element("#lineage-native-w1", "4 tools") |> render_click()
       assert has_element?(view, "#lineage-native-w1-more", "Nine rows.")
+      # A machine that does not answer transcripts yet has no link to one.
+      refute has_element?(view, "#lineage-native-w1-open")
 
       view |> element(child) |> render_click()
       assert_patch(view, "/instances/annex/chat/#{id}3?workbench=all")

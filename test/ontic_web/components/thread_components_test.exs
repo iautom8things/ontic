@@ -405,41 +405,6 @@ defmodule OnticWeb.ThreadComponentsTest do
       )
     end
 
-    @tag spec: "ontic.web.threads.req.subagent_strip"
-    test "the strip draws one row per running subagent, with what it does in words and no tool's wire name" do
-      assert render_component(&ThreadComponents.subagent_strip/1, subagents: []) == ""
-
-      item =
-        subagent("w1", :running, %{
-          last_action: "mcp__slack__slack_search_messages",
-          tool_uses: 3,
-          tokens: 17_187
-        })
-
-      html =
-        render_component(&ThreadComponents.subagent_strip/1,
-          subagents: [item, subagent("w2", :running, %{name: nil, agent_type: nil})]
-        )
-
-      doc = LazyHTML.from_fragment(html)
-      assert LazyHTML.attribute(doc["#subagent-strip"], "role") == ["status"]
-      assert LazyHTML.attribute(doc["#subagent-strip"], "class") |> hd() =~ "offline:hidden"
-
-      assert LazyHTML.attribute(doc["#subagent-strip .o-row"], "id") == [
-               "subagent-w1",
-               "subagent-w2"
-             ]
-
-      row = doc["#subagent-w1"] |> LazyHTML.text() |> String.replace(~r/\s+/, " ")
-      assert row =~ "Read the sources"
-      assert row =~ "3 tools"
-      assert row =~ "17k tokens"
-      refute row =~ "mcp__"
-      assert doc["#subagent-w1 .o-live-dot"] |> Enum.count() == 1
-      assert doc["#subagent-w1-clock"] |> Enum.count() == 1
-      assert doc["#subagent-w2"] |> LazyHTML.text() =~ "Subagent"
-    end
-
     defp call(id, name, input) do
       name
       |> Ontic.Activity.call(input)
@@ -518,7 +483,7 @@ defmodule OnticWeb.ThreadComponentsTest do
     end
 
     @tag spec: "ontic.web.threads.req.subagent_model"
-    test "a subagent names its model and effort on the desk in the strip and Evidence, and in its drawer on every width" do
+    test "a subagent names its model and effort on the desk in Evidence, and in its drawer on every width" do
       assert Ontic.Harness.Models.label("claude-haiku-5-5") == "Claude Haiku 5.5"
       assert Ontic.Harness.Models.label("claude-opus-4-1-20250805") == "Claude Opus 4.1"
 
@@ -526,15 +491,6 @@ defmodule OnticWeb.ThreadComponentsTest do
 
       codex =
         subagent("w2", :completed, %{model: "gpt-6.2-sol", effort: "high", duration_ms: 9_000})
-
-      strip =
-        (&ThreadComponents.subagent_strip/1)
-        |> render_component(subagents: [claude])
-        |> LazyHTML.from_fragment()
-
-      model = strip["#subagent-w1 [data-model]"]
-      assert LazyHTML.text(model) == " · Haiku 5.5"
-      assert LazyHTML.attribute(model, "class") == ["max-desk:hidden"]
 
       run = %{
         id: "run-m",

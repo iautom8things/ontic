@@ -413,7 +413,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     %{"role" => message.role, "text" => message.text, "tools" => tools}
   end
 
-  @doc "What goes on beside the turn, as JSON: the rows of the strip, and whether anything works."
+  @doc "What goes on beside the turn, as JSON: the running agents, and whether anything works."
   @spec beside(Entries.t()) :: map()
   def beside(state) do
     rows = for item <- Entries.live_work(state), do: item |> Map.delete(:workflow) |> work_json()
@@ -839,7 +839,7 @@ defmodule OnticWeb.ThreadLive.RemoteActivity do
     end
   end
 
-  @doc "What the other machine says goes on by itself, as the thread's strip draws it."
+  @doc "What the other machine says goes on by itself, as Lineage and Activity draw it."
   @spec rows(term()) :: [map()]
   def rows(json),
     do: for(%{"work_id" => id} = item when is_binary(id) <- list(json), do: work(item))

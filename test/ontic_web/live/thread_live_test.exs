@@ -3981,8 +3981,7 @@ defmodule OnticWeb.ThreadLiveTest do
       card = "#entries #entry-council-" <> cid
       wait_for(view, card)
 
-      # The card keeps each member, its mark and its running time in the
-      # thread, so no member has a waiting row as well.
+      # The card keeps each member, its mark and its running time in the thread.
       wait(fn -> :sys.get_state(view.pid).socket.assigns.working end)
       refute has_element?(view, "#helper-waits")
       assert has_element?(view, "#{card} [data-entry=council]", "Council on the retry plan")

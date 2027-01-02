@@ -1434,7 +1434,7 @@ defmodule OnticWeb.RemoteThreadLiveTest do
   describe "other work of a thread on annex" do
     @describetag spec: "ontic.web.threads.req.linked_started"
 
-    test "an idle thread reads Working while a helper owes its answer, with a row for it",
+    test "an idle thread reads Working while a helper owes its answer, with no row for it in the thread",
          %{conn: conn} do
       id = Ecto.UUID.generate()
 
@@ -1449,50 +1449,20 @@ defmodule OnticWeb.RemoteThreadLiveTest do
       Store.update("annex", &put_in(&1, [:snapshot, "waiting"], []))
       {view, stream} = open!(conn)
 
-      row = "#helper-waits #waiting-#{id}[href='/instances/annex/chat/#{id}']"
-      assert has_element?(view, row, "Waiting on Codex Sol")
-      refute has_element?(view, "#helper-waits", "Not an id")
       assert has_element?(view, "#thread-state", "Working")
 
-      # The row stays under the work row while the thread's own turn runs.
+      # Lineage has it. The thread has no row for it, in a turn or after one.
+      refute has_element?(view, "#helper-waits")
       emit(stream, "status", %{"status" => "running", "live" => live})
-      assert has_element?(view, "#work-row ~ " <> row, "Waiting on Codex Sol")
-      emit(stream, "entries", %{"entries" => [], "live" => live})
-      assert has_element?(view, "#work-row ~ " <> row)
+      assert has_element?(view, "#work-row")
+      refute has_element?(view, "#thread-col", "Codex Sol")
 
       emit(stream, "status", %{
         "status" => "idle",
         "live" => %{live | "waits" => [], "works" => false}
       })
 
-      refute has_element?(view, "#helper-waits")
       refute has_element?(view, "#thread-state", "Working")
-    end
-
-    test "a council's seat has no row of its own once the page draws the council's card",
-         %{conn: conn} do
-      [seat, helper, council] = for _n <- 1..3, do: Ecto.UUID.generate()
-      waits = [%{"id" => seat, "label" => "Codex"}, %{"id" => helper, "label" => "Claude Opus"}]
-      live = %{"text" => "", "work" => [], "works" => true, "waits" => waits}
-      annex!(page(%{"status" => "running", "live" => live}))
-      {view, stream} = open!(conn)
-      assert has_element?(view, "#helper-waits #waiting-" <> seat)
-
-      card = %{
-        "id" => "council-" <> council,
-        "type" => "council",
-        "council" => council,
-        "topic" => "the retry plan",
-        "at" => DateTime.to_iso8601(DateTime.utc_now()),
-        "members" => [
-          %{"id" => seat, "label" => "Codex", "harness" => "codex", "outcome" => "running"}
-        ]
-      }
-
-      emit(stream, "entries", %{"entries" => [card], "live" => live})
-      assert has_element?(view, "#entries #seat-" <> seat)
-      refute has_element?(view, "#waiting-" <> seat)
-      assert has_element?(view, "#helper-waits #waiting-" <> helper)
     end
 
     test "Activity lists its helpers, each with a link and Stop, and leads to its workers and flows",
@@ -1863,7 +1833,10 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     assert_receive {:stream, owner, ref}
     assert has_element?(view, "#thread-header", "Working")
 
-    view |> element("#subagent-strip a", "Count files") |> render_click()
+    refute has_element?(view, "#thread-col", "Count files")
+    view |> element("#workbench-toggle") |> render_click()
+    view |> element("#lineage-native-a-1", "Count files") |> render_click()
+    view |> element("#lineage-native-a-1-open", "Open transcript") |> render_click()
     render_async(view)
     assert has_element?(view, "#subagent-messages", "Twelve files.")
     assert_receive {:work, "a-1", "kind=agent"}
@@ -1878,7 +1851,6 @@ defmodule OnticWeb.RemoteThreadLiveTest do
     done = %{"status" => "idle", "live" => %{live | "work" => [], "works" => false}}
     send(owner, {:remote_thread, ref, {:data, sse("status", done)}})
     assert has_element?(view, "#thread-header", "Idle")
-    refute has_element?(view, "#subagent-strip")
   end
 
   @tag spec: "ontic.web.threads.req.remote_activity"

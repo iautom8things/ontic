@@ -6076,134 +6076,6 @@ defmodule OnticWeb.ThreadComponents do
     """
   end
 
-  @doc """
-  The subagents running for the thread (ontic.web.threads.req.subagent_strip),
-  one row each, under the work row while their turn runs and under the
-  thread after it ends, until each finishes. It sits outside the entries,
-  so a subagent's progress never redraws one. While the socket is down
-  past the reconnect grace it steps aside, as the work row does.
-
-  `href` turns a subagent's id into the link that opens its transcript
-  (ontic.web.threads.req.subagent_transcript), and `selected` is the one
-  open, which carries the current bar.
-  """
-  attr :subagents, :list, required: true
-  attr :href, :any, default: nil
-  attr :selected, :string, default: nil
-
-  def subagent_strip(assigns) do
-    ~H"""
-    <div
-      :if={@subagents != []}
-      id="subagent-strip"
-      role="status"
-      aria-live="polite"
-      class="grid min-w-0 offline:hidden"
-    >
-      <.subagent_row
-        :for={item <- @subagents}
-        item={item}
-        href={@href && @href.(item.work_id)}
-        selected={@selected == item.work_id}
-      />
-    </div>
-    """
-  end
-
-  @doc """
-  One running subagent: the breathing dot, its name, then on the desk its
-  type and what it does now in words, then its tool count, its tokens on
-  the desk and its clock. The phone keeps the name, tool count and clock.
-  With `href` the row is a link that opens its transcript, with a chevron,
-  and the open one carries the 2 px ink bar.
-  """
-  attr :item, :map, required: true
-  attr :href, :string, default: nil
-  attr :selected, :boolean, default: false
-
-  def subagent_row(%{href: href} = assigns) when is_binary(href) do
-    ~H"""
-    <.link
-      id={"subagent-" <> @item.work_id}
-      data-subagent={@item.work_id}
-      patch={@href}
-      aria-current={@selected && "true"}
-      class={[
-        "o-row o-row-link flex min-w-0 items-center gap-2 rounded-md text-body-sm text-graphite transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink",
-        current_bar(:row)
-      ]}
-    >
-      <.subagent_row_parts item={@item} />
-      <.icon name="hero-chevron-right-micro" class="size-3.5 shrink-0 text-icon" />
-    </.link>
-    """
-  end
-
-  def subagent_row(assigns) do
-    ~H"""
-    <div
-      id={"subagent-" <> @item.work_id}
-      data-subagent={@item.work_id}
-      class="o-row flex min-w-0 items-center gap-2 text-body-sm text-graphite"
-    >
-      <.subagent_row_parts item={@item} />
-    </div>
-    """
-  end
-
-  attr :item, :map, required: true
-
-  defp subagent_row_parts(assigns) do
-    action = assigns.item.last_action && Activity.doing(assigns.item.last_action)
-
-    assigns =
-      assign(assigns,
-        action: action,
-        uses: assigns.item.tool_uses || 0,
-        model: subagent_words(assigns.item)
-      )
-
-    ~H"""
-    <span class="o-row-glyph grid size-4 shrink-0 place-items-center" aria-hidden="true">
-      <span class="o-live-dot size-2 rounded-round bg-live shadow-glow-live"></span>
-    </span>
-    <span class="min-w-0 flex-1">
-      <span class="block truncate">
-        <span class="font-semibold text-ink">{@item.name || "Subagent"}</span><span
-          :if={@item.agent_type}
-          class="max-desk:hidden"
-        > · {@item.agent_type}</span><span
-          :if={@model}
-          data-model
-          class="max-desk:hidden"
-        > · {@model}</span><span
-          :if={@action}
-          data-doing
-          class="max-desk:hidden"
-        > · {@action}</span>
-      </span>
-      <span
-        :if={@action}
-        data-doing-phone
-        class="block truncate text-caption text-graphite desk:hidden"
-      >
-        {@action}
-      </span>
-    </span>
-    <span class="ml-auto flex shrink-0 items-center gap-2 text-caption tabular-nums">
-      <span :if={@uses > 0}>{@uses} {plural("tool", @uses)}</span>
-      <span :if={(@item.tokens || 0) > 0} class="max-desk:hidden">
-        {tokens(@item.tokens)} tokens
-      </span>
-      <.clock
-        id={"subagent-" <> @item.work_id <> "-clock"}
-        since={@item.started_at}
-        class="font-semibold text-live-ink"
-      />
-    </span>
-    """
-  end
-
   attr :entry, :map, required: true
   attr :counts, :string, default: nil
 
@@ -7344,7 +7216,7 @@ defmodule OnticWeb.ThreadComponents do
 
   @doc """
   A subagent's transcript on its own (ontic.web.threads.req.subagent_transcript),
-  opened from its row in the strip: in `Surfaces.sheet/1`, 360 px over the
+  opened from its row in Lineage: in `Surfaces.sheet/1`, 360 px over the
   page from the right edge on the desk and a sheet at the 92 percent detent
   on the phone. Escape, the X, a drag down and a scrim tap close it through
   `close`. From a turn's drawer the same parts draw inside
@@ -8339,41 +8211,6 @@ defmodule OnticWeb.ThreadComponents do
 
   defp elsewhere(%{instance: instance}, missing),
     do: "To see #{and_list(missing)} here, #{instance} needs a newer Ontic. Update it there."
-
-  @doc """
-  While a helper runs, a row under its parent's thread, below the work row while a turn runs:
-  what the thread waits on, opening the helper's thread, and how long it has run. `linked` opens
-  it on the machine that runs it.
-  """
-  attr :helper, :map, required: true
-  attr :linked, :boolean, default: false
-
-  def helper_wait(assigns) do
-    ~H"""
-    <.link
-      id={"waiting-" <> @helper.id}
-      patch={if !@linked, do: @helper.path}
-      navigate={if @linked, do: @helper.path}
-      data-helper-wait
-      class="o-row o-row-link flex min-w-0 items-center gap-2 rounded-md text-body-sm text-graphite transition-colors duration-(--o-dur-fast) hover:bg-hover hover:text-ink offline:hidden"
-    >
-      <span class="o-row-glyph grid size-4 shrink-0 place-items-center" aria-hidden="true">
-        <span class="o-live-dot size-2 rounded-round bg-live shadow-glow-live"></span>
-      </span>
-      <span class="min-w-0 truncate">
-        Waiting on <span class="font-semibold text-ink">{@helper.label}</span>
-      </span>
-      <.harness_mark :if={@helper.harness} harness={@helper.harness} />
-      <.clock
-        :if={@helper.since}
-        id={"waiting-" <> @helper.id <> "-clock"}
-        since={@helper.since}
-        class="shrink-0 text-caption font-semibold text-live-ink"
-      />
-      <.icon name="hero-chevron-right-micro" class="ml-auto size-3.5 shrink-0 text-icon" />
-    </.link>
-    """
-  end
 
   @doc """
   What waits and what failed in the Ledger of a thread, as one button in its header that opens

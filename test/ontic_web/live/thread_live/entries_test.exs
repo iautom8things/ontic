@@ -674,8 +674,8 @@ defmodule OnticWeb.ThreadLive.EntriesTest do
         [stamp(10, {:turn_done, %{stop: :end_turn}})]
     end
 
-    @tag spec: ["ontic.web.threads.req.subagent_strip", "ontic.web.threads.req.subagent_evidence"]
-    test "a subagent shows in the strip, not the entries, stays after its turn, and settles in that turn's run" do
+    @tag spec: ["ontic.web.threads.req.subagents_live", "ontic.web.threads.req.subagent_evidence"]
+    test "a subagent is live work, not an entry, stays after its turn, and settles in that turn's run" do
       events = subagent_turn()
       {state, entries} = fold(events)
 
@@ -782,7 +782,7 @@ defmodule OnticWeb.ThreadLive.EntriesTest do
       ]
     end
 
-    @tag spec: ["ontic.web.threads.req.subagent_strip", "ontic.web.threads.req.subagent_evidence"]
+    @tag spec: ["ontic.web.threads.req.subagents_live", "ontic.web.threads.req.subagent_evidence"]
     test "a reattach takes the session's subagents: a live one runs in the strip and settles in its stored run" do
       snapshot = %{
         live: [

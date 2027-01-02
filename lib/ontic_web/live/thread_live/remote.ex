@@ -63,7 +63,6 @@ defmodule OnticWeb.ThreadLive.Remote do
       empty_thread: 1,
       evidence_drawer: 1,
       subagent_drawer: 1,
-      helper_wait: 1,
       citation_mark: 1,
       call_line: 1,
       evidence_row: 1,
@@ -76,7 +75,6 @@ defmodule OnticWeb.ThreadLive.Remote do
       linked_helpers: 1,
       remote_switch: 1,
       work_row: 1,
-      subagent_strip: 1,
       thread_commands: 1,
       thread_more: 1,
       thread_sheets: 1,
@@ -1844,7 +1842,7 @@ defmodule OnticWeb.ThreadLive.Remote do
       plan: [],
       # The last line of what it thinks, with all of it once the owner opened it.
       thought: nil,
-      # What the program there runs by itself: the strip's rows, and whether it works.
+      # What the program there runs by itself: the running agents, and whether it works.
       work: [],
       # The helpers it waits on.
       waits: [],
@@ -7806,6 +7804,7 @@ defmodule OnticWeb.ThreadLive.Remote do
               do: Enum.filter(@remote.work, &(&1.kind in [:subagent, :workflow])),
               else: []
           }
+          transcript={transcript(@remote)}
           names={@home_names}
           decisions={@remote.decisions}
           down={if @remote.offline, do: Enum.map(@briefs, & &1.key), else: @down}
@@ -8411,23 +8410,10 @@ defmodule OnticWeb.ThreadLive.Remote do
                 }
                 since={if !@remote.offline, do: @remote.turn_at}
               />
-              <.subagent_strip
-                :if={@remote.loaded and not @remote.offline}
-                subagents={@remote.work}
-                href={work?(@remote) && (&work_path(@remote, "latest", &1))}
-                selected={@remote.activity && @remote.activity.work && @remote.activity.work.work_id}
-              />
               <OnticWeb.TerminalComponents.waiting_rows
                 :if={@terminals_on? and @remote.loaded and not @remote.offline}
                 waits={@remote.terminal_waits}
               />
-              <div
-                :if={(waits = waits(@remote)) != []}
-                id="helper-waits"
-                class="grid grid-cols-1"
-              >
-                <.helper_wait :for={helper <- waits} helper={helper} linked />
-              </div>
               <div id="thread-end" phx-update="ignore" aria-hidden="true" class="shrink-0"></div>
             </div>
             <%!-- The composer comes with the page, which names the agent
@@ -9183,14 +9169,6 @@ defmodule OnticWeb.ThreadLive.Remote do
 
   defp preview(_remote, _here?), do: nil
 
-  # The helpers with a row under the thread. A council's card has the rows of its own members.
-  defp waits(%{loaded: true, offline: false, waits: waits, councils: cards}) do
-    seats = for {_id, card} <- cards, member <- card.members, do: member.id
-    Enum.reject(waits, &(&1.id in seats))
-  end
-
-  defp waits(_remote), do: []
-
   # What its Activity lists that works now: its helpers, and its program's own work but a timer.
   defp active_count(%{offline: true}), do: 0
 
@@ -9204,6 +9182,12 @@ defmodule OnticWeb.ThreadLive.Remote do
   defp work?(remote), do: "work" in (remote.thread[:takes] || [])
 
   defp work_path(remote, id, work), do: page_path(remote, evidence: id, work: work)
+
+  # It holds the address alone, so Lineage draws nothing again as a reply streams.
+  defp transcript(remote) do
+    place = Map.take(remote, [:instance, :slug])
+    if work?(remote), do: &work_path(place, "latest", &1)
+  end
 
   # A call that asked a helper leads to the helper's own thread there.
   defp helper_path(remote, call) do

@@ -99,8 +99,16 @@ defmodule OnticWeb.ThreadCouncilTest do
     refute has_element?(view, "#thread-row-" <> a.session_id)
     refute has_element?(view, "#thread-row-" <> b.session_id)
 
-    assert has_element?(view, ~s(#waiting-#{a.session_id} svg[data-harness="claude"]))
-    assert has_element?(view, ~s(#waiting-#{b.session_id} svg[data-harness="codex"]))
+    # Each member stands in Lineage, and the thread has no row for one.
+    view |> element("#workbench-toggle") |> render_click()
+    member = &~s(#lineage-running [data-lineage="helper:#{&1.session_id}"])
+
+    for {seat, harness} <- [{a, "claude"}, {b, "codex"}] do
+      mark = ~s(#{member.(seat)} svg[data-harness="#{harness}"])
+      assert eventually(fn -> has_element?(view, mark) end, 5_000)
+    end
+
+    refute has_element?(view, "#helper-waits")
 
     view |> element(row) |> render_click()
     assert_patch(view, "/chat/triage-pm?council=#{cid}")
@@ -144,10 +152,8 @@ defmodule OnticWeb.ThreadCouncilTest do
     refute has_element?(view, "#pane-#{a.session_id}", "step-1.ex")
     assert has_element?(view, "#pane-#{a.session_id}", "step-11.ex")
 
-    # A seat that settles nudges the page, and its wait leaves.
+    # A seat that settles nudges the page.
     :ok = Runtime.end_session(a.session_id)
-    assert eventually(fn -> not has_element?(view, "#waiting-" <> a.session_id) end, 5_000)
-    assert has_element?(view, "#waiting-" <> b.session_id)
 
     # The pane hears of it in a message of its own.
     stopped? = fn -> has_element?(view, "#pane-#{a.session_id}", "You stopped it") end
@@ -155,6 +161,10 @@ defmodule OnticWeb.ThreadCouncilTest do
     assert has_element?(view, "#pane-#{b.session_id}", "retry.ex")
     render_patch(view, "/chat/triage-pm")
     refute has_element?(view, "#council-room")
+
+    # Lineage was under the room. The seat that settled has left it.
+    assert eventually(fn -> has_element?(view, member.(b)) end, 5_000)
+    assert eventually(fn -> not has_element?(view, member.(a)) end, 10_000)
     refute Runtime.topic(b.session_id) in Registry.keys(Ontic.PubSub, view.pid)
 
     render_patch(view, "/chat/triage-pm?council=#{cid}")

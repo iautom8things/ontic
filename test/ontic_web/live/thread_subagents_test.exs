@@ -1,8 +1,8 @@
 defmodule OnticWeb.ThreadSubagentsTest do
-  # A harness's subagents on a thread, on the fake harness: the strip while
+  # A harness's subagents on a thread, on the fake harness: in Lineage while
   # they run, kept after their turn ends with the thread working, restored
   # on a reload, and settled into their turn's Evidence when they finish
-  # or the session ends.
+  # or the session ends. The thread draws no row for one that runs.
   use OnticWeb.ConnCase, async: true
 
   @moduletag :web_threads
@@ -107,6 +107,15 @@ defmodule OnticWeb.ThreadSubagentsTest do
     view
   end
 
+  @row "#thread-workbench[data-state=open] #lineage-native-w1"
+
+  defp workbench(view) do
+    view |> element("#workbench-toggle") |> render_click()
+    view
+  end
+
+  defp running?(view), do: has_element?(view, @row <> " .o-live-dot")
+
   defp say(view, text, mid),
     do:
       view |> element("#composer") |> render_hook("send", %{"text" => text, "message_id" => mid})
@@ -119,11 +128,11 @@ defmodule OnticWeb.ThreadSubagentsTest do
   end
 
   @tag spec: [
-         "ontic.web.threads.req.subagent_strip",
+         "ontic.web.threads.req.subagents_live",
          "ontic.web.threads.req.subagent_evidence",
          "ontic.runtime.session.req.subagent_state"
        ]
-  test "a background subagent stays in the strip after its turn, keeps the thread working, survives a reload, and settles into its turn's Evidence",
+  test "a background subagent stays in Lineage after its turn, keeps the thread working, survives a reload, and settles into its turn's Evidence",
        %{conn: conn, agent: agent, started: started, done: done} do
     id = live_session!(agent)
     view = page(conn, agent)
@@ -131,17 +140,26 @@ defmodule OnticWeb.ThreadSubagentsTest do
     say(view, "!replay #{started}", "m-start")
     await_event(id, {:turn_done, _})
 
-    assert eventually(fn -> has_element?(view, "#subagent-strip #subagent-w1") end, 5_000)
-    assert has_element?(view, "#subagent-w1", "Read the sources")
-    assert has_element?(view, "#subagent-w1", "2 tools")
-    refute has_element?(view, "#entries #subagent-strip")
+    workbench(view)
+    assert eventually(fn -> running?(view) end, 5_000)
+    assert has_element?(view, @row, "Read the sources")
+    assert has_element?(view, @row, "Explore · 2 tools · 17k tokens")
+    assert has_element?(view, "#lineage-native-w1-clock")
     assert has_element?(view, "#thread-state[data-presence=working]")
+
+    # The thread itself has no row for it.
+    refute has_element?(view, "#subagent-strip")
+    refute has_element?(view, "#thread-col", "Explore")
+
+    # Unfolded it says what it does in words, never a tool's wire name.
+    view |> element(@row) |> render_click()
+    assert has_element?(view, "#lineage-native-w1-more", "Running a command")
 
     # The turn's Evidence row names the subagent, and its Agent call is not
     # counted again as a command.
     assert has_element?(view, "#run-c-a-evidence", "Evidence · 1 subagent")
 
-    # Its progress redraws the strip and inserts no entry.
+    # Its progress redraws its row and inserts no entry.
     test = self()
     pid = view.pid
     handler = "subagent-inserts-#{inspect(test)}"
@@ -162,23 +180,26 @@ defmodule OnticWeb.ThreadSubagentsTest do
     stamped = %{
       seq: seq,
       at: DateTime.utc_now(),
-      event: {:work_updated, %{work_id: "w1", tool_uses: 5, last_action: "Read"}}
+      event:
+        {:work_updated, %{work_id: "w1", tool_uses: 5, last_action: "mcp__slack__slack_search"}}
     }
 
     Phoenix.PubSub.broadcast(Ontic.PubSub, Runtime.topic(id), {:session, id, {:event, stamped}})
-    assert eventually(fn -> has_element?(view, "#subagent-w1", "5 tools") end, 5_000)
+    assert eventually(fn -> has_element?(view, @row, "5 tools") end, 5_000)
+    refute has_element?(view, "#lineage-native-w1-more", "mcp__")
     refute_received {:inserted, _}
 
     # A reload reads the live subagent from the session.
-    reloaded = page(conn, agent)
-    assert has_element?(reloaded, "#subagent-strip #subagent-w1", "Read the sources")
+    reloaded = conn |> page(agent) |> workbench()
+    assert running?(reloaded)
+    assert has_element?(reloaded, @row, "Read the sources")
     assert has_element?(reloaded, "#thread-state[data-presence=working]")
 
     say(view, "!replay #{done}", "m-done")
     await_event(id, {:work_done, %{work_id: "w1"}})
 
     for v <- [view, reloaded] do
-      assert eventually(fn -> not has_element?(v, "#subagent-strip") end, 5_000)
+      assert eventually(fn -> not running?(v) end, 5_000)
     end
 
     await_event(id, {:turn_done, _})
@@ -190,18 +211,19 @@ defmodule OnticWeb.ThreadSubagentsTest do
     assert has_element?(view, "#evidence-subagent-w1", "42s")
   end
 
-  @tag spec: "ontic.web.threads.req.subagent_strip"
-  test "a session that ends stops the subagent still running and empties the strip",
+  @tag spec: "ontic.web.threads.req.subagents_live"
+  test "a session that ends stops the subagent still running",
        %{conn: conn, agent: agent, started: started} do
     id = live_session!(agent)
     view = page(conn, agent)
 
     say(view, "!replay #{started}", "m-start")
     await_event(id, {:turn_done, _})
-    assert eventually(fn -> has_element?(view, "#subagent-w1") end, 5_000)
+    workbench(view)
+    assert eventually(fn -> running?(view) end, 5_000)
 
     :ok = Runtime.end_session(id)
-    assert eventually(fn -> not has_element?(view, "#subagent-strip") end, 5_000)
+    assert eventually(fn -> not running?(view) end, 5_000)
 
     view |> element("#run-c-a-evidence") |> render_click()
     assert has_element?(view, "#evidence-subagent-w1 [data-lamp=quiet]", "Stopped")
@@ -239,10 +261,11 @@ defmodule OnticWeb.ThreadSubagentsTest do
     say(view, "!replay #{started}", "m-start")
     await_event(id, {:turn_done, _})
 
-    # The strip stays what it was: subagents only.
-    refute has_element?(view, "#subagent-strip")
-
     assert eventually(fn -> has_element?(view, "#run-c-b-evidence") end, 5_000)
+
+    # Lineage lists agents only.
+    workbench(view)
+    refute has_element?(view, "#lineage-native")
     view |> element("#run-c-b-evidence") |> render_click()
     assert has_element?(view, "#evidence-job-b1 [data-lamp=live]", "Running")
     assert has_element?(view, "#evidence-job-b1", "Background command")
@@ -296,7 +319,7 @@ defmodule OnticWeb.ThreadSubagentsTest do
     do: has_element?(view, "#subagent-drawer-body[data-state=#{state}]")
 
   @tag spec: "ontic.web.threads.req.subagent_transcript"
-  test "a strip row opens the subagent's transcript in its own drawer, read lazily, through each state and again when it finishes",
+  test "a Lineage row opens the subagent's transcript in its own drawer, read lazily, through each state and again when it finishes",
        %{conn: conn, agent: agent, started: started, done: done} do
     FakeHarness.put_env(FakeHarness, subagents: %{"w1" => {:error, :gone}})
     id = live_session!(agent)
@@ -304,15 +327,16 @@ defmodule OnticWeb.ThreadSubagentsTest do
 
     say(view, "!replay #{started}", "m-start")
     await_event(id, {:turn_done, _})
-    assert eventually(fn -> has_element?(view, "#subagent-w1[href]") end, 5_000)
+    workbench(view)
+    assert eventually(fn -> running?(view) end, 5_000)
 
-    view |> element("#subagent-w1") |> render_click()
+    view |> element(@row) |> render_click()
+    view |> element("#lineage-native-w1-open", "Open transcript") |> render_click()
     assert_patch(view, "/chat/#{agent.slug}?subagent=w1")
     render_async(view)
 
     # Nothing saved yet: what comes next, and a way to look again.
     assert has_element?(view, "#subagent-drawer[role=dialog]")
-    assert has_element?(view, "#subagent-w1[aria-current=true]")
     assert has_element?(view, "#subagent-drawer-title", "Read the sources")
     assert has_element?(view, "#subagent-drawer-caption [data-lamp=live]", "Running")
     assert drawer_state(view, "unavailable")
@@ -349,9 +373,15 @@ defmodule OnticWeb.ThreadSubagentsTest do
     refute has_element?(view, "#subagent-truncated")
     refute has_element?(view, "#subagent-refresh")
 
+    # On the phone both are sheets, so the workbench waits under the transcript.
+    refute has_element?(view, "#thread-workbench[data-under]")
+    render_hook(view, "workbench_room", %{"room" => "phone"})
+    assert has_element?(view, "#thread-workbench[data-state=open][data-under]")
+
     view |> element("#subagent-close") |> render_click()
     assert_patch(view, "/chat/#{agent.slug}")
     refute has_element?(view, "#subagent-drawer")
+    assert has_element?(view, "#thread-workbench[data-state=open]:not([data-under])")
 
     # Opening from Evidence drawer shows Back, and a deep link loads the transcript directly.
     view |> element("#run-c-a-evidence") |> render_click()

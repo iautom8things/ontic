@@ -218,6 +218,7 @@ defmodule OnticWeb.ThreadLineage do
             :for={item <- @natives}
             item={item}
             unfolded={item.work_id in @unfolded}
+            transcript={@transcript && @transcript.(item.work_id)}
             target={@myself}
           />
         </div>
@@ -616,6 +617,7 @@ defmodule OnticWeb.ThreadLineage do
 
   attr :item, :map, required: true
   attr :unfolded, :boolean, required: true
+  attr :transcript, :string, default: nil, doc: "the page with its drawer open"
   attr :target, :any, required: true
 
   # It has no thread of its own, so its row opens where it stands.
@@ -654,6 +656,13 @@ defmodule OnticWeb.ThreadLineage do
             {native_words(@item)}
           </span>
         </span>
+        <.clock
+          :if={@item.status == :running && @item.started_at}
+          id={"lineage-native-" <> @item.work_id <> "-clock"}
+          since={@item.started_at}
+          long
+          class="shrink-0 text-caption text-graphite"
+        />
         <.icon
           name="hero-chevron-down-micro"
           class={["size-4 shrink-0 text-icon", @unfolded && "rotate-180"]}
@@ -665,20 +674,37 @@ defmodule OnticWeb.ThreadLineage do
         class="mb-2 ml-6.5 grid gap-1 rounded-md bg-well px-3 py-2 text-meta wrap-anywhere text-ink-2"
       >
         <p>
-          {@item.summary || @item.last_action ||
-            if(@item.status == :running, do: Presence.word(:working), else: "It left no summary.")}
+          {native_says(@item)}
         </p>
+        <.button
+          :if={@transcript}
+          id={"lineage-native-" <> @item.work_id <> "-open"}
+          intent={:tertiary}
+          size="sm"
+          patch={@transcript}
+          class="-ml-3 justify-self-start"
+        >
+          {if @item.kind == :workflow, do: "Open workflow", else: "Open transcript"}
+        </.button>
       </div>
     </div>
     """
   end
 
+  # A tool that Ontic does not know has no words, and never shows its wire name.
+  defp native_says(%{summary: summary}) when is_binary(summary), do: summary
+
+  defp native_says(%{status: :running, last_action: tool}),
+    do: (tool && Ontic.Activity.doing(tool)) || Presence.word(:working)
+
+  defp native_says(_over), do: "It left no summary."
+
   defp native_words(item) do
     uses = item.tool_uses || 0
 
     [
-      item[:model] && OnticWeb.ThreadComponents.subagent_words(item),
-      if(!item[:model], do: item.agent_type),
+      item.agent_type,
+      OnticWeb.ThreadComponents.subagent_words(item),
       if(uses > 0, do: "#{uses} #{if uses == 1, do: "tool", else: "tools"}"),
       if((item.tokens || 0) > 0, do: OnticWeb.ThreadComponents.tokens(item.tokens) <> " tokens")
     ]
