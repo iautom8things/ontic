@@ -81,6 +81,8 @@ defmodule Ontic.Runtime.Recovery do
   @boot_backoff_ms 200
   # No start waits longer than this for the facts, but for the one read that is under way.
   @facts_ms 10_000
+  # A cleanup that hangs must not keep every agent asleep.
+  @cleanup_ms 60_000
 
   @doc false
   def child_spec(_arg) do
@@ -88,6 +90,7 @@ defmodule Ontic.Runtime.Recovery do
   end
 
   defp recover_boot(attempt \\ 1) do
+    :persistent_term.erase({__MODULE__, :cleaned})
     :persistent_term.put({__MODULE__, :at_work}, self())
     boot()
     :persistent_term.put({__MODULE__, :ready}, Ontic.Application.boot_id())
@@ -134,10 +137,9 @@ defmodule Ontic.Runtime.Recovery do
   end
 
   @doc """
-  Whether Recovery still works, or is about to, in a process other than this one. A session
-  that starts now can be taken for one the stopped app left, and then it is reaped with the
-  message that woke it. So news for a session waits. It is over as soon as Recovery exits,
-  also when it failed.
+  Whether Recovery still works, or is about to, in a process other than this one. Who can
+  send its news again later waits for the end of it. It is over as soon as Recovery exits,
+  also when it failed. Starts themselves wait for less (`await_cleanup/0`).
   """
   @spec running?() :: boolean()
   def running? do
@@ -149,6 +151,61 @@ defmodule Ontic.Runtime.Recovery do
 
   defp at_work?(pid) when is_pid(pid), do: pid != self() and Process.alive?(pid)
   defp at_work?(coming), do: coming == :coming
+
+  @doc """
+  Waits while Recovery of this boot has yet to end what the stopped app left. A session that
+  starts before that is taken for a leftover and is ended with the message that woke it. So
+  `Ontic.Runtime` calls this before each start and each launch lock. Recovery and the tasks it
+  starts never wait. The wait ends with the cleanup, when Recovery exits, or after a minute.
+  """
+  @spec await_cleanup() :: :ok
+  def await_cleanup do
+    if cleaning?() do
+      Logger.info("A start waits for the cleanup after the restart. Asked by #{asked_by()}")
+      await_cleanup(System.monotonic_time(:millisecond) + @cleanup_ms)
+    else
+      :ok
+    end
+  end
+
+  defp await_cleanup(until) do
+    cond do
+      not cleaning?() ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= until ->
+        Logger.warning("The cleanup after the restart takes too long. A start goes on without it")
+
+      true ->
+        Process.sleep(50)
+        await_cleanup(until)
+    end
+  end
+
+  defp cleaning? do
+    pid = :persistent_term.get({__MODULE__, :at_work}, nil)
+
+    at_work?(pid) and :persistent_term.get({__MODULE__, :cleaned}, nil) != pid and
+      pid not in Process.get(:"$callers", [])
+  end
+
+  # The functions of Ontic that led here, for the log: they name what woke a session.
+  defp asked_by do
+    {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
+
+    for {module, fun, arity, _where} <- stack,
+        module not in [__MODULE__, Runtime],
+        String.starts_with?(inspect(module), "Ontic"),
+        uniq: true do
+      Exception.format_mfa(module, fun, arity)
+    end
+    |> Enum.join(", ")
+  end
+
+  defp cleaned do
+    if :persistent_term.get({__MODULE__, :at_work}, nil) == self(),
+      do: :persistent_term.put({__MODULE__, :cleaned}, self())
+  end
 
   @doc "`Ontic.Application` says so before it starts what can bring news."
   @spec coming() :: :ok
@@ -288,11 +345,15 @@ defmodule Ontic.Runtime.Recovery do
             into: %{},
             do: {row.id, result}
 
-      remaining = Enum.reject(rows, &Map.has_key?(finished, &1.id))
+      # A session with a process here was not left behind: an earlier try of this boot, or a
+      # message after that one failed, started it.
+      left = Enum.filter(rows, &is_nil(Runtime.whereis(&1.id)))
+      remaining = Enum.reject(left, &Map.has_key?(finished, &1.id))
       Asks.settle(Enum.map(remaining, & &1.id))
       Enum.each(remaining, &Tokens.revoke(&1.id))
-      Enum.each(rows, &Launch.delete_mcp_config/1)
-      Reaper.reap_all(rows)
+      Enum.each(left, &Launch.delete_mcp_config/1)
+      Reaper.reap_all(left)
+      cleaned()
 
       for row <- rows do
         outcome =
@@ -334,8 +395,18 @@ defmodule Ontic.Runtime.Recovery do
     with_recoverable_chat(row, now, &recover_live(&1, launcher, now, idle_ms, ship_opts))
   end
 
-  defp recover(row, launcher, now, idle_ms, ship_opts),
-    do: recover_live(row, launcher, now, idle_ms, ship_opts)
+  # A message can wake it since the cleanup, so look again under the lock that a wake takes.
+  defp recover(row, launcher, now, idle_ms, ship_opts) do
+    key = if row.kind == :worker, do: {:worker, row.ticket_ref}, else: {:chat, row.agent_id}
+
+    Runtime.with_launch_lock(key, fn ->
+      current = Repo.reload!(row)
+
+      if Session.ended?(current),
+        do: :ended,
+        else: recover_live(current, launcher, now, idle_ms, ship_opts)
+    end)
+  end
 
   defp with_recoverable_chat(%Session{thread_id: id} = row, now, fun) do
     Runtime.with_launch_lock({:thread, id}, fn ->
