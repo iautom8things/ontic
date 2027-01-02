@@ -150,7 +150,7 @@ defmodule OnticWeb.ThreadUsage do
       )
 
     ~H"""
-    <section id={@id} aria-labelledby={@id <> "-title"} class="grid min-w-0 gap-3 px-2">
+    <section id={@id} aria-labelledby={@id <> "-title"} class="grid min-w-0 grid-cols-1 gap-3 px-2">
       <.head id={@id} one={@one} period={@period} periods={@periods} target={@myself} />
       <dl
         id={@id <> "-receipt"}
@@ -278,7 +278,7 @@ defmodule OnticWeb.ThreadUsage do
     assigns = assign(assigns, periods: @periods)
 
     ~H"""
-    <section id={@id} aria-labelledby={@id <> "-title"} class="grid min-w-0 gap-3 px-2">
+    <section id={@id} aria-labelledby={@id <> "-title"} class="grid min-w-0 grid-cols-1 gap-3 px-2">
       <.head id={@id} period={@period} periods={@periods} target={@myself} />
       <p class="flex items-center gap-2 text-meta text-graphite" role="status">
         <%= case @report do %>

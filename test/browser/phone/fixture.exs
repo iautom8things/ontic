@@ -225,6 +225,7 @@ defmodule Ontic.PhoneProbes do
       "seed-skyline-project" => &seed_wave57_project/0,
       "seed-wakes" => &seed_wave61/0,
       "seed-tide-desk" => fn -> Agents.get("tide-desk") || seed_wave69() end,
+      "seed-long-usage" => fn -> Agents.get("grain-store") || seed_wave80() end,
       "tide-desk-works" => &work_wave69/0,
       "look-tokyo-night" => fn ->
         {:ok, _} = Ontic.Look.apply_preset("tokyo_night", Ontic.Look.version())
@@ -2388,6 +2389,61 @@ defmodule Ontic.PhoneProbes do
       %{message_id: "tide-ask-#{n}", role: :user, text: ask, tools: [], at: at.(0)},
       %{message_id: "tide-#{n}", role: :assistant, text: reply, tools: tools, at: at.(40)}
     ]
+  end
+
+  # A thread whose Usage has long words in each row: many models, workers and harnesses.
+  defp seed_wave80 do
+    seed_wave21("grain-store")
+    agent = Agents.get("grain-store")
+    now = DateTime.utc_now()
+
+    used = fn session, model, usd ->
+      tokens = %{"input" => 1_200_000, "cache_read" => 21_400_000, "output" => 310_000}
+      said = %{"model" => model, "model_confirmed" => true, "cost_usd" => usd}
+      Ontic.Usage.Entries.add!(session, Map.merge(tokens, said), now)
+    end
+
+    runs = [
+      {:claude, "claude-opus-4-6", "personal"},
+      {:codex, "gpt-6.3-astra", "team"},
+      {:antigravity, "gemini-4-hydrogen", "default"},
+      {:claude, "claude-sonnet-5-6", "personal"}
+    ]
+
+    own = fn {harness, model, profile}, attrs ->
+      base = %{harness: harness, model: model, profile: profile, status: :idle, domain: :personal}
+      ToolsHelpers.session!(agent, Map.merge(base, attrs))
+    end
+
+    TestEnv.put(Ontic.Terminals, on?: true, backends: [{"rex", Ontic.FakeTerminals}])
+    title = "Grain store working folder, second loft"
+    attrs = %{origin: :human, cwd: "/made-up/grain-store", title: title}
+    {:ok, _} = Ontic.Terminals.create("chat:" <> agent.id, :personal, attrs)
+
+    top = own.(hd(runs), %{})
+    used.(top, "claude-opus-4-6", 1284.5)
+
+    for {run, n} <- runs |> Stream.cycle() |> Enum.take(18) |> Enum.with_index(1) do
+      ref = "grain-#{n}"
+      worker = own.(run, %{kind: :worker, ticket_ref: ref})
+      used.(worker, elem(run, 1), 96.25 * n)
+
+      row = %Ontic.Workers.Worker{
+        ticket_ref: ref,
+        title:
+          "Weigh every sack in the north loft and compare it with the harbor's own list, #{n}",
+        repo: "/made-up/grain-store",
+        status: :started,
+        domain: :personal,
+        session_id: worker.id,
+        started_by_session_id: top.id
+      }
+
+      {:ok, _} =
+        Ontic.Ledger.transact({:system, :test}, "A worker with a long name", fn _change ->
+          {:ok, Ontic.Repo.insert!(row)}
+        end)
+    end
   end
 
   # Its next turn, which goes on, and a helper beside it.
