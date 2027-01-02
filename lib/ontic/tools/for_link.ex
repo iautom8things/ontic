@@ -25,6 +25,7 @@ defmodule Ontic.Tools.ForLink do
     Watches
   }
 
+  alias Ontic.Accounts.UserToken
   alias Ontic.Agents.{Agent, Version}
   alias Ontic.Helpers.Guest
   alias Ontic.HostCatalog.Mcp
@@ -302,7 +303,7 @@ defmodule Ontic.Tools.ForLink do
 
   defp answer("logs.read", args, _seen) do
     with {:ok, read} <- Logs.read(args),
-         {:ok, entries} <- screened(read.entries),
+         {:ok, entries} <- read.entries |> Enum.map(&without_login/1) |> screened(),
          do: {:ok, %{read | entries: entries}}
   end
 
@@ -323,6 +324,9 @@ defmodule Ontic.Tools.ForLink do
     closed = Shared.unnamed(link, for({id, _name} <- writers, do: id))
     for {id, name} <- writers, id in closed, do: name
   end
+
+  # No scanner knows the token of a signed-in browser.
+  defp without_login(entry), do: %{entry | text: UserToken.redact(entry.text)}
 
   # The text is screened whole, since a secret can run over more than one entry.
   defp screened(entries) do

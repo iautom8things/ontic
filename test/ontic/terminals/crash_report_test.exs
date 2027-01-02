@@ -5,6 +5,7 @@ defmodule Ontic.Terminals.CrashReportTest do
 
   alias Ontic.Terminals
   alias Ontic.Terminals.Backend.{Rex, Tmux}
+  alias Ontic.Terminals.CrashReport
   alias Ontic.Terminals.Hub
 
   @moduletag :runtime
@@ -21,6 +22,14 @@ defmodule Ontic.Terminals.CrashReportTest do
     defdelegate seed(conn, max), to: Fake
     defdelegate facts(ref), to: Fake
     def input(_conn, {:keys, _keys}), do: :ok
+  end
+
+  # Breaks as a page opens, and its error quotes the socket.
+  defmodule BrittleChannel do
+    use Phoenix.Channel
+
+    @impl Phoenix.Channel
+    def join(_topic, _params, socket), do: raise(KeyError, key: :gone, term: socket.private)
   end
 
   for {module, state, kept} <- [
@@ -83,5 +92,85 @@ defmodule Ontic.Terminals.CrashReportTest do
     assert log =~ terminal.id
     assert log =~ "Brittle.input/2"
     refute log =~ typed
+  end
+
+  test "the log of a page's channel that breaks has no login token" do
+    login = :crypto.strong_rand_bytes(32)
+    id = "users_sessions:" <> Base.url_encode64(login)
+    session = %{"user_token" => login, "live_socket_id" => id}
+
+    socket = %Phoenix.Socket{
+      endpoint: OnticWeb.Endpoint,
+      handler: Phoenix.LiveView.Socket,
+      pubsub_server: Ontic.PubSub,
+      transport_pid: self(),
+      serializer: Phoenix.ChannelTest.NoopSerializer,
+      id: id,
+      private: %{connect_info: %{session: session}}
+    }
+
+    log =
+      capture_log(fn ->
+        message = %Phoenix.Socket.Message{topic: "lvu:0", payload: %{}, ref: 1, join_ref: 1}
+
+        assert {:error, %{reason: "join crashed"}} =
+                 Phoenix.Channel.Server.join(socket, BrittleChannel, message, [])
+      end)
+
+    assert log =~ "key :gone not found"
+    assert log =~ "BrittleChannel.join/3"
+    assert log =~ "Last message: Phoenix.Channel"
+    refute_token(log, login)
+  end
+
+  test "a report names the last message and leaves out what the process held" do
+    held = Ecto.UUID.generate()
+    stack = [{Map, :fetch!, [held, :key], [file: ~c"map.ex", line: 1]}, {&is_atom/1, [held], []}]
+    common = %{client_info: :undefined, name: self(), process_label: :undefined}
+
+    for {label, report, shown} <- [
+          {:gen_server, %{last_message: {:"$gen_cast", {:typed, held}}, reason: {:badarg, stack}},
+           "Last message: :typed"},
+          {:gen_event, %{handler: Some, last_message: held, reason: {:EXIT, {:badarg, stack}}},
+           "Last message: :left_out"},
+          {:gen_statem,
+           %{
+             reason: {:error, :badarg, stack},
+             queue: [{:info, held}],
+             postponed: [{:info, held}],
+             callback_mode: :state_functions,
+             state_enter: false
+           }, "Queue: :left_out"}
+        ] do
+      report =
+        common |> Map.merge(report) |> Map.merge(%{label: {label, :terminate}, state: held})
+
+      assert {:ok, text, _} = CrashReport.translate(:debug, :error, :report, {:logger, report})
+      text = IO.chardata_to_string(text)
+      assert text =~ shown
+      assert text =~ "Map.fetch!/2"
+      refute text =~ held
+    end
+
+    task = %{
+      name: self(),
+      starter: self(),
+      function: &is_atom/1,
+      args: [held],
+      reason: {:badarg, stack},
+      process_label: :undefined
+    }
+
+    report = {{Task.Supervisor, :terminating}, task}
+    assert {:ok, text, _} = CrashReport.translate(:debug, :error, :report, report)
+    text = IO.chardata_to_string(text)
+    assert text =~ "Args: :left_out"
+    refute text =~ held
+  end
+
+  defp refute_token(log, login) do
+    first = login |> :binary.bin_to_list() |> Enum.take(8) |> Enum.join(", ")
+    refute log =~ first
+    refute log =~ login |> Base.url_encode64() |> binary_part(0, 12)
   end
 end

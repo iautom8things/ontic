@@ -38,6 +38,19 @@ defmodule Ontic.Accounts.UserToken do
   @spec hash(binary()) :: binary()
   def hash(token), do: :crypto.hash(:sha256, token)
 
+  # A session holds its token twice, and `inspect/1` shows it as bytes, which can be cut short, and
+  # in the id of the page's socket (OnticWeb.UserAuth).
+  @bytes ~r/<<\d{1,3}(?:,\s*\d{1,3}){7,}+(?:,\s*\.\.\.)?(?:>>)?/
+  @socket_id ~r/(?<=users_sessions:)[\w-]+=*/
+
+  @doc "Takes each session token out of `text`, in the forms that a printed session shows it in."
+  @spec redact(String.t()) :: String.t()
+  def redact(text) do
+    text
+    |> String.replace(@bytes, "[redacted]")
+    |> String.replace(@socket_id, "[redacted]")
+  end
+
   @doc "A fresh random token and the row that stores it for `user` on the device `device_id`."
   @spec build_session_token(User.t(), Ecto.UUID.t() | nil) :: {binary(), t()}
   def build_session_token(%User{id: user_id}, device_id \\ nil) do

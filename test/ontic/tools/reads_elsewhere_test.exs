@@ -665,6 +665,27 @@ defmodule Ontic.Tools.ReadsElsewhereTest do
     assert Enum.map(entries, & &1["text"]) ==
              ["09:12:00.000 café", "09:13:00.000 a [redacted]", "[redacted] b"]
 
+    # A login token, whole, and cut short at either form's end. No scanner knows these.
+    Ontic.ToolsHelpers.clean_secrets(%{})
+    login = :crypto.strong_rand_bytes(32)
+    id = "users_sessions:" <> Base.url_encode64(login)
+    bytes = inspect(login, limit: :infinity)
+
+    File.write!(Path.join(dir, name), """
+    09:15:00.000 #{inspect(%{"user_token" => login, "live_socket_id" => id}, limit: :infinity)}
+    09:16:00.000 #{inspect(login, limit: 20)} and #{String.slice(bytes, 0, 60)}
+    09:17:00.000 #{String.slice(id, 0, 40)}
+    """)
+
+    assert {:ok, %{"entries" => entries}} = there(ctx, "logs.read", %{"file" => name})
+
+    assert [whole, "09:16:00.000 [redacted] and [redacted]" <> _, cut] =
+             Enum.map(entries, & &1["text"])
+
+    assert whole =~ ~s("user_token" => [redacted])
+    assert whole =~ ~s("live_socket_id" => "users_sessions:[redacted]")
+    assert cut == "09:17:00.000 users_sessions:[redacted]"
+
     # Nothing goes out that could not be checked.
     Ontic.ToolsHelpers.unfinished_secrets()
 
