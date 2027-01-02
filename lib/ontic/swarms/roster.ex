@@ -61,7 +61,7 @@ defmodule Ontic.Swarms.Roster do
     cond do
       member[:ticket_ref] && member[:task] -> domain(caller, Map.delete(member, :machine))
       !member[:ticket_ref] && !member[:task] -> domain(caller, %{})
-      true -> with :ok <- Linked.check(peer, domain), do: {:ok, domain}
+      true -> with :ok <- Linked.check(caller, peer, domain), do: {:ok, domain}
     end
   end
 

@@ -2328,26 +2328,21 @@ defmodule OnticWeb.Peer.OperatorController do
   end
 
   # Each session of the Operator starts running free, so a pick moves the live one alone and
-  # never its definition, as on its own page here (ontic.web.shell.req.diagnose_run_free).
-  defp save_permission(%Thread{operator?: true} = thread, permission, _actor) do
-    case live_mode(thread, permission) do
-      nil -> {:error, Thread.operator_not_running()}
-      mode -> {:ok, mode}
+  # never its definition, until the owner picked how agents run here
+  # (ontic.web.shell.req.diagnose_run_free).
+  defp save_permission(%Thread{operator?: true} = thread, permission, actor) do
+    if Ontic.Safety.AskFirst.picked?() do
+      save_definition(thread, permission, actor)
+    else
+      case live_mode(thread, permission) do
+        nil -> {:error, Thread.operator_not_running()}
+        mode -> {:ok, mode}
+      end
     end
   end
 
-  defp save_permission(%Thread{kind: :chat, agent: agent} = thread, permission, actor) do
-    case Agents.update(actor, agent, %{permission: permission}, agent.version) do
-      {:error, {:stale, _n}} ->
-        {:error, "Nothing saved. This agent changed since the page loaded. Pick again."}
-
-      {:error, reason} when reason != :no_change ->
-        {:error, "Ontic could not save the permission change. Pick again."}
-
-      _saved_or_same ->
-        {:ok, live_mode(thread, permission)}
-    end
-  end
+  defp save_permission(%Thread{kind: :chat} = thread, permission, actor),
+    do: save_definition(thread, permission, actor)
 
   defp save_permission(%Thread{kind: :helper, slug: id}, permission, _actor) do
     case Ontic.Helpers.set_permission(id, permission) do
@@ -2360,6 +2355,19 @@ defmodule OnticWeb.Peer.OperatorController do
     case Ontic.Workers.set_permission(actor, ref, permission) do
       {:ok, mode} -> {:ok, mode}
       {:error, _reason} -> {:error, "Ontic could not change the permission. Pick again."}
+    end
+  end
+
+  defp save_definition(%Thread{agent: agent} = thread, permission, actor) do
+    case Agents.update(actor, agent, %{permission: permission}, agent.version) do
+      {:error, {:stale, _n}} ->
+        {:error, "Nothing saved. This agent changed since the page loaded. Pick again."}
+
+      {:error, reason} when reason != :no_change ->
+        {:error, "Ontic could not save the permission change. Pick again."}
+
+      _saved_or_same ->
+        {:ok, live_mode(thread, permission)}
     end
   end
 

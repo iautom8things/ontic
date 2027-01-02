@@ -84,6 +84,20 @@ defmodule OnticWeb.Peer.AgentThreadsTest do
            end)
   end
 
+  @tag spec: "ontic.workers.keeps_ask"
+  test "a thread opened with the word ask asks, though its PM runs free", %{seeded: s} do
+    assert Ontic.Agents.current_version(s.pm).permission == :run_free
+
+    for {said, permission} <- [{%{"ask" => true}, :ask}, {%{}, :run_free}] do
+      params = brief() |> Map.merge(said) |> Map.put("idempotency_key", "idem-#{permission}")
+
+      %{"thread_id" => id} =
+        call("work-key", :post, "/peer/v1/agent/threads", params) |> json_response(200)
+
+      assert Repo.get!(Thread, id).permission == permission
+    end
+  end
+
   @tag spec: "ontic.platform.peer_thread_open"
   test "retries that overlap open one thread and send its brief once", %{log: log, seeded: s} do
     ask = fn -> call("work-key", :post, "/peer/v1/agent/threads", brief()) end

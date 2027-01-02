@@ -7057,8 +7057,8 @@ defmodule OnticWeb.ThreadLive do
   end
 
   # The Operator starts every session running free, so its switch moves the
-  # live session alone and never its definition
-  # (ontic.web.shell.req.diagnose_run_free).
+  # live session alone and never its definition, until the owner picked how
+  # agents run here (ontic.web.shell.req.diagnose_run_free).
   def handle_event(
         :apply_permission,
         %{"permission" => value},
@@ -7066,13 +7066,9 @@ defmodule OnticWeb.ThreadLive do
       ) do
     permission = if value == "run_free", do: :run_free, else: :ask
 
-    with id when is_binary(id) <- socket.assigns.session_id,
-         {:ok, mode} <- Ontic.Runtime.Session.set_permission(id, permission) do
-      {:noreply, assign(socket, mode: mode)}
-    else
-      _not_live ->
-        {:noreply, put_flash(socket, :error, Thread.operator_not_running())}
-    end
+    if Ontic.Safety.AskFirst.picked?(),
+      do: save_permission(socket, permission),
+      else: live_permission_alone(socket, permission)
   end
 
   # A permission pick saves a new version through the Definition page's path
@@ -7082,29 +7078,9 @@ defmodule OnticWeb.ThreadLive do
   def handle_event(
         :apply_permission,
         %{"permission" => value},
-        %{assigns: %{thread: %{kind: :chat} = thread}} = socket
-      ) do
-    permission = if value == "run_free", do: :run_free, else: :ask
-
-    case Agents.update(@actor, thread.agent, %{permission: permission}, thread.agent.version) do
-      {:error, {:stale, _n}} ->
-        {:noreply,
-         socket
-         |> reload_thread()
-         |> put_flash(
-           :error,
-           "Nothing saved. This agent changed since the page loaded. Pick again."
-         )}
-
-      {:error, reason} when reason != :no_change ->
-        {:noreply,
-         put_flash(socket, :error, "Ontic could not save the permission change. Pick again.")}
-
-      _saved_or_same ->
-        broadcast(socket, :switched)
-        {:noreply, socket |> reload_thread() |> live_permission(permission)}
-    end
-  end
+        %{assigns: %{thread: %{kind: :chat}}} = socket
+      ),
+      do: save_permission(socket, if(value == "run_free", do: :run_free, else: :ask))
 
   # A helper's switch moves the helper alone: its live session at once, or
   # its record for the next start. The helper template stays as it is.
@@ -7990,6 +7966,37 @@ defmodule OnticWeb.ThreadLive do
     do: assign(socket, switching: match?(%{switching?: true}, Runtime.info(id)))
 
   defp assign_switching(socket), do: assign(socket, switching: false)
+
+  defp live_permission_alone(socket, permission) do
+    with id when is_binary(id) <- socket.assigns.session_id,
+         {:ok, mode} <- Ontic.Runtime.Session.set_permission(id, permission) do
+      {:noreply, assign(socket, mode: mode)}
+    else
+      _not_live ->
+        {:noreply, put_flash(socket, :error, Thread.operator_not_running())}
+    end
+  end
+
+  defp save_permission(%{assigns: %{thread: thread}} = socket, permission) do
+    case Agents.update(@actor, thread.agent, %{permission: permission}, thread.agent.version) do
+      {:error, {:stale, _n}} ->
+        {:noreply,
+         socket
+         |> reload_thread()
+         |> put_flash(
+           :error,
+           "Nothing saved. This agent changed since the page loaded. Pick again."
+         )}
+
+      {:error, reason} when reason != :no_change ->
+        {:noreply,
+         put_flash(socket, :error, "Ontic could not save the permission change. Pick again.")}
+
+      _saved_or_same ->
+        broadcast(socket, :switched)
+        {:noreply, socket |> reload_thread() |> live_permission(permission)}
+    end
+  end
 
   # The live session takes the pick and reads its line in the thread; with
   # none, the next session launches with it, and a toast says so.

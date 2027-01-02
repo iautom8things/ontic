@@ -31,6 +31,7 @@ defmodule Ontic.Projects.Lead do
   alias Ontic.Instances.Config
   alias Ontic.Projects.{LeadPin, Project, Shared}
   alias Ontic.Repos.{Catalog, Domain}
+  alias Ontic.Safety.AskFirst
   alias Ontic.Threads.Thread
   alias Ontic.Watches.Deliver
 
@@ -358,7 +359,9 @@ defmodule Ontic.Projects.Lead do
           skills: if(starter?, do: [], else: default_skills(project)),
           mcpd_mounts: if(starter?, do: [], else: default_mounts(project, runtime)),
           builtin_tools: template_builtin_tools,
-          permission: wanted || permission || if(starter?, do: :ask, else: :run_free)
+          permission:
+            wanted ||
+              AskFirst.default(permission || if(starter?, do: :ask, else: :run_free))
         })
 
       with {:ok, %{agent: agent}} <- Agents.insert_in_tx(change, actor, attrs),

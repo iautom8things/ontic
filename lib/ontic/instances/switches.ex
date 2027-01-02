@@ -6,6 +6,7 @@ defmodule Ontic.Instances.Switches do
   """
   alias Ontic.Fleet.Links
   alias Ontic.{Instances, Ledger, Terminals}
+  alias Ontic.Safety.AskFirst
 
   @switches ~w(terminals allow_terminals)
 
@@ -81,7 +82,19 @@ defmodule Ontic.Instances.Switches do
     Enum.find_value(wanted, :ok, fn switch -> with :ok <- check.(switch), do: nil end)
   end
 
-  defp check({"allow_terminals", true}, peer) do
+  # A terminal reaches everything the owner's account can, so it goes around Ask first.
+  # copy: agent
+  defp check({key, true}, peer) do
+    if AskFirst.starts_free?() or now(key, peer),
+      do: new_right(key, peer),
+      else:
+        {:error,
+         "No agent turns terminals on while an agent that asks may start none that runs free. Only the owner does: on #{Instances.name()} under Settings, Instances. Nothing was changed."}
+  end
+
+  defp check(_switch, _peer), do: :ok
+
+  defp new_right("allow_terminals", peer) do
     if Instances.runs_here?(peer) or now("allow_terminals", peer),
       do: :ok,
       else:
@@ -89,7 +102,7 @@ defmodule Ontic.Instances.Switches do
          "#{peer.name} may not start work on #{Instances.name()} and does not manage it, so terminals there would be a new right. Only the owner gives it: on #{Instances.name()} under Settings, Instances, #{peer.name}, Change this link, Allow terminals here. Nothing was changed."}
   end
 
-  defp check(_switch, _peer), do: :ok
+  defp new_right(_terminals, _peer), do: :ok
 
   defp now("terminals", _peer), do: Terminals.on?()
   defp now("allow_terminals", peer), do: Instances.may_terminal_here?(peer.name)

@@ -1,11 +1,12 @@
 defmodule OnticWeb.SafetyLiveTest do
   # /settings/safety here and in the frame of a linked machine.
-  use OnticWeb.ConnCase, async: true
+  # async: false -- its first switch writes every agent, the seeded ones too.
+  use OnticWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
 
   alias Ontic.{Agents, Instances, OwnServers, Projects, Terminals, Threads}
-  alias Ontic.Safety.Switches
+  alias Ontic.Safety.{AskFirst, Switches}
   alias OnticWeb.FramedPage
 
   @moduletag :web_pages
@@ -70,10 +71,44 @@ defmodule OnticWeb.SafetyLiveTest do
     refute has_element?(view, "#safety-rights, #safety-shared")
     assert has_element?(view, "#safety-new-links-switch[aria-checked=true]")
     assert has_element?(view, "#safety-setup-pages-switch[aria-checked=true]")
-    # Who runs free is there to read, and no preset can be picked yet.
+    # No preset can be picked yet.
     refute has_element?(view, "#safety-page :is([role=radio], input)")
     assert has_element?(view, "#safety-page [role=switch]#safety-terminals-switch")
-    refute has_element?(view, "#safety-free [role=switch]")
+    assert has_element?(view, "#safety-ask-first-switch[aria-checked=true]")
+  end
+
+  test "all agents ask or run free with one tap, before any preset, on every open page", %{
+    conn: conn
+  } do
+    {:ok, view, _html} = live(conn, ~p"/settings/safety")
+    {:ok, other, _html} = live(conn, ~p"/settings/safety")
+    assert has_element?(view, "#safety-free-switch[aria-checked=true]")
+
+    view |> element("#safety-free-switch") |> render_click()
+    assert has_element?(view, "#safety-free-switch[aria-checked=false]")
+    assert has_element?(view, "#safety-free", "agents ask before they change a file")
+    assert has_element?(other, "#safety-free-switch[aria-checked=false]")
+    assert AskFirst.picked?()
+    assert Agents.current_version(Agents.get("worker")).permission == :ask
+    # It is no preset, so the card still names the nearest one.
+    assert has_element?(view, "#safety-now", "Closest to Standard")
+    assert has_element?(view, "#safety-page", "You have not picked a preset")
+
+    view |> element("#safety-free-switch") |> render_click()
+    assert has_element?(view, "#safety-free-switch[aria-checked=true]")
+    assert has_element?(view, "#safety-now", "Closest to Open")
+  end
+
+  test "what agents that ask can start changes in place", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/settings/safety")
+    {:ok, other, _html} = live(conn, ~p"/settings/safety")
+    row = "#safety-ask-first"
+    assert has_element?(view, row, "They can start a worker or a thread that runs free")
+
+    view |> element(row <> "-switch") |> render_click()
+    refute AskFirst.starts_free?()
+    assert has_element?(view, row, "What they start asks too. They cannot turn on Run free or")
+    assert has_element?(other, row <> "-switch[aria-checked=false]")
   end
 
   test "each line leads to the page where its switch is", %{conn: conn} do
@@ -196,6 +231,7 @@ defmodule OnticWeb.SafetyLiveTest do
     assert Terminals.on?()
 
     for {row, event, name} <- [
+          {"ask-first", "switch-ask-first", :ask_first},
           {"new-links", "switch-new-links", :new_links},
           {"setup-pages", "switch-setup-pages", :setup_pages}
         ] do
@@ -203,6 +239,11 @@ defmodule OnticWeb.SafetyLiveTest do
       render_hook(view, event, %{})
       assert Switches.on?(name)
     end
+
+    assert has_element?(view, "#safety-free", "On")
+    render_hook(view, "switch-free", %{})
+    refute AskFirst.picked?()
+    assert Agents.current_version(Agents.get("worker")).permission == :run_free
 
     refute render(view) =~ "attic"
     assert has_element?(view, "#safety-shared", "Garden is shared.")

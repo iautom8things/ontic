@@ -134,6 +134,38 @@ defmodule Ontic.Tools.RemoteWorkersTest do
     refute is_map_key(body, "run_free")
   end
 
+  @tag spec: "ontic.workers.keeps_ask"
+  test "with the switch off, a session that asks says so, and only to a machine that keeps it", %{
+    seeded: s
+  } do
+    peers!(["work", "personal"])
+    :ok = Ontic.Safety.Switches.switch(:owner, :ask_first, false)
+    session = &(s.pm |> ToolsHelpers.session!(%{mode: &1}) |> ToolsHelpers.ctx())
+    args = &%{"instance" => "annex", "ticket_ref" => &1}
+    serve(&ok/2)
+
+    assert {:error, "You ask first" <> not_heard} =
+             Tool.call("workers.start", args.("work-1"), session.(:ask))
+
+    assert not_heard =~ "has not heard from annex yet"
+    FleetStub.peer!("annex", %{snapshot: %{"protocol_version" => 26}})
+
+    assert {:error, "You ask first" <> older} =
+             Tool.call("workers.start", args.("work-1"), session.(:ask))
+
+    assert older =~ "annex runs an older Ontic"
+    refute_received {:peer_request, _request}
+    # One that runs free still starts there.
+    assert {:ok, _} = Tool.call("workers.start", args.("work-2"), session.(:run_free))
+    assert_received {:peer_request, %{body: %{"run_free" => true} = body}}
+    refute is_map_key(body, "ask")
+
+    FleetStub.peer!("annex", %{snapshot: %{"protocol_version" => 27}})
+    assert {:ok, _} = Tool.call("workers.start", args.("work-3"), session.(:ask))
+    assert_received {:peer_request, %{body: %{"ask" => true} = body}}
+    refute is_map_key(body, "run_free")
+  end
+
   @tag spec: "ontic.tools.remote_workers"
   test "a start there that carries a revision is refused before anything is sent", %{seeded: s} do
     peers!(["work", "personal"])

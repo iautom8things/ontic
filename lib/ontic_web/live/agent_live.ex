@@ -73,6 +73,7 @@ defmodule OnticWeb.AgentLive do
   alias Ontic.Harness.Models
   alias Ontic.Ledger.Change
   alias Ontic.Projects.{Lead, Project}
+  alias Ontic.Safety.AskFirst
   alias Ontic.Schedules.Schedule
   alias Ontic.Watches.Watch
   alias OnticWeb.{AgentComponents, ChiefRest, DomainFocus, JobModels}
@@ -192,7 +193,8 @@ defmodule OnticWeb.AgentLive do
       model: if(harness == :codex, do: Models.default_model(harness), else: "opus"),
       effort: nil,
       profile: nil,
-      permission: if(Runtime.Profiles.native_policy?(harness), do: :ask, else: :run_free),
+      permission:
+        AskFirst.default(if(Runtime.Profiles.native_policy?(harness), do: :ask, else: :run_free)),
       autonomy: %{},
       blueprint_role: nil,
       default_instance: nil,

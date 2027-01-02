@@ -22,6 +22,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
   alias Ontic.HostCatalog.Mcp
   alias Ontic.Mcp.Mounts
   alias Ontic.Projects.Project
+  alias Ontic.Safety.AskFirst
   alias Ontic.Tools.ForLink
   alias OnticWeb.{AgentComponents, AgentHosts, AgentLive, LinkedAgents}
   alias OnticWeb.AgentLive.NewProject
@@ -305,7 +306,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
       "logins" => Enum.map(logins, &Map.delete(&1, :pair)),
       "login" => login && login.value,
       "model" => Enum.find(models, List.first(models), &(version != nil and &1 == version.model)),
-      "permission" => if(native?, do: :ask, else: :run_free),
+      "permission" => AskFirst.default(if(native?, do: :ask, else: :run_free)),
       "blueprints" => blueprints(only),
       # The domains that a new project can have, from an Ontic that makes one with the agent.
       "new_project" => if(only, do: [only], else: [:work, :personal])
@@ -330,7 +331,7 @@ defmodule OnticWeb.ThreadLive.RemoteAgent do
         "mounts" =>
           if(only, do: Enum.filter(bp.mcpd_mounts, &(&1 in served)), else: bp.mcpd_mounts),
         "builtin_tools" => bp.builtin_tools,
-        "permission" => bp.permission,
+        "permission" => AskFirst.default(bp.permission),
         "autonomy" => Autonomy.normalize(bp.autonomy),
         # For a page that does not show the autonomy.
         "allows" =>

@@ -1459,8 +1459,7 @@ defmodule Ontic.Runtime do
 
         permission =
           cond do
-            Ontic.Runtime.Profiles.clean_env?(harness) and own_chat?(kind, thread) and
-                Ontic.Operator.operator?(agent) ->
+            Ontic.Runtime.Profiles.clean_env?(harness) and own_operator?(agent, kind, thread) ->
               :ask
 
             native_policy? and kind == :helper and not is_nil(resume) ->
@@ -1620,7 +1619,14 @@ defmodule Ontic.Runtime do
   # earlier session's switch said (ontic.web.shell.req.diagnose_run_free);
   # The owner's switch turns it off for the live session alone.
   defp operator_permission(agent, kind, thread),
-    do: if(own_chat?(kind, thread) and Ontic.Operator.operator?(agent), do: :run_free)
+    do: if(own_operator?(agent, kind, thread), do: :run_free)
+
+  # The Operator's own chat, until the owner picked how agents run here. From then on it goes by
+  # its definition, as any agent does.
+  defp own_operator?(agent, kind, thread),
+    do:
+      own_chat?(kind, thread) and Ontic.Operator.operator?(agent) and
+        not Ontic.Safety.AskFirst.picked?()
 
   # An agent's own chat, which has no thread row and no picks.
   defp own_chat?(kind, thread), do: kind == :chat and is_nil(thread)
@@ -1636,6 +1642,12 @@ defmodule Ontic.Runtime do
   defp permission(%Session{kind: :helper, mode: mode}, _version)
        when mode in [:run_free, :gate_answered],
        do: :run_free
+
+  # An agent's own chat that was made to ask still asks when its conversation cannot be resumed
+  # and a new session starts from the version it ran on.
+  defp permission(%Session{kind: :chat, status: status, mode: :ask}, _version)
+       when status != :ended,
+       do: :ask
 
   defp permission(_resume, version), do: version.permission
 

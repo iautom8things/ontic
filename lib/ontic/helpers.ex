@@ -793,7 +793,7 @@ defmodule Ontic.Helpers do
   end
 
   @doc """
-  The owner's pick on the Run free switch of helper or worker session `id`:
+  The owner's pick on the Run free switch of the helper, worker or chat session `id`:
   its live session takes it at once (`Ontic.Runtime.Session.set_permission/2`),
   and one with none keeps it on its record for its next start, as a live session takes
   it: Run free on a session that did not run free already is gate-answered,
@@ -808,7 +808,7 @@ defmodule Ontic.Helpers do
 
       {:error, :not_live} ->
         case Repo.get(Session, id) do
-          %Session{kind: kind} = row when kind in [:helper, :worker] ->
+          %Session{kind: kind} = row when kind in [:helper, :worker, :chat] ->
             mode = picked(row.mode, permission)
             Records.apply!(row, {:mode, mode})
             {:ok, mode}

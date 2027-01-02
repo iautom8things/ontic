@@ -18,6 +18,9 @@ defmodule Ontic.Swarms.Linked do
     * `moved`: the coordinator's thread went on from there, and where.
     * `add` and `close`: such a coordinator adds members, or finishes or stops the swarm.
 
+  A `start` and an `add` say `ask` when the workers have to ask, as whoever asked for them does
+  (ontic.workers.keeps_ask). Each machine on the way passes it on, whatever its own switch says.
+
   Each has a fixed id and does nothing the second time. The domain and the machine come
   from the key or the link it came through, never from the text, and both have to fit the
   swarm. A read is a question to home (`board/3`).
@@ -27,6 +30,7 @@ defmodule Ontic.Swarms.Linked do
   alias Ontic.{Instances, Messages, Projects, Repo, Swarms, Threads, Workers}
   alias Ontic.Fleet.{AgentRpc, Line, Outbox, Remote, Starters, Store}
   alias Ontic.Jobs.SwarmLinked
+  alias Ontic.Safety.AskFirst
   alias Ontic.Swarms.{Board, Member, Mention, Post, Roster, Shows, Swarm, Wakes}
   alias Ontic.Threads.Away
   alias Ontic.Tools.Context
@@ -36,6 +40,13 @@ defmodule Ontic.Swarms.Linked do
   @work ~w(ticket_ref task repo project harness model profile account)a
 
   ## Sending
+
+  @doc "Why `peer` can have no member that `caller` starts for a swarm in `domain`, or :ok."
+  @spec check(Workers.caller(), String.t(), :work | :personal) :: :ok | {:error, String.t()}
+  def check(caller, peer, domain) do
+    with :ok <- check(peer, domain),
+         do: if(AskFirst.caller?(caller), do: AskFirst.there(peer), else: :ok)
+  end
 
   @doc "Why `peer` can have no member of a swarm in `domain`, or :ok."
   @spec check(String.t(), :work | :personal) :: :ok | {:error, String.t()}
@@ -140,6 +151,7 @@ defmodule Ontic.Swarms.Linked do
 
   def start!(caller, swarm, members) do
     roster = roster(swarm.id)
+    ask? = AskFirst.caller?(caller)
 
     for {row, member} <- members do
       work = for key <- @work, value = member[key], into: %{}, do: {to_string(key), value}
@@ -152,6 +164,7 @@ defmodule Ontic.Swarms.Linked do
         "session" => asker(caller),
         "conversation" => conversation(caller, swarm.domain),
         "roster" => roster,
+        "ask" => ask?,
         "work" => on_account(work, caller, row.peer)
       })
     end
@@ -354,8 +367,10 @@ defmodule Ontic.Swarms.Linked do
   end
 
   @doc "Asks home to add `members`, which run on this machine when they name none."
-  @spec add(Swarm.t(), Member.t(), [map()]) :: {:ok, map()} | {:error, String.t()}
-  def add(swarm, coordinator, members) do
+  @spec add(Workers.caller(), Swarm.t(), Member.t(), [map()]) ::
+          {:ok, map()} | {:error, String.t()}
+  def add(caller, swarm, coordinator, members) do
+    ask? = AskFirst.caller?(caller)
     members = Enum.map(members, &Map.put_new(&1, :machine, Instances.name()))
     id = Ecto.UUID.generate(version: 7)
 
@@ -364,10 +379,12 @@ defmodule Ontic.Swarms.Linked do
       "id" => id,
       "member" => coordinator.id,
       "session" => Swarms.session_id(coordinator),
+      "ask" => ask?,
       "members" => members
     }
 
-    with :ok <- send_now(swarm.home, swarm, "msg-swarm-#{id}-add", what) do
+    with :ok <- if(ask?, do: AskFirst.there(swarm.home), else: :ok),
+         :ok <- send_now(swarm.home, swarm, "msg-swarm-#{id}-add", what) do
       answers =
         for member <- members do
           %{
@@ -833,7 +850,10 @@ defmodule Ontic.Swarms.Linked do
         Workers.remote_caller(
           {:remote_agent, swarm.home, "coordinator", what["session"], swarm.domain}
         )
-        |> Map.put(:conversation, Starters.cast(what["conversation"]))
+        |> Map.merge(%{
+          conversation: Starters.cast(what["conversation"]),
+          ask?: what["ask"] == true
+        })
 
       work = for key <- @work, value = what["work"][to_string(key)], into: %{}, do: {key, value}
       started(swarm, member, Roster.seat_here(caller, swarm, member, work))
@@ -846,7 +866,9 @@ defmodule Ontic.Swarms.Linked do
     swarm = Repo.get!(Swarm, what["swarm"])
 
     caller =
-      Workers.remote_caller({:remote_agent, peer, "coordinator", what["session"], swarm.domain})
+      {:remote_agent, peer, "coordinator", what["session"], swarm.domain}
+      |> Workers.remote_caller()
+      |> Map.put(:ask?, what["ask"] == true)
 
     with {:ok, members} <- new_members(what["members"]),
          {:ok, %{members: answers}} <- Swarms.added(caller, swarm, members) do

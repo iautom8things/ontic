@@ -467,6 +467,36 @@ defmodule Ontic.Tools.ThreadOpenTest do
     end
   end
 
+  @tag spec: ["ontic.tools.thread_open", "ontic.workers.keeps_ask"]
+  test "an Ask me thread opens one that asks on a PM that runs free, here and there" do
+    {ctx, args} = opener!(:ask)
+    pm = Ontic.Agents.get(ctx.agent.id)
+    {:ok, _} = Ontic.Agents.update(:owner, pm, %{permission: :run_free}, pm.version)
+    {id, _session_id} = opened!(ctx, args)
+    assert Threads.get(id).permission == :run_free
+
+    # The word of a linked machine counts whatever the switch here says.
+    from = %{session_id: Ecto.UUID.generate(), instance: "annex", domain: :personal, ask?: true}
+    assert {:ok, opened} = Open.open(from, args)
+    assert modes(opened.thread_id, opened.session_id) == {:ask, :ask}
+
+    :ok = Ontic.Safety.Switches.switch(:owner, :ask_first, false)
+    {id, session_id} = opened!(ctx, Map.put(args, "title", "Check again"))
+    assert modes(id, session_id) == {:ask, :ask}
+
+    peers!(["personal"])
+    there = Map.merge(args, %{"instance" => "annex", "project" => "garden"})
+    answer = %{"key" => "thread:t-1", "thread_id" => "t-1", "session_id" => "s-1"}
+    answer = Map.merge(answer, %{"title" => "Check retries", "project" => "garden"})
+    serve(fn conn, _request -> Req.Test.json(conn, answer) end)
+    assert {:error, "You ask first" <> _} = open(ctx, there)
+    refute_received {:peer_request, _request}
+
+    FleetStub.peer!("annex", %{snapshot: %{"protocol_version" => 27}})
+    assert {:ok, _} = open(ctx, there)
+    assert_received {:peer_request, %{body: %{"ask" => true}}}
+  end
+
   defp shared_caller do
     %{agent: agent} = env_pm!()
     {:ok, _} = Ontic.Agents.update(:owner, agent, %{tools: ["thread.open"]}, agent.version)

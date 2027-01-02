@@ -1,7 +1,8 @@
 defmodule Ontic.Safety do
   @moduledoc """
   What agents and linked machines may do on this machine, read from every switch that decides it
-  (ontic.web.shell.req.safety_page). It only reads. Each switch is set where it stands.
+  (ontic.web.shell.req.safety_page). It only reads. Each switch is set where it stands, and how all
+  agents run by `Ontic.Safety.AskFirst`.
 
   `OnticWeb.SafetyWords` puts it in words for `OnticWeb.SafetyLive`.
   """
@@ -11,7 +12,7 @@ defmodule Ontic.Safety do
   alias Ontic.{Threads, Workers}
   alias Ontic.OwnServers.Pick
   alias Ontic.Runtime.Profiles
-  alias Ontic.Safety.Switches
+  alias Ontic.Safety.{AskFirst, Switches}
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
   alias Ontic.Workers.Worker
@@ -55,6 +56,7 @@ defmodule Ontic.Safety do
           asks_on_grok?: boolean(),
           codex_sandbox?: boolean(),
           new_agents: :ask | :run_free,
+          ask_first?: boolean(),
           grants: %{post: [thing()], routines: [thing()], domains: [thing()], programs: [thing()]},
           servers: [thing()],
           terminals?: boolean(),
@@ -98,7 +100,8 @@ defmodule Ontic.Safety do
       },
       asks_on_grok?: Enum.any?(asking, &(versions[&1.id].harness == :grok)),
       codex_sandbox?: Profiles.native_policy?(:codex),
-      new_agents: if(Instances.starter?(), do: :ask, else: :run_free),
+      new_agents: AskFirst.default(if(Instances.starter?(), do: :ask, else: :run_free)),
+      ask_first?: AskFirst.starts_free?(),
       grants: grants(agents, versions),
       servers: servers(agents, threads, workers, helpers),
       terminals?: Terminals.on?(),
@@ -116,10 +119,11 @@ defmodule Ontic.Safety do
   def closest(%{free: %{agents: free, total: total}}),
     do: if(free * 2 > total, do: :open, else: :standard)
 
-  # The Operator's own chat goes by the machine and not by its definition, and the owner's switch
-  # moves its live session alone (ontic.web.shell.req.diagnose_run_free).
+  # Until the owner picked how agents run, the Operator's own chat goes by the machine and not by
+  # its definition, and its switch moves its live session alone
+  # (ontic.web.shell.req.diagnose_run_free).
   defp agent_free?(agent, version) do
-    if Operator.operator?(agent),
+    if Operator.operator?(agent) and not AskFirst.picked?(),
       do: operator_free?(agent, version),
       else: version.permission == :run_free
   end

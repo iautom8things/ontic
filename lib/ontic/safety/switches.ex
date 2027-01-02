@@ -1,18 +1,24 @@
 defmodule Ontic.Safety.Switches do
   @moduledoc """
-  What this machine does with linked machines unless the owner says otherwise on /settings/safety
+  What this machine allows unless the owner says otherwise on /settings/safety
   (ontic.web.shell.req.safety_page):
 
+    * `:ask_first`: an agent that asks first can start one that runs free
+      (`Ontic.Safety.AskFirst`).
     * `:new_links`: the form for a new link starts with every right (`Ontic.Fleet.Links.form/1`).
     * `:setup_pages`: setup pages of linked machines open in a frame here (`OnticWeb.SetupPages`).
 
-  Both are on until the owner turns them off. Only the owner can, and no agent has a tool for it.
+  All are on until the owner turns them off. Only the owner can, and no agent has a tool for it.
   """
   alias Ontic.Settings
 
-  @type name :: :new_links | :setup_pages
+  @type name :: :ask_first | :new_links | :setup_pages
 
-  @keys %{new_links: "new_links_allowed", setup_pages: "setup_pages_here"}
+  @keys %{
+    ask_first: "ask_first_starts_free",
+    new_links: "new_links_allowed",
+    setup_pages: "setup_pages_here"
+  }
 
   @doc "Whether the switch is on."
   @spec on?(name()) :: boolean()
@@ -25,19 +31,25 @@ defmodule Ontic.Safety.Switches do
 
   def switch(_agent_or_system, _name, _on?), do: {:error, :owner_only}
 
-  @doc "Hears `{:safety_switched, name, on?}` when the owner used one."
+  @doc """
+  Hears `{:safety_switched, name, on?}` when the owner used one. The name is `:run_free` for
+  `Ontic.Safety.AskFirst.switch/2`.
+  """
   @spec subscribe() :: :ok | {:error, term()}
   def subscribe, do: Phoenix.PubSub.subscribe(Ontic.PubSub, topic())
 
   @doc "Tells pages and open sockets which of them `changed`, as `Ontic.Settings.Resolve.diff/2` has it."
   @spec switched(map()) :: :ok
   def switched(changed) do
-    for {name, key} <- @keys, %{after: %{value: on?}} <- [changed[key]] do
-      Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:safety_switched, name, on?})
-    end
+    for {name, key} <- @keys, %{after: %{value: on?}} <- [changed[key]], do: tell(name, on?)
 
     :ok
   end
+
+  @doc "Tells them of one."
+  @spec tell(name() | :run_free, boolean()) :: :ok | {:error, term()}
+  def tell(name, on?),
+    do: Phoenix.PubSub.broadcast(Ontic.PubSub, topic(), {:safety_switched, name, on?})
 
   defp topic, do: Ontic.Env.test_topic("safety_switches")
 end

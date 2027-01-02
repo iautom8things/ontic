@@ -21,7 +21,8 @@ defmodule OnticWeb.Peer.AgentController do
       `place` ("auto" or "spread") says that nobody named this machine. Then
       `admission` in the answer is accepted, existing, busy or ineligible, with a
       `message`, and `work` "light" needs only a free place and a disk that is not
-      low (ontic.workers.admission).
+      low (ontic.workers.admission). `run_free` says that the calling session runs free, and
+      `ask` that what it starts has to ask (ontic.workers.keeps_ask).
     * `GET /peer/v1/agent/workers/status` - every worker, or `ticket_ref`'s;
       a work key sees work workers only, and with a link for work alone also those of a
       project that the owner opened to it: ticket, title, project and state
@@ -55,8 +56,8 @@ defmodule OnticWeb.Peer.AgentController do
     * `POST /peer/v1/agent/threads` - a project thread here, opened for
       the calling agent (ontic.tools.thread_open) by
       `Ontic.ThreadGroups.Open`: `title`, `brief`, `project`, and
-      optionally `harness`, `model`, `profile` and `account`, plus an
-      `idempotency_key`. A project in the other domain answers 409 with
+      optionally `harness`, `model`, `profile` and `account`, `ask` when the thread
+      has to ask, plus an `idempotency_key`. A project in the other domain answers 409 with
       that domain, so the caller's machine picks the other key or refuses.
       The same `idempotency_key` from the same machine within 10 minutes
       answers what the first request did and opens nothing more, also when it
@@ -109,6 +110,7 @@ defmodule OnticWeb.Peer.AgentController do
       |> Map.merge(%{
         team: params["team"],
         run_free: params["run_free"] == true,
+        ask?: params["ask"] == true,
         conversation: Ontic.Fleet.Starters.cast(params["conversation"])
       })
 
@@ -493,7 +495,8 @@ defmodule OnticWeb.Peer.AgentController do
       name: label(conn, "x-ontic-agent", "agent"),
       instance: conn.assigns.peer_name,
       opener: text(params["opener"]),
-      domain: domain(conn)
+      domain: domain(conn),
+      ask?: params["ask"] == true
     }
   end
 

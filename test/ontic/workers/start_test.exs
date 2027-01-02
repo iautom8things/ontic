@@ -73,6 +73,37 @@ defmodule Ontic.Workers.StartTest do
     assert mode.("bw-rf1") == :ask
   end
 
+  @tag spec: "ontic.workers.keeps_ask"
+  test "what an agent that asks starts has Ask saved, on a ticket and a brief, also in the queue",
+       %{seeded: s} do
+    t = boards!(%{"triage" => [project: "triage", tickets: ~w(bw-ka1 bw-ka2 bw-ka3)]})
+    assert Agents.current_version(Agents.get("worker")).permission == :run_free
+    session = &(s.pm |> Ontic.ToolsHelpers.session!(%{mode: &1}) |> Ontic.ToolsHelpers.ctx())
+    caller = &Ontic.Tools.Context.caller(session.(&1))
+    asks = caller.(:ask)
+    saved = &{worker!(&1).permission, Workers.permission(&1)}
+
+    # Started while it may still run free, and starting again after.
+    assert {:ok, _} = Workers.start(asks, "bw-ka1")
+    assert saved.("bw-ka1") == {nil, nil}
+
+    :ok = Ontic.Safety.Switches.switch(:owner, :ask_first, false)
+    assert saved.("bw-ka1") == {nil, :ask}
+    assert {:ok, _} = Workers.start(asks, "bw-ka2")
+    assert saved.("bw-ka2") == {:ask, :ask}
+    assert Repo.get!(Session, worker!("bw-ka2").session_id).mode == :ask
+
+    brief = [project: "triage", repo: t.boards["triage"]]
+
+    with {:ok, %{ticket: ref}} <- Workers.start_brief(asks, "Count the seeds.", brief),
+         do: assert(saved.(ref) == {:ask, :ask})
+
+    cap!(0)
+    assert {:ok, %{status: "queued"}} = Workers.start(asks, "bw-ka3")
+    :ok = Ontic.Safety.Switches.switch(:owner, :ask_first, true)
+    assert saved.("bw-ka3") == {:ask, :ask}
+  end
+
   @tag spec: "ontic.workers.follows_run_free"
   test "Ask me on a worker holds after Retry and a resume, though its starter and template run free",
        %{seeded: s} do

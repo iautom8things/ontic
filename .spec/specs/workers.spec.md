@@ -29,6 +29,7 @@ surface:
   - lib/ontic/bw/provision.ex
   - lib/ontic/workers.ex
   - lib/ontic/workers/signs.ex
+  - lib/ontic/safety/ask_first.ex
   - lib/ontic/workers/commitment.ex
   - lib/ontic/workers/owner_instruction.ex
   - lib/ontic/workers/proposal.ex
@@ -115,13 +116,16 @@ decisions:
   statement: "`workers.start` takes an optional `effort`, for a ticket and for a brief. `Ontic.Harness.Models.check/4` checks it, as for `helpers.ask`, on the machine that starts the worker and against the harness, login and model that the worker really gets, after the template and the domain's default. One that this model does not take is refused with those it takes, before a row, a worktree or a session exists. The `workers` row keeps it (`effort`) for a queued start, which is checked again before its worktree is made, and for a Retry, which drops it when the new harness or model does not take it. The session starts at it and keeps it when it resumes, when Ontic restarts and when a full context begins a new session, which also keeps the worker's harness, model and login. Left out, the worker runs at the Worker template's effort, the row holds none and the answer names none. Both `/peer/v1/agent/workers/start` and `/peer/v1/operator/workers/start` take it. A machine whose Ontic is too old (`Ontic.Fleet.Protocol.too_old?/1`) gets no start, and the caller reads why; a start that names no machine never picks such a one."
 - id: ontic.workers.follows_run_free
   priority: must
-  statement: "Each session of a worker starts with `Ontic.Workers.permission/1`: the owner's pick on the worker's switch, else Run free while the session on this machine that started the worker runs free (`Ontic.Helpers.permission/1`), else the Worker template's permission. A member of a swarm is such a worker. Only the owner's pick is saved. So a restart, a resume and a later session keep Run free as long as the starter has it, and a later start of the same ticket by a session in Ask me, or by the owner, starts without it. The holds on irreversible acts stay."
+  statement: "Each session of a worker starts with `Ontic.Workers.permission/1`: the owner's pick on the worker's switch, else Run free while the session on this machine that started the worker runs free (`Ontic.Helpers.permission/1`), else the Worker template's permission. A member of a swarm is such a worker. Of these only the owner's pick is saved. So a restart, a resume and a later session keep Run free as long as the starter has it, and a later start of the same ticket by a session in Ask me, or by the owner, starts without it. The holds on irreversible acts stay."
+- id: ontic.workers.keeps_ask
+  priority: must
+  statement: "Agents that ask can start free ones is a switch of /settings/safety (`Ontic.Safety.AskFirst`), on until the owner turns it off. While it is off, a worker or a thread that a session in Ask me starts asks too, whatever its template or its PM says. Ask is saved on the worker's row or the thread before it starts, also when the worker waits in the queue, for a ticket, a brief and a member of a swarm. An agent in Ask me then gets a refusal when it sets Run free with `agents.create` or `agents.update`. A start on a linked machine carries `ask`. It goes only to a machine that has the step `:ask_first` (`Ontic.Fleet.Protocol.has?/2`), which a machine that only connects here says with its stream (ontic.platform.open_line). On any other nothing starts, and the agent reads why. A start of a swarm's member and members added later carry it too, and each machine on the way passes it on. The machine that gets `ask` always keeps it, whatever its own switch says. It counts `run_free` of a linked start only while its own switch is on."
 - id: ontic.workers.session_names_run
   priority: must
   statement: "`workers.stop`, `workers.message`, `workers.read` and `workers.status` take a worker's session id in place of its ticket. The id is looked up on the machine the call goes to, never turned into a ticket before it leaves, since another machine can run the same ticket. A session here is a worker here, and a session that a linked machine's snapshot lists is one there, with no `instance` named. A stop or a message with the session of an earlier run, one from before the ticket's last start, does nothing and says so. The run's first session and every one that resumed it name the same run. A session the caller's key does not see answers as an unknown one, with the id and no ticket. A machine whose Ontic is too old to look up a session (`Ontic.Fleet.Protocol.too_old?/1`) is asked nothing, and the caller reads that it needs an update. A stop by session waits for a machine that does not answer (ontic.workers.kept_stop) only when that run came from a start of the caller."
 - id: ontic.workers.linked_run_free
   priority: must
-  statement: "`workers.start` on a linked machine says with `run_free` that the calling session runs free. That machine keeps it with who started the worker, so the worker starts as ontic.workers.follows_run_free says, until somebody else starts the same ticket. A later change of the calling session does not reach it. A start that does not say so, such as one from a session in Ask me, leaves the Worker template's permission of the machine it runs on."
+  statement: "`workers.start` on a linked machine says with `run_free` that the calling session runs free. That machine keeps it with who started the worker, so the worker starts as ontic.workers.follows_run_free says, until somebody else starts the same ticket. A later change of the calling session does not reach it. A start that does not say so, such as one from a session in Ask me, leaves the Worker template's permission of the machine it runs on, unless it says `ask` (ontic.workers.keeps_ask)."
 - id: ontic.workers.crash_words
   priority: must
   statement: "When the program of a worker ends by itself or answers no more, its starter reads that the worker crashed and the last line it wrote to stderr, cut to 200 characters, when there is one (`Ontic.Workers.last_error/1`). For a worker on a linked machine the snapshot carries `crashed` and `last_error` beside the state `ended`, and the line is left out when that machine may not write here."
@@ -820,6 +824,7 @@ decisions:
     - ontic.workers.follows_run_free
     - ontic.workers.effort
     - ontic.workers.linked_run_free
+    - ontic.workers.keeps_ask
     - ontic.workers.configured_boards_only
     - ontic.workers.linked_board_repo
     - ontic.workers.one_worker_per_ticket

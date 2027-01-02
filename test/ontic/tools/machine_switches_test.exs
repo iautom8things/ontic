@@ -85,6 +85,30 @@ defmodule Ontic.Tools.MachineSwitchesTest do
     refute is_map_key(entry(), "terminals_off")
   end
 
+  @tag spec: ["ontic.tools.machine_switches", "ontic.workers.keeps_ask"]
+  test "while an agent that asks starts no free one, no agent turns either on, and off stays",
+       c do
+    on = &%{"link" => "annex", "allow_terminals" => &1}
+    :ok = Ontic.Safety.Switches.switch(:owner, :ask_first, false)
+    # What stands so already is no change.
+    assert {:ok, %{changed: []}} = set(c.chief, %{"terminals" => true})
+    assert {:ok, %{changed: [_off]}} = set(c.chief, on.(false))
+    assert {:ok, %{changed: [_off]}} = set(c.chief, %{"terminals" => false})
+
+    for args <- [%{"terminals" => true}, on.(true)] do
+      assert {:error, "No agent turns terminals on" <> _} = set(c.chief, args)
+    end
+
+    actor = {:remote_agent, "annex", "chief-of-staff", Ecto.UUID.generate(), :personal}
+    link!(%{whole_machine: true, may_terminal_here: false, terminals_off: true})
+
+    assert {:error, "No agent turns terminals on" <> _} =
+             Ontic.Tools.Machine.for_link(%{"terminals" => true}, actor, nil)
+
+    refute Terminals.on?()
+    refute Instances.may_terminal_here?("annex")
+  end
+
   test "it gives a link no right that the link does not have", c do
     link!(%{may_start_here: false, whole_machine: false})
 

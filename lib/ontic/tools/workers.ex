@@ -26,6 +26,7 @@ defmodule Ontic.Tools.Workers do
   alias Ontic.Harness.Models
   alias Ontic.Messages.OneDomain
   alias Ontic.Projects.Project
+  alias Ontic.Safety.AskFirst
   alias Ontic.Tools.Context
   alias Ontic.Workers.{Host, Machines}
 
@@ -637,7 +638,18 @@ defmodule Ontic.Tools.Workers do
   # says that it did not take the work, so the next one may be asked.
   defp remote_start(ctx, peer, from, request, notify?, place \\ nil)
 
-  defp remote_start(ctx, peer, from, {method, path, params, carried}, notify?, place) do
+  defp remote_start(ctx, peer, from, request, notify?, place) do
+    case keeps_ask(ctx, peer) do
+      :ok -> start_there(ctx, peer, from, request, notify?, place)
+      {:error, why} when place != nil -> {:next, why}
+      refused -> refused
+    end
+  end
+
+  defp keeps_ask(ctx, peer),
+    do: if(AskFirst.keeps?(ctx.session), do: AskFirst.there(peer.name), else: :ok)
+
+  defp start_there(ctx, peer, from, {method, path, params, carried}, notify?, place) do
     once? = Workers.takes_starts?(peer.name)
 
     opened =
@@ -794,7 +806,8 @@ defmodule Ontic.Tools.Workers do
       with {:ok, params} <- crossing(ctx, peer, key_domain, params, tool) do
         params =
           if tool == "workers.start",
-            do: params |> team(ctx, key_domain) |> run_free(ctx) |> conversation(ctx, key_domain),
+            do:
+              params |> team(ctx, key_domain) |> permission(ctx) |> conversation(ctx, key_domain),
             else: params
 
         if tool in ["workers.start", "workers.stop"],
@@ -815,11 +828,14 @@ defmodule Ontic.Tools.Workers do
     end
   end
 
-  # That machine cannot see that the caller runs free. An older one reads past it.
-  defp run_free(params, ctx) do
-    if Ontic.Helpers.permission(ctx.session) == :run_free,
-      do: Map.put(params, "run_free", true),
-      else: params
+  # That machine cannot see how the caller runs. An older one reads past `run_free`, and gets no
+  # start that needs `ask`.
+  defp permission(params, ctx) do
+    cond do
+      Ontic.Helpers.permission(ctx.session) == :run_free -> Map.put(params, "run_free", true)
+      AskFirst.keeps?(ctx.session) -> Map.put(params, "ask", true)
+      true -> params
+    end
   end
 
   # So a third machine can put the worker's row under the caller's.

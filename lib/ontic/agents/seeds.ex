@@ -62,6 +62,7 @@ defmodule Ontic.Agents.Seeds do
   alias Ontic.Instances.Config
   alias Ontic.Projects.{Lead, Project}
   alias Ontic.Runtime.Profiles
+  alias Ontic.Safety.AskFirst
 
   @actor {:system, :seeds}
 
@@ -380,7 +381,7 @@ defmodule Ontic.Agents.Seeds do
         [harness: :claude, profile: profile, extractor_capable?: true]
         |> starter_definitions()
         |> Enum.find(&(&1.slug == "backfill-extractor"))
-        |> then(&Agents.create(actor, %{&1 | project_id: project.id}))
+        |> then(&create(actor, %{&1 | project_id: project.id}))
         |> case do
           {:ok, %{agent: agent}} -> {:ok, agent}
           error -> error
@@ -873,7 +874,7 @@ defmodule Ontic.Agents.Seeds do
              {created, existing} =
                Enum.reduce(defs, {[], []}, fn attrs, {created_acc, existing_acc} ->
                  if Agents.get(attrs.slug) == nil do
-                   case Agents.create(actor, attrs) do
+                   case create(actor, attrs) do
                      {:ok, _} -> {[attrs.slug | created_acc], existing_acc}
                      {:error, reason} -> Repo.rollback(reason)
                    end
@@ -1058,7 +1059,7 @@ defmodule Ontic.Agents.Seeds do
         )
         |> Enum.find(&(&1.slug == Lead.template_slug()))
 
-      {:ok, _} = Agents.create(@actor, attrs)
+      {:ok, _} = create(@actor, attrs)
     end
 
     add_later_grants!([{"plain", "messages.*"}, {"chief-of-staff", "pr.status"}])
@@ -1072,7 +1073,7 @@ defmodule Ontic.Agents.Seeds do
   def run!(project_id, seed_set) when seed_set in [:home, :work] do
     for attrs <- project_id |> definitions(seed_set) |> place_operator(),
         Agents.get(attrs.slug) == nil do
-      {:ok, _} = Agents.create(@actor, attrs)
+      {:ok, _} = create(@actor, attrs)
     end
 
     upgrade_chief!(project_id)
@@ -1301,10 +1302,15 @@ defmodule Ontic.Agents.Seeds do
     :ok
   end
 
-  # On Home and Work the Operator starts every session running free
-  # (ontic.web.shell.req.diagnose_run_free).
+  # Once the owner picked how agents run, a seeded one starts as they said.
+  defp create(actor, attrs),
+    do: Agents.create(actor, %{attrs | permission: AskFirst.default(attrs.permission)})
+
+  # On Home and Work the Operator starts every session running free until the owner picked how
+  # agents run (ontic.web.shell.req.diagnose_run_free).
   defp free_operator! do
-    with %Agent{} = agent <- Operator.agent(),
+    with false <- AskFirst.picked?(),
+         %Agent{} = agent <- Operator.agent(),
          true <- Agents.current_version(agent).permission != :run_free do
       {:ok, _} = Agents.update(@actor, agent, %{permission: :run_free}, agent.version)
     end

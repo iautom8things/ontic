@@ -47,8 +47,12 @@ defmodule Ontic.Platform.SettingsTest do
   end
 
   @tag spec: "ontic.platform.versioned_settings"
-  test "the switches for linked machines are on until they are saved, and lie where an older release carries them" do
-    for {name, key} <- [new_links: "new_links_allowed", setup_pages: "setup_pages_here"] do
+  test "the switches of the Safety page are on until they are saved, and lie where an older release carries them" do
+    for {name, key} <- [
+          ask_first: "ask_first_starts_free",
+          new_links: "new_links_allowed",
+          setup_pages: "setup_pages_here"
+        ] do
       assert Ontic.Safety.Switches.on?(name)
       assert %{source: "default", value: true} = Resolve.explain()[key]
       refute Schema.valid?("workspace", key, "off")
@@ -59,6 +63,25 @@ defmodule Ontic.Platform.SettingsTest do
 
       assert Schema.decode(saved)[key] == false
     end
+  end
+
+  @tag spec: "ontic.platform.versioned_settings"
+  test "how the owner set the machine up has no value until they picked, and is saved beside another" do
+    assert %{source: "default", value: nil} = Resolve.explain()["safety_preset"]
+    refute Schema.valid?("workspace", "safety_preset", "closed")
+    refute Schema.valid?("project", "safety_preset", "open")
+
+    picked = %{"safety_preset" => "by_hand", "permission" => "run_free"}
+    assert :ok = Settings.put_now(:owner, picked)
+    assert %{version: 1, values: %{"permission" => "run_free"}} = Settings.current(:workspace)
+    assert Map.take(Resolve.export(), Map.keys(picked)) == picked
+
+    assert %{"private" => %{"limits" => %{"safety_preset" => "by_hand"}}} = Schema.encode(picked)
+
+    assert {:error, :invalid_settings} =
+             Settings.put_now(:owner, %{picked | "permission" => "on"})
+
+    assert Settings.current(:workspace).version == 1
   end
 
   @tag spec: "ontic.platform.versioned_settings"

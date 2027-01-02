@@ -28,6 +28,7 @@ defmodule Ontic.ThreadGroups.Open do
   alias Ontic.{Projects, Repo, Runtime, Threads}
   alias Ontic.Projects.{Project, Shared}
   alias Ontic.Runtime.Inbox.Row
+  alias Ontic.Safety.AskFirst
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Starter
 
@@ -35,7 +36,7 @@ defmodule Ontic.ThreadGroups.Open do
 
   @typedoc """
   The caller: its session id, its name, its machine when it is not this
-  one, and the domain it may open threads in. `link` is the domain of its machine's link when the
+  one, and the domain it may open threads in. `ask?` says that its machine sent the word "ask". `link` is the domain of its machine's link when the
   owner opened all of the project to that link (`Ontic.Threads.create/3`).
   """
   @type from :: %{
@@ -45,7 +46,8 @@ defmodule Ontic.ThreadGroups.Open do
           optional(:session) => Session.t(),
           optional(:instance) => String.t() | nil,
           optional(:opener) => String.t() | nil,
-          optional(:link) => :work | :personal
+          optional(:link) => :work | :personal,
+          optional(:ask?) => boolean()
         }
 
   @doc "The `via` a thread.open brief carries."
@@ -311,14 +313,20 @@ defmodule Ontic.ThreadGroups.Open do
 
   defp starter(from), do: Starter.session(from.session_id)
 
+  # One that asks opens one that asks, when the owner said so here or the other machine sent the
+  # word (ontic.workers.keeps_ask).
+  defp permission(from) do
+    if AskFirst.caller?(from), do: :ask, else: passed_on(from)
+  end
+
   # Run free passes from a thread here to the ones it opens, and is saved as
   # the new thread's own pick. Nil leaves the PM's default: for an Ask me
   # thread, a worker, and a caller on another machine, whose mode is unknown.
-  defp permission(%{session: %Session{kind: :chat} = session}) do
+  defp passed_on(%{session: %Session{kind: :chat} = session}) do
     if Ontic.Helpers.permission(session) == :run_free, do: :run_free
   end
 
-  defp permission(_from), do: nil
+  defp passed_on(_from), do: nil
 
   defp start(thread) do
     case Runtime.start_session(thread.agent_id, kind: :chat, thread_id: thread.id) do

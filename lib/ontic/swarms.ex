@@ -407,7 +407,9 @@ defmodule Ontic.Swarms do
   def add(caller, swarm_id, members) do
     with {:ok, swarm, member} <- find(caller, swarm_id),
          :ok <- leads(member, "adds members") do
-      if swarm.home, do: Linked.add(swarm, member, members), else: added(caller, swarm, members)
+      if swarm.home,
+        do: Linked.add(caller, swarm, member, members),
+        else: added(caller, swarm, members)
     end
   end
 

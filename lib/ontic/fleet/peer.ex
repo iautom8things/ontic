@@ -717,7 +717,8 @@ defmodule Ontic.Fleet.Peer do
         load: 1,
         asks: asks(state.name),
         operator: operator_here(state.name),
-        id: id_here()
+        id: id_here(),
+        protocol: Protocol.version()
       ]
   end
 

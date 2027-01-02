@@ -23,6 +23,7 @@ defmodule Ontic.Flows do
   alias Ontic.Jobs.FlowAdvance
   alias Ontic.Projects.Project
   alias Ontic.Runtime.{Inbox, Records}
+  alias Ontic.Safety.AskFirst
   alias Ontic.Sessions.Session
   alias Ontic.Watches.Deliver
 
@@ -862,7 +863,7 @@ defmodule Ontic.Flows do
          {:ok, harness} <- resolve_harness(step.harness, parent, project || run.domain),
          {:ok, profile} <- resolve_profile(parent, project, run.domain, harness),
          {:ok, model, effort} <- Models.check(harness, profile, nil, nil) do
-      permission = if parent, do: Helpers.permission(parent), else: :run_free
+      permission = if parent, do: Helpers.permission(parent), else: AskFirst.default(:run_free)
 
       launch_opts = [
         kind: :helper,

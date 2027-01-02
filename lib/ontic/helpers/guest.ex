@@ -20,6 +20,7 @@ defmodule Ontic.Helpers.Guest do
   alias Ontic.Jobs.GuestAnswer
   alias Ontic.Projects.Project
   alias Ontic.Runtime.Recovery
+  alias Ontic.Safety.AskFirst
   alias Ontic.Sessions.Session
 
   schema "guest_helpers" do
@@ -46,7 +47,8 @@ defmodule Ontic.Helpers.Guest do
          :ok <- login(run, domain),
          {:ok, answer} <-
            Helpers.start_guest(run, project, %{
-             permission: if(args["run_free"] == true, do: :run_free, else: :ask),
+             permission:
+               if(args["run_free"] == true and AskFirst.starts_free?(), do: :run_free, else: :ask),
              brief: run.brief <> asked_by(agent, instance),
              from: %{
                session_id: session_id,
