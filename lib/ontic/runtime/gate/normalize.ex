@@ -128,7 +128,7 @@ defmodule Ontic.Runtime.Gate.Normalize do
   ## Shell
 
   defp shell(call, command, env) do
-    env = Map.put(env, "PWD", call.cwd)
+    env = if call.cwd, do: Map.put(env, "PWD", call.cwd), else: Map.delete(env, "PWD")
 
     case Shell.parse(command, env) do
       {:ok, parsed} ->

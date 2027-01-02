@@ -64,6 +64,8 @@ defmodule Ontic.Runtime.Gate.ReadsTest do
           "[ a = b ] || [ a != b ]",
           "grep -n 'end$' lib/a.ex; grep \"a$|b$\" lib/a.ex",
           "echo owner/repo#12 50% a+b a:b,c café",
+          "printf '%s\\n' lib 'a b' && printf '%-20s %b 100%%' a b",
+          "(cd lib; (ls))",
           "grep -rn --include='*.ex' foo .",
           "grep -rn --include=*.ex --include=*.exs foo .",
           "cat ~/app/lib/a.ex > /dev/null 2>&1; ls 2>/dev/null | head",
@@ -125,6 +127,12 @@ defmodule Ontic.Runtime.Gate.ReadsTest do
           "find lib {-delete,-x}",
           "echo {1..3}",
           "echo $['$(touch RAN)']",
+          "((1+PATH['$(touch RAN)']))",
+          "((1)) # \ntouch RAN",
+          "ls; ((1+PATH['$(touch RAN)']))",
+          "! ((PATH['$(touch RAN)']))",
+          "(\\\n(PATH['$(touch RAN)']))",
+          "bash -c '((1))'",
           "echo \"$['$(touch RAN)']\"",
           "rg --hidden KEY $=HOME",
           "rg --hidden KEY $~HOME",
@@ -177,7 +185,16 @@ defmodule Ontic.Runtime.Gate.ReadsTest do
           "file --comp -m mg",
           "rg -L KEY",
           "printf -v PATH ./bin",
-          "test -v 'a[$(id)]'"
+          "printf %d 'PATH[$(id)]'",
+          "printf %5.1f 'PATH[$(id)]'",
+          "printf '%s %i' a 'PATH[$(id)]'",
+          "printf '%*s' 'PATH[$(id)]' a",
+          "printf '\\x25d' 'PATH[$(id)]'",
+          "printf -- %d 'PATH[$(id)]'",
+          "printf %s* 'PATH[$(id)]'",
+          "test -v 'a[$(id)]'",
+          "[ -t 'PATH[$(id)]' ]",
+          "test 'PATH[$(id)]' -eq 1"
         ],
         do: refute(plain?.(command), command)
   end
@@ -222,6 +239,16 @@ defmodule Ontic.Runtime.Gate.ReadsTest do
           "find . -name '*'"
         ],
         do: assert(plain?.(command), command)
+  end
+
+  @tag spec: "ontic.runtime.floor.plain_reads"
+  test "a command in a folder that nobody knows asks", %{home: home} do
+    context = %{cwd: nil, env: %{"HOME" => home}}
+
+    for command <- ["ls", "pwd", "git status", "cat \"$PWD/a\""] do
+      call = Normalize.call(%{"tool" => "Bash", "command" => command}, context)
+      refute Reads.plain?(call, context), command
+    end
   end
 
   @tag spec: "ontic.runtime.floor.plain_reads"

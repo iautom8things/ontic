@@ -877,7 +877,7 @@ defmodule Ontic.Harness.ACP do
 
   defp gate_ask(call, state) do
     if function_exported?(state.gate, :ask, 2) do
-      case state.gate.ask(call, gate_context(state)) do
+      case state.gate.ask(call, %{gate_context(state) | cwd: stands(call, state)}) do
         :allow -> :allow
         {:deny, _reason} = deny -> deny
         _ask -> :ask
@@ -886,6 +886,11 @@ defmodule Ontic.Harness.ACP do
       :ask
     end
   end
+
+  # agy runs each command in a new shell in the session's folder (checked with agy itself on
+  # 2027-01-02). Grok's hook names the folder, and its permission request does not.
+  defp stands(_call, %{harness: :antigravity, cwd: cwd}), do: cwd
+  defp stands(call, state), do: Rows.cwd(state.session, hook_id(call.tool_use_id, state))
 
   defp gate_context(state) do
     %{

@@ -129,6 +129,7 @@ defmodule Ontic.Harness.Claude do
   alias Ontic.Harness.{Command, Event}
   alias Ontic.Harness.History.Claude, as: History
   alias Ontic.Harness.Workflow
+  alias Ontic.Runtime.Gate.Rows
   alias Ontic.Runtime.Launch
   alias Ontic.Usage.Prices
 
@@ -1380,7 +1381,10 @@ defmodule Ontic.Harness.Claude do
   # decides.
   defp ask(call, state) do
     if function_exported?(state.gate, :ask, 2) do
-      case state.gate.ask(call, gate_context(state)) do
+      # The request does not name the folder the shell stands in. The callback did.
+      cwd = Rows.cwd(state.session, call.tool_use_id)
+
+      case state.gate.ask(call, %{gate_context(state) | cwd: cwd}) do
         :allow -> :allow
         {:deny, _reason} = deny -> deny
         _ask -> :ask
@@ -1426,6 +1430,7 @@ defmodule Ontic.Harness.Claude do
       }
       |> name_server(input, state)
 
+    Rows.put_cwd(state.session, call.tool_use_id, input["cwd"])
     state.gate.answer(call, %{gate_context(state) | cwd: input["cwd"] || state.cwd})
   rescue
     error -> gate_failed(error.__struct__, input, state)

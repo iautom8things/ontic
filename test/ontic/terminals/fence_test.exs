@@ -49,7 +49,8 @@ defmodule Ontic.Terminals.FenceTest do
           "{rm,-rf,build}",
           "echo $HOME",
           "echo !!",
-          "echo 'open"
+          "echo 'open",
+          "((1+PATH['$(id)']))"
         ],
         do: refute(Fence.now?(command), command)
   end
