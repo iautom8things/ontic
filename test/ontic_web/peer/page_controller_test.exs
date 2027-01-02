@@ -362,6 +362,22 @@ defmodule OnticWeb.Peer.PageControllerTest do
     assert_received %{event: "disconnect"}
   end
 
+  test "an open page closes at once when the owner takes the rights of its link" do
+    conn = ask()
+    PageEndpoint.subscribe(get_session(conn, "live_socket_id"))
+    {:ok, view, _html} = live(conn)
+
+    # A change of another link closes nothing.
+    {:ok, said} = Ontic.Fleet.Links.said()
+    :ok = Ontic.Fleet.Links.take_back("attic", said["attic"])
+    render(view)
+    refute_received %{event: "disconnect"}
+
+    :ok = Ontic.Fleet.Links.take_back("annex", said["annex"])
+    render(view)
+    assert_received %{event: "disconnect"}
+  end
+
   test "a page that was fetched before opens no socket once the link is gone" do
     conn = ask()
     :ok = Ontic.Fleet.Links.remove("annex")

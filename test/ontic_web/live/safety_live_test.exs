@@ -71,8 +71,11 @@ defmodule OnticWeb.SafetyLiveTest do
     refute has_element?(view, "#safety-rights, #safety-shared")
     assert has_element?(view, "#safety-new-links-switch[aria-checked=true]")
     assert has_element?(view, "#safety-setup-pages-switch[aria-checked=true]")
-    # No preset can be picked yet.
-    refute has_element?(view, "#safety-page :is([role=radio], input)")
+    # The presets are there and none is picked.
+    for name <- ~w(locked standard open),
+        do: assert(has_element?(view, "#safety-preset-#{name}[data-state=unchecked]"))
+
+    refute has_element?(view, "#safety-differs")
     assert has_element?(view, "#safety-page [role=switch]#safety-terminals-switch")
     assert has_element?(view, "#safety-ask-first-switch[aria-checked=true]")
   end
@@ -97,6 +100,112 @@ defmodule OnticWeb.SafetyLiveTest do
     view |> element("#safety-free-switch") |> render_click()
     assert has_element?(view, "#safety-free-switch[aria-checked=true]")
     assert has_element?(view, "#safety-now", "Closest to Open")
+  end
+
+  describe "a preset" do
+    @describetag spec: "ontic.web.shell.req.safety_presets"
+
+    defp pick(view, name), do: view |> element("#safety-preset-#{name}-input") |> render_click()
+    defp set(view), do: view |> element("#preset-set") |> render_click()
+
+    test "says what it changes, and sets it once confirmed, on every open page", %{conn: conn} do
+      here = Instances.name()
+      project!("Garden", %{"slack_post" => true, "linked_messages" => true})
+      :ok = OwnServers.set(:owner, :all, true)
+      links!([{"annex", ~w(work personal)}])
+      {:ok, view, _html} = live(conn, ~p"/settings/safety")
+      {:ok, other, _html} = live(conn, ~p"/settings/safety")
+
+      pick(view, "locked")
+      assert has_element?(view, "#preset-title", "Set #{here} to Locked?")
+      assert has_element?(view, "#preset-says", "You can no longer manage #{here} from annex.")
+      assert has_element?(view, "#preset-changes li", "off, open ones close")
+      assert has_element?(view, "#preset-changes li", "will ask")
+
+      for {what, ends} <- [
+            {"Every right of a link", "annex"},
+            {"Projects shared over a link", "Garden"},
+            {"Post to Slack and Jira without you", "Garden"},
+            {"Use your own MCP servers", "the default for all, when a turn ends"}
+          ],
+          do: assert(has_element?(view, "#preset-taken li", ~r/#{what}\s+#{ends}/))
+
+      # Nothing is set before, nor by Cancel.
+      view |> element("#preset-close") |> render_click()
+      refute has_element?(view, "#preset-sheet")
+      assert has_element?(view, "#safety-preset-locked[data-state=unchecked]")
+      assert Terminals.on?()
+      refute AskFirst.picked?()
+
+      pick(view, "locked")
+      set(view)
+      refute has_element?(view, "#preset-sheet")
+
+      for page <- [view, other] do
+        assert has_element?(page, "#safety-now", "#{here} is set to Locked")
+        assert has_element?(page, "#safety-preset-locked[data-state=checked]")
+        assert has_element?(page, "#safety-summary", "linked machines may do nothing here")
+        refute has_element?(page, "#safety-page", "You have not picked a preset")
+        refute has_element?(page, "#safety-differs")
+        assert has_element?(page, "#safety-rights [data-value]", "Off")
+      end
+
+      # The picked one has nothing to set.
+      pick(view, "locked")
+      refute has_element?(view, "#preset-sheet")
+    end
+
+    test "names what differs from it, and sets that back", %{conn: conn} do
+      here = Instances.name()
+      {:ok, view, _html} = live(conn, ~p"/settings/safety")
+      pick(view, "open")
+      set(view)
+      assert has_element?(view, "#safety-now", "#{here} is set to Open")
+
+      view |> element("#safety-terminals-switch") |> render_click()
+      assert has_element?(view, "#safety-now", "#{here} is set to Open, except one switch")
+      assert has_element?(view, "#safety-differs", "Terminals are off here. Open has them on.")
+      assert has_element?(view, "#safety-terminals", "Differs from Open")
+      refute has_element?(view, "#safety-free", "Differs")
+
+      view |> element("#safety-set-back") |> render_click()
+      assert has_element?(view, "#preset-changes li", "Terminals")
+      refute has_element?(view, "#preset-changes li + li")
+      refute has_element?(view, "#preset-taken")
+      set(view)
+      assert Terminals.on?()
+      refute has_element?(view, "#safety-differs")
+    end
+
+    test "shows the list again when it changed, and what did not take", %{conn: conn} do
+      garden = project!("Garden", %{"slack_post" => true})
+      links!([{"annex", ~w(work)}])
+      {:ok, view, _html} = live(conn, ~p"/settings/safety")
+      pick(view, "locked")
+      {:ok, _} = Projects.update_autonomy(:owner, garden, %{"cross_domain" => true})
+      set(view)
+      assert has_element?(view, "#preset-changed", "Something changed while this was open.")
+      assert has_element?(view, "#preset-taken li", "Cross work and personal without you")
+      assert Terminals.on?()
+
+      # The list of links breaks, so their rights cannot be taken.
+      good = File.read!(Instances.peers_path())
+      File.write!(Instances.peers_path(), "{")
+      set(view)
+      assert has_element?(view, "#preset-changed")
+      set(view)
+      assert has_element?(view, "#preset-title", "#{Instances.name()} is not Locked yet")
+      assert has_element?(view, "#preset-says", "One did not take. The rest is set.")
+      assert has_element?(view, "#preset-left li", "The list of linked machines")
+      assert has_element?(view, "#safety-now", "Closest to Standard")
+
+      File.write!(Instances.peers_path(), good)
+      assert has_element?(view, "#preset-set", "Try again")
+      set(view)
+      assert has_element?(view, "#preset-changed")
+      set(view)
+      assert has_element?(view, "#safety-now", "is set to Locked")
+    end
   end
 
   test "what agents that ask can start changes in place", %{conn: conn} do
@@ -244,6 +353,15 @@ defmodule OnticWeb.SafetyLiveTest do
     render_hook(view, "switch-free", %{})
     refute AskFirst.picked?()
     assert Agents.current_version(Agents.get("worker")).permission == :run_free
+
+    # It can say which preset is picked and what differs, and sets none.
+    :ok = Ontic.Settings.put_now(:owner, "safety_preset", "locked")
+    send(view.pid, :again)
+    assert has_element?(view, "#safety-differs", "Terminals are on here. Locked has them off.")
+    refute has_element?(view, "#safety-presets, #safety-set-back")
+    for event <- ~w(pick-preset set-preset), do: render_hook(view, event, %{"preset" => "locked"})
+    refute has_element?(view, "#preset-sheet")
+    assert Terminals.on?()
 
     refute render(view) =~ "attic"
     assert has_element?(view, "#safety-shared", "Garden is shared.")

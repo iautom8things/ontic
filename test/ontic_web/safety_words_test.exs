@@ -14,12 +14,19 @@ defmodule OnticWeb.SafetyWordsTest do
   defp state(free, total, others, more \\ %{}) do
     Map.merge(
       %{
+        preset: nil,
         free: %{agents: free, total: total, others: others},
         asks_on_grok?: false,
         codex_sandbox?: false,
         new_agents: :ask,
+        grants: %{post: [], routines: [], domains: [], programs: []},
+        servers: [],
         shared: [],
         links: [],
+        links_allow?: false,
+        ask_first?: true,
+        terminals?: true,
+        new_links?: true,
         setup_pages?: true,
         only: nil
       },
@@ -50,6 +57,101 @@ defmodule OnticWeb.SafetyWordsTest do
     assert SafetyWords.free(state) ==
              {true,
               "Most tools run without asking you. Some MCP actions still ask. This goes for all 14 agents."}
+  end
+
+  @off %{ask_first?: false, terminals?: false, new_links?: false, setup_pages?: false}
+
+  @tag spec: "ontic.web.shell.req.safety_presets"
+  test "a machine that is as its preset has it" do
+    here = Ontic.Instances.name()
+    open = state(14, 14, [], %{preset: :open})
+    standard = state(0, 14, [], %{preset: :standard})
+    locked = state(0, 14, [], Map.put(@off, :preset, :locked))
+
+    for {state, name} <- [{open, "Open"}, {standard, "Standard"}, {locked, "Locked"}] do
+      assert SafetyWords.heading(state) == "#{here} is set to #{name}"
+      assert SafetyWords.differences(state) == []
+    end
+
+    assert SafetyWords.summary(open) == SafetyWords.summary(%{open | preset: nil})
+    assert SafetyWords.summary(standard) == SafetyWords.summary(%{standard | preset: nil})
+
+    assert SafetyWords.summary(locked) == [
+             "Agents ask first, and linked machines may do nothing here.",
+             "Agents ask " <> @asks,
+             "What an agent starts asks too. Terminals are off.",
+             "Agents still run under your account on this computer, so read what you allow."
+           ]
+
+    asks = "Agents ask before they change a file or run a command that does more than read."
+    codex = " Codex works in its own folder without asking."
+    assert SafetyWords.about(:locked, open) == asks <> " Linked machines may do nothing here."
+
+    assert SafetyWords.about(:standard, %{open | codex_sandbox?: true}) ==
+             asks <> codex <> " Existing links keep what they may do."
+
+    assert SafetyWords.about(:open, open) ==
+             "Agents run free. Some MCP actions still ask. Existing links keep what they may do."
+  end
+
+  @tag spec: "ontic.web.shell.req.safety_presets"
+  test "a machine that differs says where, and nothing that the change made untrue" do
+    here = Ontic.Instances.name()
+    open = state(12, 14, [thread: 2], %{preset: :open, terminals?: false, new_links?: false})
+    assert SafetyWords.heading(open) == "#{here} is set to Open, except 3 switches"
+
+    assert SafetyWords.differences(open) == [
+             "2 of 14 agents ask first here. Open has all of them run free.",
+             "Terminals are off here. Open has them on.",
+             "\"New links start with every right\" is off here. Open has it on."
+           ]
+
+    assert SafetyWords.tag(:terminals, open) == "Differs from Open"
+    assert SafetyWords.tag(:ask_first, open) == nil
+
+    # What is allowed by name differs from Locked alone.
+    given = %{
+      grants: %{
+        post: [thing(:project, "Garden"), thing(:agent, "Kip")],
+        routines: [],
+        domains: [],
+        programs: []
+      },
+      servers: [thing(:thread, "Seeds")],
+      links: [link("annex", []), link("harbor", [:ask])],
+      links_allow?: true,
+      shared: [%{project: %{name: "Letters", domain: :personal}, links: []}]
+    }
+
+    assert SafetyWords.differences(state(14, 14, [], Map.put(given, :preset, :open))) == []
+    locked = state(0, 14, [thread: 1], Map.merge(Map.put(@off, :preset, :locked), given))
+    assert SafetyWords.heading(locked) == "#{here} is set to Locked, except 5 switches"
+
+    assert SafetyWords.differences(locked) == [
+             "All 14 agents ask first, but 1 thread runs free. Locked has all of them ask.",
+             "\"Post to Slack and Jira without you\" is on for Garden and Kip. Locked has it off.",
+             "\"Use your own MCP servers\" is on for one thread. Locked has it off.",
+             "harbor may do something here. Locked has every right off.",
+             "Letters is shared. Locked shares none."
+           ]
+
+    # A frame names no third machine.
+    framed = %{locked | links: [link("annex", [])], only: "annex"}
+
+    assert "A linked machine may do something here. Locked has every right off." in SafetyWords.differences(
+             framed
+           )
+
+    summary = SafetyWords.summary(%{locked | terminals?: true, ask_first?: true})
+    assert hd(summary) == "All 14 agents ask first, but 1 thread runs free."
+
+    refute Enum.any?(
+             summary,
+             &(&1 =~ "Terminals are off" or &1 =~ "nothing here" or &1 =~ "asks too")
+           )
+
+    assert hd(SafetyWords.summary(%{locked | free: %{locked.free | others: []}})) ==
+             "Agents ask first."
   end
 
   test "with setup pages open only there, the card says nothing of them" do

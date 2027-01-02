@@ -390,6 +390,21 @@ defmodule Ontic.Runtime.Gate.Rows do
   @spec session_allowed?(String.t(), String.t() | {:cross_domain, term()}) :: boolean()
   def session_allowed?(session_id, key), do: :ets.member(@table, {:allow, session_id, key})
 
+  # `allow_session!/2` alone writes true. A key marked `:pointed` holds the id of a call and an
+  # own server the digest of its setup, and neither is an Allow for this session.
+  @allowed {{:allow, :_, :_}, true}
+
+  @doc "Whether an Allow for this session counts in any session now."
+  @spec any_allowed?() :: boolean()
+  def any_allowed?, do: :ets.match(@table, @allowed, 1) != :"$end_of_table"
+
+  @doc "Takes back every Allow for this session, in all sessions."
+  @spec take_allowed_back() :: :ok
+  def take_allowed_back do
+    :ets.match_delete(@table, @allowed)
+    :ok
+  end
+
   @doc """
   Sets which of the servers its program has set up itself the owner allowed in this thread,
   each with the digest of its setup then, in place of those before. Only `Ontic.OwnServers.Allowances` calls it, which keeps

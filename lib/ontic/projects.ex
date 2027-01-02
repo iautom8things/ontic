@@ -214,13 +214,16 @@ defmodule Ontic.Projects do
       when is_struct(project, Project) or is_binary(project),
       do: update_autonomy(:owner, project, autonomy)
 
-  @doc "Owner-only variant of `update_autonomy/2` taking an explicit ledger actor."
-  @spec update_autonomy(Ledger.actor(), Project.t() | String.t(), map()) ::
+  @doc """
+  Owner-only variant of `update_autonomy/2` taking an explicit ledger actor. With `:was` it
+  changes only autonomy that still is that, and answers `{:error, :changed}` for another.
+  """
+  @spec update_autonomy(Ledger.actor(), Project.t() | String.t(), map(), was: map()) ::
           {:ok, Project.t()} | {:error, term()}
-  def update_autonomy(actor, project, autonomy) do
+  def update_autonomy(actor, project, autonomy, opts \\ []) do
     if owner?(actor) do
       case Autonomy.validate(autonomy) do
-        {:ok, normalized} -> update(actor, project, %{autonomy: normalized})
+        {:ok, normalized} -> update(actor, project, %{autonomy: normalized}, opts)
         {:error, reason} -> {:error, reason}
       end
     else
@@ -306,6 +309,23 @@ defmodule Ontic.Projects do
 
       other ->
         other
+    end
+  end
+
+  # In the transaction of the write, so no other change falls between the two.
+  defp still(project, opts) do
+    case Keyword.fetch(opts, :was) do
+      {:ok, was} ->
+        now =
+          from p in Project,
+            where: p.id == ^project.id,
+            select: p.autonomy,
+            lock: "FOR NO KEY UPDATE"
+
+        if Repo.one!(now) == was, do: :ok, else: {:error, :changed}
+
+      :error ->
+        :ok
     end
   end
 
@@ -433,6 +453,7 @@ defmodule Ontic.Projects do
       end
 
     with :ok <- Pending.lock_open(opts[:item]),
+         :ok <- still(project, opts),
          {:ok, updated} <-
            changeset
            |> Ecto.Changeset.change(Map.take(change.texts, @texts))

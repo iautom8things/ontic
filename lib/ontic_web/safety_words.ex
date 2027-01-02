@@ -1,12 +1,30 @@
 defmodule OnticWeb.SafetyWords do
   @moduledoc """
   What `Ontic.Safety` read, in the sentences of the Safety page
-  (ontic.web.shell.req.safety_page).
+  (ontic.web.shell.req.safety_page). `OnticWeb.SafetySheet` has those of a preset's sheet.
   """
   import OnticWeb.Components.Marks, only: [domain_word: 1]
 
   alias Ontic.{Instances, Safety}
+  alias Ontic.Safety.Presets
   alias OnticWeb.ShellComponents
+
+  @presets %{locked: "Locked", standard: "Standard", open: "Open"}
+
+  @titles %{
+    free: "Agents run free",
+    ask_first: "Agents that ask can start free ones",
+    post: "Post to Slack and Jira without you",
+    routines: "Start routines without you",
+    domains: "Cross work and personal without you",
+    programs: "Start agent programs without you",
+    servers: "Use your own MCP servers",
+    terminals: "Terminals",
+    rights: "What each link allows",
+    shared: "Projects shared over a link",
+    new_links: "New links start with every right",
+    setup_pages: "Linked setup pages open in here"
+  }
 
   @asking "Agents ask before they change a file or run a command that does more than read."
   @unasked "Ontic's own tools, and what you allowed before, run without asking."
@@ -14,20 +32,139 @@ defmodule OnticWeb.SafetyWords do
   @grok "Grok does not ask when its own profile approves every tool."
   @some_ask "Some MCP actions still ask."
   @links_keep "Existing links keep what they may do."
+  @links_nothing "Linked machines may do nothing here."
   @setup_pages "Setup pages of linked machines that open in here run with your rights."
+
+  @doc "The name of a preset."
+  @spec preset(Presets.name()) :: String.t()
+  def preset(name), do: Map.fetch!(@presets, name)
+
+  @doc "The name of a row."
+  @spec title(atom()) :: String.t()
+  def title(row), do: Map.fetch!(@titles, row)
 
   @doc "The heading of the card on top."
   @spec heading(Safety.t()) :: String.t()
+  def heading(%{preset: nil} = state), do: "Closest to #{preset(Safety.closest(state))}"
+
   def heading(state) do
-    case Safety.closest(state) do
-      :open -> "Closest to Open"
-      :standard -> "Closest to Standard"
+    set = "#{Instances.name()} is set to #{preset(state.preset)}"
+
+    case length(Presets.differs(state)) do
+      0 -> set
+      1 -> "#{set}, except one switch"
+      n -> "#{set}, except #{n} switches"
     end
   end
 
+  @doc "What a preset means, where the owner picks one."
+  @spec about(Presets.name(), Safety.t()) :: String.t()
+  def about(:locked, state), do: "#{asking(state)} #{@links_nothing}"
+  def about(:standard, state), do: "#{asking(state)} #{@links_keep}"
+  def about(:open, _state), do: "Agents run free. #{@some_ask} #{@links_keep}"
+
+  defp asking(%{codex_sandbox?: true}), do: "#{@asking} #{@codex}"
+  defp asking(_state), do: @asking
+
   @doc "How agents run and what links may do: the first line of the card on top, then the rest."
   @spec summary(Safety.t()) :: [String.t()]
-  def summary(state), do: [now(state) | meaning(Safety.closest(state), state)]
+  def summary(%{preset: nil} = state), do: [now(state) | meaning(Safety.closest(state), state)]
+  def summary(%{preset: :locked} = state), do: [locked(state) | locked_meaning(state)]
+
+  def summary(%{preset: :standard} = state),
+    do: [
+      now(state) | if(state.free.agents == 0, do: meaning(:standard, state), else: pages(state))
+    ]
+
+  def summary(%{preset: :open} = state),
+    do: [now(state) | meaning(if(state.free.agents == 0, do: :standard, else: :open), state)]
+
+  # What a changed switch makes untrue is left out, in each line.
+  defp locked(%{free: %{agents: 0, others: [], total: n}} = state) when n > 0 do
+    if state.links_allow?,
+      do: "Agents ask first.",
+      else: "Agents ask first, and linked machines may do nothing here."
+  end
+
+  defp locked(%{links_allow?: true} = state), do: count(state)
+  defp locked(state), do: "#{count(state)} #{@links_nothing}"
+
+  defp locked_meaning(state) do
+    asks = if state.free.agents == 0, do: "#{@asking} #{unasked(state)}"
+    starts = if not state.ask_first?, do: "What an agent starts asks too."
+    terminals = if not state.terminals?, do: "Terminals are off."
+
+    Enum.reject(
+      [
+        asks,
+        [starts, terminals] |> Enum.reject(&is_nil/1) |> Enum.join(" "),
+        "Agents still run under your account on this computer, so read what you allow."
+      ],
+      &(&1 in [nil, ""])
+    )
+  end
+
+  @doc "A line for each row that is not as the picked preset has it."
+  @spec differences(Safety.t()) :: [String.t()]
+  def differences(state), do: for(row <- Presets.differs(state), do: differs(row, state))
+
+  defp differs(:free, %{preset: :open, free: %{total: 0}} = state),
+    do: "#{count(state)} Open has them run free."
+
+  defp differs(:free, %{preset: :open, free: %{agents: free, total: total}}) do
+    asking = total - free
+
+    "#{asking} of #{total} agents #{if asking == 1, do: "asks", else: "ask"} first here. " <>
+      "Open has all of them run free."
+  end
+
+  defp differs(:free, state), do: "#{count(state)} #{preset(state.preset)} has all of them ask."
+
+  defp differs(:terminals, %{terminals?: on?} = state),
+    do: "Terminals are #{word(on?)} here. #{preset(state.preset)} has them #{word(not on?)}."
+
+  defp differs(:rights, %{links: links}) do
+    who =
+      case Enum.reject(links, &(&1.rights == [])) do
+        # A frame names no third machine.
+        [] -> "A linked machine"
+        links -> some(links, "linked machines")
+      end
+
+    "#{who} may do something here. Locked has every right off."
+  end
+
+  defp differs(:shared, %{shared: shared}) do
+    of = Enum.map(shared, & &1.project)
+
+    "#{some(of, "projects")} #{if length(of) == 1, do: "is", else: "are"} shared. Locked shares none."
+  end
+
+  defp differs(:servers, %{servers: [%{kind: :all} | _picks]}),
+    do: differs_for(:servers, "all agents")
+
+  defp differs(:servers, %{servers: things}), do: differs_for(:servers, users(things))
+
+  defp differs(row, %{grants: grants}) when is_map_key(grants, row),
+    do: differs_for(row, some(grants[row], "projects and agents"))
+
+  defp differs(row, state) do
+    on? =
+      %{ask_first: state.ask_first?, new_links: state.new_links?, setup_pages: state.setup_pages?}[
+        row
+      ]
+
+    "\"#{title(row)}\" is #{word(on?)} here. #{preset(state.preset)} has it #{word(not on?)}."
+  end
+
+  defp differs_for(row, who), do: "\"#{title(row)}\" is on for #{who}. Locked has it off."
+
+  defp word(on?), do: on? |> on() |> String.downcase()
+
+  @doc "What a row that is not as the picked preset has it is tagged with, or nil."
+  @spec tag(atom(), Safety.t()) :: String.t() | nil
+  def tag(row, state),
+    do: if(row in Presets.differs(state), do: "Differs from #{preset(state.preset)}")
 
   defp now(%{free: %{agents: n, total: n}}) when n > 0,
     do: "Agents run free, and existing links keep what they may do."
@@ -177,7 +314,9 @@ defmodule OnticWeb.SafetyWords do
   def servers([%{kind: :all} | _picks]),
     do: "Agents can use #{own_servers()}, except where you turned them off."
 
-  def servers(things) do
+  def servers(things), do: "#{upper(users(things))} can use #{own_servers()}."
+
+  defp users(things) do
     {agents, rest} = Enum.split_with(things, &(&1.kind == :agent))
 
     counts =
@@ -186,8 +325,7 @@ defmodule OnticWeb.SafetyWords do
           n > 0,
           do: if(n == 1, do: "one #{kind}", else: "#{n} #{kind}s")
 
-    who = ShellComponents.names(named(agents, "agents") ++ counts)
-    "#{upper(who)} can use #{own_servers()}."
+    ShellComponents.names(named(agents, "agents") ++ counts)
   end
 
   defp own_servers, do: "the servers you set up in Claude, Codex and Antigravity"

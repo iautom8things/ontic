@@ -13,6 +13,8 @@ defmodule Ontic.Safety.AskFirst do
 
   alias Ontic.{Agents, Helpers, Ledger, Repo, Settings}
   alias Ontic.Fleet.Protocol
+  alias Ontic.Runtime.Gate
+  alias Ontic.Runtime.Gate.Rows
   alias Ontic.Safety.Switches
   alias Ontic.Sessions.Session
   alias Ontic.Threads.Thread
@@ -151,11 +153,15 @@ defmodule Ontic.Safety.AskFirst do
       )
 
     for session <- sessions,
-        Helpers.permission(session) != permission,
+        Helpers.permission(session) != permission or (permission == :ask and runs_free?(session)),
         do: Helpers.set_permission(session.id, permission)
 
     :ok
   end
+
+  @doc "Whether the gate lets the live `session` run free now, whatever its record says."
+  @spec runs_free?(Session.t()) :: boolean()
+  def runs_free?(session), do: Gate.run_free?(Rows.get(session.id) || %{})
 
   defp ended_helpers(:ask) do
     Repo.update_all(
