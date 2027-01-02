@@ -272,7 +272,7 @@ defmodule OnticWeb.SafetyWords do
 
   # Where an agent that asks may not ask.
   defp exceptions(words, state) do
-    claude = if state.free.total > 0, do: @claude
+    claude = if state.free.agents < state.free.total, do: @claude
     grok = if state.asks_on_grok?, do: @grok
     [words, claude, grok] |> Enum.reject(&is_nil/1) |> Enum.join(" ")
   end
