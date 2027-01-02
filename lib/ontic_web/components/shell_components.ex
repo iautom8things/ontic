@@ -2361,9 +2361,9 @@ defmodule OnticWeb.ShellComponents do
     ~H"""
     <section
       aria-labelledby={@id}
-      class="grid min-w-0 gap-4 border-line max-desk:border-b max-desk:pb-6 desk:rounded-xl desk:border desk:bg-raised desk:p-5"
+      class="grid min-w-0 grid-cols-1 gap-4 border-line max-desk:border-b max-desk:pb-6 desk:rounded-xl desk:border desk:bg-raised desk:p-5"
     >
-      <div class="grid gap-1">
+      <div class="grid min-w-0 grid-cols-1 gap-1">
         <h2 id={@id} class="text-lead font-semibold text-ink">{@title}</h2>
         <p :if={@help != []} class="text-meta text-graphite">{render_slot(@help)}</p>
       </div>

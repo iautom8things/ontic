@@ -250,7 +250,7 @@ defmodule OnticWeb.SettingsLiveTest do
     keys = Enum.map(Nav.settings(), & &1.key)
 
     assert keys ==
-             ~w(preferences shortcuts devices services profiles mcp skills domains look instances usage sessions updates)a
+             ~w(preferences safety shortcuts devices services profiles mcp skills domains look instances usage sessions updates)a
 
     for page <- Nav.settings() do
       {:ok, view, _html} = live(conn, page.path)

@@ -90,7 +90,7 @@ defmodule OnticWeb.Peer.PageControllerTest do
     tabs = for tab <- ~w(profiles mcp skills), do: "/instances?tab=" <> tab
 
     assert links ==
-             ["/settings/devices", "/settings/services"] ++
+             ["/settings/safety", "/settings/devices", "/settings/services"] ++
                tabs ++ ["/domains", "/instances", "/updates"]
 
     for {path, page} <- [{"/settings/services", "#services-page"}, {"/domains", "#domains-page"}] do

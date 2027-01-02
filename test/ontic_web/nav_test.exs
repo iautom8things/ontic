@@ -237,6 +237,7 @@ defmodule OnticWeb.NavTest do
                "/sessions/:id",
                "/settings",
                "/settings/devices",
+               "/settings/safety",
                "/settings/services",
                "/settings/shortcuts",
                "/threads",

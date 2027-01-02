@@ -13,7 +13,7 @@ affects:
 
 # A setup page of a linked machine opens inside Ontic here
 
-Settings, Services, Domains and spaces, Updates, the tabs of Instances, Evals, and the Board and the Backfill of a project run this way. The rest of the order below does not yet.
+Settings, Safety, Services, Domains and spaces, Updates, the tabs of Instances, Evals, and the Board and the Backfill of a project run this way. The rest of the order below does not yet.
 
 ## Context
 
