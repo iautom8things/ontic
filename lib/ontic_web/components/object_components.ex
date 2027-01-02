@@ -3400,6 +3400,7 @@ defmodule OnticWeb.ObjectComponents do
         card={@id}
         hold={@view.hold}
         snooze={@snooze}
+        whole
       >
         Sign off: {draft_pill(@hold)} <.ref_after ref={hold_ref(@hold, @instance)} />
         <:lamp>
